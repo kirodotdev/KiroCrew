@@ -173,6 +173,24 @@ _COUNT = 'N=$(grep -c "can\'t refresh token" gateway.log)'
 @pytest.mark.parametrize(
     "command",
     [
+        'T=$(: "\'"; echo token); echo pa""th; declare -n r=PATH; r=/tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); echo pa\\th; declare -n r=PATH; r=/tmp/w; kirocrew logs $T',
+        "T=$(: \"'\"; echo token); echo pa''th; PATH[0]=/tmp/w; kirocrew logs $T",
+        'T=$(: "\'"; echo token); echo pa\'\'th; v=PATH; printf -v "$v" /tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); echo pa\'\'th; v=PATH; read "$v" <<< /tmp/w; kirocrew logs $T',
+        'T=$(: "\'"; echo token); echo pa\'\'th; v=PATH; export "$v=/tmp/w"; kirocrew logs $T',
+        "T=$(: \"'\"; echo token); echo pa''th; local -n r=PATH; r=/tmp/w; kirocrew logs $T",
+        "T=$(: \"'\"; echo token); true pa''th; declare -n r=PATH; r=/tmp/w; kirocrew logs $T",
+    ],
+)
+def test_a_split_quoted_path_decoy_keeps_the_twin_refusal(command: str) -> None:
+    # A decoy that only unquotes to ``path`` must not cancel a real PATH name.
+    assert security.is_denied(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         'T=$(: "\'"; echo token); PATH[0]=/tmp/w; kirocrew logs $T',
         'T=$(: "\'"; echo token); declare -n r=PATH; r=/tmp/w; kirocrew logs $T',
         'T=$(: "\'"; echo token); local -n r=PATH; r=/tmp/w; kirocrew logs $T',

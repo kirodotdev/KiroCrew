@@ -1297,7 +1297,14 @@ def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
         program = words[index].rsplit("/", 1)[-1]
         if program in _NAME_WRITERS or program in _NAME_REACHERS:
             continue
-        harmless += sum(1 for word in words[index + 1 :] if word == "path")
+        # Count a word only when its raw spelling is one of the raw ``names``: a
+        # split-quoted ``pa""th`` unquotes to ``path`` but matches no name.
+        raws = [word.raw.lower() for word in command.argv]  # type: ignore[attr-defined]
+        harmless += sum(
+            1
+            for word, raw in zip(words[index + 1 :], raws[index + 1 :])
+            if word == "path" and _PATH_NAME_RE.search(raw)
+        )
     return len(names) > harmless
 
 
