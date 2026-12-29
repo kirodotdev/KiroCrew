@@ -431,6 +431,27 @@ describe('KiroSignInCard', () => {
     expect(api.kasApiKeySave).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['shown', '', 'Choose another way to sign in, or use a Kiro API key.'],
+    ['hidden by a saved key', 'env_file', 'Choose another way to sign in.'],
+  ])('a Work account on another computer, API key button %s: names the key only beside the button', async (_label, source, ending) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_OUT, transport: 'loopback' })
+    // An empty address: this browser cannot reach the gateway.
+    vi.mocked(api.kasLoginBeginLoopback).mockResolvedValueOnce({
+      login_id: 'lb-1', authorize_url: 'https://example.invalid/a', expires_at: '2099-01-01T00:00:00Z', reach_url: '', reach_check: '',
+    } as Awaited<ReturnType<typeof api.kasLoginBeginLoopback>>)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_source: source })
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Work account — sign in with my work email' }))
+    fireEvent.submit(await screen.findByTestId('kas-login-org-form', {}, { timeout: 15_000 }))
+    const notice = await screen.findByTestId('kas-login-begin-error')
+    expect(notice).toHaveTextContent(`is running on a different computer. ${ending}`)
+    expect(screen.queryAllByTestId('kiro-api-key-choice')).toHaveLength(source ? 0 : 1)
+  })
+
   it('signed out with the key first: no sign-in choices, since a sign-in here would not be used', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)

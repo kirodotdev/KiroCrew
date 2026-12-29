@@ -3706,6 +3706,8 @@
       "open_sign_in_page": "Apri la pagina di accesso",
       "finish_in_browser": "Completa nel browser",
       "or_divider": "<line/><or>oppure</or><line/>",
+      "work_account_other_computer": "Non puoi usare un account di lavoro qui perché {{productName}} è in esecuzione su un altro computer. Scegli un altro modo per accedere.",
+      "work_account_other_computer_or_key": "Non puoi usare un account di lavoro qui perché {{productName}} è in esecuzione su un altro computer. Scegli un altro modo per accedere o usa una chiave API di Kiro.",
       "sign_in_failed": "Accesso non riuscito",
       "sign_in_failed_body": "Qualcosa è andato storto durante l'attesa dell'approvazione",
       "account_refused_body": "Kiro non è riuscito ad accedere con questo account. Prova il codice qui sotto o contatta l'assistenza.",

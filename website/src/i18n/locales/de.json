@@ -3633,6 +3633,8 @@
       "open_sign_in_page": "Anmeldeseite öffnen",
       "finish_in_browser": "Im Browser abschließen",
       "or_divider": "<line/><or>oder</or><line/>",
+      "work_account_other_computer": "Du kannst hier kein Arbeitskonto verwenden, weil {{productName}} auf einem anderen Computer läuft. Wähle eine andere Anmeldeart.",
+      "work_account_other_computer_or_key": "Du kannst hier kein Arbeitskonto verwenden, weil {{productName}} auf einem anderen Computer läuft. Wähle eine andere Anmeldeart oder verwende einen Kiro-API-Schlüssel.",
       "sign_in_failed": "Anmeldung fehlgeschlagen",
       "sign_in_failed_body": "Beim Warten auf die Bestätigung ist etwas schiefgelaufen",
       "account_refused_body": "Kiro konnte sich mit diesem Konto nicht anmelden. Versuch es mit dem Code unten oder wende dich an den Support.",

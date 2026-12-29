@@ -3706,6 +3706,8 @@
       "open_sign_in_page": "Abrir la página de inicio de sesión",
       "finish_in_browser": "Termina en tu navegador",
       "or_divider": "<line/><or>o</or><line/>",
+      "work_account_other_computer": "No puedes usar una cuenta de trabajo aquí porque {{productName}} se ejecuta en otro equipo. Elige otra forma de iniciar sesión.",
+      "work_account_other_computer_or_key": "No puedes usar una cuenta de trabajo aquí porque {{productName}} se ejecuta en otro equipo. Elige otra forma de iniciar sesión o usa una clave de API de Kiro.",
       "sign_in_failed": "Error al iniciar sesión",
       "sign_in_failed_body": "Algo salió mal mientras se esperaba la aprobación",
       "account_refused_body": "Kiro no pudo iniciar sesión con esta cuenta. Prueba con el código de abajo o contacta con el servicio de soporte.",

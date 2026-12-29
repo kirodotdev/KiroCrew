@@ -3560,6 +3560,8 @@
       "open_sign_in_page": "サインインページを開く",
       "finish_in_browser": "ブラウザーで完了してください",
       "or_divider": "<line/><or>または</or><line/>",
+      "work_account_other_computer": "{{productName}} が別のコンピューターで動いているため、ここでは職場アカウントを使えません。別の方法でサインインしてください。",
+      "work_account_other_computer_or_key": "{{productName}} が別のコンピューターで動いているため、ここでは職場アカウントを使えません。別の方法でサインインするか、Kiro API キーを使ってください。",
       "sign_in_failed": "サインインに失敗しました",
       "sign_in_failed_body": "承認を待つ間に問題が発生しました",
       "account_refused_body": "Kiro はこのアカウントでサインインできませんでした。下のコードを試すか、サポートにお問い合わせください。",

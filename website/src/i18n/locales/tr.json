@@ -4677,6 +4677,8 @@
       "provider_google": "Google",
       "provider_organization_idp": "İş hesabı",
       "remote_host": "Ek adım",
+      "work_account_other_computer": "{{productName}} başka bir bilgisayarda çalıştığı için burada iş hesabı kullanamazsınız. Oturum açmak için başka bir yol seçin.",
+      "work_account_other_computer_or_key": "{{productName}} başka bir bilgisayarda çalıştığı için burada iş hesabı kullanamazsınız. Oturum açmak için başka bir yol seçin veya Kiro API anahtarı kullanın.",
       "sign_in_failed": "Oturum açılamadı",
       "sign_in_failed_body": "Onay beklenirken bir sorun oluştu",
       "sign_in_status_unavailable": "Oturum açma durumunu kontrol edemedik",

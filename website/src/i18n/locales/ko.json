@@ -3560,6 +3560,8 @@
       "open_sign_in_page": "로그인 페이지 열기",
       "finish_in_browser": "브라우저에서 완료하세요",
       "or_divider": "<line/><or>또는</or><line/>",
+      "work_account_other_computer": "{{productName}}이(가) 다른 컴퓨터에서 실행 중이므로 여기서는 회사 계정을 사용할 수 없습니다. 다른 로그인 방법을 선택하세요.",
+      "work_account_other_computer_or_key": "{{productName}}이(가) 다른 컴퓨터에서 실행 중이므로 여기서는 회사 계정을 사용할 수 없습니다. 다른 로그인 방법을 선택하거나 Kiro API 키를 사용하세요.",
       "sign_in_failed": "로그인 실패",
       "sign_in_failed_body": "승인을 기다리는 동안 문제가 발생했습니다",
       "account_refused_body": "Kiro가 이 계정으로 로그인하지 못했습니다. 아래 코드를 사용해 보거나 지원팀에 문의하세요.",

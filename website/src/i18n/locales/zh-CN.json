@@ -3560,6 +3560,8 @@
       "open_sign_in_page": "打开登录页面",
       "finish_in_browser": "在浏览器中完成",
       "or_divider": "<line/><or>或</or><line/>",
+      "work_account_other_computer": "这里无法使用工作账号，因为 {{productName}} 运行在另一台电脑上。请选择其他登录方式。",
+      "work_account_other_computer_or_key": "这里无法使用工作账号，因为 {{productName}} 运行在另一台电脑上。请选择其他登录方式，或使用 Kiro API 密钥。",
       "sign_in_failed": "登录失败",
       "sign_in_failed_body": "等待批准时出了问题",
       "account_refused_body": "Kiro 无法使用此账号登录。请尝试下方的验证码，或联系支持团队。",

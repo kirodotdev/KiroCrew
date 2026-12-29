@@ -2042,6 +2042,8 @@
       "open_sign_in_page": "Open sign-in page",
       "finish_in_browser": "Finish in your browser",
       "or_divider": "<line/><or>or</or><line/>",
+      "work_account_other_computer": "You can't use a Work account here because {{productName}} is running on a different computer. Choose another way to sign in.",
+      "work_account_other_computer_or_key": "You can't use a Work account here because {{productName}} is running on a different computer. Choose another way to sign in, or use a Kiro API key.",
       "sign_in_failed": "Sign-in failed",
       "sign_in_failed_body": "Something went wrong while waiting for approval",
       "account_refused_body": "Kiro couldn't sign in with this account. Try the code below, or contact Support.",
