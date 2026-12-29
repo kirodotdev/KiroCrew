@@ -127,7 +127,8 @@ async def _show_removal_in_saving_chat(
     is on (off by default: the agent's own notice is unchanged either way). Called only
     when ``show_in_chat`` is set: the agent's own save (the ``internal_auth`` test
     ``_surface_lesson_saved`` uses) on the default store. A key with no live chat (the Memory tab's own ``dashboard:ui``, a
-    sub-agent, a cron turn) draws nothing.
+    sub-agent, a cron turn) draws nothing. A conversation that others read gets the row
+    without the removed lesson's text, as its lesson replies do.
 
     While that chat runs turns the row waits until it stops, so a follow-up already queued
     runs first: a row under a turn's open chunk or tool rows stops ``_flush_segment``'s
@@ -140,6 +141,8 @@ async def _show_removal_in_saving_chat(
             return
         from kiro_crew.dashboard import chat_cards
         from kiro_crew.dashboard.session_control import caller_slot_key
+        from kiro_crew.dashboard.shared_conversation import SHARED_CONVERSATION_TEXT
+        from kiro_crew.messaging.dispatch import is_shared_session_key
 
         slot_key = caller_slot_key(state, sk)
         if not slot_key:
@@ -148,6 +151,8 @@ async def _show_removal_in_saving_chat(
         slot = state.get_slot(slot_key)
         if slot is None:
             return
+        if is_shared_session_key(sk):
+            removed = SHARED_CONVERSATION_TEXT
         turn = slot.task
         if turn is not None and not turn.done():
 
