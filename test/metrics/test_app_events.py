@@ -1134,8 +1134,8 @@ def test_the_queue_cap_holds_while_no_recorder_is_live(tmp_path, spec, rec, monk
     [
         # Listed oldest first: the window keeps 1 and 2; 5 to 8 are newer, 9 and 10 unlisted.
         (False, [1, 2, 9, 10]),
-        # Listed newest first: the window keeps 7 and 8; 3 to 6 are older, so they wait.
-        (True, [1, 2, 3, 4, 5, 6, 7, 8]),
+        # Listed newest first: the two windows keep 3 and 4; 1 and 2 are unlisted.
+        (True, [1, 2, 3, 4]),
     ],
 )
 def test_the_queue_cap_reaches_files_listed_past_the_scan_window(
@@ -1436,7 +1436,9 @@ def test_drain_once_reads_only_enabled_apps_and_forgets_apps_that_left(tmp_path,
     monkeypatch.setattr("kiro_crew.apps.manager.app_dir", lambda name: tmp_path / name)
     monkeypatch.setattr(
         "kiro_crew.apps.manager._read_installed",
-        lambda name, **_: SimpleNamespace(name=name, version="1.0.0", enabled=name != "off-app"),
+        lambda name, **_: SimpleNamespace(
+            name=name, origin="registry", version="1.0.0", enabled=name != "off-app"
+        ),
     )
     monkeypatch.setattr(  # each folder's own app.json says what its listing says
         "kiro_crew.apps.manager.get_app_manifest",

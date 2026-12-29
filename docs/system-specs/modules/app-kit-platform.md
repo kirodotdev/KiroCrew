@@ -20607,10 +20607,10 @@ pass left (a gateway that stopped mid-file: its rows not counted yet are lost, c
 `taken_left`, never counted twice; a file counted whole whose delete failed counts there
 too, so the counter is an upper bound) and an empty folder are removed at once; any other name is never read and is
 removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
-inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
+inbox is not deleted under it (a scan window holds at most `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
 first. Nothing reads a file's time, so order is the sequence and the retry bound is a
 count. A file that still does not read enters a `SLOW_RETRY_PASSES` cooldown (10 passes),
-never deleted unread. At most one due retry normally follows the normal file budget;
+kept unless the queue cap evicts it. At most one due retry normally follows the normal file budget;
 the longest-waiting due file goes first. Only failed attempts reset the cooldown.
 A readable retry deferred for line capacity stays due in `_DEFERRED` and goes first
 on the next pass, so the first-file exception prevents starvation. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`, `_DEFERRED`) holds only
@@ -20623,23 +20623,26 @@ plus one due slow retry, and
 folder still holds its manifest or install record, so a record that did not read for one
 listing does not reset them), so one app cannot crowd the two shared instruments' series. The inbox keeps at most
 `MAX_QUEUED_FILES` published files: each pass, even one that counts nothing while a recorder
-is rebuilt, deletes the newest past it unread (`inbox_full`) among the `MAX_NAMES_SCANNED`
-names it looks at, and when those alone hold that many, every published file in the next
-`MAX_NAMES_SCANNED` names listed that is newer than every file kept, so an inbox past the
-window shrinks each pass and keeps its oldest files
+is rebuilt, evicts given-up files oldest first before discarding ordinary files newest
+first (`inbox_full`). A full first window also scans a second `MAX_NAMES_SCANNED` names
+before choosing the overflow, so old slow retries cannot crowd out new readable files
+in either window. The scan remains bounded to two windows
 (`shortcut:` an app publishing thousands of files a pass still grows it, as it can any file
 in its data folder). A private app (no public name: dev mode or a local install) is told
 `recording: false` and its inbox is
 deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off, and
 one the fleet's app policy no longer admits while recording is off. While recording is
 on, disabled/refused apps retain their queues. `app_events._admitted` uses the strict
-boot verdict (`apps.verdict.app_refusal`), including the governance `apps` scope, on
+boot verdict (`apps.verdict.app_refusal`), including the governance `apps` scope and the
+shipped-built-in admission exemption (origin read from the install record), on
 the same manifest read the declaration is taken from; an unread verdict holds files
 while consent is on or unknown. Known recording-off consent reaches each declaring
 app before identity or admission checks: it is told false and its inbox is wiped unread. `drain_once` reads each listed
 name once, from its own folder (its record, its enabled flag, its `app.json`), so a record
 elsewhere that names the app adds a listing but never its declaration or a skip. A
-`"telemetry": null` declares nothing. An app that declares nothing is not touched
+`"telemetry": null`, a non-object block or any invalid block declares nothing. Only
+a successfully parsed spec allows consent writes, wipes or inbox cleanup, even while
+recording is off. An app that declares nothing is not touched
 (`shortcut:` a block an update removed leaves its queued files on disk, never counted). Every file-system read the drain acts on goes through
 `metrics/known_read.py`, which answers a value or `UNKNOWN`; a read that fails is never
 absent or empty (`test_app_events_raw_reads.py` fails a raw existence check or stat, and
@@ -20753,8 +20756,9 @@ epoch lock (`held`), which the provider takes in `_install_locked` and `_take_pr
 so a withdrawal cannot land between the check and the counter writes. While the recorder is
 rebuilt, or before a new epoch is issued, a pass changes nothing. While the owner has
 recording off a pass deletes the inbox unread and writes `{"v": 2, "recording": false}`;
-otherwise it writes the epoch with `true`. A disabled app, or one whose block is refused, is
-told `false` (`stop_app`) and is not drained. A host without this section writes no consent
+otherwise it writes the epoch with `true`. A disabled or admission-refused app with a
+valid declaration is told `false` (`stop_app`) and is not drained. An invalid declaration
+is left untouched. A host without this section writes no consent
 file, so an app that honours it writes nothing there either and needs no level check: that is
 why the section has no seam level. A line an agent forges into the inbox can only add counts
 within the declared values, under the current epoch; it reaches no other metric and no other

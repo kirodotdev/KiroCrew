@@ -137,10 +137,10 @@ MAX_FILES_PER_PASS = 256
 #: does not grow the inbox past it (:func:`_published`). An app should stop publishing
 #: while this many wait.
 MAX_QUEUED_FILES = 2048
-#: Most inbox names one pass looks at for one app (to pick files, to wipe), so an inbox an
-#: app filled with names costs a bounded pass; the rest are seen by later passes.
+#: Most names in one scan window (two when the queue is full); a wipe uses one.
+#: An inbox an app filled with names costs a bounded pass; later passes see the rest.
 MAX_NAMES_SCANNED = 4096
-#: Passes a file may fail before retries slow down; it is never deleted unread.
+#: Passes a file may fail before retries slow down; only the queue cap evicts it.
 MAX_FILE_ATTEMPTS = 30
 #: Cooldown per unread file; at most one due retry follows the normal file budget.
 SLOW_RETRY_PASSES = 10
@@ -561,14 +561,11 @@ def _write_consent_quietly(folder: _Folder, epoch: str | None) -> None:
 
 def _published(inbox: _Folder, run: _Pass) -> list[str]:
     """The published files to try this pass, lowest sequence first: at most
-    :data:`MAX_FILES_PER_PASS`, among the first :data:`MAX_NAMES_SCANNED` names listed (an
-    inbox an app filled with names is never scanned or sorted whole). A file this process
-    gave up on is retried slowly after the normal budget (one extra file), and what is
-    kept for a file is dropped once the file is gone. Past :data:`MAX_QUEUED_FILES` the newest are deleted
-    unread (``inbox_full``); when the window alone holds that many, each published file
-    listed in the next :data:`MAX_NAMES_SCANNED` names that is newer than every file kept
-    is past the cap too and goes the same way, so an inbox past the window shrinks each
-    pass and keeps its oldest files.
+    :data:`MAX_FILES_PER_PASS`, plus one due slow retry. One window holds at most
+    :data:`MAX_NAMES_SCANNED` names; a full queue also scans a second window, never the
+    whole inbox. What is kept for a file is dropped once it is gone. Past
+    :data:`MAX_QUEUED_FILES`, evict given-up files oldest first, then ordinary files newest
+    first (``inbox_full``). Slow retries cannot occupy every queue slot and discard new work.
 
     shortcut: an app publishing faster than that (thousands of files a pass) still grows
     its inbox, as it can grow any file in its data folder; cap the data folder's size if
@@ -611,20 +608,23 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
 
     listed = inbox.iter_names()
     queued = sorted(candidates(listed))  # at most MAX_NAMES_SCANNED
-    for _, name in queued[MAX_QUEUED_FILES:]:
+    if len(queued) >= MAX_QUEUED_FILES:
+        queued = sorted(queued + list(candidates(listed)))  # at most two scan windows
+    # Give readable work room: oldest slow retries leave before any ordinary file.
+    # If more must go, discard the newest ordinary files, preserving their sequence order.
+    overflow = [item for item in queued if item[1] in gave_up] + [
+        item for item in reversed(queued) if item[1] not in gave_up
+    ]
+    overflow = overflow[: max(0, len(queued) - MAX_QUEUED_FILES)]
+    evicted = {name for _, name in overflow}
+    for _, name in overflow:
         removed = _unlink_quietly(inbox, name)
         if removed:
             run.dropped["inbox_full"] += 1
         if removed is not False:
             still_tried.discard(name)
-    if len(queued) >= MAX_QUEUED_FILES:
-        newest_kept = queued[MAX_QUEUED_FILES - 1][0]
-        for name, is_dir in itertools.islice(listed, MAX_NAMES_SCANNED):
-            match = None if is_dir else _INBOX_RE.fullmatch(name)
-            # Only what is newer than every file kept: an older one waits for its turn.
-            if match is not None and int(match.group(1)) > newest_kept:
-                if _unlink_quietly(inbox, name):
-                    run.dropped["inbox_full"] += 1
+            still_gave_up.discard(name)
+    queued = [item for item in queued if item[1] not in evicted]
     out = [name for _, name in queued[:MAX_QUEUED_FILES] if name not in gave_up]
     out = out[:MAX_FILES_PER_PASS]
     # Normally newer files get their budget first. A due retry deferred for line
@@ -1109,8 +1109,7 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
 
 
 def stop_app(data_dir: Path, app_root: Path | None = None, *, off: bool | None = None) -> None:
-    """Say ``recording: false`` to an app that is not drained (disabled, or its block
-    refused), so its writers stop; never raises, and makes no folder. While recording is
+    """Say ``recording: false`` to an app that is not drained (disabled or refused admission), so its writers stop; never raises, and makes no folder. While recording is
     off its inbox is deleted unread too, as a drained app's is; while it is on or not
     known, the files wait for the app to be drained again, under the queue cap (``inbox_full``).
     *off* is :func:`_recording_off`
@@ -1291,7 +1290,7 @@ def _admitted(name: str, manifest: Any) -> bool | None:
     try:
         from kiro_crew.apps.verdict import app_refusal
 
-        denied = app_refusal(name, manifest=manifest, action="boot", origin="", strict=True)
+        denied = app_refusal(name, manifest=manifest, action="boot", origin=None, strict=True)
     except Exception:
         logger.debug("app telemetry: %s waits, its admission did not read", name, exc_info=True)
         return None
@@ -1400,8 +1399,10 @@ def drain_once() -> int:
             drained.add(key)
             continue
         block = manifest.extra.get("telemetry")
-        if block is None:
-            # Declares nothing, ``null`` included. shortcut: a block an update removed leaves
+        spec = None if block is None else _spec_of(block)
+        if spec is None:
+            # Absent or invalid: no valid declaration owns this folder.
+            # shortcut: a block an update removed leaves
             # its queued files on disk, never counted; the app's own folder holds them.
             continue
         if off is None:
@@ -1420,12 +1421,11 @@ def drain_once() -> int:
                 return 0
             scanned = True
         listed.add(key)
-        spec = _spec_of(block)
         enabled = getattr(meta, "enabled", False) is True
         # shortcut: a self-managed app (``lifecycle: app``) is told ``false`` in v1: it bumps
         # its version with no new install record, so its token cannot follow an update.
         self_managed = getattr(meta, "lifecycle", None) == "app"
-        admitted = spec is not None and enabled and not self_managed and _admitted(name, manifest)
+        admitted = enabled and not self_managed and _admitted(name, manifest)
         if admitted is None:
             drained.add(key)  # its retry and stray marks stay
             _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped

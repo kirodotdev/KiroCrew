@@ -37,7 +37,7 @@ def test_a_second_record_naming_an_app_cannot_stop_its_drain(
     _scan(monkeypatch, {"victim": "1.0.0"})
     forged = {"name": "victim", "enabled": True, "manifest": {"telemetry": {"events": {}}}}
     rows = [{"name": "victim", "enabled": True, "manifest": {"telemetry": BLOCK}}, forged]
-    meta = SimpleNamespace(name="victim", enabled=True, version="1.0.0")
+    meta = SimpleNamespace(name="victim", origin="registry", enabled=True, version="1.0.0")
     monkeypatch.setattr(manager, "list_apps", lambda **_: rows)
     monkeypatch.setattr(manager, "app_dir", lambda name: tmp_path / name)
     monkeypatch.setattr(manager, "_read_installed", lambda name, **_: meta)
@@ -64,7 +64,7 @@ def test_a_forged_listing_never_touches_another_inbox(
     root = tmp_path / "victim"
     _scan(monkeypatch, {"victim": "1.0.0"})
     rows = [{"name": "victim", "enabled": True, "manifest": {"telemetry": BLOCK}}]
-    meta = SimpleNamespace(name="victim", enabled=True, version="1.0.0")
+    meta = SimpleNamespace(name="victim", origin="registry", enabled=True, version="1.0.0")
     if case == "absent":
         meta = None
     else:

@@ -91,9 +91,10 @@ def test_a_given_up_file_counts_toward_the_queue_cap(
     _publish(tmp_path, _line("el.run_started"), seq=2)
     _publish(tmp_path, _line("el.run_started"), seq=3)
     with caplog.at_level("WARNING", logger=ae.logger.name):
-        assert ae.drain_app("app-a", tmp_path, spec) == 1  # seq 2; seq 3 is past the cap
+        assert ae.drain_app("app-a", tmp_path, spec) == 2  # the given-up file is evicted first
     assert any("inbox_full=1" in r.getMessage() for r in caplog.records)
-    assert _inbox(tmp_path) == [stuck.name]
+    assert _inbox(tmp_path) == []
+    assert not stuck.exists()
 
 
 @pytest.fixture

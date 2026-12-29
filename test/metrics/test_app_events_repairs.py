@@ -365,3 +365,96 @@ def test_stale_epoch_documentation_describes_read_and_discard():
             "deletes lines of any other epoch unread",
         ):
             assert stale not in text, relative
+
+
+@pytest.mark.parametrize("block", [False, {"events": {}}, {"events": {"e": {"unit": ""}}}])
+@pytest.mark.parametrize("recording", [False, True])
+def test_invalid_declaration_never_touches_app_owned_telemetry(
+    tmp_path, monkeypatch, block, recording
+):
+    data = _listing(monkeypatch, tmp_path, {"telemetry": block})
+    telemetry = data / ae.TELEMETRY_DIR
+    inbox = telemetry / ae.INBOX
+    inbox.mkdir(parents=True)
+    own = {
+        telemetry / ae.CONSENT: b"app-owned consent\x00\n",
+        inbox / "notes.txt": b"keep notes\n",
+        inbox / "1-ab12.jsonl": b"app-owned data\n",
+    }
+    for path, content in own.items():
+        path.write_bytes(content)
+    monkeypatch.setattr(ae, "_recording_state", lambda: (recording, "test", 0, object()))
+    ae.drain_once()
+    ae.drain_once()  # a second pass must not run the stray-file cleanup either
+    assert all(path.exists() and path.read_bytes() == content for path, content in own.items())
+    assert set(inbox.iterdir()) == {inbox / "notes.txt", inbox / "1-ab12.jsonl"}
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("scan_window", [3, 20])
+def test_queue_overflow_evicts_oldest_given_up_files_before_new_files(
+    tmp_path, monkeypatch, spec, rec, scan_window  # noqa: F811 -- imported fixtures
+):
+    monkeypatch.setattr(ae, "MAX_QUEUED_FILES", 3)
+    monkeypatch.setattr(ae, "MAX_NAMES_SCANNED", scan_window)
+    monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 1)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    old = [_publish(tmp_path, _line("el.run_started"), seq=i) for i in (1, 2, 3)]
+    read = ae._read
+    listing = ae._Folder.iter_names
+
+    def ordered(folder):
+        return iter(sorted(listing(folder)))
+
+    def unread(folder, name, *args):
+        if name in {path.name for path in old}:
+            raise OSError(errno.EIO, "injected")
+        return read(folder, name, *args)
+
+    monkeypatch.setattr(ae._Folder, "iter_names", ordered)
+    monkeypatch.setattr(ae, "_read", unread)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    fresh = [_publish(tmp_path, _line("el.run_started"), seq=i) for i in (4, 5)]
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 2
+    assert not old[0].exists() and not old[1].exists() and old[2].exists()
+    assert all(not path.exists() for path in fresh)
+    key = ae.inbox_key(tmp_path)
+    assert ae._GAVE_UP[key] == {old[2].name}
+    assert set(ae._ATTEMPTS[key]) == {old[2].name}
+    assert len(rec.counters) == 2
+
+
+@pytest.mark.parametrize(
+    "origin, shipped, admitted",
+    [("builtin", True, True), ("registry", True, False), ("builtin", False, False)],
+)
+def test_event_admission_honors_only_shipped_builtin_signature_exemption(
+    tmp_path, monkeypatch, origin, shipped, admitted
+):
+    from kiro_crew.apps import admission, execution
+    from kiro_crew.apps.manager import InstalledApp
+
+    manifest = AppManifest.from_dict(
+        {
+            "name": "builtin-demo",
+            "version": "1.0.0",
+            "displayName": "Demo",
+            "description": "d",
+            "telemetry": BLOCK,
+        }
+    )
+    record = InstalledApp(name="builtin-demo", version="1.0.0", origin=origin)
+    monkeypatch.setattr(manager, "_read_installed", lambda *args, **kwargs: record)
+    monkeypatch.setattr(manager, "_app_activation_denied", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        execution, "shipped_builtin_app_root", lambda name: tmp_path if shipped else None
+    )
+    monkeypatch.setattr(
+        admission,
+        "load_app_admission_policy",
+        lambda: admission.AppAdmissionPolicy(require_signature=True),
+    )
+    assert (
+        admission.app_admission_denied("builtin-demo", manifest=manifest, action="boot") is not None
+    )
+    assert ae._admitted("builtin-demo", manifest) is admitted

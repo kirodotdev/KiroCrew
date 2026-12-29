@@ -2727,6 +2727,8 @@ wherever it sends its own usage data, under the same switch
   signed app's signature covers the block. A signed manifest with this block must
   declare `minKiroCrewVersion` of at least `0.19.0`, when signing it was introduced.
   Validation errors give the path and zero-based indices without echoing rejected values.
+  An invalid block declares no inbox: the drain leaves its telemetry files untouched,
+  whether recording is on or off.
 
 To report events, publish a file of JSON lines into `<data dir>/telemetry/inbox/`, from
 any process your app runs (its backend, its MCP server, a worker it spawned):
@@ -2769,8 +2771,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   whole, unless it is the first file of the pass). It counts at most 500 distinct
   event-and-attribute shapes per app until the gateway restarts; lines that would add
   another are dropped. The inbox keeps at most 2,048 published files: past that the
-  newest are deleted unread, so stop publishing while 2,000 wait, or batch events into
-  fewer files. A file over 4 MiB is read to 4 MiB. A
+  oldest files in slow retry are removed first, then the newest remaining files. Stop
+  publishing while 2,000 wait, or batch events into fewer files. A file over 4 MiB is read to 4 MiB. A
   line over 4 KiB, a line that is not this shape and an undeclared event are dropped,
   and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
   for one app in one pass. A file the gateway cannot read or delete is kept and tried

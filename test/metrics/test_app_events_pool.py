@@ -41,7 +41,9 @@ def _listing(monkeypatch, tmp_path, manifest, *, enabled=True):
     rows = [{"name": APP, "enabled": enabled, "manifest": manifest}]
     monkeypatch.setattr(manager, "list_apps", lambda **_: rows)
     monkeypatch.setattr(manager, "app_dir", lambda name: tmp_path / name)
-    meta = SimpleNamespace(name=APP, enabled=enabled, version="0.47.0", installedAt="")
+    meta = SimpleNamespace(
+        name=APP, origin="registry", enabled=enabled, version="0.47.0", installedAt=""
+    )
     monkeypatch.setattr(manager, "_read_installed", lambda name, **_: meta)
     own = SimpleNamespace(extra=dict(manifest))  # the folder's own app.json says the same
     monkeypatch.setattr(manager, "get_app_manifest", lambda name: own)
