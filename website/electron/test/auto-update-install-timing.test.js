@@ -484,7 +484,7 @@ test("Windows uses visible native progress and raises no notification", async ()
   assert.deepStrictEqual(
     calls.quitAndInstall,
     [[false, false]],
-    "Windows must not pass /S, and no force-run: the update-only NSIS path owns the visible progress and the user opens the app again",
+    "Windows must not pass /S: the update-only NSIS path owns the visible progress (the relaunch is autoRunAppAfterInstall, quit-install-relaunch.test.js)",
   );
   assert.strictEqual(calls.notifications.length, 0, "updates are silent: no OS notification");
   assert.strictEqual(
