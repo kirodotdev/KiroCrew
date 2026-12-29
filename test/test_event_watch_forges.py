@@ -364,15 +364,27 @@ async def test_a_github_failure_has_the_watchs_code(monkeypatch, stderr: str, co
 
 
 @pytest.mark.asyncio
-async def test_a_missing_gh_asks_for_the_sign_in(monkeypatch) -> None:
+async def test_a_missing_gh_asks_to_install_it_not_to_sign_in(monkeypatch) -> None:
     def missing() -> str:
         raise github_runner.SetupError("gh is not installed")
 
     monkeypatch.setattr(provider_cli, "resolve_monitor_gh", missing)
     with pytest.raises(WatchError) as failed:
         await GitHubSource().poll({"repo": "o/r", "events": "comments"}, "")
-    assert failed.value.code == "auth"
-    assert "gh auth login" in str(failed.value)
+    assert failed.value.code == "setup"
+    assert "Install `gh`" in str(failed.value) and "sign-in" not in str(failed.value)
+
+
+@pytest.mark.asyncio
+async def test_a_missing_glab_asks_to_install_it_not_to_sign_in(gitlab, monkeypatch) -> None:
+    def missing(host: str, endpoint: str) -> object:
+        raise github_runner.SetupError("no usable `glab` CLI found")
+
+    monkeypatch.setattr(gitlab_merge_request, "read_gitlab_api", missing)
+    with pytest.raises(WatchError) as failed:
+        await GitLabSource().poll({"project": "https://gitlab.com/g/p", "events": "comments"}, "")
+    assert failed.value.code == "setup"
+    assert "Install `glab`" in str(failed.value) and "sign-in" not in str(failed.value)
 
 
 # -- GitLab --

@@ -94,6 +94,7 @@ failure that stopped it was saved (`checked_at`).
 | Code | Meaning | Pauses after |
 |---|---|---|
 | `auth` | A sign-in, a permission, a policy or a rule refused it | 3 |
+| `setup` | A program the source runs (`gh`, `glab`) is not installed, or cannot run | 3 |
 | `target_unavailable` | The chat, Bot or agent is gone | 3 |
 | `not_found`, `invalid` | The settings do not fit what is there | 6 |
 | `rate_limited`, `unavailable` | It passes by itself | never |
