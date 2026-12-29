@@ -11,9 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import git_coord, task_executor
+from kiro_crew import git_coord, task_executor, taskrunner
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
-from kiro_crew.taskrunner_parts import run_steps
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 
@@ -55,7 +54,7 @@ async def test_a_step_that_passed_beside_a_running_one_is_kept(
         task.status = StepStatus.PASSED
         return True
 
-    monkeypatch.setattr(run_steps, "execute_single_task", execute)
+    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
     await runner._execute_tasks(run, "hk")
 
     assert restored == [{1: StepStatus.PASSED, 2: StepStatus.PENDING}]
@@ -77,7 +76,7 @@ async def test_a_passed_step_of_a_revised_plan_is_kept(
         task.status = StepStatus.FAILED if task.index == 1 else StepStatus.PASSED
         return task.index != 1
 
-    monkeypatch.setattr(run_steps, "execute_single_task", execute)
+    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
     await runner._execute_tasks(run, "hk")
 
     assert restored[0][2] is StepStatus.PASSED
@@ -95,7 +94,7 @@ async def test_a_failed_save_does_not_fail_the_step(
         task.status = StepStatus.PASSED
         return True
 
-    monkeypatch.setattr(run_steps, "execute_single_task", execute)
+    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
     monkeypatch.setattr(runner, "_apersist_runs", AsyncMock(side_effect=TaskSnapshotError("full")))
     assert await runner._execute_single_task(run, step, "hk") is True
     assert step.status is StepStatus.PASSED
