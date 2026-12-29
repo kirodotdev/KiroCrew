@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, open_access_control_source
+from kiro_crew.atomic_write import atomic_write, on_event_loop, open_access_control_source
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
@@ -740,6 +740,7 @@ def _replace_mcp_json(content: str, path: Path | None = None) -> None:
             mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
             restrict_to_owner=windows,
+            fsync=not on_event_loop(),
         )
     finally:
         if src_fd is not None:
