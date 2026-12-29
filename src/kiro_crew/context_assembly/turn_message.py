@@ -32,6 +32,7 @@ from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
@@ -1401,6 +1402,10 @@ def build_message(
         )
     ):
         parts.append(_worker_block)
+    # A resumed chat whose scratch directory changed, once, even in a minimal context:
+    # its history names paths the sandbox now refuses.
+    if _scratch_block := _scratch_moved.turn_block(session_key):
+        parts.append(_scratch_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match

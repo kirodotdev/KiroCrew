@@ -608,6 +608,9 @@ async def run_script_hook(
             tier = _spawn_tier()
             # ``standard`` is the chokepoint's own default, so only a stricter tier is
             # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            # No scratch window is passed: ``hooks.json`` is agent-writable, so a hook
+            # one agent plants fires for other sessions, and a window on the firing
+            # session's tree waits on a security review.
             if tier != "standard":
                 kwargs["mode"] = tier
             return sandboxed_spawn_argv(argv, **kwargs)

@@ -172,6 +172,19 @@ async def _remove_slot_for_history_key(
         from kiro_crew.dashboard.handlers.browser_ops import close_chat_tabs
 
         close_chat_tabs(state, target_session_key)
+        # No resume comes back for its scratch tree, so the sweep's hour applies to it
+        # again. shortcut: a chat deleted while closed has no live session key here,
+        # so its tree waits the bound tree's longer idle time instead.
+        from kiro_crew import agent_scratch_trees
+
+        try:
+            await asyncio.to_thread(agent_scratch_trees.abandon_tree, target_session_key)
+        except Exception:
+            logger.warning(
+                "History delete: could not retire the scratch binding of %s",
+                target_session_key,
+                exc_info=True,
+            )
 
     # Remote dispatch: the hub item this transcript's slot was bound to closes with
     # it, as on a plain close, whether the slot was live or already archived. Only

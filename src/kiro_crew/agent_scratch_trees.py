@@ -56,6 +56,14 @@ _FORMER_ROW = "\x00former"
 #: once the subagent's run record is gone.
 _PARENTS_ROW = "\x00parents"
 
+#: The index row naming, for a key whose bound tree was gone when a write pruned
+#: its binding, the tree it had: ``{key: tree name}``. Read only to tell a resumed
+#: chat which directory it no longer has (:func:`previous_tree`); it mounts nothing.
+#: A key's entry goes when the key is bound again, and the oldest go past
+#: :data:`_RECLAIMED_MAX`.
+_RECLAIMED_ROW = "\x00reclaimed"
+_RECLAIMED_MAX = 512
+
 #: Largest index this module will read. A row is a session key plus a directory
 #: name, and rows whose tree is gone are pruned on every write.
 _TREE_INDEX_MAX_BYTES = 1 << 20
@@ -135,12 +143,14 @@ def _index_payload(
     *,
     parent: tuple[str, str] | None = None,
     former: dict[str, frozenset[str]] | None = None,
+    reclaimed: dict[str, str] | None = None,
 ) -> str:
     """The index text for *rows*, carrying the marks unless *marks* replaces them.
 
     A mark row this module cannot parse is carried unchanged, so a rewrite of
     the bindings never erases evidence that a directory was refused. The former
-    owners row is carried the same way unless *former* replaces it.
+    owners row is carried the same way unless *former* replaces it, and the
+    reclaimed row unless *reclaimed* replaces it.
 
     OSError when the index exists but cannot be read: it may hold marks and
     former-owner rows a rewrite from the lenient read would erase, so every
@@ -178,11 +188,17 @@ def _index_payload(
         owned = set(rows).union(*marks.values(), *former.values())
         parents = {k: v for k, v in parents.items() if k in owned}
     # An unreadable mark or former row keeps every recorded parent: it may name any key.
-    return _document(rows, carried, parents, former_row)
+    if reclaimed is None:
+        reclaimed = _read_reclaimed(root)
+    return _document(rows, carried, parents, former_row, reclaimed)
 
 
 def _document(
-    rows: dict[str, str], marks_row: object, parents: dict[str, str], former_row: object = None
+    rows: dict[str, str],
+    marks_row: object,
+    parents: dict[str, str],
+    former_row: object = None,
+    reclaimed: dict[str, str] | None = None,
 ) -> str:
     document: dict[str, object] = dict(rows)
     if marks_row is not None:
@@ -191,7 +207,31 @@ def _document(
         document[_FORMER_ROW] = former_row
     if parents:
         document[_PARENTS_ROW] = parents
+    if reclaimed:
+        # Insertion order is age (newest last), so the row is not sorted.
+        document[_RECLAIMED_ROW] = list(reclaimed.items())[-_RECLAIMED_MAX:]
     return json.dumps(document, sort_keys=True)
+
+
+def _read_reclaimed(root: Path) -> dict[str, str]:
+    """The reclaimed row, oldest first; a row this module did not write reads as empty.
+
+    Dropping it loses only the notice a resume would show, never a binding or a mark.
+    """
+    value = _read_index_document(root).get(_RECLAIMED_ROW)
+    if not isinstance(value, list):
+        return {}
+    out: dict[str, str] = {}
+    for item in value:
+        if (
+            isinstance(item, list)
+            and len(item) == 2
+            and isinstance(item[0], str)
+            and _is_tree_name(item[1])
+        ):
+            out.pop(item[0], None)
+            out[item[0]] = item[1]
+    return out
 
 
 def _read_parents(root: Path) -> dict[str, str]:
@@ -409,8 +449,16 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                     return False
                 rows = _read_tree_index(root)
                 rows[key] = tree.name
+                reclaimed = _read_reclaimed(root)
+                reclaimed.pop(key, None)  # bound again: nothing left to tell
+                for gone_key, name in rows.items():
+                    if not agent_scratch._is_plain_dir(root / name):
+                        reclaimed.pop(gone_key, None)
+                        reclaimed[gone_key] = name
                 rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
-                payload = _index_payload(root, rows, parent=(key, parent) if parent else None)
+                payload = _index_payload(
+                    root, rows, parent=(key, parent) if parent else None, reclaimed=reclaimed
+                )
                 if len(payload.encode("utf-8")) > _TREE_INDEX_MAX_BYTES:
                     logger.warning(
                         "agent-scratch: tree index would exceed %d bytes; keeping existing "
@@ -1416,6 +1464,42 @@ def keys_on_tree(tree: Path) -> frozenset[str]:
                 # quarantined_keys raises for the same file, so the caller refuses.
                 logger.debug("agent-scratch: unreadable scratch owner file", exc_info=True)
     return frozenset(keys)
+
+
+def bound_tree_names() -> frozenset[str] | None:
+    """Names of the trees a binding names now, or None when the index cannot be read.
+
+    The persisted rows and this process's own bindings under the current root. The
+    sweep keeps such a tree past its dead owner for the longer idle wait, so a chat
+    resumed later finds its directory (``agent_scratch.sweep_dead_scratch``).
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LIVE_LOCK:
+        live = {tree.name for tree in _TREE_INDEX_LIVE.values() if tree.parent == root}
+    with _TREE_INDEX_LOCK:
+        try:
+            rows = _read_index_document(root, strict=True)
+        except (OSError, agent_scratch.ScratchBoundaryError):
+            logger.debug("agent-scratch: could not read the tree index", exc_info=True)
+            return None
+    names = {v for v in rows.values() if isinstance(v, str) and _is_tree_name(v)}
+    return frozenset(names | live)
+
+
+def previous_tree(key: str) -> Path | None:
+    """The directory *key* was last bound to, there or not, or None.
+
+    The binding row first, then the reclaimed row a later write moved it to. Only
+    for telling a resumed chat which directory it had: it is never mounted.
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LOCK:
+        try:
+            name = _read_tree_index(root).get(key) or _read_reclaimed(root).get(key)
+        except (OSError, agent_scratch.ScratchBoundaryError):
+            logger.debug("agent-scratch: could not read the tree index", exc_info=True)
+            return None
+    return root / name if name else None
 
 
 def recorded_tree(key: str) -> Path | None:

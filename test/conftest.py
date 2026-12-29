@@ -655,6 +655,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
     _fresh_aws_key_drop_log,
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_scratch_moved_notes,
     _forget_unpersisted_scratch_refusals,
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
