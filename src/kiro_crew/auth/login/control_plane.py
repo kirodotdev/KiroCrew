@@ -130,13 +130,15 @@ class ProfileListing:
 
     ``url`` and ``pages`` exist for diagnostics: an empty listing is reported with
     the host that answered and how many pages it took to say so. ``incomplete``
-    says a host failed or stopped early, so a profile may be missing.
+    says a host failed or stopped early, so a profile may be missing; ``blocked`` that the
+    organization's own rule was one such failure.
     """
 
     profiles: list[KiroProfile]
     url: str
     pages: int
     incomplete: bool = False
+    blocked: bool = False
 
 
 def control_plane_url(region: str) -> str:
@@ -342,8 +344,12 @@ async def _profiles_of_every_host(
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
             failures = errors if isinstance(err, ControlPlaneError) else viewer_down
+            # A block stays one: the pick below looks for the type. A throttle is kept in *limited*.
+            kept = (
+                ControlPlaneBlocked if isinstance(err, ControlPlaneBlocked) else ControlPlaneError
+            )
             failures.append(
-                ControlPlaneError(
+                kept(
                     f"the relay viewer control plane failed: {detail}",
                     status=getattr(err, "status", None),
                     kind=getattr(err, "kind", ""),
@@ -380,7 +386,10 @@ async def _profiles_of_every_host(
     errors += viewer_down
     if found:
         failed = bool(errors) or any(listing.incomplete for listing in empty)
-        return _deduped(found, listed, incomplete=failed)
+        blocked = any(isinstance(err, ControlPlaneBlocked) for err in errors) or any(
+            listing.blocked for listing in empty
+        )
+        return _deduped(found, listed, incomplete=failed, blocked=blocked)
     if errors:
         raise next((err for err in errors if isinstance(err, ControlPlaneBlocked)), errors[0])
     return ProfileListing(
@@ -403,7 +412,11 @@ def _in_partition(profiles: list[KiroProfile], region: str, url: str) -> list[Ki
 
 
 def _deduped(
-    profiles: list[KiroProfile], listings: list[ProfileListing], *, incomplete: bool = False
+    profiles: list[KiroProfile],
+    listings: list[ProfileListing],
+    *,
+    incomplete: bool = False,
+    blocked: bool = False,
 ) -> ProfileListing:
     """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
     by_arn: dict[str, KiroProfile] = {}
@@ -414,6 +427,7 @@ def _deduped(
         url=", ".join(listing.url for listing in listings),
         pages=sum(listing.pages for listing in listings),
         incomplete=incomplete or any(listing.incomplete for listing in listings),
+        blocked=blocked or any(listing.blocked for listing in listings),
     )
 
 
@@ -479,4 +493,10 @@ async def _list_profiles_at(
             len(profiles),
             _failure_detail(err),
         )
-        return ProfileListing(profiles=profiles, url=url, pages=page, incomplete=True)
+        return ProfileListing(
+            profiles=profiles,
+            url=url,
+            pages=page,
+            incomplete=True,
+            blocked=isinstance(err, ControlPlaneBlocked),
+        )

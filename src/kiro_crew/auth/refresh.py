@@ -286,6 +286,10 @@ async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
 #: the same way once its own retries are spent (``kas_host_auth._hold_outage``).
 KEPT_FAILURE_HOLD_SECS = 30.0
 
+#: The same for an organization's own rule (:class:`RefreshBlockedByOrganization`): the
+#: person is told to connect to its network and try again, so the next try must ask.
+BLOCKED_HOLD_SECS = 2.0
+
 # identity -> (refresh-token digest, when, HTTP status). Only the status is kept,
 # never the exception (its traceback holds the request and its credentials), and
 # one entry per identity, so a new failure replaces the last. Keyed on the refresh
@@ -436,9 +440,16 @@ async def ensure_fresh(
                             store.mark_refresh_rejected, token.identity, current.refresh_token
                         )
                     raise
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    # No answer names no rule: a line that drops while the person connects.
+                    if record_refusal:
+                        store.forget_organization_block(token.identity)
+                    raise
                 except RefreshError as exc:
                     if record_refusal and exc.status is not None and _is_kept_status(exc.status):
-                        _hold_failure(current, exc.status)
+                        blocked = isinstance(exc, RefreshBlockedByOrganization)
+                        hold = BLOCKED_HOLD_SECS if blocked else KEPT_FAILURE_HOLD_SECS
+                        _hold_failure(current, exc.status, hold)
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
                     # A renewal that must leave no trace says nothing about a block either.

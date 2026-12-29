@@ -430,7 +430,7 @@ class TestExtractionOnKas:
         monkeypatch.setattr("kiro_crew.llm_helpers.run_bg_oneliner", _refuse)
         pool = LLMPool(pool_size=2, sessions=lambda: FakeSessions(KAS))
         try:
-            with pytest.raises(KnowledgeHarnessUnavailable, match="Ask your admin to allow Kiro"):
+            with pytest.raises(KnowledgeHarnessUnavailable, match="ask your admin to allow Kiro"):
                 await EntityExtractor(pool=pool).extract_batch(["a", "b", "c"])
         finally:
             await pool.shutdown()

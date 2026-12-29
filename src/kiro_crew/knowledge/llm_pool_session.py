@@ -80,10 +80,9 @@ class KnowledgeOrganizationBlocked(_pool.KnowledgeHarnessUnavailable):
         # Skip the parent's LTS text: this is not a build refusal.
         RuntimeError.__init__(
             self,
-            "Knowledge Library extraction is blocked by your organization's network or "
-            "security settings, so nothing was added. Ask your admin to allow Kiro, then add "
-            "the document again (a watched-folder file is read again on its own). Documents "
-            "already in the library stay searchable.",
+            "Couldn't add the document because your organization's security settings are "
+            "blocking Kiro. If you're not on your organization's network or VPN, connect and "
+            "try again. If that doesn't help, ask your admin to allow Kiro.",
         )
 
 

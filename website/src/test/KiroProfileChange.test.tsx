@@ -221,7 +221,7 @@ describe('KiroProfileChange', () => {
 
   it.each([
     ['no_kiro_profile', "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats."],
-    ['organization_blocked', "Your organization's network or security settings block Kiro. Ask your admin to allow Kiro."],
+    ['organization_blocked', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro."],
   ])('shows the translated %s text, not the gateway\'s English one', async (code, sentence) => {
     beginProfileChoice.mockRejectedValue(new ApiError(409, 'gateway sentence', JSON.stringify({ code })))
     await card(COMPANY)

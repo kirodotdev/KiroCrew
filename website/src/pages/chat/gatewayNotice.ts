@@ -365,6 +365,7 @@ const RECOVERED_KEY = {
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed_recovered',
+  organization_blocked: 'pages.chat.gatewayNotice.organization_blocked_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
@@ -507,7 +508,7 @@ const LEGACY: readonly Legacy[] = [
   { re: /^⟳ Tool appeared stalled — recovering…$/u, token: 'tool_stalled_recovering' },
   { re: /^⟳ Tool appeared stalled — please retry\.$/u, token: 'tool_stalled_give_up' },
   // The gateway's fixed sentence for a send it refused before the turn: that row has no token.
-  { re: /^Your organization's network or security settings block Kiro\. Ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
+  { re: /^Your organization's security settings are blocking Kiro\. If you're not on your organization's network or VPN, connect and try again\. If that doesn't help, ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
   { re: /^Session stuck(?<detail> \(exit -?\d+\))? — please start a new chat\.$/u, token: 'session_stuck' },
   {
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,
@@ -1224,7 +1225,9 @@ export function resolveGatewayNotice(
       return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
     }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
-    if (recovered && resumedAfter(m, messages, index)) {
+    // Its text says to connect and try again: a new message is a try as well as a Resume.
+    const tried = shape.token === 'organization_blocked' && modelAnsweredAfter(messages, index)
+    if (recovered && (tried || resumedAfter(m, messages, index))) {
       return { card: 'notice', text: i18nT(recovered), tone: 'info' }
     }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.

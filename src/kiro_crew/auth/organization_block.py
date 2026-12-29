@@ -1,8 +1,8 @@
 """An organization's own network or key rule refusing Kiro, told from typed data.
 
-Such a refusal looks like a refused sign-in, but signing in again changes nothing: only
-the organization's admin can. The services name a machine-readable ``reason`` beside the
-error code for it. A person who declines the sign-in, an expired code and a revoked
+Such a refusal looks like a refused sign-in, but signing in again does not
+help: connecting to the organization's network can, or its admin. The services name a
+machine-readable ``reason`` beside the error code for it. A person who declines the sign-in, an expired code and a revoked
 sign-in name none, so the message text is never read.
 """
 
@@ -12,7 +12,9 @@ import json
 
 #: What every surface says. The dashboard translates it.
 ORGANIZATION_BLOCKED_TEXT = (
-    "Your organization's network or security settings block Kiro. Ask your admin to allow Kiro."
+    "Your organization's security settings are blocking Kiro. If you're not on your "
+    "organization's network or VPN, connect and try again. If that doesn't help, ask your "
+    "admin to allow Kiro."
 )
 #: The code the sign-in answers carry for it.
 ORGANIZATION_BLOCKED_CODE = "organization_blocked"

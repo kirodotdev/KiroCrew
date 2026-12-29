@@ -479,8 +479,9 @@ by-flavor are not.
 An organization's own network or key rule can refuse Kiro. `auth/organization_block`
 tells it by the typed `reason` beside the error code, in an SSO-OIDC or a profile list
 answer, and never reads the message. A declined sign-in, an expired code and a revoked
-grant name no such reason and keep their answers. The same text shows everywhere: "Your
-organization's network or security settings block Kiro. Ask your admin to allow Kiro."
+grant name no such reason and keep their answers. The text shows
+everywhere (`ORGANIZATION_BLOCKED_TEXT`): connect to the organization's network or VPN and
+try again, else ask the admin.
 Limit: a rule first met by a chat, with a token that needs no renewal, has no typed reason
 here and keeps its own error.
 
@@ -994,7 +995,9 @@ from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
 `invalid_scope` keeps the login. One that names the organization's own rule
 (`RefreshBlockedByOrganization`) keeps it too, whatever its code: the same grant renews
-once the rule allows Kiro. Until a sign-in is saved or refused, a turn that ends for want
+once the rule allows Kiro. It is held for `BLOCKED_HOLD_SECS` (2 s) and forgotten when no answer comes, so
+a try right after connecting asks the issuer. The memory of a block is this process's own: after a gateway
+restart a chat says the sign-in couldn't be renewed until a renewal is refused again. Until a sign-in is saved or refused, a turn that ends for want
 of a token then carries `AcpError.organization_blocked` in place of the sign-in tags, and
 its row (notice `organization_blocked`) offers no sign-in. The social service names no OAuth error, so
 there a 400/401 is refused only if its body is readable and does not ask the client

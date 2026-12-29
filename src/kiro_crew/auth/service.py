@@ -1159,6 +1159,8 @@ class KasLoginService:
         profiles = listing.profiles
         if len(profiles) < 2 and listing.incomplete:
             # A control plane failed, so another profile may only be unlisted.
+            if listing.blocked:
+                raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED)
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )

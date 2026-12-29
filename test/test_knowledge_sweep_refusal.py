@@ -268,8 +268,8 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         str(KnowledgeKasSignedOut())[:500],
         str(KnowledgeSignInNotRenewed())[:500],
         # KnowledgeOrganizationBlocked's.
-        "Knowledge Library extraction is blocked by your organization's network or security "
-        "settings, so nothing was added.",
+        "Couldn't add the document because your organization's security settings are blocking "
+        "Kiro.",
         str(KnowledgeHostMemoryCritical())[:500],
         str(KnowledgeKasUnstartable(KasUnavailable("KAS could not start", "Restart.")))[:500],
         f"{llm_pool.KnowledgeSpecUnconfirmed.code}: the background agent's spec could not be "

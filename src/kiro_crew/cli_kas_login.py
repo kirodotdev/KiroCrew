@@ -92,11 +92,6 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
-    # ``auth.organization_block``'s code and text: that package is not imported here.
-    "organization_blocked": (
-        "Your organization's network or security settings block Kiro. "
-        "Ask your admin to allow Kiro."
-    ),
 }
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
@@ -438,6 +433,10 @@ async def _run_device_login(
         StartUrlRejectedError,
     )
     from kiro_crew.auth.login.device import DeviceAuthError
+    from kiro_crew.auth.organization_block import (
+        ORGANIZATION_BLOCKED_CODE,
+        ORGANIZATION_BLOCKED_TEXT,
+    )
     from kiro_crew.auth.service import (
         InvalidRegionError,
         InvalidStartUrlError,
@@ -538,6 +537,8 @@ async def _run_device_login(
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
             plain = _FAILURE_TEXT.get(code)
+            if code == ORGANIZATION_BLOCKED_CODE:
+                plain = ORGANIZATION_BLOCKED_TEXT
             if line:
                 print(line, file=sys.stderr)
             elif plain:

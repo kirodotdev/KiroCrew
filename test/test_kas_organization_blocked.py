@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from kiro_crew.acp import kas_host_auth
+from kiro_crew.acp import kas_host_auth, kas_refused_sign_in
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp_failover_chain import runtime_verdict
 from kiro_crew.agent_sdk.kas_machine import raise_turn_error
@@ -23,10 +23,15 @@ from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
 from kiro_crew.slack.gateway import _cron_auth_expiry
 from kiro_crew.taskq.adapters import acp_provider
 from kiro_crew.taskq.adapters.acp_provider import KIND_AUTH_FAILED
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _DENIED = {"error": "access_denied", "error_description": "Access denied"}
 _BLOCKED = "organization_blocked"
-_TEXT = "Your organization's network or security settings block Kiro. Ask your admin to allow Kiro."
+_TEXT = (
+    "Your organization's security settings are blocking Kiro. If you're not on your "
+    "organization's network or VPN, connect and try again. If that doesn't help, ask your "
+    "admin to allow Kiro."
+)
 
 #: An answer that names the organization's rule by its reason.
 _RULES = [
@@ -88,6 +93,12 @@ def issuer(monkeypatch):
     return stand_in
 
 
+@pytest.fixture
+def held_long(monkeypatch):
+    """A block held for the whole test, so counting the issuer's calls needs no clock."""
+    monkeypatch.setattr(refresh, "BLOCKED_HOLD_SECS", FALLBACK_TIMEOUT_SECS)
+
+
 async def _no_viewer() -> str:
     return ""
 
@@ -119,11 +130,12 @@ async def test_a_rule_met_while_signing_in_is_named(tmp_path, issuer, body):
     async with issuer.server:
         issuer.answers = {"token": (400, body)}
         assert await _sign_in(login) == {"status": "error", "code": _BLOCKED}
-        issuer.answers = {"device_authorization": (400, body)}
-        with pytest.raises(builder_id.BuilderIdAuthError) as refused:
-            await _sign_in(login)
+        for step in ("register", "device_authorization"):
+            issuer.answers = {step: (400, body)}
+            with pytest.raises(builder_id.BuilderIdAuthError) as refused:
+                await _sign_in(login)
+            assert str(refused.value) == _TEXT
         await login.close()
-    assert str(refused.value) == _TEXT
 
 
 @pytest.mark.asyncio
@@ -155,7 +167,7 @@ async def test_a_key_rule_met_while_listing_profiles_is_named(tmp_path, issuer, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body", _RULES)
-async def test_a_blocked_renewal_keeps_the_sign_in_and_says_why(tmp_path, issuer, body):
+async def test_a_blocked_renewal_keeps_the_sign_in_and_says_why(tmp_path, issuer, held_long, body):
     vault = store_module.TokenStore(tmp_path)
     vault.save(_token())
     issuer.answers = {"token": (400, body)}
@@ -208,7 +220,7 @@ async def test_a_block_does_not_outlive_another_sign_in(tmp_path, issuer, refuse
 
 @pytest.mark.asyncio
 async def test_the_engine_hears_the_rule_until_the_issuer_says_something_else(
-    tmp_path, issuer, monkeypatch
+    tmp_path, issuer, held_long, monkeypatch
 ):
     monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
     monkeypatch.setattr(
@@ -232,6 +244,109 @@ async def test_the_engine_hears_the_rule_until_the_issuer_says_something_else(
                 await kas_host_auth.answer_from_vault()
             assert _turn_error_meta(not_renewed=True) == {"notice": "sign_in_not_renewed"}
         assert issuer.renewals == 2
+
+
+_KEY_RULE = {"__type": "AccessDeniedException", "reason": "KMS_AccessDeniedException"}
+_LISTED = {
+    "profiles": [
+        {"arn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/MADEUP", "profileName": "n"}
+    ]
+}
+
+
+async def _choice(tmp_path, issuer) -> str:
+    """The code a stored sign-in's profile choice is refused with."""
+    vault = store_module.TokenStore(tmp_path)
+    vault.save(replace(_token(), expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
+    login = service.KasLoginService(vault)
+    try:
+        with pytest.raises(service.ProfileChoiceUnavailable) as refused:
+            await login.begin_profile_choice()
+    finally:
+        await login.close()
+    return refused.value.code
+
+
+@pytest.mark.asyncio
+async def test_a_key_rule_met_at_the_relay_viewer_is_named(tmp_path, issuer, monkeypatch):
+    async def viewer() -> str:
+        return str(issuer.server.make_url("/viewer"))
+
+    monkeypatch.setattr(service, "_relay_viewer_cps_url", viewer)
+    monkeypatch.setattr(control_plane.kiro_cps_hosts, "cps_url_matches_region", lambda *_a: True)
+    issuer.answers = {"viewer": (400, _KEY_RULE)}  # Kiro's own hosts list nothing.
+    async with issuer.server:
+        assert await _choice(tmp_path, issuer) == _BLOCKED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "code"), [(_KEY_RULE, _BLOCKED), ({"__type": "Other"}, "profile_lookup_failed")]
+)
+async def test_a_key_rule_that_leaves_no_choice_is_named(
+    tmp_path, issuer, monkeypatch, answer, code
+):
+    monkeypatch.setattr(
+        control_plane,
+        "control_plane_urls",
+        lambda _r: [str(issuer.server.make_url(p)) for p in ("/one", "/two")],
+    )
+    issuer.answers = {"one": (200, _LISTED), "two": (400, answer)}
+    async with issuer.server:
+        assert await _choice(tmp_path, issuer) == code
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_forced_renewal_is_named_while_the_token_is_live(
+    tmp_path, issuer, monkeypatch
+):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    live = replace(_token(), expires_at=datetime.now(timezone.utc) + timedelta(hours=1))
+    store_module.TokenStore(tmp_path).save(live)
+    issuer.answers = {"token": (400, _RULES[0])}
+    runtime = SimpleNamespace(
+        _kas_host_auth=True, _kas_served_token_digest=kas_host_auth.token_digest("old")
+    )
+    refused = AcpError("Access denied.")
+    refused.auth_required = True
+    async with issuer.server:
+        checked = await kas_refused_sign_in._checked(runtime, refused)
+    assert checked is not None and dict(_terminal_error_meta(checked) or {}) == {"notice": _BLOCKED}
+
+
+@pytest.mark.asyncio
+async def test_a_try_right_after_connecting_asks_the_issuer_again(tmp_path, issuer):
+    vault = store_module.TokenStore(tmp_path)
+    vault.save(_token())
+    issuer.answers = {"token": (400, _RULES[0])}
+    async with issuer.server, refresh.aiohttp.ClientSession() as session:
+        with pytest.raises(refresh.RefreshBlockedByOrganization):
+            await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
+        digest, at, status, hold = refresh._held_failures["identity_center"]
+        assert hold == refresh.BLOCKED_HOLD_SECS <= 2
+        # That long later, on the organization's network.
+        refresh._held_failures["identity_center"] = (digest, at - hold, status, hold)
+        issuer.answers = {}
+        renewed = await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
+    assert renewed.access_token == "new"
+
+
+@pytest.mark.asyncio
+async def test_a_line_that_drops_while_connecting_is_not_called_blocked(
+    tmp_path, issuer, monkeypatch
+):
+    vault = store_module.TokenStore(tmp_path)
+    vault.save(_token())
+    issuer.answers = {"token": (400, _RULES[0])}
+    async with issuer.server, refresh.aiohttp.ClientSession() as session:
+        with pytest.raises(refresh.RefreshBlockedByOrganization):
+            await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
+        refresh._held_failures.clear()
+        down = AsyncMock(side_effect=refresh.aiohttp.ClientConnectionError())
+        monkeypatch.setattr(refresh, "_refresh", down)
+        with pytest.raises(refresh.aiohttp.ClientConnectionError):
+            await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
+    assert _turn_error_meta(not_renewed=True) == {"notice": "sign_in_not_renewed"}
 
 
 def test_background_work_counts_it_as_a_sign_in_problem():

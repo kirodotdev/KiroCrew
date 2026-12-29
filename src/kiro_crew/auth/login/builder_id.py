@@ -181,6 +181,8 @@ async def register_client(
     async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
         if resp.status not in (200, 201):
             body = await resp.text()
+            if blocked_by_organization(body):
+                raise OrganizationBlockedError()
             raise BuilderIdAuthError(f"RegisterClient failed: HTTP {resp.status} {body}")
         data = await _parse_json(resp, "RegisterClient")
     expires_at = data.get("clientSecretExpiresAt")
