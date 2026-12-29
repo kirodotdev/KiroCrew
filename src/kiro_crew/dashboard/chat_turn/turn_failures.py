@@ -1050,11 +1050,12 @@ def _tell_conductor_not_started(turn: _ChatTurn) -> None:
             return
         if slot._handoff_generation == slot._turn_generation or _stop_pressed(turn):
             return
+        from kiro_crew import worker_ended
         from kiro_crew.undelivered_call_watch import worker_turn_not_started
 
-        task = asyncio.create_task(
-            worker_turn_not_started(turn.session_key or "", asyncio.current_task())
-        )
+        key = turn.session_key or ""
+        earlier = worker_ended.current(key)
+        task = asyncio.create_task(worker_turn_not_started(key, asyncio.current_task(), earlier))
         turn.state._background_tasks.add(task)
         task.add_done_callback(turn.state._background_tasks.discard)
     except Exception:  # noqa: BLE001 -- bookkeeping must not cost the turn's end

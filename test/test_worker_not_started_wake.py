@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from turn_harness import Raise, SlotSpec, TurnScript, run_turn
@@ -23,6 +24,7 @@ from kiro_crew import (
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpRegistrationRateLimited
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.llm_helpers import PromptBusyExhaustedError
 from kiro_crew.probes.work_ledger import WorkLedgerProbe
 from kiro_crew.session_allocation import SessionClosingError
@@ -106,16 +108,44 @@ def test_a_persons_stop_after_a_failed_start_is_told_as_the_persons(item_id, mon
     assert again == []
 
 
-def test_a_failed_start_after_a_persons_stop_is_told_as_the_failed_start(
-    item_id, pushed, monkeypatch
-):
-    monkeypatch.setattr(worker_ended, "_ended", {})
-    ended = worker_ended.note(WORKER, worker_ended.STOPPED)
-    probe, stopped = _patrol()
-    assert len(stopped) == 1 and ended.field in stopped[0]
+def _fail_a_start(then=lambda: None) -> None:
+    """Hand a failed turn of the worker on, and call *then* before the notifier runs."""
+    turn = SimpleNamespace(
+        slot=SimpleNamespace(_handoff_generation=0, _turn_generation=1),
+        state=SimpleNamespace(_background_tasks=set()),
+        session_key=WORKER,
+        died_notice="",
+        _gave_up=True,
+        _agent_started=False,
+    )
 
-    # The conductor sent the work again and that turn failed before its prompt.
-    asyncio.run(undelivered_call_watch.worker_turn_not_started(WORKER, None))
+    async def _turn():
+        chat_runner._tell_conductor_not_started(turn)
+        then()
+
+    async def _go():
+        await asyncio.create_task(_turn())
+        assert turn.state._background_tasks, "the failed start was not handed on"
+        await asyncio.gather(*turn.state._background_tasks)
+
+    asyncio.run(_go())
+
+
+@pytest.fixture
+def stopped_before(monkeypatch) -> worker_ended.Ended:
+    """A person stopped the worker, and the conductor then sent the work again."""
+    monkeypatch.setattr(worker_ended, "_ended", {})
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda _turn: False)
+    return worker_ended.note(WORKER, worker_ended.STOPPED)
+
+
+def test_a_failed_start_after_a_persons_stop_is_told_as_the_failed_start(
+    item_id, pushed, stopped_before
+):
+    probe, stopped = _patrol()
+    assert len(stopped) == 1 and stopped_before.field in stopped[0]
+
+    _fail_a_start()
     _probe, failed = _patrol(probe=probe)
     _probe, again = _patrol(probe=probe)
     assert failed == [_wake(item_id)]
@@ -123,19 +153,24 @@ def test_a_failed_start_after_a_persons_stop_is_told_as_the_failed_start(
     assert pushed == [(CONDUCTOR, item_id)]
 
 
-def test_a_stop_pressed_while_a_failed_start_is_written_keeps_the_persons_words(
-    item_id, pushed, monkeypatch
+@pytest.mark.parametrize("when", ["before-the-notifier-runs", "during-its-write"])
+def test_a_stop_pressed_after_the_failed_start_keeps_the_persons_words(
+    item_id, pushed, stopped_before, monkeypatch, when
 ):
-    monkeypatch.setattr(worker_ended, "_ended", {})
     write = work_ledger.note_undelivered
 
-    def _stop_meanwhile(*args):
+    def _press_stop():
         worker_ended.note(WORKER, worker_ended.STOPPED)
+
+    def _stop_meanwhile(*args):
+        _press_stop()
         return write(*args)
 
-    worker_ended.note(WORKER, worker_ended.STOPPED)
-    monkeypatch.setattr(work_ledger, "note_undelivered", _stop_meanwhile)
-    asyncio.run(undelivered_call_watch.worker_turn_not_started(WORKER, None))
+    if when == "during-its-write":
+        monkeypatch.setattr(work_ledger, "note_undelivered", _stop_meanwhile)
+        _fail_a_start()
+    else:
+        _fail_a_start(then=_press_stop)
     _probe, briefs = _patrol()
     assert len(briefs) == 1 and "stopped_by=person" in briefs[0]
 
@@ -233,7 +268,7 @@ def _stop_during_the_start(ctx) -> None:
 async def test_only_a_turn_that_never_reached_the_agent_is_told(monkeypatch, script, told):
     seen: list[str] = []
 
-    async def _record(session_key, _task):
+    async def _record(session_key, _task, _earlier):
         seen.append(session_key)
 
     monkeypatch.setattr(undelivered_call_watch, "worker_turn_not_started", _record, raising=False)
@@ -254,7 +289,9 @@ def test_the_push_waits_for_the_turn_to_end_and_names_the_item(item_id, pushed, 
 
         monkeypatch.setattr(work_ledger, "note_undelivered", _note)
         turn = asyncio.create_task(end.wait())
-        told = asyncio.create_task(undelivered_call_watch.worker_turn_not_started(WORKER, turn))
+        told = asyncio.create_task(
+            undelivered_call_watch.worker_turn_not_started(WORKER, turn, None)
+        )
         await noted.wait()
         early = list(pushed)
         end.set()
@@ -266,7 +303,7 @@ def test_the_push_waits_for_the_turn_to_end_and_names_the_item(item_id, pushed, 
 
 
 def test_a_chat_that_is_no_worker_records_and_pushes_nothing(item_id, pushed):
-    asyncio.run(undelivered_call_watch.worker_turn_not_started("chat-plain", None))
+    asyncio.run(undelivered_call_watch.worker_turn_not_started("chat-plain", None, None))
     assert pushed == []
     locks = work_ledger.undelivered_path(WORKER).parent.parent.rglob("*chat-plain*")
     assert list(locks) == [], "a chat that is no worker left a file in the ledger"

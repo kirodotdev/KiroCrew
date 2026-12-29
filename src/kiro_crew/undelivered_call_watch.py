@@ -268,24 +268,28 @@ def _open_binding(worker_key: str) -> tuple[str, str] | None:
 
 
 async def worker_turn_not_started(
-    worker_session_key: str, turn_task: "asyncio.Task[Any] | None"
+    worker_session_key: str,
+    turn_task: "asyncio.Task[Any] | None",
+    earlier: worker_ended.Ended | None,
 ) -> None:
     """Tell *worker_session_key*'s conductor its turn ended before the agent got the prompt.
 
     Such a worker can say nothing itself, and its silence would read as work in progress
     until the stall window ends. Any other session records nothing. The push waits for
     *turn_task*, because the tick it pulls forward passes over a worker still running.
+
+    *earlier* is the person's Stop or close noted before this start failed: the start is
+    the newer event and ends that note. The caller reads it as it checks for a Stop,
+    before this runs, so a Stop pressed since then keeps its note.
     """
     from kiro_crew import conductor_wake, work_ledger
 
-    earlier = worker_ended.current(worker_session_key)
     noted = await asyncio.to_thread(
         work_ledger.note_undelivered, worker_session_key, work_ledger.NOT_STARTED
     )
     if noted is None:
         return
     if earlier is not None:
-        # This start is the newer event. A Stop pressed during the write above is not dropped.
         worker_ended.forget(worker_session_key, earlier)
     if turn_task is not None:
         await asyncio.wait({turn_task})
