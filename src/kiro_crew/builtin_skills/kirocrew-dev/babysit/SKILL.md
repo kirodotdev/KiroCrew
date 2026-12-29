@@ -258,7 +258,7 @@ Record that finding in the repo's own tracker, not this general skill.
 
 Before the first state read, on GitHub or any other host, read
 [references/host-reading.md](references/host-reading.md): which fields to read, and
-when to fail closed.
+when to fail closed. Other-host guidance is not live-verified here.
 
 A conflict, `BEHIND` or `green_age.py` exit 30 needs an authorized sync, not
 another unchanged poll; a draft or `CHANGES_REQUESTED` hold also survives waiting.
@@ -313,7 +313,8 @@ The key's fields are in [references/stall-key.md](references/stall-key.md).
 
 Before counting a settled cycle, read
 [references/stall-counting.md](references/stall-counting.md): when the streak counts,
-when to stop and escalate, and what stays out of the key.
+when to stop and escalate, and what stays out of the key. Running (`10`) cycles
+are skipped, not counted AND not reset.
 
 With an active loop do not also wait/poll. On a deliberate early end of `wait`,
 read its end reason; do not reissue a wait the user stopped.
