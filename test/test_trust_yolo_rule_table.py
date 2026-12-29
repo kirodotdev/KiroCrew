@@ -946,6 +946,95 @@ async def test_a_yes_to_a_bot_limit_confirms_no_aws_role_for_the_other_chats(
     assert not aws_state.confirmed_in(KEY, "dashboard:another-chat")
 
 
+@pytest.mark.parametrize(
+    ("command", "limit", "allowed", "asks"),
+    [
+        ("make", False, (), False),
+        ("make", True, (), True),
+        ("make", True, (f"limit:{_LIMIT_B}",), False),
+        (CHMOD, False, (), True),
+        (CHMOD, False, ("deny:permissions",), False),
+        (EC2_ONE, False, (), True),
+        (EC2_ONE, False, ("cloud:aws ec2",), False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_call_yolo_passes_records_what_trust_would_say(
+    chat_of, monkeypatch, command, limit, allowed, asks
+):
+    """Its background job stops when that YOLO ends only when Trust would have asked."""
+    chat = chat_of(OWNER_CHAT, "yolo", deny_rules=command == CHMOD)
+    if limit:
+        _hold_limits(monkeypatch)
+    chat.slot._session_approvals = set(allowed)
+    monkeypatch.setattr(dash_bt, "_timed_for", lambda _session: True)
+    await chat.turn(shell(1, command))
+    assert chat.cards == {} and chat.approved == ["req-1"]
+    assert "call-1" in dash_bt._GRANT_CALLS
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
+@pytest.mark.parametrize("asks", [True, False])
+@pytest.mark.asyncio
+async def test_every_rule_a_call_breaks_counts_for_what_trust_would_say(chat_of, monkeypatch, asks):
+    """The gate names one rule at a time: the first is Trust's to pass, the second may not be."""
+    chat = chat_of(OWNER_CHAT, "yolo")
+    scope = {"local-destructive-chmod-777": "normal"}
+    if not asks:
+        chat.slot._session_approvals = {"deny:cloud"}
+    keystone_with_builtins_on(monkeypatch, scope=scope)
+    chat.state.context_builder = _scripted_gate([CHMOD_KEY, TEARDOWN_KEY])
+    await chat.turn(shell(1, "a && b"))
+    assert chat.approvals.get("req-1") == {CHMOD_KEY, TEARDOWN_KEY}
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
+@pytest.mark.parametrize(("command", "noted"), [("make", False), (EC2_ONE, True)])
+@pytest.mark.asyncio
+async def test_a_timed_yolo_over_a_chat_on_trust_is_noted_for_what_trust_asks_about(
+    chat_of, monkeypatch, command, noted
+):
+    chat = chat_of(OWNER_CHAT, "yolo", deny_rules=False)
+    chat.slot._trust = True
+    monkeypatch.setattr(dash_bt, "_timed_for", lambda _session: True)
+    await chat.turn(shell(1, command))
+    assert chat.cards == {} and chat.approved == ["req-1"]
+    assert ("call-1" in dash_bt._GRANT_CALLS) is noted
+
+
+@pytest.mark.parametrize(
+    ("command", "stop", "now", "asks"),
+    [
+        ("make", "trust", "trust", False),
+        (EC2_ONE, "trust", "trust", True),
+        (CHMOD, "trust", "trust", True),
+        (CHMOD, "normal", "normal", False),
+        (CHMOD, "normal", "trust", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_waiting_card_a_yolo_answers_records_what_trust_would_say(
+    chat_of, monkeypatch, command, stop, now, asks
+):
+    """*now*: the rule's stop as saved when the YOLO is switched on."""
+    from kiro_crew.dashboard import chat_handlers
+
+    chat = chat_of(OWNER_CHAT, NORMAL, deny_rules=command == CHMOD)
+    rule = "local-destructive-chmod-777"
+    keystone_with_builtins_on(monkeypatch, scope={rule: stop})
+
+    def _yolo_is_turned_on() -> str:
+        chat.state.enable_yolo()
+        keystone_with_builtins_on(monkeypatch, scope={rule: now})
+        stops = deny_scope.rule_stops_now()
+        chat_handlers._sweep_pending_approvals(chat.state, chat.slot, "yolo", lambda c: c, stops)
+        return "rejected"
+
+    await chat.turn(shell(1, command), answers={"req-1": _yolo_is_turned_on})
+    assert list(chat.cards) == ["req-1"] and chat.approved == ["req-1"]
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
 # ── Row 5: a rule held for a person ──
 
 
