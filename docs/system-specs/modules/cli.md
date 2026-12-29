@@ -5022,7 +5022,10 @@ The last line, `Version:`, compares `/api/status`'s `version` with
 pinned, else the package this `kirocrew` runs, read from disk so an in-place
 upgrade under a running gateway shows. Both are the string `kirocrew --version`
 prints (`__version__` plus any `BUILD_VERSION` stamp): two builds of one release
-differ, two source checkouts at one version do not. It prints `aligned
+differ, two source checkouts at one version do not. The desktop app and the CLI
+wheel spell one pre-release differently (`0.18.0-rc.3`, `0.18.0rc3`), so the two
+are compared with `apps.version.same_release`, here, in `kirocrew doctor`'s
+`running:` row and in the version line of an app install or update. It prints `aligned
 (<version>)`, `unknown (...)` naming the side that cannot be read (the gateway
 did not report its version, pointing at `kirocrew doctor`, or the selected
 package's version could not be read, pointing at the install), or, as soon as they
