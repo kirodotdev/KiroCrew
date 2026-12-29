@@ -1,7 +1,6 @@
 # An edition-signed-in remote MCP server is reached over one shared session
 
-Decided by: Bolin Chen (maintainer, @bolichen97), to be restated on the pull request that adds this entry
-Record: pending (the maintainer's comment on that pull request)
+Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 Supersedes: 2026-11-27-mcp-server-sharing-has-no-launch-approval.md (in part: the "a remote server stays per chat" sentence, for edition-signed-in remote servers only)
 
@@ -38,3 +37,8 @@ as the new account before it admits the next call.
 - The runtime holds no token. It sends its own session key with each request, read
   fresh, so a chat that claims a warm runtime is the one the gateway sees.
 - Stdio servers and their sharing are unchanged.
+
+## Evidence
+
+- Maintainer decision restated on the pull request that adds this entry: https://github.com/kirodotdev/KiroCrew/pull/62019#issuecomment-8197124647
+- The change it records: https://github.com/kirodotdev/KiroCrew/pull/60025
