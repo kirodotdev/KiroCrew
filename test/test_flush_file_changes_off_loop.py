@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import re
 import shutil
 import tempfile
 import threading
@@ -623,6 +624,7 @@ def test_both_archival_paths_drain_the_flush_before_they_persist() -> None:
         src = inspect.getsource(fn)
         before, _, after = src.partition("await _drain_file_changes_flush(")
         assert after, f"{fn.__name__} never drains the flush"
-        for persist in ("_persist_handover_tail(", "save_slot_off_loop("):
-            assert persist not in before, f"{fn.__name__} persists before the drain"
-            assert persist in after, f"{fn.__name__} never persists after the drain"
+        # Called here, or handed to the helper that runs it.
+        for persist in (r"\b_persist_handover_tail\(", r"\bsave_slot_off_loop[(,]"):
+            assert not re.search(persist, before), f"{fn.__name__} persists before the drain"
+            assert re.search(persist, after), f"{fn.__name__} never persists after the drain"

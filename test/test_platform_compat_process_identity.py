@@ -490,6 +490,9 @@ class TestWindowsCommandLineProbeEnvironment:
         monkeypatch.setattr(pc.sys, "platform", "win32")
         monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
         monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
+        from kiro_crew import windows_command_line
+
+        monkeypatch.setattr(windows_command_line, "read_command_line", lambda _pid: None)
 
         assert pc.process_command_line(UNALLOCATABLE_PID) == "python.exe -m kiro_crew"
         assert "env" in seen, "the probe inherited the gateway environment"

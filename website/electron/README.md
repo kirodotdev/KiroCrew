@@ -250,7 +250,8 @@ runs the gateway, so a reserved chord can always be given back.
   is offered and on, and "Stop" while a run is live and this app runs its
   gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
-  shortcut pressed during a run, is the shell's stop: the shell stops the run at
+  shortcut pressed during a run (the second press while only sub-agents work: the
+  first opens the field), is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
@@ -772,7 +773,7 @@ left as the user set it.
   (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
-  accepts exactly seven shapes, refusing everything else with a logged reason:
+  accepts exactly eight shapes, refusing everything else with a logged reason:
   `kirocrew://` (bring the window forward), `kirocrew://chat?sid=<slot key>`
   (open that session; what `kirocrew open` builds),
   `kirocrew://chat?crew=<crew id>&sid=<slot key>` (open that session on a
@@ -786,7 +787,14 @@ left as the user set it.
   roster `name`, its config key, is `<name>` when one is given), and the Ask
   app's `kirocrew://ask` and `kirocrew://ask/quit` (see
   [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
-  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  the quit's, and never reach the dashboard, and
+  `kirocrew://connect/<provider>?n=<nonce>` (open the dashboard's
+  `/connect/<provider>` page, which an edition draws for that provider through
+  `registerConnectRenderer`; the provider is kebab case of at most 64
+  characters and the query must be exactly `?n=` with 16 to 128 of
+  `A-Z a-z 0-9 _ -`, so an encoded, repeated or extra value refuses the link;
+  the nonce is a one-time id, not a credential, and the page acts only on the
+  user's click). The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the
@@ -803,7 +811,8 @@ left as the user set it.
   `deep-link-handler.js` holds a link until the dashboard document reports
   `navigate-ready`, and `main.js` sends it through the same `navigate` IPC as
   the native menu's Settings and About. In the launch log a refused link
-  writes its reason and a held link writes a line each time it is held; a
+  writes its reason and a held link writes a line naming the route kind each
+  time it is held; a
   link the window takes, at once or after a hold, then writes
   `deep link: applied route kind=<kind>` (the route's first segment such as
   `chat` or `apps`, or `bare` for a link that only raised the window; never a

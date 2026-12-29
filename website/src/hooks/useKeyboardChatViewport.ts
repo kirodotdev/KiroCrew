@@ -2,6 +2,7 @@ import { createContext, useEffect, type RefObject } from 'react'
 import { animate, useMotionValue, useReducedMotion } from 'framer-motion'
 import { useIsTouchDevice } from './useIsTouchDevice'
 import { deepActiveElement, isTypingElement } from '../utils/editableTarget'
+import { pinchZoomed } from './useVisualViewport'
 
 export const KeyboardChatViewportContext = createContext(false)
 // Leave some space above the keyboard when there is room in portrait.
@@ -53,8 +54,10 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       const bottom = vv.offsetTop + vv.height
       viewportMoved ||= bottom !== viewportBottom
       viewportBottom = bottom
-      if (Math.abs((vv.scale ?? 1) - 1) > 0.01) {
+      if (pinchZoomed()) {
         // Pinch zoom also shrinks the view. Let the browser handle it.
+        // Zoom Level's page scale (utils/viewportScale.ts) is not a pinch, and
+        // neither is a scale the browser dropped below it on a rotation.
         generation += 1
         animation?.stop()
         animation = undefined

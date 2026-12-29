@@ -63,6 +63,18 @@ def _block(builder, agent=CONDUCTOR, member="", *, rebuilt=False, session=SESSIO
     return _owner().turn_block(builder, session, agent, member, rebuilt=rebuilt)
 
 
+def _gateway_has(monkeypatch: pytest.MonkeyPatch, *names: str, off: tuple[str, ...] = ()) -> None:
+    """Fix the gateway's own server list, which the catalog reads."""
+    from types import SimpleNamespace
+
+    from kiro_crew import mcp_discovery
+
+    rows = [SimpleNamespace(name=n, status="ok", tools=[]) for n in names]
+    # As ``list_servers`` gives it: a switch-off leaves the last probe's status.
+    rows += [SimpleNamespace(name=n, status="ok", disabled=True, tools=[]) for n in off]
+    monkeypatch.setattr(mcp_discovery, "list_servers", lambda: rows)
+
+
 def _fenced(block: str) -> list[str]:
     lines = block.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("<<<BEGIN_WORKER_MCP_"))
@@ -121,6 +133,7 @@ class TestWhoGetsIt:
             return _spec({"jira": {"command": "jira"}, "muted": {"command": "x", "disabled": True}})
 
         monkeypatch.setattr(mate_worker, "member_worker_spec", worker_spec)
+        _gateway_has(monkeypatch)
 
         block = _block(builder, MATE_CONDUCTOR_AGENT, member="briar")
 
@@ -157,6 +170,55 @@ class TestWhoGetsIt:
         _write_worker(agents_dir, {n: {"command": "s"} for n in ("a", "b", "c", "d")})
 
         assert _fenced(_block(builder)) == ["a", "b", "(and 2 more)"]
+
+
+class TestWhatTheGatewayHas:
+    """A Bot asked for a server its worker lacks answered that there is no such server."""
+
+    @pytest.fixture
+    def bot(self, monkeypatch: pytest.MonkeyPatch):
+        from kiro_crew import mate_worker
+
+        servers = {"jira": {"command": "jira"}}
+        monkeypatch.setattr(mate_worker, "member_worker_spec", lambda member: _spec(servers))
+        return servers
+
+    def test_a_bot_is_told_the_ones_its_worker_lacks(self, builder, bot, monkeypatch):
+        names = ("jira", "pc", "kirocrew-core", "bad<x>[y]", "n" * 49)
+        _gateway_has(monkeypatch, *names, off=("quiet",))
+
+        block = _block(builder, MATE_CONDUCTOR_AGENT, member="briar")
+
+        assert _fenced(block) == ["jira"]
+        rest = block.split("This gateway also has", 1)[1]
+        # Only a name the card can look up as it is written.
+        assert _fenced(rest) == ["pc"]
+        assert "request_capabilities" in rest
+        assert split_blocks(block).get("worker_mcp", 0) == len(block)
+
+    def test_a_worker_with_none_of_its_own_still_gets_them(self, builder, bot, monkeypatch):
+        bot.clear()
+        _gateway_has(monkeypatch, "pc")
+
+        block = _block(builder, MATE_CONDUCTOR_AGENT, member="briar")
+
+        assert block.startswith(f"{HEADER} This gateway also has")
+        assert _fenced(block) == ["pc"]
+
+    def test_told_once_and_again_when_one_is_added(self, builder, bot, monkeypatch):
+        _gateway_has(monkeypatch, "pc")
+        assert _block(builder, MATE_CONDUCTOR_AGENT, member="briar", rebuilt=True)
+        rollback_skill_bodies(builder, SESSION, landed=True)
+        assert _block(builder, MATE_CONDUCTOR_AGENT, member="briar") == ""
+
+        _gateway_has(monkeypatch, "pc", "mail")
+        assert "mail" in _block(builder, MATE_CONDUCTOR_AGENT, member="briar")
+
+    def test_a_goal_conductor_is_not_told(self, builder, agents_dir, monkeypatch):
+        _gateway_has(monkeypatch, "pc")
+        _write_worker(agents_dir, {"slack": {"command": "s"}})
+
+        assert "This gateway also has" not in _block(builder)
 
 
 class TestDescription:

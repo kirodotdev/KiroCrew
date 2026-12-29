@@ -335,7 +335,8 @@ class Bridge:
             hint = " (a redirect, which the bridge does not follow)"
         return f"answered HTTP {exc.code}{hint}"
 
-    def _relay_body(self, body: bytes) -> list[Any]:
+    def _relay_body(self, body: bytes, headers: Any = None) -> list[Any]:
+        """Relay one answer body; *headers* are that answer's, for a subclass that reads them."""
         try:
             msg = json.loads(body)
         except ValueError:
@@ -370,6 +371,8 @@ class Bridge:
         after the IDE restarted): the transport spec has the client initialize
         again without the id. The bridge does so once and sends *body* once more
         with the new id; the answer to that second try is relayed as it is.
+        Without :attr:`resends_after_renewal` the 404 is reported instead, saying
+        that a new session was started.
         """
         headers = self._request_headers()
         request = urllib.request.Request(self._url, data=body, headers=headers, method="POST")
@@ -378,7 +381,13 @@ class Bridge:
         except _NoAnswer as exc:
             stale = headers.get(_SESSION_HEADER)
             renewed = retry_forgotten and exc.status == 404 and stale and self._renew(stale)
-            if not (renewed and self.resends_after_renewal):
+            if renewed and not self.resends_after_renewal:
+                # Not sent again, so say what the next try meets.
+                raise _NoAnswer(
+                    f"{exc.reason}; a new session was started, so calling again can work",
+                    exc.status,
+                ) from None
+            if not renewed:
                 raise
         headers = self._request_headers()
         request = urllib.request.Request(self._url, data=body, headers=headers, method="POST")
@@ -480,9 +489,9 @@ class Bridge:
                     return
                 if resp.headers.get_content_type() == "text/event-stream":
                     for _event, data in _sse_events(resp, deadline=self.answer_by):
-                        answered += self._relay_body(data)
+                        answered += self._relay_body(data, resp.headers)
                 else:
-                    answered += self._relay_body(resp.read())
+                    answered += self._relay_body(resp.read(), resp.headers)
         except (http.client.HTTPException, OSError) as exc:
             # A body cut off before its declared length (``IncompleteRead``), or the
             # network dropped it.

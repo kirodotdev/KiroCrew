@@ -295,7 +295,7 @@ async def test_trust_or_yolo_lets_upload_run_with_no_card_on_any_host(
     seen: list[tuple[bool, str]] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        seen.append((ctx.upload_strict, ctx.upload_grant_host))
+        seen.append((ctx.upload_strict, ctx.approved_host))
         return {"ok": True, "ref": "e4"}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
@@ -427,14 +427,14 @@ async def test_a_tab_that_moved_while_the_trust_card_waited_gets_no_files(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("answer", "trusted"),
+    "label",
     [
-        pytest.param("trust", "app.yodeck.com", id="trust-answer"),
-        pytest.param("allow", "", id="plain-allow"),
+        pytest.param(card.trust_label("app.yodeck.com"), id="trust-answer"),
+        pytest.param(card.ALLOW, id="plain-allow"),
     ],
 )
-async def test_a_trust_answer_holds_the_upload_to_its_site_after_staging(
-    monkeypatch: pytest.MonkeyPatch, answer: str, trusted: str
+async def test_a_yes_holds_the_upload_to_its_site_after_staging(
+    monkeypatch: pytest.MonkeyPatch, label: str
 ) -> None:
     # The op re-reads the tab after staging against this host (upload.py), with the
     # card's files and no strict-path screening (an approval leaves upload_strict off).
@@ -447,15 +447,14 @@ async def test_a_trust_answer_holds_the_upload_to_its_site_after_staging(
     seen: list[tuple[str, bool]] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        seen.append((ctx.upload_grant_host, ctx.upload_strict))
+        seen.append((ctx.approved_host, ctx.upload_strict))
         return {"ok": True}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
     first, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
-    label = card.trust_label("app.yodeck.com") if answer == "trust" else card.ALLOW
     state.answer(first["ask_id"], label)
     await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"])
-    assert seen == [(trusted, False)]
+    assert seen == [("app.yodeck.com", False)]
 
 
 @pytest.mark.asyncio

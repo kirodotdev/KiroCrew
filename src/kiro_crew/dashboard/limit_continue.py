@@ -44,8 +44,11 @@ from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.system_notices import (
     SESSION_RELOAD_KIND,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
 )
+from kiro_crew.history_schema import transcript_sort_key
+from kiro_crew.usage_limit_pause import _LIMIT_MET_SECS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -158,7 +161,8 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
 
     Walks back to the newest ``error`` row, which counts only when it is a
     usage-limit row; a user or assistant row with content first
-    means the chat moved on. A system notice is not a turn and is walked past,
+    means the chat moved on. A system notice or a sub-agent card the gateway wrote
+    (``is_gateway_subagent_card``) is not a turn and is walked past,
     except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
     a person's own change to the chat and still ends the wait.
     """
@@ -170,6 +174,8 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
             return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
             continue
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
@@ -180,6 +186,28 @@ def limit_reset_of(messages: list[dict]) -> float | None:
     seconds; ``None`` with no such row or no readable ``reset_at``."""
     meta = usage_limit_row(messages)
     return None if meta is None else _instant(meta.get("reset_at"))
+
+
+def limit_card(messages: list[dict]) -> dict[str, Any] | None:
+    """The whole row :func:`usage_limit_row` reads: unlike its ``meta``, which the turn's
+    end replaces, it stays the same object."""
+    meta = usage_limit_row(messages)
+    return next((m for m in reversed(messages) if meta and m.get("meta") is meta), None)
+
+
+def limit_hold_left(messages: list[dict]) -> float:
+    """For how many more seconds a turn would meet the
+    usage limit the chat ends on (:func:`usage_limit_row`): until its reset or, when the row
+    names none or one already past when the row was written, until the row is
+    ``usage_limit_pause._LIMIT_MET_SECS`` old. ``0`` when none holds."""
+    row = limit_card(messages)
+    if row is None:
+        return 0.0
+    written = transcript_sort_key(str(row.get("ts") or ""))[1]
+    reset_at = _instant(row["meta"].get("reset_at"))
+    if reset_at is None or reset_at <= written:
+        reset_at = written + _LIMIT_MET_SECS
+    return max(0.0, reset_at - time.time())
 
 
 def cancel(slot_key: str) -> bool:
