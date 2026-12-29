@@ -1927,10 +1927,12 @@ two failed runs still give `null`. The Windows owner probe
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
 still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
-of 5 s, which reject with how the last one failed. On macOS and Linux it first
-asks lsof about the app's own child alone, because that pid settles the mint
-whoever else listens and one process is several times faster to read than all of
-them; if the child is not the listener it is this snapshot.
+of 5 s, which reject with how the last one failed. On macOS it first asks lsof
+about the app's own child alone, because that pid settles the mint whoever else
+listens and one process is several times faster to read than all of them; if the
+child is not the listener it is this snapshot. On Linux it is this snapshot at
+once: `lsof -p` slows down with the open-file limit there and gets no answer in
+time when that limit is unbounded, as it is in many containers.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
