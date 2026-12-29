@@ -1734,6 +1734,29 @@ Any program on this computer can connect to the port, including commands your
 agents run and app backends. A request without a credential the verifier accepts
 is refused, whatever else it says.
 
+A backend with no browser can call the Crew API (`/v1`) through the port too. It
+has four things to take care of:
+
+- **Send the credential where the verifier looks.** The verifier names the request
+  headers it reads. The Crew API clients send their token only as
+  `Authorization: Bearer`, so for a verifier that reads another header, set that
+  header yourself.
+- **Send an `Origin`.** Every request that changes something needs an `Origin` header
+  that names one of the addresses in `KIROCREW_TRUSTED_FRONT_ORIGINS`. When there is no
+  `Origin`, the port checks the address in `Referer` instead. With neither, the answer
+  is 403, whatever the credential.
+- **Renew the credential early.** Get a new one before the old one expires. An expired
+  credential is answered with 403 `trusted_front_refused`, not 401, and so is every
+  other credential the port does not accept. On that answer, get a new credential and
+  try once more. If it is still 403, stop: a new credential does not help.
+- **Run long turns in the background.** Send `background: true` in the
+  `POST /v1/responses` body and leave `stream` out: the two together are refused with
+  422. The answer comes once the turn has started. Read the result with
+  `GET /v1/responses/{id}`, again until `status` is no longer `queued` or
+  `in_progress`. Without `background`, the turn is cancelled when its connection
+  closes. The port closes it when the credential expires, or after 15 minutes when it
+  has no expiry.
+
 What the port refuses, and why a request on it never counts as coming from this
 computer, is in
 [Dashboard token authentication](../../../docs/system-specs/modules/dashboard-token-auth.md#trusted-front-port-a-front-that-authenticates-the-person-itself).
