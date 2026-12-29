@@ -1507,7 +1507,7 @@ class KasLoginService:
             port,
             state,
             portal.generate_code_challenge(verifier),
-            # Any other choice on that page cannot finish this sign-in.
+            # This sign-in is built for Google and GitHub; offer the one clicked.
             signin_methods=provider.value.lower(),
         )
         task = asyncio.create_task(
