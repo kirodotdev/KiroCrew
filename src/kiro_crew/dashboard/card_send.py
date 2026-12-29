@@ -42,6 +42,7 @@ import yarl
 from aiohttp import web
 
 from kiro_crew import remote_turn
+from kiro_crew.dashboard import crew_api_app_turn
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
 
 if TYPE_CHECKING:
@@ -225,7 +226,8 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
     start would read the thread's trust or run as a turn nobody marked as a card's.
     Every other request, and every request from a session that runs no card turn,
     passes untouched. Written to the SEL like every other card decision. A turn of the
-    owner's remote credential is refused the same routes, also once it has ended.
+    owner's remote credential is refused the same routes, also once it has ended, and so
+    is the session of an app's grant.
     """
     if request.get("internal_auth") is True and is_delegation_route(request.method, request.path):
         caller = request.headers.get("X-Session-Key", "").strip()
@@ -236,12 +238,15 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
 
 
 def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:
-    """The audited 403 when *session_key* runs a card's turn or is a remote credential's
-    (:mod:`kiro_crew.remote_turn`)."""
+    """The audited 403 when *session_key* runs a card's turn, is a remote credential's
+    (:mod:`kiro_crew.remote_turn`) or belongs to an app's grant
+    (:func:`crew_api_app_turn.grant_of_request`)."""
     if card_turn_seen(request, session_key):
         code, who = "card_turn_delegation_refused", "a turn started by a Dashboard card"
     elif remote_turn.is_turn(session_key):
         code, who = remote_turn.CODE, "a remote credential's turn"
+    elif crew_api_app_turn.grant_of_request(request):
+        code, who = "app_turn_delegation_refused", "a turn started by an app"
     else:
         return None
     refusal = _refuse(403, code, f"{who} cannot hand work to another session or job")
@@ -252,7 +257,8 @@ def _delegation_refusal(request: web.Request, session_key: str) -> web.Response 
 def card_turn_queue_refusal(
     request: web.Request, session_key: str, action: str
 ) -> web.Response | None:
-    """The 403 for session-control queue *action* called from a card or remote turn, or ``None``.
+    """The 403 for session-control queue *action* called from a card or remote turn or a
+    grant's session, or ``None``.
 
     Listing and moving share ``POST /api/session-control/queue``, so its handler asks
     here with the action the body names. Listing passes this check; a remote turn is then
@@ -267,7 +273,8 @@ def card_turn_queue_refusal(
 def card_turn_cron_tool_refusal(
     request: web.Request, session_key: str, tool_name: str
 ) -> web.Response | None:
-    """The 403 for cron tool *tool_name* called from a card or remote turn, or ``None``.
+    """The 403 for cron tool *tool_name* called from a card or remote turn or a grant's
+    session, or ``None``.
 
     ``POST /api/crons/tools`` calls this with the tool name it already validated and
     the session it already verified. Reads and stops pass; a tool that schedules,
