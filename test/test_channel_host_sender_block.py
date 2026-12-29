@@ -294,7 +294,9 @@ async def test_a_retry_of_a_v2_guest_s_turn_keeps_the_host_s_decision(
     queued: list[dict[str, Any]] = []
 
     async def retry(turn: Any) -> None:
-        turn_ledgers._queue_recovery(turn, 0, turn._message_without_merge_cards, kind="hook")
+        turn_ledgers._queue_recovery(
+            turn, 0, turn._message_without_merge_cards, kind="hook", retries_same_request=True
+        )
         queued.extend(dict(item.get("meta") or {}) for item in slot._queue)
         slot._queue.clear()
 

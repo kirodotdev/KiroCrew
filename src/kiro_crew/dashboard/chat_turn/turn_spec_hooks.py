@@ -1614,7 +1614,13 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         # queue_insert at one fixed position prepends, so insert in reverse to
         # keep several hooks' instructions in firing order.
         for _nudge in reversed(_hook_nudges[:_room]):
-            _queue_recovery(turn, _hook_insert_index, _nudge, kind=SYNTHETIC_RECOVERY_KIND)
+            _queue_recovery(
+                turn,
+                _hook_insert_index,
+                _nudge,
+                kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=False,
+            )
         if _room < len(_hook_nudges):
             # The run reached the cap: some (or all) reasons were refused.
             # Surface an inject row (renders as a halt card carrying the
@@ -1718,6 +1724,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 0,
                 f"{REFUSAL_RECOVERY_PREFIX}\n{_recovery_body}",
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=False,
                 payload=RecoveryPayload.CONTINUATION,
             )
 

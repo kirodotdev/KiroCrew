@@ -460,6 +460,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             0,
             _message_without_merge_cards,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             # Verbatim replay, tagged like its siblings: ORIGINAL for the
             # person's words, CONTINUATION for the runner's own text.
             payload=payload_for_replay(turn._is_synthetic),

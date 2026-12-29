@@ -757,7 +757,9 @@ async def test_a_retry_is_of_the_person_whose_turn_it_retries(
 
     async def retry(turn: Any) -> None:
         turn.slot.append("user", "mine", meta={"author": author_stamp(_BOB)})
-        turn_ledgers._queue_recovery(turn, 0, "go on", kind="hook", extra_meta=row["meta"])
+        turn_ledgers._queue_recovery(
+            turn, 0, "go on", kind="hook", retries_same_request=False, extra_meta=row["meta"]
+        )
         queued.append(turn.slot.queue_pop(0))
 
     monkeypatch.setattr(chat_runner, "_turn_stop_hook", retry)

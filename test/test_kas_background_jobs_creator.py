@@ -340,7 +340,7 @@ async def test_a_retry_of_the_creators_turn_is_still_the_creators(monkeypatch, c
     async def retry(turn: Any) -> None:
         # Trust picked on the creator meanwhile does not speak for the turn that opened.
         turn.state._slots["chat-c"]._wake_foreign_wrote = False
-        turn_ledgers._queue_recovery(turn, 0, "go on", kind="hook")
+        turn_ledgers._queue_recovery(turn, 0, "go on", kind="hook", retries_same_request=False)
         seen.append(batch_live_sender([turn.slot.queue_pop(0)]))
 
     monkeypatch.setattr(chat_runner, "_turn_stop_hook", retry)

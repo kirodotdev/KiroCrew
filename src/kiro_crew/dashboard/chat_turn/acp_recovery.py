@@ -226,6 +226,7 @@ async def _recover_posttoken_transient(
                 0,
                 _POSTTOKEN_RECOVER_MSG,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 payload=RecoveryPayload.CONTINUATION,
                 # Same text as the provider-budget banner recovery, different
                 # owner: the tag keeps banner stripping and the provider-specific
@@ -512,6 +513,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             0,
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=_requeue_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
@@ -684,6 +686,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
             0,
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=_requeue_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
@@ -783,6 +786,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             0,
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=_requeue_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
@@ -882,6 +886,7 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             0,
             message,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=payload_for_replay(_is_synthetic),
             extra_meta=_binding_replay_meta,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
@@ -932,6 +937,7 @@ async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
         0,
         text,
         kind=SYNTHETIC_RECOVERY_KIND,
+        retries_same_request=True,
         payload=payload,
         extra_meta=extra_meta,
         provenance=provenance,
@@ -1028,6 +1034,7 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
             0,
             _image_recovery_text,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=_image_recovery_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
@@ -1218,6 +1225,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 0,
                 _message_without_merge_cards,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 # Verbatim replay: ORIGINAL only if the incoming text was
                 # the user's. On a recovery turn it is the runner's
                 # continuation.
@@ -1380,6 +1388,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
             0,
             _message_without_merge_cards,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             # Verbatim replay, same rule as in _on_acp_transient_retry.
             payload=payload_for_replay(_is_synthetic),
             provenance=turn._current_recovery_provenance,

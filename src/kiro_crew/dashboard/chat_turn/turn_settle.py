@@ -411,6 +411,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
             0,
             _POSTTOKEN_RECOVER_MSG,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=RecoveryPayload.CONTINUATION,
             provenance=RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT,
         )
@@ -790,6 +791,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             0,
             _COMPACTION_CONTINUE_MSG,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=RecoveryPayload.CONTINUATION,
         )
         # Snapshot for the dispatch-point purge, same as the promise-only arm
@@ -906,6 +908,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 0,
                 turn._message_without_merge_cards,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 # Verbatim replay: ORIGINAL only if the incoming text was the
                 # user's. On a recovery turn it is the runner's continuation.
                 payload=payload_for_replay(_is_synthetic),
@@ -1025,6 +1028,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 0,
                 _empty_continue_msg,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 payload=RecoveryPayload.CONTINUATION,
             )
             _arm_no_reply_continuation(turn, _continue_qid)

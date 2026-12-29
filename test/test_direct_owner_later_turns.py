@@ -615,3 +615,85 @@ def test_an_automation_queue_entry_carries_no_direct_mark(queue) -> None:
     slot = _ChatSlot("auto")
     queue(slot)
     assert slot._queue[0].get(DIRECT_OWNER_KEY, False) is False
+
+
+# ── the caller, not the text, says whether a retry is the same request ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("direct", "same_request", "expected"),
+    [
+        (True, True, True),
+        (True, False, False),
+        (False, True, False),
+    ],
+    ids=["same_request_keeps", "other_text_drops", "never_adds"],
+)
+async def test_a_retry_keeps_the_mark_only_when_its_caller_says_same_request(
+    tmp_path, direct, same_request, expected
+) -> None:
+    from test_stop_hook_continuation import _harness
+
+    from kiro_crew.dashboard.chat_turn import turn_ledgers
+    from kiro_crew.dashboard.chat_turn.stop_recovery import STALE_RECOVERY_PREFIX
+    from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND
+
+    state, slot, run_chat = _harness(tmp_path, None)
+    # The stale-turn continuation: runner text no list of known texts names.
+    text = f"{STALE_RECOVERY_PREFIX}\nPick up where the stalled turn stopped."
+
+    async def _retry(turn) -> None:
+        turn_ledgers._queue_recovery(
+            turn, 0, text, kind=SYNTHETIC_RECOVERY_KIND, retries_same_request=same_request
+        )
+
+    with (
+        patch.object(cr, "_start_next_queued_turn", AsyncMock(return_value=False)),
+        patch.object(cr, "_turn_stop_hook", new=AsyncMock(side_effect=_retry)),
+    ):
+        await run_chat(
+            state,
+            slot,
+            "watch my CR",
+            _directive_user_origin=True,
+            _directive_owner_origin=True,
+            _directive_direct_owner=direct,
+        )
+
+    (entry,) = [e for e in slot._queue if e["content"] == text]
+    assert entry.get(DIRECT_OWNER_KEY, False) is expected
+
+
+# The only callers that queue text other than the turn's own request: a Stop hook's
+# instruction, the refusal recovery (it carries hook reasons) and a subagent
+# completion handed back to the queue.
+_OTHER_TEXT_CALLERS = {
+    ("turn_spec_hooks.py", "_nudge"),
+    ("turn_spec_hooks.py", 'f"{REFUSAL_RECOVERY_PREFIX}\\n{_recovery_body}"'),
+    ("turn_ledgers.py", "turn._message_without_merge_cards"),
+}
+
+
+def test_every_retry_caller_says_whether_it_retries_the_same_request() -> None:
+    import ast
+    from pathlib import Path
+
+    from kiro_crew.dashboard import chat_turn
+
+    calls = []
+    for path in sorted(Path(chat_turn.__file__).parent.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name not in ("_queue_recovery", "queue_recovery"):
+                continue
+            (flag,) = [k.value for k in node.keywords if k.arg == "retries_same_request"]
+            assert isinstance(flag, ast.Constant), f"{path.name}:{node.lineno} must say it"
+            content = ast.get_source_segment(source, node.args[-1])
+            calls.append((path.name, content, flag.value))
+
+    assert len(calls) >= 30, "the scan found the callers"
+    assert {(f, c) for f, c, same in calls if not same} == _OTHER_TEXT_CALLERS

@@ -433,6 +433,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
                     0,
                     build_infra_retry_prompt(_infra.error_class, _infra.retry_after_secs),
                     kind=SYNTHETIC_RECOVERY_KIND,
+                    retries_same_request=True,
                     payload=RecoveryPayload.CONTINUATION,
                 )
                 _recovering_infra = True
@@ -583,6 +584,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
                 0,
                 _incoming_message,
                 kind=FALSE_TOOL_BLOCKER_REPLAY_KIND,
+                retries_same_request=True,
                 payload=RecoveryPayload.ORIGINAL,
             )
             # Snapshot BOTH stop counters, same as the sibling recovery arms:
@@ -620,6 +622,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
                 0,
                 _PROMISE_ONLY_CONTINUE_MSG,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 payload=RecoveryPayload.CONTINUATION,
             )
             # Snapshot the monotonic stop counter so the dispatch-point purge can

@@ -1314,6 +1314,7 @@ async def _refusal_fallback_retry(turn) -> bool:
         0,
         _replay_body,
         kind=SYNTHETIC_RECOVERY_KIND,
+        retries_same_request=True,
         payload=_replay_payload,
         extra_meta=_replay_extra,
         # The refused turn landed and consumed its merge cards, so the
@@ -1670,6 +1671,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                             0,
                             _message_without_merge_cards,
                             kind=SYNTHETIC_RECOVERY_KIND,
+                            retries_same_request=True,
                             # Verbatim replay, same rule as the
                             # transient/throttle retries.
                             payload=payload_for_replay(_is_synthetic),

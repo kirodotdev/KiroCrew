@@ -290,7 +290,12 @@ async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_pat
 
     def _declining_arm(turn) -> None:
         # A Stop hook's block reason asks for a continuation and posts no row.
-        assert turn_ledgers._queue_recovery(turn, 0, "keep going", kind="hook") == ""
+        assert (
+            turn_ledgers._queue_recovery(
+                turn, 0, "keep going", kind="hook", retries_same_request=False
+            )
+            == ""
+        )
 
     with (
         _patch_stats(),

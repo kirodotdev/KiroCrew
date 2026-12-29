@@ -21,13 +21,11 @@ from kiro_crew.dashboard.chat_utils import (
     RecoveryProvenance,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
-    _SYNTHETIC_RECOVERY_MSGS,
     CARRIED_USER_SEGMENT_META_KEY,
     DRAINS_ALONE_META,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.chat_utils_turn_recovery import _REFUSAL_FALLBACK_RESUME_MSG
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, turn_follows_chat_mode
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
@@ -159,6 +157,7 @@ def _queue_recovery(
     content: str,
     *,
     kind: str,
+    retries_same_request: bool,
     payload: str = "",
     extra_meta: dict | None = None,
     keep_merge_cards: bool = False,
@@ -251,18 +250,6 @@ def _queue_recovery(
     if content == turn.message and not keep_merge_cards:
         content = turn._message_without_merge_cards
     _replays_this_turn = content in (turn.message, turn._message_without_merge_cards)
-    # The direct-owner mark rides only a retry of the owner's own words: this turn's
-    # message, the row or pre-enrichment text it was handed, or one of the runner's
-    # fixed continuations that finishes that same request. Text a hook wrote (a Stop
-    # hook's continuation) or text that carries injected segments is nobody's
-    # typing, so a monitor directive it leads to records no owner-credential grant.
-    _owner_words = (
-        _replays_this_turn
-        or content == getattr(turn, "_incoming_message", None)
-        or (isinstance(_current_message, dict) and content == _current_message.get("content"))
-        or content in _SYNTHETIC_RECOVERY_MSGS
-        or content == _REFUSAL_FALLBACK_RESUME_MSG
-    )
     # The sender line is the prompt's, not the person's words: it leaves the
     # requeued text and rides the entry, so the retry stamps it before the text
     # again instead of carrying it inside the text its scrub reads.
@@ -412,8 +399,12 @@ def _queue_recovery(
         directive_owner_origin=_recovery_owner_origin,
         directive_teammate_origin=_recovery_teammate_origin,
         directive_direct_owner=(
+            # The caller says whether this retries the same request (the turn's own
+            # words or a runner continuation that finishes them) or queues other text
+            # (a hook's instruction): only the first keeps the mark the turn held, and
+            # text that carries injected segments never does.
             _recovery_direct_owner
-            and _owner_words
+            and retries_same_request
             and _recovery_meta.get(TEXT_INJECTED_META_KEY) is not True
         ),
     )
@@ -557,6 +548,7 @@ def _requeue_owed_completion(turn) -> None:
         0,
         turn._message_without_merge_cards,
         kind=SUBAGENT_COMPLETION_KIND,
+        retries_same_request=False,
         extra_meta=(
             _current_message.get("meta")
             if _current_message is not None and isinstance(_current_message.get("meta"), dict)

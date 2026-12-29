@@ -1038,7 +1038,7 @@ def _put_back_person_input(
             meta[PROMPT_ON_CHANNEL_META_KEY] = True
         typed = row.get("content")
         text = typed if prompt_depth and isinstance(typed, str) else incoming
-        qid = queue_recovery(0, text, kind="", extra_meta=meta or None)
+        qid = queue_recovery(0, text, kind="", retries_same_request=True, extra_meta=meta or None)
         people = [item for item in slot._queue if item.get("id") == qid]
     own_rows = all(
         responsive_chat.priority_entry(item) and responsive_chat._present_row(slot, item)
@@ -1122,6 +1122,7 @@ async def _requeue_auth_retry(
             0,
             message,
             kind=_auth_retry_kind,
+            retries_same_request=True,
             payload=_auth_retry_payload,
             extra_meta=_current_meta,
             provenance=_provenance,
@@ -1181,6 +1182,7 @@ async def _requeue_after_prompt_busy(
             0,
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
+            retries_same_request=True,
             payload=_requeue_payload,
             provenance=_provenance if not _turn_emitted else None,
         )

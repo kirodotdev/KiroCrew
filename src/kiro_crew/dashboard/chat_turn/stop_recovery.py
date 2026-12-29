@@ -225,6 +225,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     0,
                     turn._message_without_merge_cards,
                     kind=SYNTHETIC_RECOVERY_KIND,
+                    retries_same_request=True,
                     payload=payload_for_replay(_is_synthetic),
                 )
             elif _stall_evidence:
@@ -235,6 +236,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     0,
                     _tool_stall_recovery_message(turn),
                     kind=SYNTHETIC_RECOVERY_KIND,
+                    retries_same_request=True,
                     payload=RecoveryPayload.CONTINUATION,
                 )
             else:
@@ -243,6 +245,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     0,
                     f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
                     kind=SYNTHETIC_RECOVERY_KIND,
+                    retries_same_request=True,
                     payload=RecoveryPayload.CONTINUATION,
                 )
             _emit_stale(
@@ -299,6 +302,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 0,
                 _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 payload=RecoveryPayload.CONTINUATION,
             )
             _emit_stall(
@@ -401,6 +405,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 0,
                 turn._message_without_merge_cards,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 # Verbatim replay, so ORIGINAL only when the incoming text
                 # was the user's own — on a recovery turn it is the
                 # runner's continuation.
@@ -486,6 +491,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 0,
                 _requeue_text,
                 kind=SYNTHETIC_RECOVERY_KIND,
+                retries_same_request=True,
                 payload=_requeue_payload,
                 provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
             )
