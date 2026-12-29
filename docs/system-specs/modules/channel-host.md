@@ -1692,7 +1692,9 @@ it keeps; the time lives in cron instead of the inbox store.
   signed for a job of this chat moves its count and deadline; an outside event's id never
   does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
   no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
-  names it `after N quiet`, with its deadline as next. The `monitor_start` loop and its engine
+  names it `after N quiet`, with its deadline as next. The tool's answer says that it repeats,
+  when it ends and that a message does not restart the count, and names `in_seconds` for one
+  wake-up; for an interval of half the time limit or more it says that the chat wakes once. The `monitor_start` loop and its engine
   are unchanged.
 - **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
   `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
