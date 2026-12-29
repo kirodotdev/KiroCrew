@@ -18853,7 +18853,9 @@ pointer on every platform. What differs is whether the gateway can also bounce i
   `--user` unit or a current macOS LaunchAgent it can drive. The unit or agent must run
   THIS gateway: its main pid (systemd's `MainPID`, the launchd pid) is this process, or
   the Toolbox launcher (`toolbox-exec`) that runs it as its child with no other Python
-  process between. No other ancestor counts: one wrapper can start two gateways. Else
+  process between, or on macOS the family app's executable running the launchd
+  launcher's Node shim (its first argument `-e`), again with no Python process between.
+  No other ancestor counts: one wrapper can start two gateways. Else
   (`service/gateway_identity.py:is_this_gateway`) the status is `not_live_gateway` and the
   cutover is refused. Any running unit or agent is asked this first, one that needs a
   repair (`agent_restart_contract_outdated`, say) or whose unit file was removed included,

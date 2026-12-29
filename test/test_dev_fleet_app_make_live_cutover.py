@@ -1340,6 +1340,41 @@ async def test_the_toolbox_launcher_counts_only_for_the_gateway_it_runs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ancestors", "app_argv1", "runs_it"),
+    [
+        (["APP"], "-e", True),
+        (["/opt/toolbox-exec", "APP"], "-e", True),
+        (["APP"], "--type=renderer", False),
+        (["APP"], None, False),
+        (["/opt/python3", "APP"], "-e", False),
+        (["/Applications/Other.app/Contents/MacOS/Other"], "-e", False),
+    ],
+)
+async def test_the_app_shim_counts_only_for_the_gateway_it_runs(
+    monkeypatch, tmp_path, ancestors, app_argv1, runs_it
+):
+    from kiro_crew.service import macos as svc_macos
+
+    bundle = tmp_path / "Family.app"
+    app = str(bundle / "Contents" / "MacOS" / "Family")
+    monkeypatch.setattr(svc_macos, "APP_BUNDLES", (bundle,))
+    programs = {
+        pid: app if exe == "APP" else exe for pid, exe in enumerate(ancestors, os.getpid() + 1)
+    }
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid() + 1)
+    monkeypatch.setattr(platform_compat, "get_ppid", lambda pid: pid + 1)
+    monkeypatch.setattr(platform_compat, "process_executable_path", programs.get)
+    monkeypatch.setattr(
+        platform_compat,
+        "process_argv",
+        lambda pid: None if app_argv1 is None else [programs[pid], app_argv1, "shim"],
+    )
+    svc = MagicMock(main_pid=AsyncMock(return_value=max(programs)))
+    assert await cutover_mod._service_runs_this_process(svc) is runs_it
+
+
+@pytest.mark.asyncio
 @_POSIX_ONLY
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("platform", ["linux", "darwin"])

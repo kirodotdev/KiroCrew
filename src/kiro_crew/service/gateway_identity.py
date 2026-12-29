@@ -76,15 +76,26 @@ def is_this_gateway(main_pid: int) -> bool:
 
     Make live's rule (``gateway_cutover.service``), stricter than
     :func:`service_identity`, which counts any direct parent. The main process must
-    be this one, or the Toolbox launcher that runs it as its child: two gateways can
+    be this one, the Toolbox launcher that runs it as its child, or the family app's
+    executable running the launchd launcher's Node shim (``-e``): two gateways can
     share any other ancestor. Reads the process tree, so call it off the event loop.
     """
     if main_pid == os.getpid():
         return True
     exe = platform_compat.process_executable_path(main_pid) or ""
-    return os.path.basename(
-        exe
-    ) == "toolbox-exec" and platform_compat.is_exec_supervisor_of_this_process(main_pid)
+    if os.path.basename(exe) != "toolbox-exec" and not _is_app_shim(main_pid, exe):
+        return False
+    return platform_compat.is_exec_supervisor_of_this_process(main_pid)
+
+
+def _is_app_shim(pid: int, exe: str) -> bool:
+    from kiro_crew.service import macos
+
+    if not exe or not any(
+        Path(exe).is_relative_to(bundle / "Contents" / "MacOS") for bundle in macos.APP_BUNDLES
+    ):
+        return False
+    return (platform_compat.process_argv(pid) or [])[1:2] == ["-e"]
 
 
 def judge(pids: list[int], mine: set[int]) -> Identity:
