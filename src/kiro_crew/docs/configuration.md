@@ -120,6 +120,8 @@ value and the notice with it.
 `agent.sandbox` controls whether Kiro Crew wraps the agent process in its own
 OS-level sandbox (a user namespace on Linux, `sandbox-exec` on macOS), and how
 much of your home directory that sandbox hides from the agent's subprocesses.
+Native Windows has no such sandbox, so no tier below hides anything there
+from a command the agent starts.
 
 | Value | Behavior |
 |-------|----------|
