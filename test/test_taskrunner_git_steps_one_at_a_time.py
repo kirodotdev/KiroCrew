@@ -174,27 +174,51 @@ async def test_a_step_that_leaves_a_tag_checked_out_is_not_taken_for_one_that_ch
 
 @requires_git
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.parametrize(
+    "text, kept",
+    [
+        ("Write out/report.txt", True),
+        ("Write {repo}/out/report.txt.", True),
+        ("Save the report in `out/`", True),
+        ("Find out why the report in sub/ and in . is empty", False),
+    ],
+)
+@pytest.mark.parametrize("and_a_tracked_file", [True, False])
 async def test_a_file_git_ignores_is_not_lost_when_the_step_was_asked_for_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    kept: bool,
+    and_a_tracked_file: bool,
 ) -> None:
-    text = "Write out/report.txt" if asked else "Read seed.txt without a change"
-    run = await _git_run(tmp_path, Step(index=1, title="report", description=text))
+    step = Step(index=1, title="report", description="")
+    run = await _git_run(tmp_path, step)
+    step.description = text.format(repo=run.repo_root)
     exclude = Path(run.repo_root) / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    exclude.write_text("out/\n")
+    exclude.write_text("out/\ncache/\n")
+    (Path(run.work_dir) / "sub").mkdir()
+    (Path(run.work_dir) / "sub" / "tracked.txt").write_text("t")
+    await git_coord._git(run.work_dir, "add", "-A")
+    await git_coord._git(run.work_dir, "commit", "-m", "sub")
+    # A display setting that also hides ignored paths from a plain ``git status``.
+    await git_coord._git(run.repo_root, "config", "status.showUntrackedFiles", "no")
 
     async def turn(_step: Step) -> None:
-        (Path(run.work_dir) / "out").mkdir(exist_ok=True)
-        (Path(run.work_dir) / "out" / "report.txt").write_text("made")
+        for name in ("out/report.txt", "sub/cache/x"):
+            (Path(run.work_dir) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(run.work_dir) / name).write_text("made")
+        if and_a_tracked_file:
+            (Path(run.work_dir) / "seed.txt").write_text("changed")
 
     prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
 
-    assert "deleted when the run ends:\n- out/\n" in prompts[0]
-    assert run.tasks[0].status is StepStatus.PASSED
-    assert ("git ignores a file" in format_completion_summary(run)) is asked
+    told = "deleted when the run ends:\n- out/\n- sub/cache/\n" in prompts[0]
+    assert told is not and_a_tracked_file, "a step with a diff is reviewed on it"
+    assert step.status is StepStatus.PASSED
+    assert ("git ignores a file" in format_completion_summary(run)) is kept
     await git_coord.finalize(run)
-    assert (Path(run.worktree_path) / "out" / "report.txt").exists() is asked
+    assert (Path(run.worktree_path) / "out" / "report.txt").exists() is kept
 
 
 @requires_git
@@ -270,8 +294,9 @@ async def test_a_re_run_that_makes_nothing_passes_only_when_the_reviewer_agrees(
 @requires_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second", [{"ok": True}, {"ok": False, "issue": "no test"}, {}])
+@pytest.mark.parametrize("re_run", ["does nothing", "takes its own commit back"])
 async def test_a_commit_of_the_first_attempt_does_not_hide_a_re_run_that_made_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: dict, re_run: str
 ) -> None:
     """The agent's own commit stays when the runner's is taken back."""
     step = Step(index=1, title="add a and its test", description="a.txt, test_a.txt")
@@ -285,6 +310,8 @@ async def test_a_commit_of_the_first_attempt_does_not_hide_a_re_run_that_made_no
             await git_coord._git(run.work_dir, "add", "-A")
             await git_coord._git(run.work_dir, "commit", "-m", "a")
             (Path(run.work_dir) / "test_a.txt").write_text("made")
+        elif re_run != "does nothing":
+            await git_coord._git(run.work_dir, "reset", "--hard", step.start_sha)
 
     def judge(prompt: str) -> dict:
         return {"ok": False, "issue": "wrong"} if "+++ b/test_a.txt" in prompt else second
@@ -292,7 +319,7 @@ async def test_a_commit_of_the_first_attempt_does_not_hide_a_re_run_that_made_no
     prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
 
     assert len(turns) == 2 and len(prompts) == 2
-    assert "+++ b/a.txt" in prompts[1]
+    assert ("+++ b/a.txt" in prompts[1]) is (re_run == "does nothing")
     assert step.status is (StepStatus.PASSED if second.get("ok") else StepStatus.FAILED)
     await git_coord.finalize(run)
 
@@ -316,6 +343,31 @@ async def test_a_re_run_that_only_detaches_head_does_not_pass(
     await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": False, "issue": "wrong"})
 
     assert len(turns) == 2 and step.status is StepStatus.FAILED
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_ok", [True, False])
+async def test_work_no_commit_took_does_not_hide_a_re_run_that_made_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_ok: bool
+) -> None:
+    """A hook refuses every commit, so the rejected files stay in the worktree."""
+    step = Step(index=1, title="write a", description="a.txt")
+    run = await _git_run(tmp_path, step)
+    hook = Path(run.repo_root) / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    verdicts = iter([{"ok": False, "issue": "wrong"}, {"ok": second_ok, "issue": "wrong"}])
+
+    async def turn(_step: Step) -> None:
+        (Path(run.work_dir) / "a.txt").write_text("made")
+
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: next(verdicts))
+
+    assert next(verdicts, None) is None, "the re-run has to be reviewed"
+    assert step.status is (StepStatus.PASSED if second_ok else StepStatus.FAILED)
     await git_coord.finalize(run)
 
 

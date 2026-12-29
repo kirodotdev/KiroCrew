@@ -460,7 +460,7 @@ async def execute_single_task(
                     logger.debug("Git revert before retry failed", exc_info=True)
             hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
-            before = await git_coord.head_sha(run) if run.branch_name else ""
+            before = await git_coord.snapshot(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -478,7 +478,7 @@ async def execute_single_task(
             if success and run.branch_name:
                 with suppress(Exception):
                     await git_coord.commit_step(run, task)
-                if await git_coord.unchanged_since(run, before):
+                if await git_coord.adds_nothing(run, task, before):
                     # The reviewer has to find the task done in the files as they are.
                     task.status = TaskStatus.FAILED
                     success = await self_review(
@@ -1765,7 +1765,6 @@ async def self_review(
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
         ignored = [] if diff.strip() else await git_coord.ignored_paths(run)
-        task.ignored_output = git_coord.asks_for_ignored(task, ignored)
         prompt = step_review_prompt(task, diff, ignored)
 
         client, *_ = await sessions.open_task_session(

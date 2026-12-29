@@ -41,7 +41,7 @@ def no_diff_review_prompt(task: Task, ignored: Sequence[str] = ()) -> str:
     """
     lost = (
         "Git ignores these paths, so they are deleted when the run ends:\n"
-        + "".join(f"- {path}\n" for path in ignored[:20])
+        + "".join(f"- {path}\n" for path in ignored)
         + "A file the task asks for that is only there is missing from the result: that is\n"
         "an issue. Caches and build output the task does not ask for are not.\n\n"
         if ignored
