@@ -44,6 +44,26 @@ if TYPE_CHECKING:
     )
 
 
+def _extended_length_path(path: str) -> str:
+    r"""*path* spelled with Windows' extended-length prefix; unchanged elsewhere.
+
+    A Bot worktree sits deep enough that git checks out a tracked file whose full
+    path passes ``MAX_PATH`` (the git runner passes ``core.longpaths=true`` for
+    exactly that). An ordinary Win32 call refuses such a path when the host leaves
+    ``LongPathsEnabled`` at 0, so the file answers as absent. The ``\\?\``
+    namespace lifts the cap. It is added only past ``MAX_PATH``, so a shorter path
+    keeps the plain spelling its callers compare. The prefix needs a fully
+    qualified path and does not accept the UNC spelling, so both are returned as
+    they are.
+    """
+    if os.name != "nt":
+        return path
+    absolute = path if ntpath.isabs(path) else ntpath.abspath(path)
+    if len(absolute) < 260 or absolute.startswith("\\\\"):
+        return path
+    return "\\\\?\\" + absolute
+
+
 def _open_rb_nofollow(path: str) -> int:
     """Open *path* read-only in binary, refusing symlinks, on every platform.
 
@@ -81,7 +101,12 @@ def _open_rb_nofollow(path: str) -> int:
     after it is the same, and another program renaming or deleting the name
     cannot change which file this descriptor reads. The helper opens in
     binary, so the CRT does not text-mode translate the bytes.
+
+    Both the ``lstat`` guard and the open address the extended-length spelling
+    (:func:`_extended_length_path`), so a file a git worktree checked out past
+    ``MAX_PATH`` opens on a host with long paths off instead of reading as absent.
     """
+    open_path = _extended_length_path(path)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     if nofollow and pinned_fs.supports_pinned_walk():
         try:
@@ -111,11 +136,11 @@ def _open_rb_nofollow(path: str) -> int:
             raise
         return fd
     if nofollow:
-        return os.open(path, os.O_RDONLY | nofollow)
-    st = os.lstat(path)
+        return os.open(open_path, os.O_RDONLY | nofollow)
+    st = os.lstat(open_path)
     if _stat_mod.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) != 0:
         raise OSError(errno.ELOOP, "symlinks not allowed", path)
-    return platform_compat.open_file_for_shared_read(path)
+    return platform_compat.open_file_for_shared_read(open_path)
 
 
 def _is_live_memory_store_file(path: str) -> bool:
@@ -345,7 +370,7 @@ def _open_checked_file(
     if is_sensitive_path(path):
         _refuse_if_unverified(path)
         return _OpenDenied("sensitive_path", path)
-    if not os.path.isfile(path):
+    if not os.path.isfile(_extended_length_path(path)):
         return _OpenDenied("not_found", path)
     # Links refused: at every component through the pinned walk on POSIX, at the
     # final name by the lstat guard on Windows -- see _open_rb_nofollow.
