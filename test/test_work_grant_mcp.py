@@ -203,18 +203,24 @@ async def test_a_code_channels_conductor_is_refused_before_anything_is_read(
     assert _granted(records) == () and delivered == []
 
 
-async def test_a_cards_turn_that_may_not_hand_work_on_grants_nothing(
-    records, delivered, monkeypatch
+@pytest.mark.parametrize("turn", ["card_turn_delegation_refused", "remote_credential_caller"])
+async def test_a_turn_that_may_not_hand_work_on_grants_nothing(
+    records, delivered, monkeypatch, turn
 ):
-    """The notice starts a turn on an idle worker, as the routes main refuses such a turn do."""
+    """The notice starts a turn on an idle worker, as the routes main refuses a card's turn
+    and a remote credential's do."""
+    from kiro_crew import remote_turn
     from kiro_crew.dashboard import card_send
 
     item_id = _open_item()
-    monkeypatch.setitem(card_send._running_card_turns, CONDUCTOR, 1)
+    if turn == remote_turn.CODE:
+        monkeypatch.setattr(remote_turn, "is_turn", lambda key: key == CONDUCTOR)
+    else:
+        monkeypatch.setitem(card_send._running_card_turns, CONDUCTOR, 1)
 
     status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
 
-    assert (status, body["code"]) == (403, "card_turn_delegation_refused")
+    assert (status, body["code"]) == (403, turn)
     assert _granted(records) == () and delivered == []
 
 

@@ -127,6 +127,7 @@ async def test_another_harness_is_left_as_it_was(runtime_fabric_on):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_off")
 async def test_with_the_fabric_off_the_question_stays_on_the_queue():
     async with _Engine() as engine:
         await engine.ask(_question(7, "sA"))
