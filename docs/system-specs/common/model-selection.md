@@ -1171,7 +1171,16 @@ its own once the cache refreshes with a list that carries it.
   spec is written with (`_background_agent_model`, `resolve_model("background")` of
   the settings in force), Auto included. The skill judges run on `_bg`, which the
   shared start path (`_ensure_background`) builds from the spec before their claim,
-  so the model they name reaches `_bg` only when that path did not start it. An app's
+  so the model they name reaches `_bg` only when that path did not start it. On the
+  `claude_code` namespace, which cannot resolve `"auto"`, a background worker
+  (`BACKGROUND_WORKER_AGENTS`: `kirocrew-lite`, `kirocrew-heartbeat`) whose spec pins
+  nothing starts on `background_cc_model` (`config/sections_agent_fields.py`): the
+  Background pin when it names a model, else `sonnet`. The provider factory
+  (`acp_model_selection`) puts that tier after `templates.<name>.model` and reads a
+  background caller's `"auto"` as no pin, and the session ladder (`_session_model`)
+  answers it for such a worker with no crew and no `templates.<name>.model`, so the
+  heartbeat does not inherit the chat model there. Both compute it from the settings
+  in memory, never from the agent-state sidecar. On other namespaces an app's
   `run_oneshot` and the heartbeat's start
   (`slack/gateway_runtime/heartbeat_turns.py`) do not yet, and the prompt optimizer
   keeps the ladder on purpose
@@ -1403,7 +1412,7 @@ select is not the account's list" above.
 
 ## The one allowed concrete fallback
 
-The `claude_code` seam's `cc_model` (`_BACKGROUND_CC_MODEL` in `agent_parts/spec_build.py`) is the one
+The `claude_code` seam's `cc_model` (`BACKGROUND_CC_MODEL` in `config/sections_agent_fields.py`, `sonnet`) is the one
 allowed concrete fallback, because that backend cannot resolve `"auto"`. Keep it off
 the default path.
 

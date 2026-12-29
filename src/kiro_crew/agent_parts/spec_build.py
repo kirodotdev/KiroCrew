@@ -18,6 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+# Re-exported through ``kiro_crew.agent`` (the agent-surface contract).
+from kiro_crew.config.sections_agent_fields import (  # noqa: F401
+    BACKGROUND_CC_MODEL as _BACKGROUND_CC_MODEL,
+)
+
 if TYPE_CHECKING:
     from kiro_crew.agent import (
         _BUNDLED_CFG_DIR,
@@ -109,9 +114,8 @@ _MAIN_AGENT_NAME = "kirocrew"
 # Last-resort fallback for the claude_code (CC) seam ONLY: that backend cannot
 # resolve the "auto" sentinel, so an unpinned background role needs a concrete
 # cheap model. The kiro-cli path uses the resolved role model (default "auto").
-# The family alias, not a versioned id: Claude Code resolves it to its current
-# Sonnet (on Bedrock through its own per-family default setting).
-_BACKGROUND_CC_MODEL = "sonnet"
+# The value lives with the provider factory's selection (``background_cc_model``),
+# imported above as ``_BACKGROUND_CC_MODEL``.
 
 
 def _background_agent_model() -> str:
@@ -182,8 +186,9 @@ def _background_cc_model() -> str:
     falls back to :data:`_BACKGROUND_CC_MODEL`; an operator's explicit pin is
     honored when it names a concrete model.
     """
-    m = _background_agent_model()
-    return m if m and m != "auto" else _BACKGROUND_CC_MODEL
+    from kiro_crew.config.sections_agent_fields import background_cc_model
+
+    return background_cc_model(_background_agent_model())
 
 
 def _project_dir() -> Path | None:
