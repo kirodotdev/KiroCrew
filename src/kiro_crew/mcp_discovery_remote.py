@@ -187,6 +187,15 @@ def _needs_authorization(
     return False
 
 
+def _sent_a_key(sent_headers: Mapping[str, str]) -> bool:
+    """Whether the probe sent any configured header with a filled-in value.
+
+    Configured headers are the server's credentials as far as the probe can tell;
+    a value still holding a ``${VAR}`` reference supplied nothing.
+    """
+    return any(not _header_reference_unresolved(v) for v in sent_headers.values())
+
+
 # A challenge comes from an endpoint that has not authenticated anything yet, so
 # every bound here is on untrusted input.
 _MAX_CHALLENGE_LEN = 2048
@@ -468,10 +477,17 @@ async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -
         # OAuth token and calls the server fine. The probe never
         # sees that token (Kiro Crew keeps no credentials), so
         # report "needs_auth" instead of a misleading error.
-        server.status = "needs_auth"
-        server.error = ""
         if not server.auth_challenge and resp.status == 401:
             server.auth_challenge = await advertises_protected_resource(server.url)
+        if not server.auth_challenge and _sent_a_key(server.sent_headers or {}):
+            # A key in another header (``X-Api-Key``) that a server with no
+            # sign-in on offer refused: nothing can sign in to it, so the row
+            # reads as a refused key the owner fixes by editing the header.
+            server.status = "error"
+            server.error = _redirect_error(resp.status, resp.headers, server.url)
+            return
+        server.status = "needs_auth"
+        server.error = ""
         # The GRANT, unlike the challenge, is looked up only on
         # this branch. Its sole reader gates on ``needs_auth``, so
         # on an error row the stat would run -- and
