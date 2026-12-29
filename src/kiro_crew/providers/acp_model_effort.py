@@ -60,8 +60,8 @@ from kiro_crew.agent_sdk.backends import (
     FAST_MODE_CONFIG_OPTION_ID,
     ULTRACODE_CONFIG_OPTION_ID,
     effort_refused_by_model,
+    launch_context_tier,
     launch_effort_supported,
-    long_context_pick,
 )
 from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
 from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort, resolve_effort_for_model
@@ -90,7 +90,7 @@ def changes_context_tier(self: AcpProvider, model_id: str) -> bool:
     return (
         isinstance(client, AcpClient)
         and client.backend in ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH
-        and long_context_pick(client.backend, model_id)[1] != client._launched_long_context
+        and launch_context_tier(client.backend, model_id) != client._launched_long_context
     )
 
 

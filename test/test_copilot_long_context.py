@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -137,7 +138,19 @@ async def test_a_plain_pick_launches_on_the_default_tier(tmp_path, monkeypatch) 
 async def test_an_inherited_pick_leaves_the_tier_to_copilot(tmp_path, monkeypatch, model) -> None:
     argv, client = await _spawn_argv(tmp_path, monkeypatch, model)
     assert "--context" not in argv
-    assert client._launched_long_context is False
+    # Copilot's saved contextTier decided, so the running tier is unknown.
+    assert client._launched_long_context is None
+
+
+@pytest.mark.parametrize("pick", ["model-a", "model-a[1m]"])
+def test_a_concrete_pick_after_an_inherited_launch_relaunches(tmp_path, pick) -> None:
+    from kiro_crew.providers.acp_model_effort import changes_context_tier
+
+    client, _ = _live_client(tmp_path, launched_long=False)
+    client._launched_long_context = None
+    provider = SimpleNamespace(_client=client)
+    assert changes_context_tier(provider, pick) is True
+    assert changes_context_tier(provider, "auto") is False
 
 
 def _live_client(tmp_path, *, launched_long: bool) -> tuple[AcpClient, list]:

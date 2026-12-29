@@ -747,7 +747,7 @@ def _reset_state(self: AcpClient) -> None:
     copilot_config = getattr(self, "_copilot_mcp_config_path", "")
     self._copilot_mcp_config_path = ""
     # No process serves a context tier now; the next spawn records its own.
-    self._launched_long_context = False
+    self._launched_long_context = None
     if copilot_config:
         try:
             os.remove(copilot_config)

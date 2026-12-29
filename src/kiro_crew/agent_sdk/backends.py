@@ -1435,6 +1435,7 @@ from kiro_crew.agent_sdk.backends_models import (  # noqa: E402,F401 - re-export
     effort_config_option_levels,
     effort_config_option_value,
     effort_refused_by_model,
+    launch_context_tier,
     launch_effort_supported,
     long_context_pick,
     model_refusal_phrase,

@@ -58,6 +58,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH,
     LONG_CONTEXT_MODEL_SUFFIX,
     effort_config_option_levels,
+    launch_context_tier,
     long_context_pick,
     model_refusal_phrase,
     with_long_context_variants,
@@ -281,11 +282,12 @@ async def set_model(self: AcpClient, model_id: str) -> None:
         await launch_tuning.switch_launch_model(self, model_id)
         return
     if self.backend in ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH and (
-        long_context_pick(self.backend, model_id)[1] != self._launched_long_context
+        launch_context_tier(self.backend, model_id) != self._launched_long_context
     ):
-        # The context tier was a launch argument and this pick names the other
-        # one: relaunch on it and reload this session, whose startup apply then
-        # sends the bare model on the wire.
+        # The context tier was a launch argument and this pick names another
+        # one, or the launch left the tier to the CLI's saved setting: relaunch on
+        # the named tier and reload this session, whose startup apply then sends
+        # the bare model on the wire.
         await launch_tuning.switch_launch_model(self, model_id)
         return
     # This path deliberately does not scope: an explicit pick must reach the

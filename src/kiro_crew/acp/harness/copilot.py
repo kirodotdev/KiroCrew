@@ -53,7 +53,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_provenance import TOOL_CALL_CACHE_M
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
 from kiro_crew.acp.mcp_startable import prune_unstartable
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT, long_context_pick
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT, launch_context_tier
 from kiro_crew.config.paths import config_dir
 from kiro_crew.hidden_leaf_staging import auth_store_staging_dir
 from kiro_crew.security.paths import is_sensitive_canonical_path, is_sensitive_path
@@ -523,14 +523,14 @@ class CopilotLaunch(ProcessAdapter):
         # shared resolution, so the spawn label stays the harness's ACP arguments.
         # A concrete plain pick names the default tier too, so a persisted
         # ``contextTier`` cannot keep the long tier behind it; no pick, or
-        # ``auto``, inherits the CLI's setting.
-        wire, long_context = long_context_pick(
+        # ``auto``, inherits the CLI's setting and records the tier as unknown.
+        tier = launch_context_tier(
             self.backend, getattr(ctx, "model", None) or session._model or ""
         )
-        session._launched_long_context = long_context
-        if long_context:
+        session._launched_long_context = tier
+        if tier is True:
             argv = [*argv, *_CONTEXT_TIER_ARGS]
-        elif wire and wire.lower() != "auto":
+        elif tier is False:
             argv = [*argv, *_DEFAULT_CONTEXT_TIER_ARGS]
         # The agent spec is translated into this session's MCP array HERE, for the
         # reason every array-backed adapter does it in its own launch: the

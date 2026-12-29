@@ -858,6 +858,17 @@ def long_context_pick(backend: str, model_id: str) -> tuple[str, bool]:
     return model_id, False
 
 
+def launch_context_tier(backend: str, model_id: str) -> bool | None:
+    """The context tier a pick launches *backend* on: True long, False default.
+
+    None for no pick or ``auto``: the launch names no tier and the CLI's own saved
+    setting decides, so the running tier is unknown and any concrete pick differs.
+    """
+    if not model_id or model_id.strip().lower() == "auto":
+        return None
+    return long_context_pick(backend, model_id)[1]
+
+
 def with_long_context_variants(backend: str, rows: list[dict[str, str]]) -> list[dict[str, str]]:
     """*rows* followed by a long-context sibling of each advertised model, for a member.
 
