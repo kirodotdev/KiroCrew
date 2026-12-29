@@ -77,7 +77,7 @@ function createSuccessorHandoff({
    * in a fresh process, which needs an executable to re-exec and one attempt
    * that has not already failed.
    *
-   * @param {boolean} localGatewayOff  this launch started nothing.
+   * @param {boolean} localGatewayOff  this launch runs no gateway.
    * @param {string} remoteTarget      the crew this launch targeted, if any.
    * @returns {boolean}
    */
@@ -85,6 +85,22 @@ function createSuccessorHandoff({
     if (!localGatewayOff) return false;
     if (!remoteTarget) return true;
     return canRelaunchThisApp();
+  }
+
+  // A failed handoff asked for the single-instance lock in vain, so the exit of
+  // any successor asks again. It is shared by all handoffs: while a newer one
+  // runs, an older copy's exit must not take the lock from the newer successor,
+  // and once that one failed too, the older copy may be the one holding it.
+  let lockWanted = false;
+
+  function retakeLock() {
+    try {
+      if (app.requestSingleInstanceLock()) return true;
+      glog("could not re-take the single-instance lock: another instance holds it");
+    } catch (lockError) {
+      glog(`could not re-take the single-instance lock: ${lockError && lockError.message}`);
+    }
+    return false;
   }
 
   /**
@@ -107,14 +123,15 @@ function createSuccessorHandoff({
    * says, because a gateway too old to serve the readiness endpoint is still a
    * gateway holding the port. So an occupied port abandons the handoff with this
    * instance untouched, and only a port that nothing answered on can confirm
-   * one. An answer on such a port means the successor booted, ran its
-   * supervisor, and started a serving backend. A 503 "starting" counts too: the
-   * successor's gateway is bound and only still restoring sessions.
+   * one. "Ready" on such a port means the successor booted, ran its supervisor,
+   * and its backend finished its start. A 503 "starting" does not count: a gateway
+   * answers it before it has loaded most of itself, and can still fail.
    *
    * What remains is a bind between the check and the successor's own bind. That
-   * window is the spawn itself, and losing it costs a killed successor and a
-   * surfaced failure rather than an app that exits into nothing, because the
-   * check is what stands between a foreign gateway and `app.exit`.
+   * window is the spawn itself, plus the loader repaint before it mid-session,
+   * and losing it costs a killed successor and a surfaced failure rather than an
+   * app that exits into nothing, because the check is what stands between a
+   * foreign gateway and `app.exit`.
    *
    * Which port carries that handshake belongs to the caller. A bundle upgrade
    * re-execs the same configuration, so the successor binds this process's own
@@ -131,7 +148,8 @@ function createSuccessorHandoff({
    * its gateway answered, or the bounded wait running out. The failure path
    * kills a successor that is still running so exactly one instance remains,
    * takes the single-instance lock back so a later manual launch still routes
-   * here, and runs the caller's ordinary failure bookkeeping.
+   * here (asking again when a killed successor exits, if the lock was still
+   * held), and runs the caller's ordinary failure bookkeeping.
    *
    * The liveness monitor is stopped for the duration: were it to fire during
    * the handoff it would force-stop the port the successor's gateway is
@@ -184,7 +202,7 @@ function createSuccessorHandoff({
       const window = mainWindow();
       if (window && !window.isDestroyed()) {
         try {
-          window.webContents.loadFile(path.join(dirname, "loading.html"), {
+          await window.webContents.loadFile(path.join(dirname, "loading.html"), {
             query: splashQuery(window, { accent: currentThemeAccent() }),
           });
         } catch { /* window may be tearing down */ }
@@ -192,6 +210,7 @@ function createSuccessorHandoff({
     }
     sendStatus(restartingStatus);
     app.releaseSingleInstanceLock();
+    lockWanted = false;
     let settled = false;
     let gone = false;
     let pollTimer = null;
@@ -222,11 +241,9 @@ function createSuccessorHandoff({
         try { successor.kill(); }
         catch (killError) { glog(`could not stop the unconfirmed successor: ${killError && killError.message}`); }
       }
-      try {
-        if (!app.requestSingleInstanceLock()) glog("could not re-take the single-instance lock: another instance holds it");
-      } catch (lockError) {
-        glog(`could not re-take the single-instance lock: ${lockError && lockError.message}`);
-      }
+      // kill() only signals, so a running successor can still hold the lock here.
+      // Never while this app quits: the next launch would find the lock taken.
+      lockWanted = !quitting() && !retakeLock();
       onFailed({ reason: failureReason, port: expectPort });
       if (!midSession) return;
       const window = mainWindow();
@@ -294,7 +311,7 @@ function createSuccessorHandoff({
       sendStatus(restartingStatus);
       const readiness = await fetchGatewayReadiness(readyUrl);
       if (settled) return;
-      if (readiness === "ready" || readiness === "starting") {
+      if (readiness === "ready") {
         const verdict = await successorOwnsPort();
         if (settled) return;
         if (verdict === "confirm") { confirm(); return; }
@@ -340,6 +357,11 @@ function createSuccessorHandoff({
     });
     successor.once("exit", (code, signal) => {
       gone = true;
+      // Not while this app quits: the next launch would find the lock taken.
+      if (lockWanted && !quitting() && retakeLock()) {
+        lockWanted = false;
+        glog("re-took the single-instance lock: the stopped successor has exited");
+      }
       fail(`exited (code=${code} signal=${signal}) before its gateway answered`);
     });
   }
@@ -381,20 +403,22 @@ function createSuccessorHandoff({
 
   // /api/status and /api/health remain 200 while a gateway drains. /api/ready
   // is the only probe that prevents adopting a process which is about to exit.
-  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`) {
+  // `noAnswer` is the reading for a gateway that accepts and then says nothing in time,
+  // `refused` for one that takes no connection or drops it.
+  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`, { noAnswer = "unknown", refused = "unknown" } = {}) {
     return new Promise((resolve) => {
       const req = http.get(readyUrl, { timeout: 2000 }, (res) => {
         let body = "";
         res.on("data", (chunk) => { body += chunk; });
-        res.on("error", () => resolve("unknown"));
+        res.on("error", () => resolve(refused));
         res.on("end", () => {
           let payload = null;
           try { payload = JSON.parse(body); } catch { /* classify on status alone */ }
           resolve(classifyGatewayReadiness(res.statusCode, payload));
         });
       });
-      req.on("error", () => resolve("unknown"));
-      req.on("timeout", () => { req.destroy(); resolve("unknown"); });
+      req.on("error", () => resolve(refused));
+      req.on("timeout", () => { req.destroy(); resolve(noAnswer); });
     });
   }
 

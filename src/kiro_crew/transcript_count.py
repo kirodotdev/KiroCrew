@@ -15,9 +15,9 @@ It is equivalent line for line, not approximately:
   non-empty lines as one ``splitlines`` over the whole text. Text-mode
   newline translation (``\\r`` / ``\\r\\n`` -> ``\\n``) changes nothing either:
   both are ``splitlines`` boundaries already.
-* Decoding is strict UTF-8 per piece. A multi-byte sequence never contains
-  ``0x0A``, so a piece-wise decode fails exactly when the whole-file decode
-  does, and raises the same ``UnicodeDecodeError`` class.
+* Each piece decodes as UTF-8 with ``errors="replace"``, as the full read
+  does. A multi-byte sequence never contains ``0x0A``, so a piece-wise decode
+  gives the same text as the whole-file decode, U+FFFD for U+FFFD.
 """
 
 from __future__ import annotations
@@ -48,13 +48,12 @@ def message_row(line: str) -> dict | None:
 def count_messages(path: Path | str) -> int:
     """``len`` of the message rows ``_read_messages_locked`` would return for *path*.
 
-    Raises ``OSError`` / ``UnicodeDecodeError`` / ``ValueError`` where the full
-    read does.
+    Raises ``OSError`` / ``ValueError`` where the full read does.
     """
     count = 0
     with open(path, "rb") as handle:
         for piece in handle:
-            for line in piece.decode("utf-8").splitlines():
+            for line in piece.decode("utf-8", errors="replace").splitlines():
                 if message_row(line) is not None:
                     count += 1
     return count
@@ -93,6 +92,14 @@ def _store(path: Path, stamp: tuple[int, int], count: int) -> None:
     with contextlib.suppress(OSError):  # a lost write only costs one recount
         _sidecar(path).parent.mkdir(exist_ok=True)
         atomic_write(_sidecar(path), json.dumps(payload), fsync=False)
+
+
+def store_count(path: Path | str, count: int) -> None:
+    """Store *count* for *path* as it is now, for a writer that knows the count it wrote."""
+    path = Path(path)
+    now = _stamp(path)
+    if now is not None:
+        _store(path, now, count)
 
 
 def stored_count(path: Path | str) -> int | None:

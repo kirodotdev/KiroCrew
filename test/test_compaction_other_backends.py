@@ -15,9 +15,9 @@ Three findings, one class each:
   ``stopReason: end_turn`` with no status frame, and the next ordinary turn read
   14577 with the model answering from a summary.
 * goose serves a manual ``/compact`` inside the turn too.  Driven live on goose
-  1.50.1, ``used`` climbed 1529 -> 2453 over three turns, ``/compact`` answered
+  1.63.0, ``used`` climbed 1172 -> 1400 over four turns, ``/compact`` answered
   ``Compaction complete`` and ``end_turn`` with no status frame, and the next
-  ordinary turn read 1749.
+  ordinary turn read 1275.
 * pi looks the same in SOURCE -- pi-acp 0.0.33 dispatches ``/compact`` before any
   model turn and returns the turn itself -- but it could not be driven here, so it
   does not join on the weaker evidence class.  It stays unclassified, which still
@@ -45,6 +45,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -264,9 +265,9 @@ class TestEveryKnownBackendIsClassified:
 
     #: Known backends deliberately outside all three compaction sets, each with why.
     #:
-    #: ``strands``: the Strands CLI's project mode sends no compaction status and no
-    #: ``usage_update`` (``test/fixtures/acp_frames/strands/``), so neither Crew's
-    #: ``/compact`` nor a recycle at a measured fill can be driven, and whether the
+    #: ``strands``: the Strands CLI's project mode sends no compaction status
+    #: (``test/fixtures/acp_frames/strands/``), so Crew's ``/compact`` cannot be
+    #: driven and the usage 0.6.0 reports is not read for a recycle, and whether the
     #: context is bounded is the PROJECT's choice (strands-harness's
     #: ``context_manager`` defaults to ``"auto"``, an operator's project may pass
     #: ``"off"``). Claiming harness-managed would be true for the bundled project
@@ -567,7 +568,7 @@ class TestTheInlineCompletionLivesOnTheSeam:
         compaction completed that nothing ever ran; withholding it leaves them on
         the arm they were on before the capability existed.
         """
-        handle = AcpSessionHandle.__new__(AcpSessionHandle)
+        handle = bare_session_handle(runtime=None)
         assert handle._compacts_inline() is False
 
     def test_the_arm_is_on_the_wait_not_on_compact(self) -> None:
@@ -663,7 +664,7 @@ class TestABackendNothingCompactsIsRecycled:
         """
         seen: list[dict] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append({"key": key, "success": success, "outcome": outcome})
 
         async with _managed(cfg, _provider_factory(backend=ACP_BACKEND_DEEPSEEK)) as mgr:
@@ -683,7 +684,7 @@ class TestABackendNothingCompactsIsRecycled:
         start telling users their history was thrown away."""
         seen: list[str] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append(outcome)
 
         async with _managed(cfg, _provider_factory(backend=ACP_BACKEND_OPENCODE)) as mgr:
@@ -714,7 +715,7 @@ class TestABackendNothingCompactsIsRecycled:
 
         seen: list[str] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append(outcome)
 
         async with _managed(cfg, raising_factory) as mgr:

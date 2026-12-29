@@ -162,15 +162,15 @@ afterEach(() => {
 })
 
 describe('chat sidebar session row — same-name memory mark (#19472)', () => {
-  it('says own memory on a mate session and shared memory on a custom-agent one', () => {
+  it('says Global memory on a custom-agent session and leaves the mate session bare', () => {
     const { container } = renderSidebar(CHOICES)
-    expect(label(sessionMetaLine(container, 'on-member'))).toBe('reviewer · own memory')
-    expect(label(sessionMetaLine(container, 'on-template'))).toBe('reviewer · shared memory')
+    expect(label(sessionMetaLine(container, 'on-member'))).toBe('reviewer')
+    expect(label(sessionMetaLine(container, 'on-template'))).toBe('reviewer · Global memory')
   })
 
   it('reads a kind-less session as the mate, as name-first resolution does', () => {
     const { container } = renderSidebar(CHOICES)
-    expect(label(sessionMetaLine(container, 'kindless'))).toBe('reviewer · own memory')
+    expect(label(sessionMetaLine(container, 'kindless'))).toBe('reviewer')
   })
 
   it('leaves an agent without a same-name pair unmarked', () => {
@@ -180,8 +180,8 @@ describe('chat sidebar session row — same-name memory mark (#19472)', () => {
 
   it('repeats the marked label in the title for a truncated row', () => {
     const { container } = renderSidebar(CHOICES)
-    const span = sessionMetaLine(container, 'on-member').querySelector('span')!
-    expect(span.getAttribute('title')).toBe('reviewer · own memory')
+    const span = sessionMetaLine(container, 'on-template').querySelector('span')!
+    expect(span.getAttribute('title')).toBe('reviewer · Global memory')
   })
 
   it('marks nothing when the host passes no picker rows', () => {

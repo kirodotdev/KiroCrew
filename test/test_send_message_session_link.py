@@ -18,31 +18,20 @@ nothing:
 from __future__ import annotations
 
 import json
-import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-# Importable stub so api_send_message's inline `from kiro_crew.slack.handler
-# import ...` resolves even without the heavy transitive deps installed, exactly
-# as test_send_message_targeted.py does.
-if "kiro_crew.slack.handler" not in sys.modules:
-    _stub = types.ModuleType("kiro_crew.slack.handler")
-    _stub.is_allowed_user = lambda uid: False  # type: ignore[attr-defined]
-    _stub.is_tracked_channel = lambda cid: False  # type: ignore[attr-defined]
-    sys.modules["kiro_crew.slack.handler"] = _stub
-
-from kiro_crew.dashboard.handlers import api_send_message  # noqa: E402
-from kiro_crew.dashboard.handlers.messaging import _resolve_session_link_url  # noqa: E402
-from kiro_crew.mcp_core import _call_tool  # noqa: E402
-from kiro_crew.mcp_tools.messaging import schemas  # noqa: E402
-from kiro_crew.session_surface import set_dashboard_surfaced  # noqa: E402
-from kiro_crew.validation import SEND_MESSAGE_SCHEMA, validate_tool_args  # noqa: E402
+from kiro_crew.dashboard.handlers import api_send_message
+from kiro_crew.dashboard.handlers.messaging import _resolve_session_link_url
+from kiro_crew.mcp_core import _call_tool
+from kiro_crew.mcp_tools.messaging import schemas
+from kiro_crew.session_surface import set_dashboard_surfaced
+from kiro_crew.testing.fake_channel_wire import FakeWireSession, RecordedRequest, WireResponse
+from kiro_crew.validation import SEND_MESSAGE_SCHEMA, validate_tool_args
 
 _SESSION_KEY = "dashboard:chat-7-1"
 _BARE_KEY = "chat-7-1"
@@ -138,10 +127,17 @@ def _mock_slack():
     return slack
 
 
+def _open_tab(name: str) -> SimpleNamespace:
+    """The open tab called *name*: the link reads the tab's own name off the slot."""
+    return SimpleNamespace(key=name)
+
+
 def _mock_state(slack):
     state = MagicMock()
     state.slack_client = slack
     state.owner_id = "U_OWNER"
+    # Whatever tab the session's key names is open.
+    state.get_slot = _open_tab
     return state
 
 
@@ -423,62 +419,34 @@ _FIRST_ANSWERS = {
 }
 
 
-class _SlackHttpResponse:
-    def __init__(self, status: int, content_type: str, body: str) -> None:
-        self.status = status
-        self.content_type = content_type
-        self.headers = {"Content-Type": content_type}
-        self._body = body
+class _SlackHttp:
+    """The aiohttp session under slack_sdk's AsyncWebClient, and what Slack stored.
 
-    async def json(self):
-        # aiohttp refuses a body not labelled application/json.
-        if self.content_type != "application/json":
-            raise aiohttp.ContentTypeError(
-                MagicMock(), (), status=self.status, message="unexpected mimetype"
-            )
-        return json.loads(self._body)
-
-    async def text(self) -> str:
-        return self._body
-
-
-class _SlackHttpSession:
-    """Stands in for the aiohttp session under slack_sdk's AsyncWebClient."""
-
-    closed = False
+    The session is the shared wire fake, whose responses read through aiohttp's
+    own ``json``, ``text`` and ``raise_for_status``, so slack_sdk sees the
+    answer a real aiohttp response would give it.
+    """
 
     def __init__(self, first_answer: str) -> None:
         self.first_answer = first_answer
         self.posts: list[dict] = []
         self.stored: list[dict] = []
+        self.session = FakeWireSession()
+        self.session.route(
+            "POST", "conversations.open", WireResponse({"ok": True, "channel": {"id": "D_OWNER"}})
+        )
+        self.session.route("POST", "chat.postMessage", self._post_message)
 
-    def request(self, verb: str, url: str, **kwargs):
-        session = self
-
-        class _Exchange:
-            async def __aenter__(self):
-                return session.answer(url, kwargs)
-
-            async def __aexit__(self, *exc) -> bool:
-                return False
-
-        return _Exchange()
-
-    def answer(self, url: str, kwargs: dict) -> _SlackHttpResponse:
-        if url.endswith("conversations.open"):
-            body = '{"ok": true, "channel": {"id": "D_OWNER"}}'
-            return _SlackHttpResponse(200, "application/json", body)
-        assert url.endswith("chat.postMessage"), url
-        payload = dict(kwargs.get("json") or {})
+    def _post_message(self, rec: RecordedRequest) -> WireResponse:
+        payload = dict(rec.json_body)
         self.posts.append(payload)
         if len(self.posts) == 1:
             stored, status, content_type, body = _FIRST_ANSWERS[self.first_answer]
             if stored:
                 self.stored.append(payload)
-            return _SlackHttpResponse(status, content_type, body)
+            return WireResponse(body, status=status, content_type=content_type)
         self.stored.append(payload)
-        body = json.dumps({"ok": True, "ts": f"1712793600.00000{len(self.posts)}"})
-        return _SlackHttpResponse(200, "application/json", body)
+        return WireResponse({"ok": True, "ts": f"1712793600.00000{len(self.posts)}"})
 
 
 async def _send_through_the_real_sdk(first_answer: str, *, caller_blocks: bool):
@@ -487,9 +455,9 @@ async def _send_through_the_real_sdk(first_answer: str, *, caller_blocks: bool):
     from kiro_crew.dashboard.messaging_api import proactive_send
     from kiro_crew.slack.client import RealSlackClient
 
-    http = _SlackHttpSession(first_answer)
+    http = _SlackHttp(first_answer)
     client = RealSlackClient("test-token")
-    client._web = AsyncWebClient(token="test-token", session=http)
+    client._web = AsyncWebClient(token="test-token", session=http.session)
     outcome = proactive_send._SendMessageOutcome()
     section = {"type": "section", "text": {"type": "mrkdwn", "text": _CALLER_TEXT}}
     await proactive_send._post_send_message_to_slack(
@@ -573,9 +541,10 @@ async def test_a_rate_limited_post_is_not_posted_again_and_says_why(caller_block
 # brittle than staging every session shape through the full HTTP handler.
 
 
-def _link_state():
+def _link_state(owner_id: str = "U_OWNER"):
     state = MagicMock()
-    state.owner_id = "U_OWNER"
+    state.owner_id = owner_id
+    state.get_slot = _open_tab
     return state
 
 
@@ -632,8 +601,7 @@ async def test_resolver_channel_origin_cron_omits_link(fixed_token, surfaced) ->
 @pytest.mark.asyncio
 async def test_resolver_mints_no_token_without_owner(fixed_token) -> None:
     """No owner id means no owner DM to post to, so no token is minted."""
-    state = MagicMock()
-    state.owner_id = ""
+    state = _link_state(owner_id="")
     with patch("kiro_crew.dashboard.handlers.messaging.KiroCrewConfig") as cfg_cls:
         cfg_cls.load.return_value = _cfg()
         url = await _resolve_session_link_url(state, "", _SESSION_KEY)
@@ -648,10 +616,11 @@ async def test_no_button_to_a_named_channel(mock_sel, fixed_token) -> None:
     slack = _mock_slack()
     state = _mock_state(slack)
     app = _make_app(state)
-    stub = sys.modules["kiro_crew.slack.handler"]
+    from kiro_crew.slack import handler as slack_handler
+
     with (
         patch("kiro_crew.dashboard.handlers.messaging.KiroCrewConfig") as cfg_cls,
-        patch.object(stub, "is_tracked_channel", lambda cid: True),
+        patch.object(slack_handler, "is_tracked_channel", lambda cid: True),
     ):
         cfg_cls.load.return_value = _cfg()
         async with TestClient(TestServer(app)) as client:

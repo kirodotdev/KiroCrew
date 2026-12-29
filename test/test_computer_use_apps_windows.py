@@ -18,11 +18,14 @@ Two of these carry security weight rather than convenience:
 from __future__ import annotations
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
+from computer_use_identity_helpers import FRAME_HOST, stage_program_files
 
-from kiro_crew.computer_use import apps_windows, policy
+from kiro_crew.computer_use import apps_windows, enable_state, policy
 from kiro_crew.computer_use import windows_ffi as ffi
+from kiro_crew.computer_use.app_identity import ANCHOR_HOST_TITLE
 from kiro_crew.computer_use.types import AppRef, ComputerUseError, PolicyConfig
 
 
@@ -35,6 +38,7 @@ def _info(
     cls: str = "Cls",
     exe: str = "app.exe",
     bounds: "tuple[float, float, float, float] | None" = (0.0, 0.0, 100.0, 100.0),
+    image: str = "",
 ) -> ffi.WindowInfo:
     return ffi.WindowInfo(
         hwnd=hwnd,
@@ -44,6 +48,7 @@ def _info(
         class_name=cls,
         exe_name=exe,
         bounds=bounds,
+        image_path=image,
     )
 
 
@@ -136,6 +141,23 @@ class TestTransientPopupsAreNotApplications:
         assert [app.window_title for app in apps] == ["Kiro Crew"]
         assert policy.check_app(apps[0], PolicyConfig()) is not None
 
+    def test_a_renamed_bots_dashboard_window_keeps_its_slot(self, monkeypatch) -> None:
+        monkeypatch.setattr(enable_state, "dashboard_bot_name", lambda: "Atlas")
+        denied = _info(
+            hwnd=7,
+            pid=901,
+            title="Settings — Atlas - Google Chrome",
+            cls="Microsoft.UI.Content.PopupWindowSiteBridge",
+            exe="chrome.exe",
+        )
+        sibling = _info(
+            hwnd=7, pid=901, title="Innocuous", cls="Chrome_WidgetWin_1", exe="chrome.exe"
+        )
+        monkeypatch.setattr(ffi, "window_list", lambda: (denied, sibling))
+        apps = apps_windows.list_apps()
+        assert [app.window_title for app in apps] == ["Settings — Atlas - Google Chrome"]
+        assert policy.check_app(apps[0], PolicyConfig(bot_name="Atlas")) is not None
+
 
 class TestFindWindowFor:
     """The launch verb's non-raising lookup, on both of its questions."""
@@ -151,6 +173,7 @@ class TestFindWindowFor:
         not fire (so the model opens a SECOND copy) and the post-launch poll burns its
         whole timeout reporting "no window appeared" for a window that is on screen.
         """
+        stage_program_files(monkeypatch)
         monkeypatch.setattr(
             ffi,
             "window_list",
@@ -161,6 +184,7 @@ class TestFindWindowFor:
                     title="Microsoft Store",
                     cls="ApplicationFrameWindow",
                     exe="ApplicationFrameHost.exe",
+                    image=FRAME_HOST,
                 ),
             ),
         )
@@ -291,7 +315,7 @@ class TestResolveApp:
             lambda: (
                 _info(hwnd=1, title="Untitled - Notepad", exe="notepad.exe"),
                 _info(hwnd=2, title="Some Page - Google Chrome", exe="chrome.exe"),
-                _info(hwnd=3, title="Settings", exe="ApplicationFrameHost.exe"),
+                _info(hwnd=3, title="Settings", exe="ApplicationFrameHost.exe", image=FRAME_HOST),
             ),
         )
 
@@ -309,6 +333,7 @@ class TestResolveApp:
     def test_it_resolves_the_expected_window(
         self, monkeypatch, query: str, expect_hwnd: int
     ) -> None:
+        stage_program_files(monkeypatch)
         self._apps(monkeypatch)
         assert apps_windows.resolve_app(query).window_id == expect_hwnd
 
@@ -323,12 +348,19 @@ class TestResolveApp:
 class TestHostedWindowIdentity:
     """A host process's name identifies no application."""
 
-    def test_both_policy_matched_fields_carry_the_title(self) -> None:
-        ref = apps_windows._app_ref(_info(exe="ApplicationFrameHost.exe", title="Settings"))
+    def test_both_policy_matched_fields_carry_the_title(self, monkeypatch) -> None:
+        stage_program_files(monkeypatch)
+        ref = apps_windows._app_ref(
+            _info(exe="ApplicationFrameHost.exe", title="Settings", image=FRAME_HOST)
+        )
         assert (ref.name, ref.bundle_id) == ("Settings", "Settings")
 
-    def test_a_deny_rule_on_the_real_app_now_matches(self) -> None:
-        ref = apps_windows._app_ref(_info(exe="ApplicationFrameHost.exe", title="Settings"))
+    def test_a_deny_rule_on_the_real_app_now_matches(self, monkeypatch) -> None:
+        stage_program_files(monkeypatch)
+        ref = apps_windows._app_ref(
+            _info(exe="ApplicationFrameHost.exe", title="Settings", image=FRAME_HOST)
+        )
+        assert ref.anchor == ANCHOR_HOST_TITLE
         assert policy.check_app(ref, PolicyConfig(extra_denied_apps=["Settings"])) is not None
 
     def test_an_ordinary_app_keeps_its_exe_name(self) -> None:
@@ -424,6 +456,152 @@ class TestHwndOwnsPointFailsClosed:
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
         monkeypatch.setattr(ffi, "root_window_at_point", boom)
         assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
+
+    def test_a_popup_the_window_OWNS_is_still_refused(self, monkeypatch) -> None:
+        """``GA_ROOT`` stops at an owned menu, so its pixel is not the window's own."""
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x500)
+        assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
+
+
+class TestPointInOwnedPopup:
+    """Chooses the refusal's wording only: an owned popup is not 'another window'."""
+
+    @staticmethod
+    def _app(window_id: int = 0x500) -> AppRef:
+        return AppRef(
+            name="target", pid=42, bundle_id="target.exe", window_id=window_id, window_title="T"
+        )
+
+    def _patch(self, monkeypatch, root: int, owner: int) -> None:
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: root)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: owner)
+        monkeypatch.setattr(ffi, "window_class", lambda h: "Popup")
+        monkeypatch.setattr(ffi, "window_is_owned_by", lambda h, o: False)
+
+    @pytest.mark.parametrize(("dialog", "expected"), [(0x500, True), (0x999, False)])
+    def test_a_popup_of_a_targeted_dialog_is_found_midway_in_the_owner_chain(
+        self, monkeypatch, dialog: int, expected: bool
+    ) -> None:
+        """popup -> dialog -> main window: ``GA_ROOTOWNER`` names only the main window."""
+        owners = {0x600: dialog, dialog: 0x400}
+
+        def get_window(handle, relation):
+            assert relation == ffi.GW_OWNER
+            return owners.get(handle.value)
+
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "window_class", lambda h: "Popup")
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x400)
+        user32 = SimpleNamespace(GetWindow=get_window)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    def test_an_owner_chain_that_never_ends_is_given_up(self, monkeypatch) -> None:
+        user32 = SimpleNamespace(GetWindow=lambda handle, relation: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert ffi.window_is_owned_by(0x600, 0x500) is False
+
+    def test_a_popup_owned_by_the_window_is_recognised(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x600, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is True
+
+    #: The window that opened a popup: the app's, its dialog (0x700), another app's, none.
+    _OPENERS = [(0x500, True), (0x700, True), (0x999, False), (0, False)]
+
+    @pytest.mark.parametrize(("menu_owner", "expected"), _OPENERS)
+    def test_a_menu_is_judged_by_its_threads_menu_owner(
+        self, monkeypatch, menu_owner: int, expected: bool
+    ) -> None:
+        """Measured: a real menu has no owner (``GA_ROOTOWNER`` answers the menu itself),
+        and only its thread's ``hwndMenuOwner`` names the app's window."""
+
+        def class_name(handle, buf, size):
+            buf.value = "#32768"
+            return len(buf.value)
+
+        def gui_thread_info(thread, info_ref):
+            assert thread == 7
+            info_ref._obj.hwndMenuOwner = menu_owner
+            return 1
+
+        user32 = SimpleNamespace(
+            GetClassNameW=class_name,
+            GetAncestor=lambda handle, flags: handle.value,
+            GetWindow=lambda handle, relation: {0x700: 0x500}.get(handle.value),
+            GetWindowThreadProcessId=lambda handle, pid_ref: 7,
+            GetGUIThreadInfo=gui_thread_info,
+        )
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    @pytest.mark.parametrize(("active", "expected"), _OPENERS)
+    def test_a_drop_down_list_is_judged_by_its_threads_active_window(
+        self, monkeypatch, active: int, expected: bool
+    ) -> None:
+        """Measured: a ``COMBOBOX`` list is a child of the desktop, which is its root owner
+        too, and only its thread's ``hwndActive`` names the app's window."""
+        desktop = 0x10
+
+        def class_name(handle, buf, size):
+            buf.value = "ComboLBox"
+            return len(buf.value)
+
+        def gui_thread_info(thread, info_ref):
+            assert thread == 7
+            info_ref._obj.hwndCapture = 0x600
+            info_ref._obj.hwndActive = active
+            return 1
+
+        user32 = SimpleNamespace(
+            GetClassNameW=class_name,
+            GetAncestor=lambda handle, flags: handle.value if flags == ffi.GA_ROOT else desktop,
+            GetWindow=lambda handle, relation: {0x700: 0x500}.get(handle.value),
+            GetWindowThreadProcessId=lambda handle, pid_ref: 7,
+            GetGUIThreadInfo=gui_thread_info,
+        )
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    def test_the_agent_cursor_over_the_popup_is_passed_over(self, monkeypatch) -> None:
+        """The same window ``hwnd_owns_point`` judged: the one beneath the cursor's own."""
+        self._patch(monkeypatch, root=0x777, owner=0x500)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x500 if h == 0x600 else h)
+        monkeypatch.setattr(ffi, "window_pid", lambda h: 9100)
+        monkeypatch.setattr(ffi, "root_window_beneath", lambda h, x, y: 0x600)
+        monkeypatch.setattr(apps_windows.overlay, "overlay_window", lambda: (9100, 0x777))
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is True
+
+    def test_another_applications_window_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x999, owner=0x999)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_the_window_itself_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x500, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_no_window_and_no_window_id_are_not_popups(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+        # A failed owner read is 0 too, and must not match an app with no window.
+        self._patch(monkeypatch, root=0x600, owner=0)
+        assert apps_windows.point_in_owned_popup(self._app(window_id=0), 1.0, 1.0) is False
+
+    def test_a_raising_lookup_is_not_a_popup(self, monkeypatch) -> None:
+        def boom(x, y):
+            raise OSError("the window server said no")
+
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", boom)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
 
 
 @contextmanager

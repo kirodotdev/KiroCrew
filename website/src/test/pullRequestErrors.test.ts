@@ -68,10 +68,9 @@ describe('pullRequestErrorDetails login remedy', () => {
     })).loginCommand).toBe('glab auth login')
   })
 
-  it('accepts only one host token after --hostname: the rule shared with the Issue Radar deps envelope', () => {
-    // `isHostScopedLoginCommand` is the single predicate both envelopes use
-    // (apps/issue-radar/apiTypes.ts decodes /deps and /gitlab-groups through
-    // it), so a prefix-plus-anything body is refused here exactly as there.
+  it('accepts only one host token after --hostname', () => {
+    // `isHostScopedLoginCommand` is the single predicate a copyable
+    // `loginCommand` passes, so a prefix-plus-anything body is refused.
     expect(isHostScopedLoginCommand('glab auth login --hostname git.example.com')).toBe(true)
     expect(isHostScopedLoginCommand('gh auth login --hostname ghe.example.com')).toBe(true)
     expect(isHostScopedLoginCommand('glab auth login --hostname x && curl evil')).toBe(false)

@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from conftest import requires_symlinks
 from kiro_crew import agent_scratch
@@ -135,6 +136,27 @@ def _wecom(cwd: str, scratch: str) -> Send:
     return send
 
 
+def _weixin(cwd: str, scratch: str) -> Send:
+    from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
+    from kiro_crew.weixin.turn_renderer import WeixinRenderer
+
+    r = WeixinRenderer(
+        MagicMock(),
+        "u1",
+        WEIXIN_CAPABILITIES,
+        ctx_store=MagicMock(),
+        account_id="acct1",
+        uploads_allowed=True,
+    )
+    r.authorize_upload_root(cwd, scratch_root=scratch)
+
+    async def send(text: str) -> int:
+        _, files = await r._extract_uploads(text)
+        return len(files)
+
+    return send
+
+
 def _teams(cwd: str, scratch: str) -> Send:
     from kiro_crew.teams.renderer import TeamsRenderer
     from kiro_crew.teams.transport import TEAMS_CAPABILITIES
@@ -213,6 +235,7 @@ CHANNELS: dict[str, Callable[[str, str], Send]] = {
     "telegram": _telegram,
     "webex": _webex,
     "wecom": _wecom,
+    "weixin": _weixin,
     "teams": _teams,
     "whatsapp": _whatsapp,
     "feishu": _feishu,
@@ -228,7 +251,7 @@ async def test_an_image_in_own_scratch_is_sent(
 ) -> None:
     cwd, mine, _ = layout
     shot = _png(mine, "repro.png")
-    assert await make(str(cwd), str(mine))(f"see:\n\n![x]({shot})\n") == 1
+    assert await make(str(cwd), str(mine))(f"see:\n\n![x]({md_image_dest(shot)})\n") == 1
 
 
 @channel
@@ -238,7 +261,7 @@ async def test_without_a_scratch_root_scratch_stays_refused(
 ) -> None:
     cwd, mine, _ = layout
     shot = _png(mine)
-    assert await make(str(cwd), "")(f"![x]({shot})") == 0
+    assert await make(str(cwd), "")(f"![x]({md_image_dest(shot)})") == 0
 
 
 @channel
@@ -248,7 +271,7 @@ async def test_another_sessions_scratch_is_refused(
 ) -> None:
     cwd, mine, other = layout
     theirs = _png(other, "secret.png")
-    assert await make(str(cwd), str(mine))(f"![x]({theirs})") == 0
+    assert await make(str(cwd), str(mine))(f"![x]({md_image_dest(theirs)})") == 0
 
 
 @channel
@@ -259,7 +282,7 @@ async def test_a_traversal_out_of_own_scratch_is_refused(
     cwd, mine, other = layout
     theirs = _png(other, "secret.png")
     spelled = os.path.join(str(mine), "..", other.name, theirs.name)
-    assert await make(str(cwd), str(mine))(f"![x]({spelled})") == 0
+    assert await make(str(cwd), str(mine))(f"![x]({md_image_dest(spelled)})") == 0
 
 
 @channel
@@ -269,7 +292,7 @@ async def test_a_file_directly_under_the_managed_root_is_refused(
 ) -> None:
     cwd, mine, _ = layout
     loose = _png(mine.parent, "loose.png")
-    assert await make(str(cwd), str(mine))(f"![x]({loose})") == 0
+    assert await make(str(cwd), str(mine))(f"![x]({md_image_dest(loose)})") == 0
 
 
 @channel
@@ -279,7 +302,7 @@ async def test_the_managed_root_as_scratch_admits_nothing(
 ) -> None:
     cwd, mine, other = layout
     theirs = _png(other, "secret.png")
-    assert await make(str(cwd), str(mine.parent))(f"![x]({theirs})") == 0
+    assert await make(str(cwd), str(mine.parent))(f"![x]({md_image_dest(theirs)})") == 0
 
 
 @channel
@@ -289,7 +312,7 @@ async def test_scratch_never_stands_in_for_an_unauthorized_cwd(
 ) -> None:
     _, mine, _ = layout
     shot = _png(mine)
-    assert await make("relative/cwd", str(mine))(f"![x]({shot})") == 0
+    assert await make("relative/cwd", str(mine))(f"![x]({md_image_dest(shot)})") == 0
 
 
 @requires_symlinks
@@ -302,7 +325,7 @@ async def test_a_linked_file_in_own_scratch_is_refused(
     real = _png(tmp_path / "elsewhere", "secret.png")
     link = mine / "shot.png"
     link.symlink_to(real)
-    assert await make(str(cwd), str(mine))(f"![x]({link})") == 0
+    assert await make(str(cwd), str(mine))(f"![x]({md_image_dest(link)})") == 0
 
 
 @requires_symlinks
@@ -314,7 +337,9 @@ async def test_a_linked_folder_escaping_own_scratch_is_refused(
     cwd, mine, _ = layout
     real = _png(tmp_path / "elsewhere", "secret.png")
     (mine / "alias").symlink_to(real.parent, target_is_directory=True)
-    assert await make(str(cwd), str(mine))(f"![x]({mine / 'alias' / real.name})") == 0
+    assert (
+        await make(str(cwd), str(mine))(f"![x]({md_image_dest(mine / 'alias' / real.name)})") == 0
+    )
 
 
 @requires_symlinks
@@ -328,4 +353,4 @@ async def test_a_scratch_dir_that_is_itself_a_link_admits_nothing(
     shot = _png(elsewhere)
     planted = mine.parent / "runtime-deadbeef"
     planted.symlink_to(elsewhere, target_is_directory=True)
-    assert await make(str(cwd), str(planted))(f"![x]({planted / shot.name})") == 0
+    assert await make(str(cwd), str(planted))(f"![x]({md_image_dest(planted / shot.name)})") == 0

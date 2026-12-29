@@ -42,6 +42,7 @@ from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
+from kiro_crew.dashboard.handlers import request_server_page
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
@@ -603,15 +604,20 @@ def test_card_params_carrying_a_credential_or_exfil_link_are_refused():
         assert (exc.value.status, exc.value.code) == (400, "invalid_text")
 
 
-def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path):
+def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path, monkeypatch):
+    # The command the entry names need not be on the host.
+    monkeypatch.setattr(request_server_page, "missing_command", lambda entry, server=None: "")
     store = CardStore(tmp_path / "c.json")
 
     async def go(c):
         r = await c.post(
-            "/api/cards/agent/propose",
+            "/api/cards/agent/request-server",
             json={
-                "kind": "mcp.add_custom",
-                "params": {"servers": {"gh": {"command": "npx", "env": {"T": _FAKE_TOKEN}}}},
+                "action": "add",
+                "source": "custom",
+                "server": "gh",
+                "entry": {"command": "npx", "env": {"T": _FAKE_TOKEN}},
+                "uses_chat_folder": False,
             },
             headers=AGENT,
         )
@@ -659,6 +665,52 @@ def test_a_poll_that_finishes_the_card_is_saved_before_any_tab_hears(world, tmp_
     # Memory agrees with disk: still applying, the poll free to run again.
     assert rec["status"] == "applying" and not rec.get("inflight")
     assert _reload(tmp_path / "c.json").get(rec["id"])["status"] == "applying"
+
+
+def test_a_poll_that_finishes_the_card_expires_its_failed_twin(world, tmp_path, monkeypatch):
+    async def read_state(kind, params, evidence, *, state, app):
+        return {"known": True, "granted": bool(evidence)}
+
+    monkeypatch.setattr(cards, "read_state", read_state)
+    store = CardStore(tmp_path / "c.json")
+    params = catalog.validate_params("connection.connect", {"slug": "github"})
+    twin = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(twin, revision=1, op="apply", index=0)
+    store.record_failure(twin, op="apply", index=0, status=500, body={"code": "x"})
+    store.take_unreported(SLOT)
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"state": "minting"})
+    asyncio.run(store.flush(strict=True))
+
+    async def mint_poll(_request):
+        return web.json_response({"slug": "github", "state": "granted"})
+
+    async def main():
+        app = _app(world, store)
+        app.router.add_get("/api/connections/mint", mint_poll)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            r = await client.get(
+                "/api/connections/mint?slug=github",
+                headers=_card_headers({"id": rec["id"], "revision": 1}, step=1),
+            )
+            frames = [
+                (p["card"]["id"], p["card"]["status"])
+                for k, p in app["state"].frames
+                if k == "card_update"
+            ]
+            return r.status, frames
+        finally:
+            await client.close()
+
+    status, frames = asyncio.run(main())
+    assert status == 200 and rec["status"] == "applied"
+    assert twin["status"] == "expired"
+    assert (twin["id"], "expired") in frames
+    assert [o["id"] for o in store.take_unreported(SLOT)] == [rec["id"]]
+    assert _reload(tmp_path / "c.json").get(twin["id"])["status"] == "expired"
 
 
 def _fresh_home(tmp_path, monkeypatch) -> Path:
@@ -809,6 +861,104 @@ def test_a_write_that_never_reports_back_goes_to_review_not_back_to_pending():
     assert again["replay"] is True
 
 
+def _stuck_between_two_writes(clock):
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    return store, rec
+
+
+def test_a_card_stuck_between_two_writes_settles_partial_one_ttl_after_expiry():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + 1
+    store.sweep()
+    assert rec["status"] == "applying"  # the next load may still continue
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial"
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert "may or may not" not in rec["error"]["message"]
+
+
+def test_a_card_stopped_after_only_a_preview_fails_retryably_not_partial():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    write = rec["plan"]["apply"][0]
+    preview = {"method": "POST", "path": "/api/crew/pixel/capabilities/preview"}
+    rec["plan"]["apply"] = [preview, write]
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "failed" and rec["evidence"] == []
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert rec["error"]["message"] == (
+        "This change stopped before it changed anything. Ask for it again."
+    )
+    assert rec["after"] is None and not store.holds_open_card(SLOT)
+
+
+def test_a_settled_stopped_apply_offers_no_undo_and_says_why():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["after"] is None
+    assert rec["plan"]["undo"] is None and rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+    assert store.public(rec)["plan"]["undo"] is None
+    with pytest.raises(cards.CardError) as refused:
+        store.begin_step(rec, revision=rec["revision"], op="undo", index=0)
+    assert refused.value.code == "undo_unavailable"
+
+
+def test_a_crewmate_create_closed_after_the_bot_was_made_settles_without_undo():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    params = catalog.validate_params(catalog.KIND_CREWMATE_CREATE, {"name": "Rover", "goal": "g"})
+    before = {"exists": False}
+    preview = catalog.build_preview(catalog.KIND_CREWMATE_CREATE, params, before, {})
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_CREWMATE_CREATE,
+        params=params,
+        reason="make rover",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    assert len(rec["plan"]["apply"]) > 1
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(
+        rec, op="apply", index=0, evidence={"name": "rover", "member_id": "m-rover01"}
+    )
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial" and rec["after"] is None
+    assert rec["plan"]["undo"] is None
+    assert rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
+def test_a_stopped_apply_settles_the_same_after_a_reload(tmp_path):
+    clock = Clock()
+    store = CardStore(tmp_path / "cards.json", clock=clock, key=lambda: b"k" * 32)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    again = store.public(store.get(rec["id"]))
+    assert again["status"] == "partial" and again["plan"]["undo"] is None
+    assert again["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
 def test_a_stale_poll_is_admitted_again():
     clock = Clock()
     store = CardStore(None, clock=clock)
@@ -819,6 +969,72 @@ def test_a_stale_poll_is_admitted_again():
     clock.now += cards.INFLIGHT_STALE_SECONDS + 1
     store.sweep()
     assert rec["status"] == "applying" and rec["inflight"] is None
+    assert "step_running" not in store.public(rec)
+
+
+def test_the_public_card_says_a_step_runs_only_while_it_is_in_flight():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    done = _propose(store)
+    stale = _propose(store, params={"path": "chat.verbosity", "value": "brief"})
+    assert "step_running" not in store.public(done)
+    for rec in (done, stale):
+        store.begin_step(rec, revision=rec["revision"], op="apply", index="0")  # a PATCH
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[done["id"]].get("step_running") is True and "inflight" not in shown[done["id"]]
+    store.record_success(done, op="apply", index=0, evidence={})
+    assert "step_running" not in store.public(done)
+    # Past the stale window the write that never reported back goes to review.
+    clock.now += cards.INFLIGHT_STALE_SECONDS + 1
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[stale["id"]]["status"] == "partial" and "step_running" not in shown[stale["id"]]
+
+
+def test_a_write_steps_start_reaches_every_view_before_its_route_runs(world, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+    during: list[dict] = []
+
+    async def go(c):
+        card = await _propose_setting(c)
+        frames = c.server.app["state"].frames
+
+        async def look(_request):
+            during.extend(p["card"] for k, p in frames if k == "card_update")
+
+        world.after_write = look
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, [p["card"] for k, p in frames if k == "card_update"]
+
+    status, frames = _run(world, store, go)
+    assert status == 200
+    assert (during[-1]["status"], during[-1].get("step_running")) == ("applying", True)
+    assert frames[-1]["status"] == "applied" and "step_running" not in frames[-1]
+
+
+@pytest.mark.parametrize("channel", ["none", "failing"])
+def test_a_write_step_runs_and_settles_when_no_tab_can_take_its_frames(world, tmp_path, channel):
+    store = CardStore(tmp_path / "c.json")
+
+    async def failing(_kind, _payload):
+        raise RuntimeError("socket gone")
+
+    async def go(c):
+        card = await _propose_setting(c)
+        c.server.app["state"].deliver_ws_owners = None if channel == "none" else failing
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, store.get(card["id"])
+
+    status, rec = _run(world, store, go)
+    assert status == 200 and world.config["chat.verbosity"] == "ultra-brief"
+    assert rec["status"] == "applied" and not rec.get("inflight")
 
 
 def test_a_one_shot_card_carries_the_wall_time_and_its_instant_in_the_card_zone():
@@ -1011,3 +1227,65 @@ def test_a_dismissed_card_tells_the_crewmate_feed(world, tmp_path, monkeypatch):
 
     assert _run(world, store, go) == 200
     assert told == [SLOT]
+
+
+def _base_build_mcp_add_card(store: CardStore, *, applied: bool) -> dict:
+    """An ``mcp.server`` add card as a build whose add was not mount-only stored it."""
+    params = catalog.validate_params(
+        "mcp.server",
+        {
+            "action": "add",
+            "server": "notes",
+            "entry": {"command": "notes-mcp"},
+            "uses_chat_folder": False,
+        },
+    )
+    before = {"exists": False}
+    preview = catalog.build_preview("mcp.server", params, before, {})
+    # Spelled out literally, so a drift in ``legacy_add_apply`` cannot hide behind itself.
+    preview["apply"] = [
+        {
+            "method": "POST",
+            "path": "/api/mcp/custom",
+            "body": {"servers": {"notes": params["entry"]}, "enable": True},
+        },
+        *preview["apply"][1:],
+    ]
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="mcp.server",
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    if applied:
+        for i in range(len(preview["apply"])):
+            store.begin_step(rec, revision=rec["revision"], op="apply", index=i)
+            store.record_success(rec, op="apply", index=i, evidence={})
+        store.complete_apply(rec, after={"exists": True}, undo=None, undo_reason=None)
+    return json.loads(json.dumps(rec))
+
+
+def test_an_applied_base_build_mcp_add_card_keeps_the_steps_it_ran_with():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=True)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["plan"]["apply"] == rec["plan"]["apply"]
+    assert "mount_only" not in rebuilt["plan"]["apply"][0]["body"]
+
+
+def test_an_unrun_base_build_mcp_add_card_runs_the_mount_only_add():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=False)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["plan"]["apply"][0]["path"] == "/api/mcp/custom"
+    assert rebuilt["plan"]["apply"][0]["body"]["mount_only"] is True
+
+
+def test_an_mcp_add_card_with_any_other_plan_is_still_dropped():
+    rec = _base_build_mcp_add_card(CardStore(None, clock=Clock()), applied=False)
+    rec["plan"]["apply"][0]["body"]["enable"] = False
+    assert cards.rebuild_record(rec) is None

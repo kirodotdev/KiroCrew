@@ -64,9 +64,7 @@ def _payload(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
-# --------------------------------------------------------------------------- #
 # The debounced write
-# --------------------------------------------------------------------------- #
 
 
 def test_an_apply_arms_one_write_for_the_store_it_was_folded_from(
@@ -153,9 +151,7 @@ def test_an_empty_clean_projection_has_nothing_to_flush(submitted: list[tuple[An
     assert SessionTreeProjection().flush_checkpoint() is False
 
 
-# --------------------------------------------------------------------------- #
 # The load: anything it cannot prove is no checkpoint at all
-# --------------------------------------------------------------------------- #
 
 
 def test_a_well_formed_checkpoint_loads_every_half(submitted: list[tuple[Any, ...]]) -> None:
@@ -302,9 +298,7 @@ def test_a_refused_save_through_the_debounced_write_leaves_the_finding(
     assert proj._dirty is True, "a refused write must leave the state owing one"
 
 
-# --------------------------------------------------------------------------- #
 # The codec: a row is refused, never coerced or truncated
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -389,9 +383,7 @@ def test_every_door_refuses_an_over_long_string() -> None:
     assert stp._edge_within_bounds(EdgeRecord(slot="a", parent_slot=None, at=1, sid="s")) is True
 
 
-# --------------------------------------------------------------------------- #
 # ``kirocrew doctor`` reports a checkpoint that is not being saved
-# --------------------------------------------------------------------------- #
 
 
 def test_doctor_reports_a_checkpoint_that_is_not_being_saved(

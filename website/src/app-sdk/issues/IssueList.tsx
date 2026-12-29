@@ -66,7 +66,12 @@ function useTypedFilter(initial: string, commit: (value: string) => void): [stri
   ]
 }
 
-function FilterBar({ filters, onChange }: { filters: Filters; onChange: FilterUpdate }) {
+/** ServiceNow records have no labels, and the route refuses a labels filter for them. */
+const NO_LABELS: ReadonlySet<IssueSearchRequest['provider']> = new Set(['servicenow'])
+/** Providers whose `raw` query is ANDed with the structured filters rather than replacing them. */
+const RAW_ANDS_FILTERS: ReadonlySet<IssueSearchRequest['provider']> = new Set(['servicenow'])
+
+function FilterBar({ filters, onChange, withLabels }: { filters: Filters; onChange: FilterUpdate; withLabels: boolean }) {
   const [text, setText] = useTypedFilter(filters.text ?? '', v => onChange(prev => ({ ...prev, text: v.trim() || undefined })))
   const [assignee, setAssignee, showAssignee] = useTypedFilter(filters.assignee ?? '', v => onChange(prev => ({ ...prev, assignee: v.trim() || undefined })))
   const [labels, setLabels] = useTypedFilter((filters.labels ?? []).join(', '), v => onChange(prev => ({ ...prev, labels: splitLabels(v) })))
@@ -98,9 +103,11 @@ function FilterBar({ filters, onChange }: { filters: Filters; onChange: FilterUp
         {mine ? <UserCheck size={13} aria-hidden="true" /> : <User size={13} aria-hidden="true" />}
         {i18nT('appSdk.issues.assigned_to_me')}
       </button>
-      <input className={`${input} flex-[1_1_6rem]`} value={labels}
-        aria-label={i18nT('appSdk.issues.filter_labels')}
-        placeholder={i18nT('appSdk.issues.filter_labels_placeholder')} onChange={e => setLabels(e.target.value)} />
+      {withLabels && (
+        <input className={`${input} flex-[1_1_6rem]`} value={labels}
+          aria-label={i18nT('appSdk.issues.filter_labels')}
+          placeholder={i18nT('appSdk.issues.filter_labels_placeholder')} onChange={e => setLabels(e.target.value)} />
+      )}
     </div>
   )
 }
@@ -127,15 +134,23 @@ export default function IssueList({ query, view = 'condensed', showFilters = fal
   }
   const setFilters: FilterUpdate = update => setEdited(prev => ({ ...prev, filters: update(prev.filters) }))
   const effective: IssueSearchRequest = { ...query, ...filters }
-  const { issues, isLoading, error, hasNextPage, fetchNextPage, isFetchingNextPage, refetch } = useIssues(effective)
+  const { issues, isLoading, error, hasNextPage, fetchNextPage, isFetchingNextPage, isFetchNextPageError, refetch } = useIssues(effective)
 
   if (error instanceof AppApiPermissionError) {
+    const message = i18nT('appSdk.issues.not_declared', { path: ISSUES_PATH })
     return (
       <ErrorNotice
         variant="inline"
         testId="app-issue-list-not-declared"
-        message={i18nT('appSdk.issues.not_declared', { path: ISSUES_PATH })}
+        message={message}
         askAgent
+        // Says what the agent does here, so it does not read as a second
+        // person to fix what only the app's developer can change.
+        askAgentLabel={i18nT('appSdk.refusal.ask_agent')}
+        // The draft asks for that explanation, not the error hand-off's fix.
+        askAgentPrompt={i18nT('appSdk.refusal.ask_agent_prompt', { message })}
+        // The longer label beside the message squeezes it to a word per line on a phone.
+        actionPlacement="below-on-phone"
       />
     )
   }
@@ -145,8 +160,8 @@ export default function IssueList({ query, view = 'condensed', showFilters = fal
     <div className="flex min-w-0 flex-col gap-2" data-testid="app-issue-list">
       {/* Keyed by the app's query so a new one resets what the boxes hold. */}
       {/* A raw query replaces the structured filters at the route, so the bar
-          would show choices that change nothing. */}
-      {showFilters && !query.raw && <FilterBar key={queryKey} filters={filters} onChange={setFilters} />}
+          would show choices that change nothing; ServiceNow ANDs them instead. */}
+      {showFilters && (!query.raw || RAW_ANDS_FILTERS.has(query.provider)) && <FilterBar key={queryKey} filters={filters} onChange={setFilters} withLabels={!NO_LABELS.has(query.provider)} />}
       {isLoading ? <ListSkeleton view={view} /> : failure && issues.length === 0 ? (
         <div className="flex flex-col items-start gap-1.5">
           <ErrorNotice variant="inline" testId="app-issue-list-error" message={failure.message || i18nT('appSdk.issues.load_failed')} askAgent />
@@ -170,10 +185,13 @@ export default function IssueList({ query, view = 'condensed', showFilters = fal
             ))}
           </ul>
           {failure && <ErrorNotice variant="inline" testId="app-issue-list-error" message={failure.message || i18nT('appSdk.issues.load_failed')} askAgent />}
-          {hasNextPage && (
-            <button type="button" onClick={fetchNextPage} disabled={isFetchingNextPage}
+          {/* A failure's text can ask for Retry: the button reads that way and
+              asks for the failed page again, or reads the list again when a
+              refresh failed. */}
+          {(hasNextPage || failure) && (
+            <button type="button" onClick={failure && !isFetchNextPageError ? refetch : fetchNextPage} disabled={isFetchingNextPage}
               className="h-8 cursor-pointer self-center rounded-md border border-border bg-transparent px-3 text-[12px] text-muted hover:text-text disabled:cursor-default disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-              {isFetchingNextPage ? i18nT('appSdk.issues.loading_more') : i18nT('appSdk.issues.load_more')}
+              {isFetchingNextPage ? i18nT('appSdk.issues.loading_more') : failure ? i18nT('appSdk.issues.retry') : i18nT('appSdk.issues.load_more')}
             </button>
           )}
         </>

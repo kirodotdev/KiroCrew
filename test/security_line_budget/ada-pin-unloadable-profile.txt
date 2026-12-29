@@ -1,0 +1,2 @@
++23
+A governance profile that could not be loaded may have pinned the pin-only rows and lost its bind, so the effective-list builders, the no-config default set and the Settings snapshot add every pin-only row while the profile store reports a load failure; the new accessor is exported through the security facade.

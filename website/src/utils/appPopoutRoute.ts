@@ -14,14 +14,14 @@ import { appPathname, routerBasename } from '../lib/basePath'
  * The chat and artifact pop-outs render ONE component pinned to ONE URL
  * (`/popout/chat`, `/popout/artifact/<slug>`); nothing inside them navigates
  * by path. An app page is different: an app owns its own sub-path navigation
- * (`/aws-control/usage`), a "go to chat" exit (`navigate('/chat?sid=…')`), and
+ * (`/my-app/usage`), a "go to chat" exit (`navigate('/chat?sid=…')`), and
  * reads `useLocation()` to pick its view. Every one of those is spelled as an
  * absolute dashboard path inside the app, and none of it can be rewritten
  * without touching every app — including third-party ones the host never sees.
  *
  * So instead of rewriting the apps, the pop-out window mounts the router at
  * `<base>/popout/app`. The app then sees exactly the paths it sees in the main
- * dashboard (`/aws-control/usage`), while the document URL stays under
+ * dashboard (`/my-app/usage`), while the document URL stays under
  * `/popout/app/…` for the whole life of the window — which is what keeps the
  * shell's load-time `isPopout` true across a reload, and what keeps a copied
  * URL re-opening as a pop-out rather than as a second full dashboard.
@@ -44,7 +44,7 @@ const APP_STORE_SEGMENTS = new Set(['library', '-'])
  * The app an in-dashboard path is on, as the ROUTE the pop-out is keyed by, or
  * `null` when the path is not an app page.
  *
- *  - `/aws-control/usage` → `/aws-control` when `hasBuiltin('/aws-control')`.
+ *  - `/my-app/usage` → `/my-app` when `hasBuiltin('/my-app')`.
  *    The first segment is the builtin's route (the `/:builtinApp/*` arm); the
  *    rest is the app's own sub-path and is not part of its identity.
  *  - `/apps/<name>` → `/apps/<name>`: an AppHost-routed installed app. Exactly
@@ -53,8 +53,9 @@ const APP_STORE_SEGMENTS = new Set(['library', '-'])
  *  - `/apps`, `/apps/library`, `/apps/detail/x`, `/chat`, `/settings` → `null`.
  *
  * `hasBuiltin` is injected rather than imported so this module stays free of
- * the component registry (and its lazy page imports): the one caller that has
- * to decide on a live route passes `hasBuiltinComponent`.
+ * the component registry (and its lazy page imports): a caller that decides on
+ * a live route passes `popoutPageCheck`'s judge (`pages/corePopoutPages.tsx`),
+ * which also knows an adopted former built-in's legacy route.
  */
 export function appRouteOf(pathname: string, hasBuiltin: (route: string) => boolean): string | null {
   const segs = pathname.split('/').filter(Boolean)
@@ -70,7 +71,7 @@ export function appRouteOf(pathname: string, hasBuiltin: (route: string) => bool
  * The app route an app pop-out DOCUMENT path names, or `null` when the path is
  * not under {@link APP_POPOUT_PREFIX} (or names no app at all).
  *
- *  - `/popout/app/aws-control/usage` → `/aws-control`
+ *  - `/popout/app/my-app/usage` → `/my-app`
  *  - `/popout/app/apps/foo`          → `/apps/foo`
  *  - `/popout/chat/x`, `/popout/app` → `null`
  *
@@ -130,7 +131,7 @@ export function appPopoutRouterBasename(pathname: string, base: string): string 
 }
 
 /**
- * The pop-out window URL path for an app route: `/popout/app/aws-control`,
+ * The pop-out window URL path for an app route: `/popout/app/my-app`,
  * `/popout/app/apps/foo`. Root-relative and base-less; the caller adds the
  * build base and origin.
  */

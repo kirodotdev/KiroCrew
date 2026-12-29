@@ -8,7 +8,7 @@
  * an empty settings form, a missing `animations` inline renders blank pack
  * thumbnails, and a width computed from the current window accumulates.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const settings = {
   petInstance: 'self',
@@ -69,6 +69,13 @@ vi.mock('../pet/petBridge', () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   ;(window as unknown as { mochi?: unknown }).mochi = { setPanelWidth }
+})
+
+// The setup does not undo vi.stubGlobal, and this file stubs only inside tests
+// (fetch, open, URL), so each test's stubs end with it. A URL stub that outlived
+// its test made every later `new URL()` throw.
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 async function loadApi() {
@@ -322,41 +329,80 @@ describe('built-in pack', () => {
 })
 
 describe('openWidgetExternal sandboxing', () => {
-  it('hosts untrusted widget HTML inside a sandboxed iframe, not as a top-level doc', async () => {
+  /** The tab `window.open` hands back; its frame loader says it is ready on the
+   *  next tick, as the loaded host page would. */
+  function tabOn() {
+    const tab = {
+      closed: false,
+      postMessage: vi.fn(),
+      close: vi.fn(() => { tab.closed = true }),
+    }
+    queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { source: tab as unknown as Window, data: { type: 'kirocrew-popout:ready' } })))
+    return tab
+  }
+
+  async function popOut(mint: () => Promise<{ url: string }>, refuse = false) {
     const api = await loadApi()
-    let captured = ''
-    const openSpy = vi.fn()
-    vi.stubGlobal('open', openSpy)
-    vi.stubGlobal('URL', {
-      createObjectURL: (b: Blob) => {
-        // Blob text is sync-readable in jsdom via the FileReader-less shim; fall
-        // back to capturing the parts through a Response for portability.
-        ;(b as Blob)
-          .text()
-          .then((t) => {
-            captured = t
-          })
-          .catch(() => undefined)
-        return 'blob:mock'
-      },
-      revokeObjectURL: vi.fn(),
+    // The same module instance mochiApi just imported (loadApi reset the registry).
+    const client = (await import('../../../api/client')).api
+    const minted = vi.spyOn(client, 'sandboxDocUrl').mockImplementation(mint)
+    const parts: string[] = []
+    const realBlob = globalThis.Blob
+    vi.spyOn(globalThis, 'Blob' as never).mockImplementation(function (...args: unknown[]) {
+      const given = args[0] as BlobPart[]
+      if (typeof given[0] === 'string') parts.push(given[0] as string)
+      return new realBlob(given, args[1] as BlobPropertyBag | undefined)
+    })
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    let tab: ReturnType<typeof tabOn> | null = null
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => {
+      if (refuse) return null
+      tab = tabOn()
+      return tab as unknown as Window
     })
     const widget = '<script>localStorage.clear()</script><img src="x" onerror="boom()">'
-    api.openWidgetExternal(widget, 'My Widget')
-    // let the blob.text() microtask resolve
-    await Promise.resolve()
-    await new Promise((r) => setTimeout(r, 0))
-    expect(openSpy).toHaveBeenCalledWith('blob:mock', '_blank', 'noopener')
-    // The widget is carried inside a sandbox="allow-scripts" (null-origin) iframe's
-    // srcdoc attribute, NOT as the top-level document (which would inherit the
-    // dashboard origin).
-    expect(captured).toContain('<iframe sandbox="allow-scripts" srcdoc="')
-    expect(captured).toContain('<title>My Widget</title>')
-    // The widget's double-quotes are entity-escaped, so it cannot terminate
-    // srcdoc="..." and escape into live top-level host markup — this is the
-    // origin-isolation guarantee, and it comes from DOM serialization, not a
-    // hand-rolled escaper.
-    expect(captured).not.toContain('onerror="boom()"')
-    expect(captured).toContain('onerror=&quot;boom()&quot;')
+    const opened = await api.openWidgetExternal(widget, 'My Widget')
+    return { opened, minted, host: parts[0] ?? '', openSpy, widget, tab: tab as ReturnType<typeof tabOn> | null }
+  }
+
+  it('hosts untrusted widget HTML in a sandboxed iframe loading its own minted URL', async () => {
+    const { opened, minted, host, openSpy, widget, tab } = await popOut(async () => ({ url: '/sandbox-doc/pop/tok' }))
+    expect(opened).toBe(true)
+    // Opened inside the click, without noopener (its handle is how the URL
+    // reaches the tab); the tab's loader drops the opener before the widget loads.
+    expect(openSpy).toHaveBeenCalledWith('blob:mock', '_blank')
+    // The widget is the document the mint received, never markup in this host
+    // page: a srcdoc here would run under this window's script policy, and the
+    // host page itself would hold the widget at the dashboard's origin.
+    expect(minted).toHaveBeenCalledWith(widget)
+    expect(host).not.toContain('localStorage.clear()')
+    expect(host).not.toContain('boom()')
+    expect(host).not.toContain('srcdoc')
+    expect(host).toContain('<iframe sandbox="allow-scripts" data-popout-frame="">')
+    expect(host).toContain('<title>My Widget</title>')
+    // The host page's one script is its frame loader, a loaded file with no
+    // inline text, told to drop the opener.
+    const scripts = Array.from(new DOMParser().parseFromString(host, 'text/html').querySelectorAll('script'))
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0].textContent).toBe('')
+    expect(scripts[0].hasAttribute('data-popout-frame-loader')).toBe(true)
+    expect(scripts[0].hasAttribute('data-sever-opener')).toBe(true)
+    expect(tab!.postMessage).toHaveBeenCalledWith(
+      { type: 'kirocrew-popout:frame', url: `${window.location.origin}/sandbox-doc/pop/tok` },
+      window.location.origin,
+    )
+  })
+
+  it('closes the tab and resolves false when the document cannot be minted', async () => {
+    const { opened, tab } = await popOut(async () => { throw new Error('503') })
+    expect(opened).toBe(false)
+    expect(tab!.close).toHaveBeenCalled()
+  })
+
+  it('resolves false and mints nothing when the window is refused', async () => {
+    const { opened, minted } = await popOut(async () => ({ url: '/sandbox-doc/pop/tok' }), true)
+    expect(opened).toBe(false)
+    expect(minted).not.toHaveBeenCalled()
   })
 })

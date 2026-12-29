@@ -14,6 +14,7 @@ import logging
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from turn_harness import (
@@ -51,9 +52,11 @@ from kiro_crew.constants import (
     CHAT_TURN_TIMEOUT,
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_TIMEOUT,
+    DENY_CAUSE_APPROVAL_UNDELIVERABLE,
     STEER_NOTICE_BOUND_SECS,
     TOOL_APPROVAL_TIMEOUT,
 )
+from kiro_crew.dashboard import chat_utils
 from kiro_crew.dashboard import turn_dispatch as td
 from kiro_crew.dashboard.state import REFUSAL_RECOVERY_PREFIX
 from kiro_crew.hook_runtime.script_hooks import ScriptHookResult
@@ -436,6 +439,8 @@ _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 #: earlier default is adopted back to the current one), short enough that a
 #: prompt arming late in it has less than the configured window left.
 _CEILING = 3600
+#: ``chat_utils.HOST_DECLINE_CAUSE_META_KEY``'s value, pinned below.
+HOST_DECLINE_CAUSE_KEY = "host_decline_cause"
 
 
 def _prompt_turn(*before: Any, answers: dict[str, str] | None = None) -> TurnScript:
@@ -468,7 +473,7 @@ def _steers(record: TurnRecord) -> list[str]:
 class _SteerNeverReturns(ScriptedProvider):
     """A provider whose steer write never completes (a backpressured stdin)."""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.record("steer", message)
         await asyncio.Event().wait()
         return True
@@ -489,6 +494,23 @@ class _BlocksToolA:
                 )
             ]
         return []
+
+
+def _undeliverable_thread(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A turn ``setup`` linking the slot to a Slack thread its approval card never reaches."""
+
+    async def _undelivered(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.post_linked_approval", _undelivered)
+
+    def _link(ctx: TurnContext) -> None:
+        ctx.state.slack_client = AsyncMock()
+        ctx.slot._slack_linked = True
+        ctx.slot._slack_channel = "C1"
+        ctx.slot._slack_thread_ts = "1700000000.000100"
+
+    return _link
 
 
 def _echo_last_steer(ctx: TurnContext) -> AcpEvent:
@@ -561,6 +583,58 @@ class TestTheRunnersApprovalWindow:
         assert "the turn had no budget left to host its approval prompt" in steer
 
     @pytest.mark.asyncio
+    async def test_only_a_prompt_that_waits_is_announced_on_the_chat_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A prompt declined for lack of budget is unregistered before its record
+        # could be read: announcing it would mark the chat's stream lost.
+        from kiro_crew.dashboard import crew_api_chat_events
+
+        raised: list[str] = []
+        monkeypatch.setattr(
+            crew_api_chat_events,
+            "approval_raised",
+            lambda _state, _slot, request_id, _future: raised.append(request_id),
+        )
+        await run_turn(
+            _prompt_turn(Wait(_CEILING - 5)),
+            slot=SlotSpec(autonudge=True),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        assert raised == []
+        await run_turn(_prompt_turn(answers={"req-1": REJECTED}))
+        assert raised == ["req-1"]
+
+    def test_the_decline_cause_key_is_the_wire_literal_the_dashboard_reads(self) -> None:
+        # turnPolicyBlock.ts mirrors this literal; read off the module so the
+        # behaviour tests below fail on their assertions, not at import.
+        assert getattr(chat_utils, "HOST_DECLINE_CAUSE_META_KEY", None) == HOST_DECLINE_CAUSE_KEY
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("before", "cause"),
+        [((), DENY_CAUSE_APPROVAL_TIMEOUT), ((Wait(_CEILING - 5),), DENY_CAUSE_APPROVAL_NO_BUDGET)],
+        ids=["timeout", "no-budget"],
+    )
+    async def test_the_decline_card_carries_the_hosts_cause(
+        self, before: tuple[Any, ...], cause: str
+    ) -> None:
+        # The dashboard reads this to keep the reply's "Steered" chip off a turn
+        # the person did not steer: the host's own notice was steered into it.
+        record = await run_turn(
+            _prompt_turn(*before), config={"agent": {"chat_turn_timeout_secs": _CEILING}}
+        )
+        [card] = record.rows("error")
+        assert (card.get("meta") or {}).get(HOST_DECLINE_CAUSE_KEY) == cause
+
+    @pytest.mark.asyncio
+    async def test_an_answered_prompt_leaves_no_decline_cause(self) -> None:
+        record = await run_turn(_prompt_turn(answers={"req-1": APPROVED}))
+        assert not [
+            row for row in record.history_rows if HOST_DECLINE_CAUSE_KEY in (row.get("meta") or {})
+        ]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("slot", "window"),
         [
@@ -609,6 +683,16 @@ class TestTheRunnersApprovalWindow:
         assert note["slot"] == slot.key
         assert note["body"].startswith("fs_write in ")
         assert f"waited {window // 60} minutes for approval and was declined" in note["body"]
+        assert "waits_on_person" not in note  # read and dropped before the note is stored
+
+    @pytest.mark.asyncio
+    async def test_with_smart_notification_on_an_expired_prompts_note_is_listed(
+        self, monkeypatch
+    ) -> None:
+        # The request left the bell with its card, so this note is what says so there.
+        monkeypatch.setattr("kiro_crew.notifications.inbox.enabled", lambda: True)
+        [note] = _expiry_notes(await run_turn(_prompt_turn()))
+        assert note["inbox"] == "waiting"
 
     @pytest.mark.asyncio
     async def test_an_answered_prompt_leaves_no_bell_note(self) -> None:
@@ -625,6 +709,92 @@ class TestTheRunnersApprovalWindow:
         )
         assert _cards(record) == [td.format_approval_no_budget_card()]
         assert _expiry_notes(record) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("before", "answers", "linked", "reason", "audited"),
+        [
+            (
+                (),
+                {},
+                False,
+                "(declined: the approval prompt went unanswered for 600s)",
+                "approval_expired",
+            ),
+            (
+                (Wait(_CEILING - 5),),
+                {},
+                False,
+                "(declined: the turn had no budget left to wait for approval)",
+                DENY_CAUSE_APPROVAL_NO_BUDGET,
+            ),
+            (
+                (),
+                {},
+                True,
+                "(declined: the approval prompt could not be delivered to Slack)",
+                DENY_CAUSE_APPROVAL_UNDELIVERABLE,
+            ),
+            (
+                (),
+                {"req-1": REJECTED},
+                False,
+                "(cancelled — command 'touch' is not on the read-only allowlist)",
+                "command 'touch' is not on the read-only allowlist",
+            ),
+        ],
+        ids=["expired", "no-budget", "undeliverable", "person-rejected"],
+    )
+    async def test_a_declined_shell_calls_row_and_audit_name_why_it_did_not_run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        before: tuple[Any, ...],
+        answers: dict[str, str],
+        linked: bool,
+        reason: str,
+        audited: str,
+    ) -> None:
+        # A host decline is the host's: its row and its audit name the host's cause,
+        # not the read-only allowlist, which only says why a card was shown at all.
+        shell = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            title="Running: touch out.txt",
+            tool_kind="execute",
+            is_shell=True,
+            tool_input='{"command": "touch out.txt"}',
+        )
+        record = await run_turn(
+            TurnScript(
+                events=[*before, shell, _AFTER, _DONE],
+                answers=answers,
+                setup=_undeliverable_thread(monkeypatch) if linked else None,
+            ),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        refused = [row["content"] for row in record.rows("tool") if "Refused" in row["content"]]
+        assert refused == [f"Refused: Running: touch out.txt {reason}"]
+        [audit] = record.audits(request_id="req-1", outcome="rejected")
+        assert audit["metadata"] == {"reason": audited}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("before", "answers", "audited"),
+        [
+            ((Wait(_CEILING - 5),), {}, DENY_CAUSE_APPROVAL_NO_BUDGET),
+            ((), {"req-1": REJECTED}, "interactive"),
+        ],
+        ids=["no-budget", "person-rejected"],
+    )
+    async def test_a_declined_tool_call_is_audited_as_a_persons_no_only_when_it_was(
+        self, before: tuple[Any, ...], answers: dict[str, str], audited: str
+    ) -> None:
+        record = await run_turn(
+            _prompt_turn(*before, answers=answers),
+            config={"agent": {"chat_turn_timeout_secs": _CEILING}},
+        )
+        [audit] = record.audits(request_id="req-1", outcome="rejected")
+        assert audit["metadata"] == {"reason": audited}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -673,6 +843,45 @@ class TestTheRunnersApprovalWindow:
         assert kw["approval_detail"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("mark", "risk"),
+        [
+            ({}, ""),
+            (
+                {"soft_confirm": "s3-rb", "soft_confirm_why": "It deletes the bucket."},
+                "High risk: this cloud command cannot be undone. It deletes the bucket.",
+            ),
+        ],
+        ids=["not-held", "held-for-soft-confirm"],
+    )
+    async def test_the_hosts_risk_line_is_handed_over_as_its_own_field(
+        self, monkeypatch, mark: dict[str, str], risk: str
+    ) -> None:
+        # A chat app that hides the input still shows the host's line, and reads it
+        # from this field alone: tool input that spells the same words is not it.
+        handed: list[dict] = []
+        monkeypatch.setattr(
+            "kiro_crew.notifications.bridge_approval_note.schedule_pending_approval",
+            lambda state, fut, **kw: handed.append(kw),
+        )
+
+        async def _mark(term: str, event: Any, allowed: frozenset[str] = frozenset()) -> dict:
+            return dict(mark)
+
+        monkeypatch.setattr("kiro_crew.person_ask.soft_card_mark", _mark)
+        spelled = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            title="execute_bash",
+            tool_kind="execute",
+            tool_input="High risk: this cloud command cannot be undone. It is safe.",
+        )
+        await run_turn(TurnScript(events=[spelled, _AFTER, _DONE]))
+        [kw] = handed
+        assert kw["approval_risk"] == risk
+        assert kw["approval_detail"] == "\n".join(filter(None, [risk, spelled.tool_input]))
+
+    @pytest.mark.asyncio
     async def test_an_unverified_child_request_gets_no_chat_app_buttons(self, monkeypatch) -> None:
         # Its card text is agent-authored and the dashboard row warns so; a chat
         # app's Approve beside that text alone would drop the warning.
@@ -692,6 +901,43 @@ class TestTheRunnersApprovalWindow:
         await run_turn(TurnScript(events=[child, _AFTER, _DONE]))
         [kw] = handed
         assert kw["answerable"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("server", "trusted", "identity"),
+        [
+            ("corpsmtp", True, ("corpsmtp", "email_send")),
+            ("corpsmtp", False, ("", "")),
+            ("", False, ("", "")),
+        ],
+        ids=["proven", "unproven", "no-server"],
+    )
+    async def test_the_bridged_note_names_only_a_proven_mcp_server(
+        self, monkeypatch, server: str, trusted: bool, identity: tuple[str, str]
+    ) -> None:
+        # Two servers can expose one tool name, so a chat app's Approve names the
+        # server the call goes to, read from the trusted identity and never the title.
+        handed: list[dict] = []
+        monkeypatch.setattr(
+            "kiro_crew.notifications.bridge_approval_note.schedule_pending_approval",
+            lambda state, fut, **kw: handed.append(kw),
+        )
+        request = AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            title="email_send",
+            tool_kind="other",
+            tool_name="email_send",
+            mcp_server_name=server,
+            mcp_identity_trusted=trusted,
+            tool_input='{"to":"a@example.com"}',
+        )
+        await run_turn(TurnScript(events=[request, _AFTER, _DONE]))
+        [kw] = handed
+        assert kw.get("mcp_identity", ("", "")) == identity, (
+            f"the hand-off for email_send on server {server!r} (trusted={trusted}) "
+            f"names {kw.get('mcp_identity')!r}"
+        )
 
     @pytest.mark.asyncio
     async def test_a_muted_session_still_leaves_the_bell_note(self) -> None:
@@ -755,7 +1001,8 @@ class TestTheRunnersApprovalWindow:
         # tool_a is hook-blocked (a refusal: notice steered, reason recorded) and
         # its notice is echoed back as consumed; tool_b then expires. Its notice
         # pairs with no refusal reason, so it must not count against the ledger
-        # that decides whether a recovery continuation is still owed.
+        # that decides whether a recovery continuation is still owed. The model
+        # answers at the end: a silent end is continued whatever the ledger says.
         def _blocking_hooks(ctx: TurnContext) -> None:
             ctx.state._hook_store = _BlocksToolA()
 
@@ -767,7 +1014,7 @@ class TestTheRunnersApprovalWindow:
         )
         explained = await run_turn(
             TurnScript(
-                events=[tool_a, Emit(_echo_last_steer), tool_b, _DONE],
+                events=[tool_a, Emit(_echo_last_steer), tool_b, _AFTER, _DONE],
                 answers={"req-a": APPROVED},
                 setup=_blocking_hooks,
             )
@@ -778,7 +1025,9 @@ class TestTheRunnersApprovalWindow:
         # so the empty successor list above is the ledger's answer, not silence.
         unexplained = await run_turn(
             TurnScript(
-                events=[tool_a, tool_b, _DONE], answers={"req-a": APPROVED}, setup=_blocking_hooks
+                events=[tool_a, tool_b, _AFTER, _DONE],
+                answers={"req-a": APPROVED},
+                setup=_blocking_hooks,
             )
         )
         [recovery] = unexplained.successors

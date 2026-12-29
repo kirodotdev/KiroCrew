@@ -39,6 +39,11 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
 
   return useMemo<AutomationSeed>(() => ({
     seedAutomations() {
+      // The seed below reads its own key and may drop a slot from the live
+      // store (a loop paused while the socket was down), which sends the Bots
+      // roster back to the registry rows. A running loop's frame does not
+      // re-read them, so every (re)connect does.
+      void queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
       // React Query coalesces equal in-flight fetches. Reuse the matching
       // orchestration too, or a reconnect would capture a newer watermark for an
       // older response and could resurrect a live tombstone. A reconnect still
@@ -246,12 +251,20 @@ export function useAutomationSeed(dispatch: AppDispatch, queryClient: QueryClien
           void queryClient.cancelQueries({ queryKey: ['session-automation', slot] })
           queryClient.setQueryData(['session-automation', slot], record)
           dispatch(sseAutomation(record))
+          // The registry's reader (the Bots roster) consults its rows only
+          // for a slot the live store holds no record for. A running loop's
+          // record was just stored, so a re-read would fetch a row nobody
+          // looks at, on every quiet tick. A failed last read is still
+          // retried here so the roster's failure notice can clear.
+          if (
+            isAutomationRunning(record)
+            && queryClient.getQueryState(AUTONUDGE_LOOPS_QUERY_KEY)?.status !== 'error'
+          ) return
         }
       }
-      // Readers of the FULL registry (the Crew Members drawer's patrol
-      // block needs banner, which does not ride a plain loop's frame)
-      // re-read it in place rather than merging a partial payload — one
-      // seed path, not a third copy of the merge.
+      // Any other frame can change what the registry fallback shows (a
+      // paused legacy loop leaves the live store), so re-read the registry
+      // in place rather than merging a partial payload into it.
       queryClient.invalidateQueries({ queryKey: AUTONUDGE_LOOPS_QUERY_KEY })
     },
   }), [dispatch, queryClient])

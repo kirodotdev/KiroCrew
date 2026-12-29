@@ -203,12 +203,13 @@ def _resolve_session_start_concurrency() -> int:
         return _SESSION_START_CONCURRENCY_DEFAULT
 
 
-def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bool = False) -> None:
+def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bool = False) -> int:
     """Feed one ``session/new`` outcome to the adaptive controller, when one runs.
 
     The controller is process-wide (``adaptive.controller.current``); without
     one this is a no-op. ``key`` groups the samples by the start kind so a slow
-    ACP handshake reads apart from a slow MCP backend spawn.
+    ACP handshake reads apart from a slow MCP backend spawn. Returns the
+    controller's id for the sample, or 0 when none was recorded.
     """
     from kiro_crew.acp.runtime import time
 
@@ -217,15 +218,17 @@ def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bo
 
         controller = _current_controller()
         if controller is None:
-            return
-        controller.record_start(
+            return 0
+        sample_id = controller.record_start(
             (time.monotonic() - start_t0) * 1000.0,
             ok=ok,
             attributable_timeout=attributable_timeout,
             key="acp:session/new",
         )
+        return sample_id if isinstance(sample_id, int) else 0
     except Exception:
         logger.debug("session start sample not recorded", exc_info=True)
+        return 0
 
 
 class SessionStartGate:
@@ -529,10 +532,28 @@ class StartCollector:
         self._task: asyncio.Task[None] | None = None
         self.created_at = time.monotonic()
         self._staged_init: deque[JsonRpcMessage] = deque(maxlen=_INIT_NOTIFICATION_BUFFER_LIMIT)
+        #: The Bot chat whose start this is (``create_session``'s ``session_key``).
+        self.session_key: str = ""
+        self._start_token = ""
+        self._release_start: Callable[[], None] = lambda: None
+        #: Whether the host itself refused this start (``host_refused``) or answered
+        #: with no session; any other failure may have left a session running.
+        self._host_refused = False
 
     def start(self) -> "StartCollector":
         if self._task is None:
+            from kiro_crew.bot_chat_ending_fence import hold_start, hold_start_record
+
+            # Still a start of the chat until it settles: a stop beside it is not
+            # confirmed, and the session it may still produce is on the chat's
+            # record under this start's own token, with the snapshot it took.
+            self._release_start = hold_start(self.session_key)
+            if self.session_key:
+                self._start_token = hold_start_record(
+                    self._runtime, self.session_key, str(self.req_id)
+                )
             self._task = asyncio.ensure_future(self._run())
+            self._task.add_done_callback(lambda _t: self._release_start())
         return self
 
     @property
@@ -578,6 +599,43 @@ class StartCollector:
         """Forget the staged frames: no claimant is left."""
         self._staged_init.clear()
 
+    def _keep_unsettled(self, outcome: str) -> None:
+        """Keep what this start left for its Bot chat once it settled
+        (``bot_chat_ending_fence.keep_unsettled_start``): an adopted session a stop
+        ran beside goes to the close retry, as a recorded start's result does; a late
+        session whose teardown did not run or was not confirmed, and an answer that
+        never came while the host may hold a session, are kept until evidence
+        settles them. A refusal the host answered left nothing."""
+        from kiro_crew.bot_chat_ending_fence import (
+            keep_unsettled_start,
+            settle_start_record,
+            start_outran,
+        )
+
+        key, sid = self.session_key, self.session_id
+        if not key:
+            return
+        if self._start_token:
+            # This start's own record and token (``hold_start_record``) settle by
+            # this start's answer alone: an adopted session is bound to its own
+            # snapshot, a late one kept until its close is confirmed, no answer
+            # leaves the token, and a refusal leaves nothing.
+            if outcome == START_OUTCOME_ADOPTED or sid:
+                closed = None if outcome == START_OUTCOME_TORN_DOWN else False
+            else:
+                # No session: only the host's own refusal settles it; a local
+                # failure (a frame too large, a lost connection) or no answer stays.
+                closed = True if self._host_refused else None
+            settle_start_record(self._runtime, key, self._start_token, sid, closed)
+        elif outcome == START_OUTCOME_ADOPTED:
+            if start_outran(key):
+                keep_unsettled_start(self._runtime, key, sid, closed=False)
+        elif sid:
+            closed = None if outcome == START_OUTCOME_TORN_DOWN else False
+            keep_unsettled_start(self._runtime, key, sid, closed=closed)
+        elif not self._host_refused:
+            keep_unsettled_start(self._runtime, key, "")
+
     async def _run(self) -> None:
         from kiro_crew.acp.runtime import AcpRuntimeDead, AcpSessionHandle, time
 
@@ -616,7 +674,10 @@ class StartCollector:
             except AcpRuntimeDead:
                 outcome = START_OUTCOME_RUNTIME_DEAD
                 return
-            except Exception:
+            except Exception as exc:
+                from kiro_crew.acp.session_handle_runtime_contract import host_refused
+
+                self._host_refused = host_refused(exc)
                 logger.debug(
                     "start collector: session/new req_id=%d failed late",
                     self.req_id,
@@ -626,29 +687,58 @@ class StartCollector:
             session_id = str((resp or {}).get("sessionId") or "")
             self.session_id = session_id
             if not session_id:
+                self._host_refused = True  # the host answered and named no session
                 return
             adopted = False
+            closed_inside = False
             if self._adopter is not None:
+                # Unclaimed while the adopter runs, as on the direct path: each
+                # refusal in ``_finish_create_session`` ends with
+                # ``terminate_session``, which discards the id and unregisters its
+                # queue, so a raise below can tell "already closed" from "open".
+                unclaimed = self._runtime._unclaimed_new_sessions
+                unclaimed.add(session_id)
                 try:
                     adopted = bool(await self._adopter(session_id, resp))
                 except Exception:
+                    # shortcut: an id that left the unclaimed set and has no
+                    # queue reads as "the host's verb went out", true while every
+                    # harness's teardown sends it; a ``TeardownPolicy.local_only``
+                    # harness needs the collector told whether the verb was sent.
+                    closed_inside = (
+                        session_id not in unclaimed
+                        and session_id not in self._runtime._session_queues
+                    )
                     logger.warning(
-                        "start collector: adopter for late session %s raised; tearing down",
+                        "start collector: adopter for late session %s raised; %s",
                         session_id,
+                        "it already closed the session" if closed_inside else "tearing down",
                         exc_info=True,
                     )
                     adopted = False
+                finally:
+                    # Only while the adopter runs: an adopted handle claims the
+                    # id, and the teardown below marks it unclaimed again itself.
+                    unclaimed.discard(session_id)
             if adopted:
                 outcome = START_OUTCOME_ADOPTED
                 return
             try:
-                await self._runtime._teardown_late_session(session_id)
+                # One close per session: an arm inside the adopter that already
+                # tore it down is not repeated.
+                if not closed_inside:
+                    await self._runtime._teardown_late_session(session_id)
             finally:
                 if self.memory_mode != "persistent":
                     await asyncio.to_thread(AcpSessionHandle.cleanup_transcript_files, session_id)
             outcome = START_OUTCOME_TORN_DOWN
         finally:
             self.outcome = outcome
+            try:
+                self._keep_unsettled(outcome)
+            except Exception:  # noqa: BLE001 - the settle below must still run
+                logger.warning("start collector: could not keep req_id=%d's session", self.req_id)
+            self._release_start()
             # Settled on EVERY outcome: an adopted session already took its own
             # frames, and on any other outcome nothing will ever claim them.
             # Holding them would keep one attempt's registrations alive for the

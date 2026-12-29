@@ -46,7 +46,7 @@ export type ComposerVoiceOptions = Pick<ComposerVoiceHost, 'isComposerFor' | 'de
   /** Host-owned caret refs, when the host also reads them (ChatPage's resources
    *  controller does). Omit and the atom creates its own. */
   caretRef?: React.MutableRefObject<{ start: number; end: number } | null>
-  pendingCaretRef?: React.MutableRefObject<number | null>
+  pendingCaretRef?: React.MutableRefObject<number | { start: number; end: number } | null>
 }
 
 export interface ComposerProps {

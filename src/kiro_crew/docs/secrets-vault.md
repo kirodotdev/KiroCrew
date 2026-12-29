@@ -35,12 +35,7 @@ seconds, so a change reaches it within that time. See
 
 ## Adding a secret
 
-Use **Settings → Secrets** in the dashboard. The panel lists the names it holds,
-adds a new entry, and deletes one. It never shows a stored value back to you —
-listing returns names only, so a screenshot of the panel leaks nothing.
-
-With **Secrets vault redesign** turned on in **Settings → Developer → Feature
-Previews**, the tab changes shape. The left list holds every entry the vault
+Use **Settings → Secrets** in the dashboard. The left list holds every entry the vault
 knows, grouped into the credentials Kiro Crew uses by name and your
 own; picking one opens it on the right. **Add secret** asks what you are
 storing first: a **Secret** (one value, an API key or token), a **Login** (a
@@ -48,8 +43,8 @@ website sign-in: username, password, the sites it belongs to) or a **Note**. The
 to paste, and lets you replace or delete the entry. **Used by** lists what
 reads the entry now: MCP servers (their `env`, or an owner-added server's
 sign-in), `.env` credential keys, scheduled jobs' approved grants, the
-`agent.deepseek_env`, `agent.strands_env` and `tunnel.relay_lease_credential`
-settings, Connections cards' sign-ins, the Bitbucket Server, Linear, Jev and
+`agent.deepseek_env`, `agent.strands_env`, `agent.strands_providers` and
+`tunnel.relay_lease_credential` settings, Connections cards' sign-ins, the Bitbucket Server, Linear, Jev and
 OpenTelemetry integrations, `kirocrew secrets authorize` approvals and Sprites
 profiles. **No use found** means none of those reads it, which is how you spot
 a likely stale entry; it is not proof, since a feature not on that list can
@@ -58,12 +53,34 @@ value back to you: a login lists its username and websites, nothing else, so a
 screenshot of the panel leaks nothing. On a phone the list is the page and a
 row opens its pane.
 
+The add and edit forms also take an optional **Rotate by** date. The pane then
+shows "Rotate by" with that date, and once the date has passed, a **Rotation
+due** chip appears on the entry's row and in its pane, so a key you meant to
+replace does not go stale unnoticed. The date is written the way the dashboard
+writes dates in its language, and the chip appears when your local day turns
+over, without a reload. The date sits beside the encrypted value, never inside
+it, and it changes nothing about how the entry is used. Saving a new value
+without a date clears it. Nothing changes until you set one, so there is no
+setting for it.
+
 If a value fails to save, the form keeps what you typed rather than clearing it,
 so you do not have to fetch the credential again.
 
+An MCP server's `secret://` reference is resolved only when the MCP gateway
+starts that server. On an MCP registry-governed install
+(`agent.mcp_registry_mode`), the gateway starts none of your own servers, so no
+`secret://` reference is resolved for them while that mode is on, and Kiro
+Crew does not start such a server. Turning on routing for it does not change
+that. Only a server the organization's MCP registry lists runs in that mode:
+remove the server, or ask the registry's administrator to list it. A listed
+server does not get a vault value either: nothing resolves a `secret://`
+reference in its env, a `"type": "registry"` entry in `~/.kiro/crew/mcp.json`
+or `~/.kiro/settings/mcp.json` included, so while that mode is on no
+`secret://` reference is resolved for any of your MCP servers.
+
 ## Signing in to a website from the vault
 
-With the same preview on, when the agent's browser asks you to sign in, the
+When the agent's browser asks you to sign in, the
 sign-in card lists your saved logins for that site, one button each, labelled
 by the account's username. The first three show; **More** shows the rest. Click
 one and Kiro Crew types its username and password into the page for you;
@@ -97,13 +114,15 @@ kirocrew secrets import           # report only
 kirocrew secrets import --apply   # store the secrets and rewrite .env
 ```
 
-Migration is deliberately narrow. Only the Jira credentials are moved today —
-the global `JIRA_API_TOKEN` and the per-host `JIRA_TOKEN_<HEX>` entries — because
-those are the only `.env` consumers in the migration set that resolve a
-`secret://` reference. Every other credential in `.env` (Slack, Discord,
-kiro-cli, and the rest) still reads the literal value, so rewriting its line
-would hand the reader the reference string instead of the token and break
-authentication. Those keys migrate as their readers become vault-aware.
+Migration is deliberately narrow. It moves only credentials whose every reader
+resolves a `secret://` reference: the Jira credentials (the global
+`JIRA_API_TOKEN` and the per-host `JIRA_TOKEN_<HEX>` entries) and the channel
+secrets (the Slack app and bot tokens, and the Telegram, Discord, Webex, Teams,
+WeCom, Weixin and Feishu secrets). Every other credential in `.env` (kiro-cli's
+own key, the Azure DevOps PAT, and the rest) is read by a child process from its
+inherited environment, so rewriting its line would hand the reader the
+reference string instead of the token and break authentication. Those keys
+migrate as their readers become vault-aware.
 
 Running the import again is safe: a key whose value is already a `secret://`
 reference is reported as such and skipped.

@@ -10,7 +10,8 @@
  * - a refused send hands the token back WITH its block, so the retry still
  *   sends the full text;
  * - the token deletes as one unit;
- * - with "Show pasted text in full" on, nothing collapses.
+ * - with "Show pasted text in full" on, nothing collapses;
+ * - pasted code becomes a fenced block, collapsed or in full.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
@@ -19,6 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError } from '../api/apiError'
 import { resetEmbedRecoveryForTests } from '../app-sdk/embedSendRecovery'
 import { setBusySendDefault } from '../components/BusySendButton'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
 
 const mockGet = vi.fn()
 const mockPost = vi.fn()
@@ -176,7 +178,10 @@ describe('ChatEmbed long-paste collapse', () => {
     await act(async () => {
       view.rerender(<QueryClientProvider client={queryClient}><ChatEmbed slotKey="slot-2" /></QueryClientProvider>)
     })
-    // The embed keeps the draft across the switch, so the history is still
+    await act(async () => {
+      view.rerender(<QueryClientProvider client={queryClient}><ChatEmbed slotKey="slot-1" /></QueryClientProvider>)
+    })
+    // Back on slot-1 its stored draft is restored, so the history is still
     // settling when the user's first edit lands.
     expect(editor().value).toBe(token)
     const ta = editor()
@@ -219,5 +224,54 @@ describe('ChatEmbed long-paste collapse', () => {
     await paste(`${BIG}\n\n`)
     expect(editor().value).toBe(BIG)
     expect(document.querySelector('[data-paste-seq]')).toBeNull()
+  })
+
+  it('a code paste is sent as a fenced block and carried fenced on meta.pastes', async () => {
+    await mount()
+    await paste(PYTHON_PASTE)
+    expect(editor().value).toMatch(/^\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 14 lines \]$/)
+    await send()
+    const body = mockPost.mock.calls[0][1] as { message: string; meta: { pastes?: Array<{ content: string }> } }
+    expect(body.message).toBe(FENCED_PYTHON)
+    expect(body.meta.pastes).toEqual([expect.objectContaining({ lines: 14, content: FENCED_PYTHON })])
+  })
+
+  it('turning "Paste code as a code block" off elsewhere applies to the next paste without a remount', async () => {
+    await mount()
+    localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+    await act(async () => { window.dispatchEvent(new Event('mc-config-changed')) })
+    await paste(PYTHON_PASTE)
+    await send()
+    const body = mockPost.mock.calls[0][1] as { message: string; meta: { pastes?: Array<{ content: string }> } }
+    expect(body.message).toBe(PYTHON_PASTE)
+    expect(body.meta.pastes).toEqual([expect.objectContaining({ lines: 14, content: PYTHON_PASTE })])
+  })
+
+  it('a fenced chip typed around on its line is sent with the fence on lines of its own', async () => {
+    await mount()
+    await paste(PYTHON_PASTE)
+    const token = editor().value
+    await act(async () => { fireEvent.change(editor(), { target: { value: `see:${token}thanks` } }) })
+    await send()
+    const body = mockPost.mock.calls[0][1] as { message: string; meta: { pastes?: Array<{ content: string }> } }
+    expect(body.message).toBe(`see:\n${FENCED_PYTHON}\nthanks`)
+    expect(body.meta.pastes).toEqual([expect.objectContaining({ content: FENCED_PYTHON })])
+  })
+
+  it('"Show pasted text in full" inserts pasted code as a fenced block', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ showFullPastes: true }))
+    await mount()
+    await paste(PYTHON_PASTE)
+    expect(editor().value).toBe(FENCED_PYTHON)
+    expect(document.querySelector('[data-paste-seq]')).toBeNull()
+  })
+
+  it('"Show pasted text in full" puts pasted code after typed text on lines of its own', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ showFullPastes: true }))
+    await mount()
+    await act(async () => { fireEvent.change(editor(), { target: { value: 'Why does this fail?' } }) })
+    editor().setSelectionRange(19, 19)
+    await paste(PYTHON_PASTE)
+    expect(editor().value).toBe(`Why does this fail?\n${FENCED_PYTHON}`)
   })
 })

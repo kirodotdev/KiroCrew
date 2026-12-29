@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion, useReducedMotion, type TargetAndTransition } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
-import { useAppDispatch, useAppSelector } from '../../store'
-import { ackNotification } from '../../store/notificationsSlice'
-import { setActiveId } from '../../store/instancesSlice'
+import { store, useAppDispatch, useAppSelector } from '../../store'
+import { ackNotification, noteShown } from '../../store/notificationsSlice'
+import { localCovered, setActiveId } from '../../store/instancesSlice'
 import { useLocalCrewHidden } from '../overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import Clickable from '../Clickable'
 import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
 import { MC_LIVE_NOTIFICATION_EVENT, type McLiveNotificationDetail } from '../../hooks/notificationEvent'
+import { hostDndQuietsNote } from '../../hooks/hostDnd'
 import { isWindowAway } from '../../hooks/windowAway'
 import { getViewedThreadSlot } from '../../lib/viewedThread'
 import {
@@ -89,6 +92,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
 }) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   const leave = useGuardedLeave()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -103,11 +108,16 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
   // second card's success never clears the first card's notice.
   const [ackFailed, setAckFailed] = useState<Record<string, true>>({})
 
+  // A covered inbox route (an SSH Crew, a relay tab or the sign-in hold) shows nothing, nor does
+  // a sheet sliding shut in a hidden overlay root. A relay tab leaves that root shown: read apart.
+  const localHidden = useLocalCrewHidden()
+  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
+  const sheetShown = popoverOpen && !localHidden
   // Arrival-time context, read by the event listener through refs so the
   // listener subscribes once and still judges each note against the CURRENT
   // route, popover phase, and preference.
-  const ctxRef = useRef({ enabled, popoverOpen, pathname: location.pathname, activeSlot })
-  ctxRef.current = { enabled, popoverOpen, pathname: location.pathname, activeSlot }
+  const ctxRef = useRef({ enabled, popoverOpen: sheetShown, pathname: location.pathname, activeSlot })
+  ctxRef.current = { enabled, popoverOpen: sheetShown, pathname: location.pathname, activeSlot }
 
   const cardEls = useRef(new Map<string, HTMLElement>())
   // Mutated in place right before a removal and handed to AnimatePresence as
@@ -257,7 +267,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
   useEffect(() => {
     const onLive = (e: Event) => {
       const note = (e as CustomEvent<McLiveNotificationDetail>).detail?.note
-      if (!note || !note.ts) return
+      // The arrival itself still fires under the hub's Do Not Disturb, for its other listeners.
+      if (!note || !note.ts || hostDndQuietsNote(note)) return
       const ctx = ctxRef.current
       const ok = shouldBannerNote(note, {
         ...ctx,
@@ -267,6 +278,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
         // Read at arrival, like focus: the Members page registers its thread
         // only while it is visible and focused.
         viewedThread: getViewedThreadSlot(),
+        // Any remote Crew in front, SSH or relay, hides every local view.
+        relayCovered: localCovered(store.getState()),
       })
       if (!ok) return
       const next = [note, ...pendingRef.current.filter(n => n.ts !== note.ts)]
@@ -296,23 +309,35 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
   // ---- surfaces that already show the notes ----------------------------------
   // Opening the bell, landing on the inbox page, or switching the banner off
   // retires every pending card: each is now visible elsewhere (or unwanted).
-  const onInbox = location.pathname === '/notifications' || location.pathname.startsWith('/notifications/')
+  const onInbox = !localHidden && !relayCovered && (location.pathname === '/notifications' || location.pathname.startsWith('/notifications/'))
   useEffect(() => {
-    if ((popoverOpen || onInbox || !enabled) && pendingRef.current.length > 0) {
+    if ((sheetShown || onInbox || !enabled) && pendingRef.current.length > 0) {
       clearTimer()
       remaining.current = null
       removeNotes(pendingRef.current.map(n => n.ts))
     }
-  }, [popoverOpen, onInbox, enabled, clearTimer, removeNotes])
+  }, [sheetShown, onInbox, enabled, clearTimer, removeNotes])
 
-  // ---- Escape dismisses the topmost card --------------------------------------
+  // Smart notification turned on while cards wait: a card the dashboard no longer
+  // lists announces nothing, so it leaves (`shouldBannerNote` reads the same rule).
+  const smartOn = useSmartNotificationKept()
+  useEffect(() => {
+    if (!smartOn) return
+    const gone = pendingRef.current.filter(n => !noteShown(n, true)).map(n => n.ts)
+    if (gone.length) removeNotes(gone)
+  }, [smartOn, removeNotes])
+
+  // ---- Escape dismisses the whole stack ---------------------------------------
+  // One press clears every card, so a stack never stands between the user and
+  // the page controls under it: dismissing only the top card would let the
+  // next one take its place. The notes stay unread in the bell, as a closed card's does.
   // A layout effect, so Escape is armed in the commit that shows the card: a
   // passive effect can run a task later and miss a press made in between.
   useLayoutEffect(() => {
     if (pending.length === 0) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      removeNotes([pending[0].ts])
+      removeNotes(pending.map(n => n.ts))
     }
     // Window bubble: it runs after every target and document handler, so a
     // press any of them (or an Escape-stack layer) claimed arrives spent.
@@ -324,9 +349,6 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
   // The banner shows over every Crew, but its actions land in the local one (a
   // navigation, the leave-guard prompt), so over a remote Crew each brings the
   // local Crew forward first.
-  // A relay tab covers <main> without hiding the local overlay root, so it is read on its own.
-  const localHidden = useLocalCrewHidden()
-  const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
   const crewHidden = localHidden || relayCovered
   const showLocalCrew = useCallback(() => {
     if (crewHidden) dispatch(setActiveId(null))
@@ -351,9 +373,9 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
       }
       setAckFailed(prev => { const { [n.ts]: _drop, ...rest } = prev; void _drop; return rest })
       removeNotes([n.ts])
-      navigate(url)
+      openNoteLink(url)
     }, url)
-  }, [dispatch, removeNotes, leave, navigate, showLocalCrew])
+  }, [dispatch, removeNotes, leave, openNoteLink, showLocalCrew])
 
   // "+N more in your inbox" goes where the popover's own "Open inbox" goes --
   // the /notifications page -- so the word names one place. Guarded like every
@@ -466,8 +488,10 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
                 // took its close click (the click expanded the deck instead).
                 style={{ zIndex: 10 - idx, ...(deck ? { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } : { position: 'relative' }) }}
                 data-testid="notification-banner-card"
-                // A relay Crew pane hides under a showing card (lib/relayCrewPanes.ts).
-                data-relay-pane-overlay=""
+                // A relay Crew pane hides under a critical card (lib/relayCrewPanes.ts).
+                // Any other card is a passing note: hiding the whole Crew for it
+                // blanked the page each time one came up, and the bell keeps it.
+                data-relay-pane-overlay={prio === 'critical' ? '' : undefined}
                 data-priority={prio}
                 data-deck={deck ? 'true' : undefined}
                 className="rounded-2xl"

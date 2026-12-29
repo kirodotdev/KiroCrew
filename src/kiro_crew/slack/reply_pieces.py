@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from kiro_crew.dashboard.chat_utils_turn_text import open_construct_at_end
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.slack.break_point import last_break
 
 #: Characters held back below ``max_message_chars`` when splitting. The shared
@@ -40,8 +41,8 @@ PARTIAL_TURN_MARKER = (
 #: redaction placeholders ``_append_stream`` may lengthen a piece by.
 _STREAM_APPEND_MAX = 10_000
 
-#: Longest narration a step's details carry. Narration is a sentence or two
-#: before a tool call; the bound keeps a long one from flooding the plan.
+#: Longest piece of narration sent in one step update. A longer narration goes
+#: in several pieces, which Slack adds to the step's details in order.
 _NARRATION_MAX_CHARS = 1_500
 
 _THINKING_OPEN_RE = re.compile(r"<(?:antml:)?thinking>")
@@ -76,8 +77,27 @@ def _append_pieces(text: str, limit: int = _STREAM_APPEND_MAX) -> list[str]:
     while len(text) > limit:
         index = last_break(text, limit)
         cut = index + 1 if index > 0 else limit
+        if index <= 0:
+            # A cut at the limit keeps one visible character (flag, ZWJ emoji,
+            # mark on its base) whole, as ``format._hard_cut`` does.
+            while cut > 1 and joins_previous(text, cut):
+                cut -= 1
+            if joins_previous(text, cut):
+                cut = limit
         pieces.append(text[:cut])
         text = text[cut:]
     if text:
         pieces.append(text)
     return pieces
+
+
+def _narration_pieces(text: str) -> list[str]:
+    """Cut a step's narration into the pieces its details are sent in.
+
+    At most ``_NARRATION_MAX_CHARS`` each, cut after a break (``_append_pieces``).
+    A later piece starts on its own line, so that line break stands in for the
+    break a piece ends at, and only that one character is dropped: indentation
+    and blank lines either side of a cut stay as they are.
+    """
+    pieces = _append_pieces(text, _NARRATION_MAX_CHARS)
+    return [p[:-1] if p[-1] in " \n" else p for p in pieces[:-1]] + pieces[-1:]

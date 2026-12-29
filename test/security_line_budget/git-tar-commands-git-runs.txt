@@ -1,0 +1,39 @@
++118
+The git/tar self-dial floor reads more of what git runs for a verb: `rebase`
+is read in full without becoming a transport verb, the command line
+`submodule foreach` and `bisect run` hand a shell is read, the
+glued value of a short `-u` or `-x` behind other short options is read alone,
+so it never cuts short an `ext::` payload an earlier option carries, and
+`GIT_SSH_COMMAND` is read on every verb (`GIT_SSH` and `GIT_PROXY_COMMAND` on
+a verb that can open a transport, `SVN_SSH` for `git svn`). The added lines are
+the comments that say so, the two-line environment-name set, the environment
+skip condition, the glued-value helper and the shell-line helper, their reads
+and their lines in the facade's type-checking manifest, and the `rebase`
+transport mode.
+A command line git runs for a verb (a `rebase -x`, `submodule foreach` or
+`bisect run` line, a `-c` value) is re-entered with the environment it inherits
+and with the invocation's `-c`, `--config-env` and numbered config in
+`GIT_CONFIG_PARAMETERS`, one value per entry.
+Those added lines are the `env` parameter and its passing, the
+inherited-environment prefix at re-entry and the filter that leaves the numbered
+config variables out of it, the environment cut lifted out of the alias reader to
+module level, the child-config builder lifted out of the `!` alias reader to
+module level, each with its line in the facade's type-checking manifest, and the
+child environment built from that builder, its comment and its passing, and
+that folded config passed to the read of each inherited `GIT_CONFIG_PARAMETERS`
+entry. `rebase` keeps the invocation-alias read of a local verb, since git runs
+the alias of a case-variant verb: the alias-read flag, the widened condition
+and its comment.
+The read of each inherited `GIT_CONFIG_PARAMETERS` entry takes the command's
+environment and the value's other entries.
+A transport-variable value is re-entered with the environment and folded config
+the command hands its child, without that variable: the per-name environment and
+its comment. An `ext::` URL-rewrite base's command takes the command's
+environment: the rewrite-base reader's `env` parameter and its passing.
+The first word of the line `submodule foreach` hands a shell has its `$1`,
+`${N}`, `$@` and `$*` bound to the words after it, as the `!` alias reader
+binds them: the binder's import, the bound first word and its docstring line.
+The line is read as written too, so binding only adds refusals. An unquoted
+reference there is bound to its word's fields, as the shell splits it: the
+binder's optional field list, its use for the unquoted references, and the
+field list `_git_shell_lines` passes.

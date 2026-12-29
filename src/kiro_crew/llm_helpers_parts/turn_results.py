@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -23,11 +24,46 @@ logger = logging.getLogger("kiro_crew.llm_helpers")
 
 _JSON_DECODER = json.JSONDecoder()
 
+# What the decoder can stop AT when the text ends inside a literal or a number.
+# The decoder accepts NaN and the infinities, which are not standard JSON.
+_CUTTABLE_TOKENS = (
+    "true",
+    "false",
+    "null",
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "-",
+    ".",
+    "e+",
+    "e-",
+    "E+",
+    "E-",
+)
+_CUT_UNICODE_ESCAPE = re.compile(r"\\?u[0-9a-fA-F]{0,4}\Z")
+
+
+def _is_cut_off(text: str, error: json.JSONDecodeError) -> bool:
+    """Whether decoding failed because *text* (no trailing whitespace) ended mid-value.
+
+    The decoder reports a cut string at its opening quote and a cut literal, number
+    or ``\\u`` escape at the token, so the end of the text is not the only position.
+    """
+    if error.msg.startswith("Unterminated string"):
+        return True
+    # Longer than any token above, so a long rest is never copied whole.
+    rest = text[error.pos : error.pos + 10]
+    if any(token.startswith(rest) for token in _CUTTABLE_TOKENS):
+        return True
+    return _CUT_UNICODE_ESCAPE.match(text, error.pos) is not None
+
 
 def _extract_json_of_type(
     text: str,
     expected_type: type | tuple[type, ...],
     prefer: Callable[[Any], bool] | None = None,
+    *,
+    search_cut_off: bool = False,
 ) -> dict | list | None:
     """Extract the first top-level JSON value of *expected_type* embedded in prose.
 
@@ -41,7 +77,13 @@ def _extract_json_of_type(
     preferred matches return None, because guessing (say, running a worked
     example that precedes the real plan) is worse than failing. With no
     preferred match, the first value of the type is returned.
+
+    A value the text ends inside (a reply cut at the output limit) returns None:
+    its complete nested elements are not the answer, and an earlier value may be an
+    example of the one that was cut. *search_cut_off* reads those nested elements
+    anyway, for a caller to whom None is not a failure.
     """
+    text = text.rstrip()
     preferred: list[dict | list] = []
     fallback: dict | list | None = None
     i = 0
@@ -62,7 +104,9 @@ def _extract_json_of_type(
             # scan cannot prove a preferred match unambiguous. Callers recover
             # from None.
             return None
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            if not search_cut_off and _is_cut_off(text, exc):
+                return None
             i += 1
             continue
         if isinstance(data, expected_type):
@@ -82,7 +126,9 @@ def _extract_json_of_type(
     return fallback
 
 
-def _parse_llm(text: str, expected_type: type) -> dict | list | None:
+def _parse_llm(
+    text: str, expected_type: type, *, search_cut_off: bool = False
+) -> dict | list | None:
     """Parse JSON from LLM output, tolerating fences and surrounding prose.
 
     Background turns (e.g. memory consolidation) run on a shared lite session,
@@ -102,7 +148,7 @@ def _parse_llm(text: str, expected_type: type) -> dict | list | None:
             return data  # type: ignore[return-value]
         return None
     except json.JSONDecodeError:
-        result = _extract_json_of_type(text, expected_type)
+        result = _extract_json_of_type(text, expected_type, search_cut_off=search_cut_off)
         if result is None:
             # The reply can quote the user's chat or a secret from it, so the
             # line names its size and the type wanted, never its text.
@@ -114,14 +160,32 @@ def _parse_llm(text: str, expected_type: type) -> dict | list | None:
         return result
 
 
-def parse_llm_json(text: str) -> dict | None:
-    """Parse JSON dict from LLM output, stripping markdown fences if present."""
-    return _parse_llm(text, dict)  # type: ignore[return-value]
+def parse_llm_json(text: str, *, search_cut_off: bool = False) -> dict | None:
+    """Parse JSON dict from LLM output, stripping markdown fences if present.
+
+    *search_cut_off* is ``_extract_json_of_type``'s.
+    """
+    return _parse_llm(text, dict, search_cut_off=search_cut_off)  # type: ignore[return-value]
 
 
 def parse_llm_json_list(text: str) -> list | None:
     """Parse a JSON array from LLM output, stripping markdown fences."""
     return _parse_llm(text, list)  # type: ignore[return-value]
+
+
+def read_llm_flag(value: object) -> bool | None:
+    """A boolean field of a model's JSON, or None when *value* does not say which.
+
+    A model can send a boolean as text, and ``bool("false")`` is True. A boolean
+    reads as itself and the texts ``true`` and ``false``, in any case and with
+    spaces around them, as the boolean they name. Anything else, null and numbers
+    included, is None: what an unreadable flag does is the caller's decision.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.strip().lower())
+    return None
 
 
 def save_conversation_turn(
@@ -132,11 +196,13 @@ def save_conversation_turn(
     source_thread: str | None = None,
     source_user: str | None = None,
     agent: str | None = None,
+    ingested_images: Sequence[str] = (),
 ) -> None:
     """Save a user+assistant conversation turn to the history log.
 
     *agent*, when given, is recorded in the session metadata on file creation
-    so ``/kirocrew sessions`` shows the right agent name.
+    so ``/kirocrew sessions`` shows the right agent name. *ingested_images* go to
+    the user row (``ConversationLog.append``).
     """
     log.append(
         key,
@@ -145,6 +211,7 @@ def save_conversation_turn(
         source_thread=source_thread,
         source_user=source_user,
         agent=agent,
+        ingested_images=ingested_images,
     )
     if assistant_text:
         log.append(
@@ -164,6 +231,7 @@ async def save_conversation_turn_off_loop(
     source_thread: str | None = None,
     source_user: str | None = None,
     agent: str | None = None,
+    ingested_images: Sequence[str] = (),
 ) -> str | None:
     """Save a turn without blocking (or fail-fast-dropping on) the event loop.
 
@@ -194,6 +262,7 @@ async def save_conversation_turn_off_loop(
                 source_thread=source_thread,
                 source_user=source_user,
                 agent=agent,
+                ingested_images=ingested_images,
             )
             # Reentrant for the same key on the same thread (see
             # ``atomic_appends``), so this reuses the hold, not deadlocks.

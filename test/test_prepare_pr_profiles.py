@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -23,6 +24,8 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = (
@@ -73,7 +76,9 @@ def _hermetic_git(monkeypatch) -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 def _seed_repo(repo: Path) -> None:
@@ -83,9 +88,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -193,6 +196,23 @@ def test_cli_without_base_ref_pins_to_the_remote_default_branch(tmp_path, monkey
     assert json.loads(proc.stdout)["single_commit"] is True
 
 
+def test_the_default_base_ref_names_the_remote_in_full(tmp_path, monkeypatch):
+    """A short ``origin/main`` reads a local branch of that name first, and beside
+    one, git's ``--short`` record of ``refs/remotes/origin/HEAD`` turns into
+    ``remotes/origin/main``. Both answers are the full remote ref."""
+    _hermetic_git(monkeypatch)
+    _seed_repo(tmp_path)
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(tmp_path, "branch", "origin/main", "HEAD")
+
+    assert resolve_profile.default_base_ref(str(tmp_path)) == "refs/remotes/origin/main"
+
+    _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    assert resolve_profile.default_base_ref(str(tmp_path)) == "refs/remotes/origin/main"
+
+
 def test_autodetect_python_stack(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     prof = resolve_profile.resolve(str(tmp_path))
@@ -237,11 +257,14 @@ def test_kirocrew_markers_load_bundled_profile(tmp_path):
     assert prof["source"] == "kirocrew"
     assert prof["single_commit"] is True
     assert prof["base_branch"] == "main"
-    assert prof["setup"] == ["(cd website && npx playwright install chromium)"]
+    assert prof["setup"] == [
+        "(cd website && node ./node_modules/playwright/cli.js install chromium)",
+        "(cd website/electron && { [ -d node_modules ] || ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund; })",
+    ]
     assert all("playwright install" not in gate for gate in prof["gates"])
     assert prof["readiness"]["status_context"] == "PR Readiness"
     models = {r["name"]: r["model"] for r in prof["reviewers"]}
-    assert models["gpt"] == "gpt-6.1-sol"
+    assert models["gpt"] == "gpt-6.2-astra"
     assert models["opus"] == "claude-opus-5.5"
 
 
@@ -291,10 +314,9 @@ def test_charter_budgets_match_the_ci_workflows():
     """The budget numbers restated in the fallback charters must match the workflows.
 
     The charter hand-copies CI's budgets, and a hand copy drifts, so pin the
-    wording rather than trusting prose to be kept in sync. The Opus lane
-    carries a numeric cap; the GPT lane's budget is report-ALL (a numeric cap
-    lets a reviewer hold findings back for a later round), so its charter must
-    NOT restate a numeric cap.
+    wording rather than trusting prose to be kept in sync. Both lanes report ALL
+    (a numeric cap lets a reviewer hold findings back for a later round), so
+    neither charter may restate a numeric cap.
     """
     skill = (SKILL_DIR / "references" / "fallback-charters.md").read_text(encoding="utf-8")
 
@@ -302,14 +324,8 @@ def test_charter_budgets_match_the_ci_workflows():
     # validation prompt -- not in the workflow that merely invokes it.
     opus_contract = REPO_ROOT / ".github" / "review-prompts" / "opus-validate.md"
     claude = opus_contract.read_text(encoding="utf-8")
-    opus_match = re.search(r"At most (\d+) BLOCKING", claude)
-    assert opus_match, f"no BLOCKING budget in {opus_contract.name}"
-    opus_blocking = opus_match.group(1)
-
-    assert f"≤{opus_blocking} BLOCKING" in skill, (
-        "the opus charter's budget no longer matches the validation prompt "
-        f"({opus_blocking} BLOCKING)"
-    )
+    assert "report EVERY item that is left" in " ".join(claude.split())
+    assert re.search(r"[Aa]t most \d+ BLOCKING", claude) is None
     assert "advisory FINDING" not in claude, "the soft tier is gone from the opus prompt"
 
     # The GPT lane's budget lives with the contract that applies it -- the
@@ -322,10 +338,7 @@ def test_charter_budgets_match_the_ci_workflows():
         "cap returned, restore the numeric charter assertions here"
     )
     assert re.search(r"BUDGET: at most \d+ BLOCKING", gpt_contract) is None
-    assert "report-ALL" in skill, (
-        "the gpt charter's budget no longer matches codex-review.yml "
-        "(expected the report-ALL wording)"
-    )
+    assert skill.count("report-ALL") == 2, "the opus and gpt charters both report ALL"
     assert re.search(r"≤\d+ BLOCKING\*\* budget", skill) is None, (
         "the gpt charter still restates a numeric BLOCKING cap that "
         "codex-review.yml no longer has"
@@ -401,7 +414,8 @@ def test_every_floor_command_names_a_real_target():
     data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
     commands = "\n".join(data["setup"] + data["gates"])
 
-    for rel in sorted(set(re.findall(r"\bscripts/[A-Za-z0-9_.-]+\.(?:py|sh)", commands))):
+    script_path = r"(?<!\w)(?:\.github/)?scripts/[A-Za-z0-9_.-]+\.(?:py|sh)"
+    for rel in sorted(set(re.findall(script_path, commands))):
         assert (REPO_ROOT / rel).is_file(), f"floor references missing script {rel}"
 
     npm_scripts = set(re.findall(r"\bnpm(?: --prefix \S+)? run ([a-z0-9:-]+)", commands))
@@ -437,8 +451,33 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
     # not provision optional native runtimes, just as it does not grant Linux
     # namespaces or supply the Darwin kernel. Its absence is not FAISS evidence.
     exempt_scripts = {
+        # Reads the open main-red issue over the GitHub API on a pull request
+        # run and lists what PR CI deselects. It judges no code and its input
+        # exists only once CI runs on a pushed head.
+        "scripts/ci_main_red_skip.py",
+        # Shadow only (`continue-on-error`, pull requests only): fetches the
+        # nightly selection bundle over the GitHub API and records what test
+        # selection WOULD run, as an artifact for the miss ledger. It judges no
+        # code and can fail no build, so by this floor's own rule it is not a
+        # gate; its inputs (a run's token and the published bundle) exist only
+        # in Actions.
+        "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
+        # Prints what a Windows shard's retry did (`summary`) from the record
+        # that shard wrote. It judges no code and returns 0 whatever it reads;
+        # the record exists only on a runner.
+        "scripts/ci_shard_retry.py",
+        # Decides whether a pull request is docs-only, and so which lanes run
+        # and which tests read the changed docs; not itself a gate.
+        "scripts/docs_only.py",
         # Linux-only E2E orchestration, not a static scan: boots isolated
         # gateways and browsers after CI provisions its namespace capability.
         # Keep real E2E proof in CI, not in the repeated local scan floor.
@@ -460,6 +499,16 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # lives under .github/scripts). Network orchestration with no verdict of
         # its own, for the same reason as the barrier it probes.
         "scripts/cancel-superseded-run.sh",
+        # Reads the AI review lanes' check-runs for the pull request head over
+        # the GitHub API and holds ci.yml's heavy jobs on a published BLOCK (it
+        # lives under .github/scripts). It judges no code and its input exists
+        # only once the review workflows have run on a pushed head.
+        "scripts/ai-block-hold.sh",
+        # Decides whether ci.yml's Backend Lint needs to run, from the event name
+        # and the merge commit GitHub checks out for a pull request (it lives
+        # under .github/scripts). It judges no code, and its input, that merge
+        # commit, exists only once the pull_request event fires.
+        "scripts/backend_lint_scope.py",
         # Computes which test_*.py files a non-leaf PR added or modified (via git
         # diff against base.sha from the pull_request event payload). The scope
         # depends on the PR base commit, which only exists once the PR event
@@ -614,13 +663,85 @@ def test_test_gates_are_diff_scoped_and_carry_a_base_ref():
         # Resolve-then-use, so an unresolvable base returns nonzero instead of
         # inlining an empty substitution and reducing on nothing.
         assert entry.startswith(
-            'BASE="$(git merge-base HEAD origin/main)" &&'
+            'BASE="$(git merge-base HEAD refs/remotes/origin/main)" &&'
         ), f"the {surface} test gate must resolve the base first and short-circuit"
 
     assert "python3 scripts/run_scoped_tests.py --test" in gates, (
         "the runner's self-test must sit ahead of its scans -- a PR that changes "
         "the reducer has to fail the self-test, not silently reduce"
     )
+
+
+def test_the_backend_test_gate_runs_the_whole_tree_guards():
+    """The floor is the run before a push, so its backend gate runs the whole-tree tier.
+
+    A guard over the whole source tree names no changed file, so the related set never
+    reaches it, and without the tier a branch passes every floor gate and then fails
+    such a guard in CI (`test_channel_turn_structure.py` pins the names code outside
+    the messaging pipeline imports from it).
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface backend" in g]
+    assert len(entries) == 1, entries
+    assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
+
+
+def test_the_floor_runs_fast_gates_source_only_ratchets_as_ci_lists_them():
+    """Fast Gate's Static Ratchet Gate is a minute of source-only tests, so the floor runs it.
+
+    The related-test runner selects these files only when a diff names their
+    subject, so a change that adds a redactor call site passed every floor gate
+    and then went red on `test_security_posture.py` in CI. The list is read from
+    the workflow, so a ratchet CI adds there fails here until the floor runs it too.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "fast-gate.yml").read_text(encoding="utf-8")
+    step = workflow.split("- name: Run the source-only ratchets", 1)[1].split("\n\n", 1)[0]
+    ci_files = re.findall(r"test/[A-Za-z0-9_]+\.py", step)
+    assert ci_files, "fast-gate.yml no longer has the source-only ratchet step"
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "test/test_security_posture.py" in g]
+    assert len(entries) == 1, entries
+    assert re.findall(r"test/[A-Za-z0-9_]+\.py", entries[0]) == ci_files
+    # Workers go through xdist's knob so the memory budget still clamps them.
+    assert "-n auto" in entries[0] and "PYTEST_XDIST_AUTO_NUM_WORKERS" in entries[0]
+    # An inherited budget lowers the cap but never raises it past 4.
+    assert '[ "$N" -ge 1 ] 2>/dev/null && [ "$N" -le 4 ] || N=4' in entries[0]
+
+
+def test_the_floor_runs_the_flake_ratchet_and_the_commit_subject_check():
+    """Two cheap Fast Gate and PR Hygiene checks run on every pass, not only on some diffs.
+
+    The flake-pattern ratchet finds its own merge-base (`upstream` or `origin`), so
+    the gate passes none. The commit-subject check reads the commits since the
+    merge-base and the PR title, which is the single commit's subject, and runs the
+    base tip's copy of the checker, as PR Hygiene does.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    flake = [g for g in data["gates"] if "test/test_flake_pattern_ratchet.py" in g]
+    assert len(flake) == 1 and "FLAKE_RATCHET_BASE" not in flake[0], flake
+    # A run that compared nothing is red, as Fast Gate makes it.
+    assert "error:flake-pattern ratchet compared nothing:UserWarning" in flake[0], flake
+    subject = [g for g in data["gates"] if ".github/scripts/commit_subject_check.py" in g]
+    assert len(subject) == 1 and '"$BASE..HEAD"' in subject[0], subject
+    assert "PR_TITLE=" in subject[0], subject
+    # log.showSignature would add verification lines the checker reads as commits.
+    assert subject[0].count("git log ") == subject[0].count("--no-show-signature") == 2
+    assert "git show refs/remotes/origin/main:.github/scripts/commit_subject_check.py" in (
+        subject[0]
+    ), subject
+
+
+def test_the_frontend_test_gate_runs_the_directory_listing_specs():
+    """The floor's frontend gate runs the tree-scan tier, as its backend gate does.
+
+    A spec that lists a directory names no changed file (`settingsConfigKey.test.ts`
+    holds every panel under `website/src` to a baseline), so without the tier a panel
+    change passes every floor gate and then fails that spec in CI.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface frontend" in g]
+    assert len(entries) == 1, entries
+    assert entries[0].endswith("run_scoped_tests.py --surface frontend --tree-scans"), entries[0]
 
 
 def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
@@ -640,6 +761,47 @@ def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
         )
 
 
+def test_setup_installs_the_electron_shell_packages_its_gate_requires():
+    """The Electron gate needs `website/electron/node_modules`, which nothing else installs.
+
+    `npm --prefix website run test:electron` runs `npm test` in `website/electron`,
+    a package with its own lockfile, and its specs `require("electron")`. `npm ci`
+    in `website/` does not install that folder, and CI's Electron jobs run `npm ci`
+    in it before `npm test`. Without a setup entry, every fresh worktree fails the
+    gate with "Cannot find module 'electron'". The entry installs only when the
+    folder has no `node_modules`, so a developer's own install is left alone.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    assert any("run test:electron" in gate for gate in data["gates"])
+    installs = [
+        command
+        for command in data["setup"]
+        if "cd website/electron" in command and "npm ci" in command
+    ]
+    assert (
+        len(installs) == 1
+    ), "exactly one setup entry must install website/electron for the Electron gate"
+    assert (
+        "[ -d node_modules ] ||" in installs[0]
+    ), "the install must leave an existing node_modules alone"
+
+
+def test_the_website_install_is_checked_before_the_first_website_gate():
+    """A worktree installed before main added a package fails every website gate on
+    that import, which reads as a defect in the branch. The install check names the
+    real cause, so it has to come first."""
+    gates = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
+    check = gates.index("python3 scripts/check_website_install.py")
+    website_gates = [
+        i for i, gate in enumerate(gates) if re.search(r"\bwebsite\b|--surface frontend", gate)
+    ]
+    assert website_gates and check < min(website_gates)
+
+
+# A whole-tree scan: CI's surface selector and the related-set checks read every
+# test file, about 37 s of CPU alone and 86-90 s on a loaded shard, so the
+# suite-wide 120 s is no margin. The tree_scan group gives it that group's 300 s.
+@pytest.mark.xdist_group(name="tree_scan_scoped_runner_self_test")
 def test_scoped_runner_self_test_passes():
     """The runner's escalations are its whole contract, so CI runs its self-test.
 
@@ -697,6 +859,199 @@ def test_floor_typechecks_the_way_ci_does():
         "the floor reaches type-checking through an npm script, so a package.json "
         "edit can silently change what this gate runs"
     )
+
+
+def _shell_words(command: str) -> list[str]:
+    """*command* split the way the shell would, so a quoted `npx` stays one word."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def test_profile_runs_website_tools_from_the_locked_install():
+    """Each website tool runs from the package `website/package-lock.json` installed.
+
+    In a worktree without `npm ci`, a bare `npx <name>` downloads the newest
+    registry package of that name. For `tsc` that is an unrelated package called
+    `tsc`, not TypeScript. `npx --no-install` still runs a globally installed
+    binary of that name first. Naming the package's own entry point under
+    `./node_modules/` is the one form that fails when the locked install is
+    missing.
+    """
+    assert "npx" in _shell_words("(cd website && npx eslint src/)")
+    assert "npx" not in _shell_words("grep -oE 'npx eslint' ci.yml")
+
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    commands = data["setup"] + data["gates"]
+    for command in commands:
+        assert "npx" not in _shell_words(command), f"{command!r} lets npx pick the binary"
+
+    locked = json.loads((REPO_ROOT / "website" / "package-lock.json").read_text(encoding="utf-8"))
+    referenced = {
+        match.group(1)
+        for command in commands
+        for word in _shell_words(command)
+        if (match := re.match(r"\./node_modules/((?:@[^/]+/)?[^/.][^/]*)/", word))
+    }
+    assert referenced, "found no ./node_modules/ entry point in the profile"
+    for package in sorted(referenced):
+        assert (
+            f"node_modules/{package}" in locked["packages"]
+        ), f"the profile runs {package!r}, which website/package-lock.json does not lock"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="the gate is a POSIX shell command, run with bash",
+)
+def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_path):
+    """The bundle-size gate never builds from the stamp manifest an earlier build left.
+
+    In the floor, `npm --prefix website run build` runs first and leaves its auto
+    stamp manifest in `node_modules/.cache/kc-ui-auto/`. An analyze build that reads
+    that copy stamps a bundle CI's Bundle Size Gate never builds, and fails outright
+    once a stamped file changes after the earlier build. So the gate has to keep the
+    manifest away from its own build, or write a fresh one first.
+
+    The gate must also leave what the earlier build made in working order: a
+    source-tree gateway serves `website/dist` live. An analyze build published there
+    replaces the whole tree: an unstamped one refuses every auto guide, and a stamped
+    one still drops the files only `npm run build` writes, such as
+    `vendor/kirocrew-app-sdk.d.ts`. So after the gate, passing or failing, the
+    manifest is still there and `website/dist` is unchanged.
+
+    The fake `node` fails the analyze build on the manifest planted here, writes its
+    build (a stamp marker and a report) into the `--outDir` it is given, and writes a
+    fresh manifest where the generator is asked to (`gen-ui-index.mjs --sites-out`).
+    Its checks fail unless they read the report this analyze build wrote. The fake
+    `npm` runs the `website/package.json` script it is asked for, because a real
+    `npm` would itself run under the fake `node`.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gates = [gate for gate in data["gates"] if "vite.js build --mode analyze" in gate]
+    assert gates, "the profile has no analyze-build gate"
+
+    def exercise_gate(gate, gate_number):
+        gate_name = f"analyze gate {gate_number}: {gate}"
+        gate_root = tmp_path / f"gate-{gate_number}"
+        gate_root.mkdir()
+        npm_scripts = gate_root / "npm-scripts"
+        npm_scripts.mkdir()
+        package = json.loads((REPO_ROOT / "website" / "package.json").read_text(encoding="utf-8"))
+        for name, command in package["scripts"].items():
+            (npm_scripts / name).write_text(command, encoding="utf-8")
+        calls = gate_root / "node-calls.txt"
+        bin_dir = gate_root / "bin"
+        bin_dir.mkdir()
+        manifest_rel = "node_modules/.cache/kc-ui-auto/sites.json"
+        fakes = {
+            "node": (
+                f'printf "%s\\n" "$*" >> "{calls}"\n'
+                'case "$*" in\n'
+                '  *"vite.js build"*)\n'
+                f"    if grep -qs left-by-an-earlier-build {manifest_rel}; then\n"
+                '      echo "the build read the stamp manifest an earlier build left" >&2\n'
+                "      exit 1\n"
+                "    fi\n"
+                '    [ -z "$FAKE_BUILD_FAILS" ] || { echo "the analyze build failed" >&2; exit 1; }\n'
+                "    out=dist\n"
+                '    while [ "$#" -gt 0 ]; do\n'
+                '      [ "$1" = --outDir ] && out="$2"\n'
+                "      shift\n"
+                "    done\n"
+                '    mkdir -p "$out"\n'
+                f'    if [ -f {manifest_rel} ]; then echo stamped > "$out/stamp"; else echo unstamped > "$out/stamp"; fi\n'
+                '    echo this-analyze-build > "$out/bundle-report.json" ;;\n'
+                "  *gen-ui-index.mjs*)\n"
+                '    while [ "$#" -gt 0 ]; do\n'
+                '      [ "$1" = --sites-out ] && mkdir -p "$(dirname "$2")" && echo "{}" > "$2"\n'
+                "      shift\n"
+                "    done ;;\n"
+                "  *check-bundle-size.mjs*|*check-chunk-cycles.mjs*)\n"
+                '    report="${2:-dist/bundle-report.json}"\n'
+                '    grep -qs this-analyze-build "$report" || { echo "read $report, not this build\'s report" >&2; exit 1; } ;;\n'
+                "esac\n"
+            ),
+            "npm": (
+                f'[ "$1" = run ] && [ -f "{npm_scripts}/$2" ] || {{ echo "unexpected npm $*" >&2; exit 2; }}\n'
+                f'exec sh -c "$(cat "{npm_scripts}/$2")"\n'
+            ),
+        }
+        for name, body in fakes.items():
+            (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
+
+        def plant(root):
+            website = root / "website"
+            manifest = website / manifest_rel
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"build_digest": "left-by-an-earlier-build"}', encoding="utf-8")
+            served = website / "dist"
+            served.mkdir()
+            (served / "stamp").write_text("stamped\n", encoding="utf-8")
+            (served / "bundle-report.json").write_text("an-earlier-build\n", encoding="utf-8")
+            return website, manifest, served
+
+        def run(args, cwd, **env):
+            return subprocess.run(
+                args,
+                cwd=cwd,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                    **env,
+                },
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        def served_files(served):
+            return {
+                path.name: path.read_text(encoding="utf-8") for path in sorted(served.iterdir())
+            }
+
+        passing = gate_root / "passing"
+        website, manifest, served = plant(passing)
+        analyze = ["./node_modules/vite/bin/vite.js", "build", "--mode", "analyze"]
+        control = run([str(bin_dir / "node"), *analyze], website)
+        assert (
+            control.returncode == 1
+        ), f"{gate_name}: the fake build must fail on the planted manifest"
+        calls.unlink()
+        before = served_files(served)
+
+        result = run(["bash", "-c", gate], passing)
+
+        assert result.returncode == 0, f"{gate_name}: {result.stderr}"
+        called = calls.read_text(encoding="utf-8").splitlines()
+        assert "vite.js build --mode analyze" in called[-3], f"{gate_name}: calls were {called!r}"
+        assert [call.split()[0] for call in called[-2:]] == [
+            "scripts/check-bundle-size.mjs",
+            "scripts/check-chunk-cycles.mjs",
+        ], f"{gate_name}: calls were {called!r}"
+        assert (
+            manifest.is_file()
+        ), f"{gate_name}: the gate lost the stamp manifest the earlier build left"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: the gate wrote its analyze build into the served dist"
+
+        failing = gate_root / "failing"
+        website, manifest, served = plant(failing)
+        before = served_files(served)
+
+        result = run(["bash", "-c", gate], failing, FAKE_BUILD_FAILS="1")
+
+        assert result.returncode != 0, f"{gate_name}: a failed analyze build must fail the gate"
+        assert manifest.is_file(), f"{gate_name}: a failed analyze build lost the stamp manifest"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: a failed analyze build changed the served dist"
+
+    for gate_number, gate in enumerate(gates, start=1):
+        exercise_gate(gate, gate_number)
 
 
 def test_typecheck_script_actually_type_checks():
@@ -947,9 +1302,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1007,9 +1360,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"
@@ -1042,3 +1393,22 @@ def test_positional_args_strip_flag():
 
 if __name__ == "__main__":  # pragma: no cover - manual convenience
     sys.exit(os.system("pytest -q " + __file__))
+
+
+def test_gpt_profile_mirrors_the_ci_lanes_model_and_fallback():
+    """Local GPT review runs CI's primary and falls back to CI's fallback model.
+
+    CI's GPT lanes run `openai.gpt-6.2-astra` and fall back to
+    `openai.gpt-6.2-sol` on a capacity or throttling error;
+    the profile's `model` / `model_tier` must name the same pair.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "codex-review.yml").read_text(
+        encoding="utf-8"
+    )
+    primary = re.search(r'(?m)^\s*GPT_PRIMARY_MODEL="([^"]+)"$', workflow)
+    fallback = re.search(r'(?m)^\s*GPT_FALLBACK_MODEL="([^"]+)"$', workflow)
+    assert primary and fallback, "codex-review.yml names no GPT primary/fallback pair"
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gpt = next(r for r in data["reviewers"] if r["name"] == "gpt")
+    assert primary.group(1).endswith(gpt["model"])
+    assert fallback.group(1).endswith(gpt["model_tier"])

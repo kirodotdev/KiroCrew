@@ -46,6 +46,7 @@ import pytest
 
 from kiro_crew.apps import backend
 from kiro_crew.apps.backend_runtime import (
+    launch,
     pidfile,
     ports,
     probe,
@@ -72,6 +73,7 @@ PARTS: tuple[ModuleType, ...] = (
     tracking,
     probe,
     pidfile,
+    launch,
     ports,
     provisioning,
     termination,
@@ -84,7 +86,7 @@ PARTS: tuple[ModuleType, ...] = (
 
 #: The backend's module-level surface: every name the one-module ``backend.py`` bound,
 #: dunders excluded. A name leaves this list only when the symbol it names is
-#: deliberately deleted.
+#: deliberately deleted; a name added since needs no line here.
 FROZEN_NAMES: tuple[str, ...] = (
     "ActivationVerdict",
     "Any",
@@ -97,7 +99,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "KIROCREW_SPAWNED_VALUE",
     "KIROCREW_SPAWN_INSTANCE_ENV",
     "Literal",
-    "MD_NOTEBOOK_APP_NAME",
     "Path",
     "PlatformCompositionError",
     "PortUnavailableError",
@@ -105,7 +106,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "RLIMIT_PROFILE_TOOL",
     "REQUIREMENTS_TXT_MAX_BYTES",
     "UTF8_TEXT",
-    "_BOOT_SPAWN_MAX_WORKERS",
     "_BackendShutdownEvent",
     "_DEPS_ABI_NAME",
     "_DEPS_PIP_STDERR_TAIL",
@@ -145,7 +145,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_activation_denied",
     "_advance_lifecycle_locked",
     "_allocated_ports",
-    "_app_activation_denied",
     "_app_enabled_state",
     "_audit_provision_failure",
     "_await_inflight_spawn",
@@ -177,13 +176,16 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_health_probe_url",
     "_health_reconcile_lock",
     "_health_warn_lock",
+    "_in_motion",
     "_is_asgi_entry",
     "_is_shell_entry",
     "_keep_down",
     "_lifecycle_generation",
     "_listening_pids",
     "_lock",
+    "_moving_backend",
     "_open_contained_nofollow",
+    "_own_spawned_tree",
     "_pid_alive",
     "_pid_is_self_or_descendant_of",
     "_pidfile_lock",
@@ -198,7 +200,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_processes",
     "_promote",
     "_provision_app_deps_locked",
-    "_read_installed",
     "_read_pidfile",
     "_read_pidfile_for_update",
     "_reap_orphaned_backend_group",
@@ -213,7 +214,9 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_retry_mcp_reconcile",
     "_revoke_if_ceiling_closed",
     "_set_backend_health",
+    "_settle_app_resources",
     "_settle_superseding_start",
+    "_settles_backend",
     "_shebang_argv",
     "_signal_backend_tree",
     "_spawn_owns_listener",
@@ -221,11 +224,13 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_start_adopted_health_watch",
     "_start_app_backend",
     "_start_app_backend_body",
-    "_start_backends_concurrently",
+    "_start_backends",
     "_start_health_supervisor",
     "_supervise_backend_health",
     "_survived_spawn",
     "_terminate_retired_spawn",
+    "_take_down",
+    "_take_down_apps_turned_off_since",
     "_undo_promotion_of_disabled_app",
     "_wait_for_pids",
     "_warn_bad_health_path",
@@ -236,8 +241,8 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_write_pidfile",
     "_write_staging_marker",
     "annotations",
-    "app_admission_denied",
     "app_backend_lifecycle_flock",
+    "app_backend_secret_mask_targets",
     "app_backend_visible_targets",
     "app_declared_mask_targets",
     "app_declared_readonly_targets",
@@ -245,7 +250,9 @@ FROZEN_NAMES: tuple[str, ...] = (
     "app_dir",
     "app_enabled_state",
     "app_execution_denied",
+    "app_refusal",
     "atomic_write",
+    "boot_refusal",
     "carveout_shadowed_by_foreign_mask",
     "cgroup_scope_argv",
     "concurrent",
@@ -266,6 +273,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "is_builtin_app",
     "is_module_style_entry_point",
     "json",
+    "known_backend_owner",
     "list_app_processes",
     "list_apps",
     "logger",
@@ -278,6 +286,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "platform",
     "platform_compat",
     "popen_limited",
+    "port_shortage",
     "provision_app_deps",
     "re",
     "recorded_backend_port",
@@ -326,7 +335,7 @@ FACADE_CALL_SITES: frozenset[tuple[str, str, str]] = frozenset(
         ("restart", "_restart_exited_backend", "_starting_reservation"),
         ("restart", "revive_lost_app_backends", "_start_app_backend"),
         ("restart", "revive_lost_app_backends", "exec_backend_platform_refusal"),
-        ("startup", "_start_backends_concurrently", "start_app_backend"),
+        ("startup", "_start_backends", "start_app_backend"),
     }
 )
 
@@ -347,8 +356,10 @@ FACADE_RESIDENTS: frozenset[str] = frozenset(
         "_clear_failed_spawn_state",
         "_start_app_backend_body",
         "_resolve_nvm_path",
+        "_find_node_tool",
         "_find_node_binary",
         "_find_npm_binary",
+        "_npm_child_path",
         "_is_asgi_entry",
         "_is_shell_entry",
         "_exec_backend_windows_refusal_text",
@@ -371,8 +382,7 @@ FACADE_MACHINERY: frozenset[str] = frozenset(
 GUARDED_FACADE_TEXT: tuple[tuple[str, str], ...] = (
     ("test_frontend_edition_build.py", '_platform_extra["KIROCREW_EDITION_DIR"]'),
     ("test_dev_fleet_app.py", "KIROCREW_HOME=str(config_dir())"),
-    ("test_dev_fleet_app.py", '"KIROCREW_PROJECT_DIR"'),
-    ("test_sandbox_dev_fleet_live_target.py", "_shipped_md_notebook"),
+    ("test_dev_fleet_app.py", "backend_settings_env()"),
     ("test_app_bridges.py", "resolve_app_python("),
     ("test_app_backend_spawn_env.py", "_host_grants.backend_env_names()"),
 )
@@ -551,15 +561,23 @@ class TestTheSurfaceSurvivesTheSplit(composition_contract_checks.TheFrozenInvent
     def test_dir_lists_the_exported_names(self) -> None:
         assert set(FROZEN_NAMES) <= set(dir(backend))
 
-    def test_a_star_import_carries_exactly_the_public_names_of_the_inventory(
+    def test_a_star_import_carries_exactly_the_public_names_of_the_family(
         self, tmp_path: Path
     ) -> None:
         # ``__all__`` is derived, and a star import consults it and never the module
         # ``__getattr__``. The machinery binds only private names, so nothing it needs
         # leaks into a star importer's namespace and nothing public goes missing. The
-        # star import runs in a real module loaded from ``tmp_path``, the one place a
-        # star import is legal.
-        public = {name for name in FROZEN_NAMES if not name.startswith("_")}
+        # public names are read from the facade's and the owners' own namespaces, so a
+        # new public name needs no edit here, and every public name of the inventory is
+        # among them. The star import runs in a real module loaded from ``tmp_path``,
+        # the one place a star import is legal.
+        public = {
+            name
+            for module in (backend, *PARTS)
+            for name in vars(module)
+            if not name.startswith("_")
+        }
+        assert {name for name in FROZEN_NAMES if not name.startswith("_")} <= public
         assert set(backend.__all__) == public
         probe_path = tmp_path / "backend_star_probe.py"
         probe_path.write_text("from kiro_crew.apps.backend import *\n", encoding="utf-8")
@@ -897,16 +915,15 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
         assert backend._restart_exited_backend(exited, 1) is True
         assert started == ["r-app"]
 
-    def test_the_boot_wave_submits_the_facades_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # ``startup._start_backends_concurrently`` reaches the facade's
-        # ``start_app_backend`` through ``backend_runtime._facade()`` when it submits.
-        monkeypatch.setattr(backend, "_preclaim_fixed_ports", lambda names: None)
+    def test_an_apps_start_runs_the_facades_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # ``startup._start_backends`` reaches the facade's ``start_app_backend`` through
+        # ``backend_runtime._facade()`` when it calls it.
         monkeypatch.setattr(
             backend,
             "start_app_backend",
             lambda name: backend.AppProcess(app_name=name, port=9130),
         )
-        assert backend._start_backends_concurrently(["boot-app"]) == ["boot-app"]
+        assert backend._start_backends(["boot-app"], stopping=lambda _n: False) == ["boot-app"]
 
     def test_a_spawn_body_patch_is_what_the_single_flight_start_runs(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, clean_tables: None
@@ -1226,12 +1243,11 @@ class TestTheFacadesOwnCode:
     def test_the_facade_call_sites_resolve_without_import_module(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The boot wave reaches the facade's start through ``backend_runtime._facade()``.
+        # An app's start reaches the facade's through ``backend_runtime._facade()``.
         # A test that stubs ``importlib.import_module`` for its own reasons must not be
         # able to answer it.
         from kiro_crew.apps import backend_runtime
 
-        monkeypatch.setattr(backend, "_preclaim_fixed_ports", lambda names: None)
         monkeypatch.setattr(
             backend, "start_app_backend", lambda name: backend.AppProcess(app_name=name)
         )
@@ -1239,7 +1255,7 @@ class TestTheFacadesOwnCode:
             importlib, "import_module", side_effect=AssertionError("facade imported")
         ) as refused:
             assert backend_runtime._facade() is backend
-            started = backend._start_backends_concurrently(["resolve-app"])
+            started = backend._start_backends(["resolve-app"], stopping=lambda _n: False)
         assert refused.call_count == 0
         assert started == ["resolve-app"]
 

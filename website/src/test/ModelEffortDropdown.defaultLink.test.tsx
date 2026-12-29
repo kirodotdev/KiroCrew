@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -16,7 +16,9 @@ import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry
 // The nested ReasoningEffortDropdown persists slider picks over the wire
 // (#5120); none of these tests touch the slider, but the stub keeps an
 // accidental future interaction from hitting a real fetch.
-vi.spyOn(api, 'chatSlotReasoningEffort').mockResolvedValue({ ok: true } as never)
+beforeEach(() => {
+  vi.spyOn(api, 'chatSlotReasoningEffort').mockResolvedValue({ ok: true } as never)
+})
 
 /**
  * The in-session model picker carries two footer rows: an in-place "set as

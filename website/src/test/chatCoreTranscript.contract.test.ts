@@ -59,8 +59,10 @@ describe('chat-core transcript contract', () => {
   })
 
   it('ChatEmbed polls a bounded page and pages earlier history through the transcript bar', () => {
-    // The read path is built by the incremental-read helper, still bounded by `limit`.
-    expect(HOSTS.ChatEmbed).toContain('api.get<ChatSlotData>(embedReadPath(key, lim, sent))')
+    // The read goes through the embed's transport, whose read path is built
+    // by the incremental-read helper, still bounded by `limit`.
+    expect(HOSTS.ChatEmbed).toContain('transport.readPage(key, lim, ')
+    expect(read('../app-sdk/appKitTransport.ts')).toContain('api.get<Page>(embedReadPath(slot, limit, sent))')
     expect(read('../app-sdk/embedIncrementalRead.ts')).toContain("'?limit=' + limit")
     expect(HOSTS.ChatEmbed).toContain('earlier: { hasMore: canWiden')
     // A rejected widen keeps the settled page on screen and offers a retry.

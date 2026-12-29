@@ -1,6 +1,6 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``,
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
 ``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
@@ -12,7 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, MAX_RUNTIME_CEILING_SECS
+from kiro_crew.monitoring.limits import (
+    DEFAULT_RUNTIME_CEILING_SECS,
+    MAX_BUDGET_NOTICE_PCT,
+    MAX_RUNTIME_CEILING_SECS,
+)
 from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_DEFAULT,
     WORK_MAX_DEPTH_MAX,
@@ -24,16 +28,22 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 )
 
 
+#: ``cron.max_workers``: how many script and command crons run at once.
+CRON_MAX_WORKERS_DEFAULT = 4
+CRON_MAX_WORKERS_MIN = 1
+CRON_MAX_WORKERS_MAX = 32
+
+
 @dataclass
 class TaskRunnerConfig:
     enabled: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Enabled",
-            "Show Task Runner in the sidebar and let new runs start. Off hides the "
-            "sidebar row and refuses every new start (the page, the task_run tool, "
-            "the task run command and a saved task-plan workflow); runs already "
-            "going keep going and their pages stay open.",
+            "Show Task Runner in the sidebar and let new runs start. Off by default. "
+            "Off hides the sidebar row and refuses every new start (the "
+            "page, the task_run tool, the task run command and a saved task-plan "
+            "workflow); runs already going keep going and their pages stay open.",
         ),
     )
     max_parallel_steps: int = field(
@@ -115,6 +125,8 @@ class MessagingConfig:
             "DM Daily Reset Hour",
             "Local-time hour (0-23) at which the next DM starts a fresh session "
             "generation once per day. -1 (default) disables daily reset.",
+            min=-1,
+            max=23,
         ),
     )
     queue_mode: str = field(
@@ -145,6 +157,44 @@ class MessagingConfig:
 
 
 @dataclass
+class CronConfig:
+    sign_in_notice: bool = field(
+        default=True,
+        metadata=_meta(
+            "Sign-in notice for held runs",
+            "Tell the job's owner when a scheduled run is not started because this host's own "
+            "sign-in has expired: the dashboard bell, the job's conversation or channel, or a "
+            "direct message, once per wait. Off tells nobody, for every job on this gateway, "
+            "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
+            "page still shows the held run as an error with the sign-in remedy. Only an edition "
+            "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
+    max_workers: int = field(
+        default=CRON_MAX_WORKERS_DEFAULT,
+        metadata=_meta(
+            "Cron worker pool size",
+            "How many script and command crons run at the same time; more wait in line. "
+            f"From {CRON_MAX_WORKERS_MIN} to {CRON_MAX_WORKERS_MAX}: a value out of range "
+            "is held to the nearest end, and anything that is not a whole number reads as "
+            f"the default, {CRON_MAX_WORKERS_DEFAULT}. Agent crons are not counted here. "
+            "Takes effect at the next gateway start.",
+            restart=True,
+            min=CRON_MAX_WORKERS_MIN,
+            max=CRON_MAX_WORKERS_MAX,
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        # A hand-edited value must not wedge cron dispatch: 0 workers runs nothing.
+        value = self.max_workers
+        if isinstance(value, bool) or not isinstance(value, int):
+            self.max_workers = CRON_MAX_WORKERS_DEFAULT
+        else:
+            self.max_workers = min(max(value, CRON_MAX_WORKERS_MIN), CRON_MAX_WORKERS_MAX)
+
+
+@dataclass
 class CronHistoryConfig:
     cron_summary_cap: int = field(
         default=200,
@@ -162,6 +212,20 @@ class CronHistoryConfig:
         default=2000,
         metadata=_meta("Max Index Records", "Max records in the global index."),
     )
+
+    def __post_init__(self) -> None:
+        # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
+        # a negative summary cap does the same. Read it as the field default; 0 keeps its
+        # current meaning (``_trim_file`` skips trimming at 0).
+        for name in (
+            "cron_summary_cap",
+            "cron_trace_cap_kb",
+            "cron_max_records_per_job",
+            "cron_max_index_records",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                setattr(self, name, field_default(CronHistoryConfig, name))
 
 
 @dataclass
@@ -211,10 +275,44 @@ class MonitoringConfig:
             "review decision, review threads -- and not generic comments or "
             "advisory review findings, so an objective that depends on reading "
             "those still needs the prompt loop. And this key is reversible but "
-            "an already-armed structured monitor is not: stopping one records a "
-            "retained USER_STOP outcome that refuses a re-arm, so moving such a "
-            "session to the prompt loop needs its owner to clear that record in "
-            "the dashboard's monitor popover first.",
+            "a person's stop of an armed structured monitor is not: a Stop from "
+            "the dashboard records a retained USER_STOP outcome that refuses a "
+            "re-arm, so moving such a session to the prompt loop needs its owner "
+            "to clear that record in the dashboard's monitor popover first. A "
+            "stop the agent makes through monitor_stop does not hold the "
+            "session: that session's own monitor_watch or monitor_start can arm "
+            "again.",
+        ),
+    )
+
+    budget_notice_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Budget notice on a watch's wake (percent)",
+            "When a structured watch's wake arrives with this share or more of its agent "
+            "turns, tokens or runtime used, the wake carries one extra line stating the "
+            "used and the total of each bound, so the agent can ask for a larger budget "
+            "with monitor_update before the watch stops. 0 turns it off and the wake is "
+            "unchanged. Accepts 1 to 99; any other value reads as 0. Read on every wake, "
+            "so no restart is needed.",
+            min=0,
+            max=MAX_BUDGET_NOTICE_PCT,
+        ),
+    )
+
+    require_system_cli: bool = field(
+        default=False,
+        metadata=_meta(
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
+            "run with the owner's sign-in. Off, the default: the copy the gateway "
+            "user could run in a terminal, under the rule Issue Radar and the pull "
+            "request sidebar use, so a user-owned install (Homebrew, a package "
+            "manager's own bin directory) works. On: only a copy owned by root, "
+            "unwritable by this account through every parent, at a path with no "
+            "symbolic links. Set it with kirocrew "
+            "config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns "
+            "it on. Read on every probe, so no restart is needed.",
         ),
     )
 
@@ -234,6 +332,19 @@ class HeartbeatConfig:
             # The loader reads any other value as 'slack', so the write gate
             # refuses it instead of storing what the reader drops.
             enum=["slack", "dashboard"],
+        ),
+    )
+    keep_backoff: bool = field(
+        default=False,
+        metadata=_meta(
+            "Space out a retained task",
+            "A heartbeat task that keeps being retained (it answers HEARTBEAT_KEEP, fails, "
+            "times out or is refused by fair admission) waits 1, 2, 4, 8 and then 15 minutes "
+            "between runs instead of running on every 60-second tick, and stays in "
+            "HEARTBEAT.md meanwhile. Each run starts a new session, so spacing the retries "
+            "saves the context it builds. A new or edited task runs on the next tick; a "
+            "restart starts the ladder again. Off by default: every retained task runs on "
+            "every tick.",
         ),
     )
 
@@ -269,6 +380,7 @@ class WatchdogConfig:
             "host without procfs, or a backend connection that is momentarily "
             "down. Its cost is wedge-recovery latency on a runtime that is "
             "already dead, never lost work.",
+            exclusive_min=0,
         ),
     )
     tool_stall_suspect_secs: float = field(
@@ -290,6 +402,7 @@ class WatchdogConfig:
             "warning, while one that merely exceeds agent.chat_turn_timeout_secs is "
             "warned about but left as set, because the same handle also serves "
             "callers that pass a larger prompt timeout (review and cron turns).",
+            exclusive_min=0,
         ),
     )
     tool_stall_hard_cap_secs: float = field(
@@ -307,6 +420,7 @@ class WatchdogConfig:
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
             "the suspect window.",
+            exclusive_min=0,
         ),
     )
     model_silent_probe_secs: float = field(
@@ -318,6 +432,7 @@ class WatchdogConfig:
             "e.g. long xhigh thinks). Probing a live think cancels and regenerates "
             "it, so this window is deliberately generous: 30 min clears the long "
             "end of an extended-effort think.",
+            exclusive_min=0,
         ),
     )
     remote_flat_probe_secs: float = field(
@@ -426,6 +541,8 @@ class WorkLedgerConfig:
             "is 27), so raise it only where concurrency is already capped per level. "
             "Lowering it does not touch ledgers already open: new ledgers and new items "
             "at the levels it removes are refused.",
+            min=WORK_MAX_DEPTH_MIN,
+            max=WORK_MAX_DEPTH_MAX,
         ),
     )
     remote_dispatch: bool = field(
@@ -450,6 +567,7 @@ class WorkLedgerConfig:
             "as crew_busy when less is free. The default covers the largest measured "
             "worker session process tree. Used only with remote_dispatch on; a "
             "value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_disk_gb: float = field(
@@ -461,6 +579,7 @@ class WorkLedgerConfig:
             "measured size of one self-contained clone with its dependencies. Used "
             "only with remote_dispatch on; a value that is not a positive number "
             "uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_retire_minutes: float = field(
@@ -471,6 +590,7 @@ class WorkLedgerConfig:
             "conductor's next ledger read retires that binding and leaves the item "
             "unbound for redispatch on another crew. Used only with remote_dispatch "
             "on; a value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_tags: list[str] = field(
@@ -505,9 +625,26 @@ def normalize_on_battery(value: object) -> str:
     return ON_BATTERY_NORMAL
 
 
+#: The highest ``power.low_battery_pct``; 0 turns the low-battery note off.
+LOW_BATTERY_PCT_MAX = 99
+
+
+def normalize_low_battery_pct(value: object) -> int:
+    """``power.low_battery_pct`` as a level from 1 to 99, else 0 (off).
+
+    A value this read cannot honour (a bool, a string, a number out of range)
+    reads as off: the setting only sends a note, so the safe reading of a bad
+    value is no note.
+    """
+    if type(value) is int and 1 <= value <= LOW_BATTERY_PCT_MAX:
+        return value
+    return 0
+
+
 @dataclass
 class PowerConfig:
-    """What Knowledge Library background sweeps do while this machine runs on battery."""
+    """What this machine does while it runs on battery: how Knowledge Library
+    background sweeps run, and whether a low charge sends a note."""
 
     on_battery: str = field(
         default=ON_BATTERY_NORMAL,
@@ -524,5 +661,19 @@ class PowerConfig:
             "for mains. A host that cannot report its power source counts as "
             "plugged in.",
             enum=list(ON_BATTERY_MODES),
+        ),
+    )
+    low_battery_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Low battery note",
+            "Send one notification when this machine runs on battery and its "
+            "charge drops to this percent or lower, for example 20. It sends "
+            "again after the machine has been back on wall power, or after "
+            "Kiro Crew restarts. 0, the default, turns it off. A machine with "
+            "no system battery, or one that cannot report its power source "
+            "(macOS today), never sends it.",
+            min=0,
+            max=LOW_BATTERY_PCT_MAX,
         ),
     )

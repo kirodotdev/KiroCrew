@@ -12,12 +12,11 @@ as ``kiro_crew.apps.manager.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import functools
-import json
 import logging
 import stat
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from kiro_crew.apps.composer_action_grants import composer_action_grant_row
 from kiro_crew.apps.desktop_capabilities import desktop_capabilities_grant_row
@@ -32,6 +31,8 @@ from kiro_crew.apps.manager_records import (
     InstalledRecordShapeError,
     _approved_grants_row,
     _is_sidecar_entry,
+    _manifest_reader,
+    _read_approved_grants,
     _read_installed,
     _recorded_app_names,
     _write_installed,
@@ -139,18 +140,23 @@ def _app_display_name(app_name: str) -> str:
     return label if isinstance(label, str) and label.strip() else app_name
 
 
-def _screened_spec_path(path: Path) -> Path | None:
+def _screened_spec_path(path: Path, *, canonical_gate: bool = False) -> Path | None:
     """*path* as the screened canonical path to read, or None when the screen refuses.
 
     :func:`kiro_crew.hooks.validate_file_path` reads a link's own target before
     anything resolves it, so a link into a protected location or an untrusted share
-    is refused without being followed; the hardened reader then reads the canonical
-    path the screen returned.
+    is refused without being followed; the caller then reads the canonical path
+    the screen returned. *canonical_gate* answers inline off the event loop,
+    with no resolver-pool submission.
     """
     from kiro_crew import hooks
 
     try:
-        screened = hooks.validate_file_path(str(path))
+        # Passed only when set: a default call keeps the one-argument shape stand-ins take.
+        if canonical_gate:
+            screened = hooks.validate_file_path(str(path), canonical_gate=True)
+        else:
+            screened = hooks.validate_file_path(str(path))
     except (OSError, ValueError):
         return None
     return None if screened is None else Path(screened)
@@ -214,11 +220,15 @@ def app_command_agent_refusal(owner: str, agent: str) -> str | None:
     if registration == "unverifiable":
         return f"{app} can't run: {others[0]}"
     if registration == "ambiguous":
+        from kiro_crew.apps import bridges  # bridges imports this module
+        from kiro_crew.dashboard.side_readonly_spec import _home_relative
+
+        folder = _home_relative(bridges._kiro_agents_dir())
         where = ", ".join(others) if others else f'the other agent named "{agent}"'
         return (
-            f'{app} can\'t run: another agent in ~/.kiro/agents is also named "{agent}", '
+            f'{app} can\'t run: another agent in {folder} is also named "{agent}", '
             f"so {app}'s agent can't be told apart from it. Rename or remove {where} "
-            "in ~/.kiro/agents, then run the command again from the command palette."
+            f"in {folder}, then run the command again from the command palette."
         )
     if registration != "ok":
         return (
@@ -307,8 +317,10 @@ def _app_agent_names(
     return names
 
 
-def owning_app_for_agent(agent: str) -> AgentOwner | None:
-    """The installed app that declares *agent*, enabled or not, or None when none does.
+def owning_app_for_agent(
+    agent: str, *, stop_after: frozenset[str] | None = None
+) -> AgentOwner | None:
+    """The first installed app, in name order, that declares *agent*, enabled or not.
 
     Read from each installed app's own manifest and agent files, never from the
     agents directory: disabling an app removes the specs it registered there, so
@@ -319,6 +331,16 @@ def owning_app_for_agent(agent: str) -> AgentOwner | None:
     first that declares the agent answers. Every read is screened
     (:func:`_owner_json`). Blocking file I/O; call it off the event loop. Never
     raises: an app that cannot be read is skipped.
+
+    None when no app does. *stop_after* also ends the walk at the last entry of
+    the apps folder named in it. A session start passes the names its sent servers
+    are under (``mcp_start_wait``): it waits only for servers named by its owner,
+    and an owner after that entry is not named there. The walk up to that entry is
+    the one without *stop_after*, with the same reads in the same order, so an
+    owner at or before it is the same answer, which can be an app *stop_after*
+    does not name. An owner only after it answers None, so when *stop_after* is
+    given, a None answer does not mean that no app declares *agent*. When
+    *stop_after* names no entry, the folder is listed and no app is read.
     """
     if not agent:
         return None
@@ -332,6 +354,11 @@ def owning_app_for_agent(agent: str) -> AgentOwner | None:
         return None
     from kiro_crew.build_reuse import reuse
 
+    if stop_after is not None:
+        # The walk ends at the last entry named in *stop_after*, its last occurrence
+        # when a listing names an entry twice: an owner after it is not named there.
+        while entries and entries[-1].name not in stop_after:
+            entries.pop()
     for entry in entries:
         if _is_sidecar_entry(entry.name):
             continue
@@ -434,11 +461,85 @@ def missing_agent_reason(agent: str, *, member: str = "") -> str:
     )
 
 
-def list_apps() -> list[dict[str, Any]]:
-    """Return metadata for all installed apps."""
+def installed_app_names() -> list[str]:
+    """The names :func:`list_apps` lists, in its order, for a caller that needs no row.
+
+    Reads each app's record and nothing else: no manifest, no grant row and no orphan
+    check, so one call costs one small file per app. A record that carries no name is
+    left out: a caller derives what an app owns from its name. The agent-spec rebuild
+    asks more than once and re-reads what it needs of each app itself.
+    """
+    return [meta.name for meta in _installed_records() if meta.name]
+
+
+def _installed_records() -> Iterator[InstalledApp]:
+    """The record of each app :func:`list_apps` lists, in its order, without the consent check."""
+    for entry in _recorded_app_names(apps_dir()):
+        try:
+            meta = _read_installed(entry, check_consent=False)
+        except InstalledRecordShapeError as exc:
+            logger.warning("Skipping app %s in the listing: %s", entry, exc)
+            continue
+        if meta:
+            yield meta
+
+
+def settle_app_grants() -> None:
+    """Take what each app was granted out of the app's own folder, before a session can run.
+
+    An older build kept an app's approved set and its owner's disable in ``apps/<name>/``,
+    which a sandboxed session can write. The first read of a set carries them all into the
+    protected store and closes the carry-over for good, and a set that defers to the
+    manifest is fixed when it is read (``manager_records._approved_grants``). This is that
+    first read, for every app: a session that ran ahead of it could turn an app back on, or
+    approve entries for it. Every agent-spec rebuild begins with it, and no session starts
+    before one is done. One small file per app once settled. Never raises: a set that
+    cannot be read approves nothing.
+    """
+    for name in _recorded_app_names(apps_dir()):
+        try:
+            _read_approved_grants(name)
+        except Exception:  # noqa: BLE001 -- one app must not leave the others unsettled
+            logger.warning("Could not settle an app's approved set", exc_info=True)
+
+
+def list_apps(*, grant_rows: bool = True, manifests: bool = True) -> list[dict[str, Any]]:
+    """Return metadata for all installed apps.
+
+    ``grant_rows=False`` leaves out the per-family grant rows, for a caller that reads
+    only ``name``, ``enabled`` and ``manifest`` (the hook reconcile tick). The listing's
+    own record and manifest reads, the containment check and ``_approved_grants_row`` stay.
+
+    ``manifests=False`` answers from the records alone, one small file per app: each row
+    is the app's ``name`` and ``enabled`` and nothing else.
+    """
+    if not manifests:
+        return [{"name": meta.name, "enabled": meta.enabled} for meta in _installed_records()]
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+    from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.aws_cli_operations import aws_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_row,
+    )
+    from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.webhook_connections_grant import (  # noqa: PLC0415
+        webhook_connections_grant_row,
+    )
 
     root = apps_dir()
     names = _recorded_app_names(root)
@@ -447,91 +548,146 @@ def list_apps() -> list[dict[str, Any]]:
     orphaned_set = detect_orphaned_builtins()
     adoption_markers = _adoption_rows_context()
     result: list[dict[str, Any]] = []
-    for entry in (root / name for name in names):
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # One damaged record must not take the whole listing down; it is left
-            # on disk untouched and named in the log.
-            logger.warning("Skipping app %s in the listing: %s", entry.name, exc)
-            continue
-        if not meta:
-            continue
-        # Also load manifest for full info
-        manifest_path = entry / APP_MANIFEST_FILENAME
-        manifest_data: dict[str, Any] = {}
-        if manifest_path.is_file():
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in (root / name for name in names):
+            # The record's consent check and the row share one read of the manifest.
+            read_manifest = _manifest_reader(entry.name)
             try:
-                manifest = AppManifest.from_json_file(manifest_path)
-                # A command may only name one of this app's own agents. Re-checked here,
-                # against the files, because a self-managed app's app.json never passes
-                # through install-time validation.
-                manifest_data = contain_command_agents(
-                    manifest.to_dict(),
-                    manifest.agents,
-                    entry,
-                    is_registered=functools.partial(_app_registered_agent, entry.name),
+                meta = _read_installed(entry.name, manifest=read_manifest)
+            except InstalledRecordShapeError as exc:
+                # One damaged record must not take the whole listing down; it is left
+                # on disk untouched and named in the log.
+                logger.warning("Skipping app %s in the listing: %s", entry.name, exc)
+                continue
+            if not meta:
+                continue
+            manifest = read_manifest()
+            manifest_data: dict[str, Any] = {}
+            if manifest is not None:
+                try:
+                    # A command may only name one of this app's own agents. Re-checked here,
+                    # against the files, because a self-managed app's app.json never passes
+                    # through install-time validation.
+                    manifest_data = contain_command_agents(
+                        manifest.to_dict(),
+                        manifest.agents,
+                        entry,
+                        is_registered=functools.partial(_app_registered_agent, entry.name),
+                    )
+                    # For self-managed apps, the app may update its own
+                    # app.json without going through update_app().  Reflect
+                    # the manifest version in the RETURNED metadata only, so
+                    # the dashboard shows the real version. Deliberately no
+                    # write-back here: list_apps() must stay read-only —
+                    # callers run it concurrently from worker threads, and a
+                    # persisted read-modify-write of installed.json from a
+                    # listing would race real mutators (install/enable/
+                    # register) and silently overwrite their fields. get_app
+                    # is read-only for the same reason; the record's version is
+                    # rewritten by update_app / register_external_app.
+                    if (
+                        meta.lifecycle == "app"
+                        and manifest.version
+                        and manifest.version != meta.version
+                    ):
+                        meta.version = manifest.version
+                except Exception:
+                    pass
+            app_info: dict[str, Any] = {
+                **meta.to_row_dict(),
+                **_approved_grants_row(entry.name),
+            }
+            if grant_rows:
+                app_info.update(
+                    {
+                        **link_preview_grant_row(entry.name, manifest_data),
+                        **message_action_grant_row(entry.name, manifest_data),
+                        **link_open_grant_row(entry.name, manifest_data),
+                        **composer_action_grant_row(entry.name, manifest_data),
+                        **selection_action_grant_row(entry.name, manifest_data),
+                        **worker_auto_approve_grant_row(entry.name, manifest_data),
+                        **user_session_reach_grant_row(entry.name, manifest_data),
+                        **desktop_capabilities_grant_row(entry.name, manifest_data),
+                        **frame_sources_grant_row(entry.name, manifest_data),
+                        **browser_sites_grant_row(entry.name, manifest_data),
+                        **kiro_operations_grant_row(entry.name, manifest_data),
+                        **members_grant_row(entry.name, manifest_data),
+                        **unattended_grant_row(entry.name, manifest_data),
+                        **slack_grant_row(entry.name, manifest_data),
+                        **pods_grant_row(entry.name, manifest_data),
+                        **pull_requests_grant_row(entry.name, manifest_data),
+                        **hosts_grant_row(entry.name, manifest_data),
+                        **webhook_connections_grant_row(entry.name, manifest_data),
+                        **agent_tools_grant_row(entry.name, manifest_data),
+                        **github_cli_grant_row(entry.name, manifest_data),
+                        **crew_api_grant_row(entry.name, manifest_data),
+                        **aws_cli_grant_row(entry.name, manifest_data),
+                        **workflows_grant_row(entry.name, manifest_data),
+                        **owner_actions_grant_row(entry.name, manifest_data),
+                        **host_data_grant_row(entry.name, manifest_data),
+                        **harness_requirements_grant_row(entry.name, manifest_data),
+                        **browser_grant_row(entry.name, manifest_data),
+                        **browser_recipes_grant_row(entry.name, manifest_data),
+                    }
                 )
-                # For self-managed apps, the app may update its own
-                # app.json without going through update_app().  Reflect
-                # the manifest version in the RETURNED metadata only, so
-                # the dashboard shows the real version. Deliberately no
-                # write-back here: list_apps() must stay read-only —
-                # callers run it concurrently from worker threads, and a
-                # persisted read-modify-write of installed.json from a
-                # listing would race real mutators (install/enable/
-                # register) and silently overwrite their fields. get_app
-                # is read-only for the same reason; the record's version is
-                # rewritten by update_app / register_external_app.
-                if (
-                    meta.lifecycle == "app"
-                    and manifest.version
-                    and manifest.version != meta.version
-                ):
-                    meta.version = manifest.version
-            except Exception:
-                pass
-        app_info: dict[str, Any] = {
-            **meta.to_row_dict(),
-            **_approved_grants_row(entry.name),
-            **link_preview_grant_row(entry.name, manifest_data),
-            **message_action_grant_row(entry.name, manifest_data),
-            **link_open_grant_row(entry.name, manifest_data),
-            **composer_action_grant_row(entry.name, manifest_data),
-            **selection_action_grant_row(entry.name, manifest_data),
-            **worker_auto_approve_grant_row(entry.name, manifest_data),
-            **user_session_reach_grant_row(entry.name, manifest_data),
-            **desktop_capabilities_grant_row(entry.name, manifest_data),
-            **frame_sources_grant_row(entry.name, manifest_data),
-            **browser_sites_grant_row(entry.name, manifest_data),
-            "manifest": manifest_data,
-        }
-        # Include migratedTo if non-empty
-        if meta.migratedTo:
-            app_info["migratedTo"] = meta.migratedTo
-        # Mark orphaned builtins
-        if entry.name in orphaned_set:
-            app_info["orphaned"] = True
-        if adoption_markers is not None:
-            _add_adoption_row(app_info, entry.name, meta, manifest_data, adoption_markers)
-        result.append(app_info)
+            app_info["manifest"] = manifest_data
+            # Include migratedTo if non-empty
+            if meta.migratedTo:
+                app_info["migratedTo"] = meta.migratedTo
+            # Mark orphaned builtins
+            if entry.name in orphaned_set:
+                app_info["orphaned"] = True
+            if adoption_markers is not None:
+                _add_adoption_row(app_info, entry.name, meta, manifest_data, adoption_markers)
+            _add_shadowed_builtin_row(app_info, entry.name, meta)
+            result.append(app_info)
     return result
 
 
-def get_app(name: str) -> dict[str, Any] | None:
-    """Return full metadata for a single installed app, or None."""
-    # Deferred: frame_sources stays off an MCP server's pre-list import budget.
-    from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
-    from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
+def get_app(name: str, *, grant_rows: bool = True) -> dict[str, Any] | None:
+    """Return full metadata for a single installed app, or None.
 
-    meta = _read_installed(name)
+    ``grant_rows=False`` leaves out the per-family grant rows and their reads, as in
+    :func:`list_apps`: a trust check, which can run on the event loop, reads the record
+    alone.
+    """
+    # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+    from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.aws_cli_operations import aws_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_row,
+    )
+    from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pods_grant import pods_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.pull_requests_grant import pull_requests_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.webhook_connections_grant import (  # noqa: PLC0415
+        webhook_connections_grant_row,
+    )
+
+    # The record's consent check and the row share one read of the manifest.
+    read_manifest = _manifest_reader(name)
+    meta = _read_installed(name, manifest=read_manifest)
     if not meta:
         return None
-    manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
+    manifest = read_manifest()
     manifest_data: dict[str, Any] = {}
-    if manifest_path.is_file():
+    if manifest is not None:
         try:
-            manifest = AppManifest.from_json_file(manifest_path)
             manifest_data = manifest.to_dict()
             # Reflect a self-managed app's own manifest version in the RETURNED
             # row only, as list_apps does. The record here was read before the
@@ -542,25 +698,55 @@ def get_app(name: str) -> dict[str, Any] | None:
                 meta.version = manifest.version
         except Exception:
             pass
-    row = {
-        **meta.to_row_dict(),
-        **_approved_grants_row(name),
-        **link_preview_grant_row(name, manifest_data),
-        **message_action_grant_row(name, manifest_data),
-        **link_open_grant_row(name, manifest_data),
-        **composer_action_grant_row(name, manifest_data),
-        **selection_action_grant_row(name, manifest_data),
-        **worker_auto_approve_grant_row(name, manifest_data),
-        **user_session_reach_grant_row(name, manifest_data),
-        **desktop_capabilities_grant_row(name, manifest_data),
-        **frame_sources_grant_row(name, manifest_data),
-        **browser_sites_grant_row(name, manifest_data),
-        "manifest": manifest_data,
-    }
+    row = {**meta.to_row_dict(), **_approved_grants_row(name)}
+    if grant_rows:
+        row.update(
+            {
+                **link_preview_grant_row(name, manifest_data),
+                **message_action_grant_row(name, manifest_data),
+                **link_open_grant_row(name, manifest_data),
+                **composer_action_grant_row(name, manifest_data),
+                **selection_action_grant_row(name, manifest_data),
+                **worker_auto_approve_grant_row(name, manifest_data),
+                **user_session_reach_grant_row(name, manifest_data),
+                **desktop_capabilities_grant_row(name, manifest_data),
+                **frame_sources_grant_row(name, manifest_data),
+                **browser_sites_grant_row(name, manifest_data),
+                **kiro_operations_grant_row(name, manifest_data),
+                **members_grant_row(name, manifest_data),
+                **unattended_grant_row(name, manifest_data),
+                **slack_grant_row(name, manifest_data),
+                **pods_grant_row(name, manifest_data),
+                **pull_requests_grant_row(name, manifest_data),
+                **hosts_grant_row(name, manifest_data),
+                **webhook_connections_grant_row(name, manifest_data),
+                **agent_tools_grant_row(name, manifest_data),
+                **github_cli_grant_row(name, manifest_data),
+                **crew_api_grant_row(name, manifest_data),
+                **aws_cli_grant_row(name, manifest_data),
+                **workflows_grant_row(name, manifest_data),
+                **owner_actions_grant_row(name, manifest_data),
+                **host_data_grant_row(name, manifest_data),
+                **harness_requirements_grant_row(name, manifest_data),
+                **browser_grant_row(name, manifest_data),
+                **browser_recipes_grant_row(name, manifest_data),
+            }
+        )
+    row["manifest"] = manifest_data
     adoption_markers = _adoption_rows_context()
     if adoption_markers is not None:
         _add_adoption_row(row, name, meta, manifest_data, adoption_markers)
+    _add_shadowed_builtin_row(row, name, meta)
     return row
+
+
+def _add_shadowed_builtin_row(app_info: dict[str, Any], name: str, meta: InstalledApp) -> None:
+    """Set ``app_info["shadowedBuiltin"]`` when a still-running built-in shares the name."""
+    from kiro_crew.apps.builtin_shadow import shadowed_builtin_notice
+
+    notice = shadowed_builtin_notice(name, meta)
+    if notice:
+        app_info["shadowedBuiltin"] = notice
 
 
 def _adoption_rows_context() -> dict[str, Any] | None:
@@ -633,6 +819,27 @@ def _absence_is_genuine(meta_path: Path) -> bool:
     return True
 
 
+def _record_absent(meta_path: Path) -> bool:
+    """Whether nothing is at *meta_path* and nothing else stands where it would be.
+
+    For a fresh registration, which clears what an earlier install left before it
+    writes: only a missing-file answer from a no-follow ``lstat`` counts, with an
+    unobstructed parent chain (:func:`_absence_is_genuine`). A link, a dangling junction,
+    a permission or I/O error, or anything else there is not absence.
+    """
+    import os
+
+    if is_link_or_junction(meta_path):
+        return False
+    try:
+        os.lstat(meta_path)
+    except FileNotFoundError:
+        return _absence_is_genuine(meta_path)
+    except OSError:
+        return False
+    return False
+
+
 def app_enabled_state(name: str) -> bool | None:
     """Tri-state enablement: True, False, or None when the metadata cannot be READ.
 
@@ -678,11 +885,27 @@ def app_enabled_state(name: str) -> bool | None:
     healthy app's routes and modules on the next tick. That reader has 24 callers and
     ``get_app``/``list_apps`` 63, so it is not made tri-state here; the reconciler
     confirms absence through THIS function instead and defers on unknown.
+
+    A record that is itself a link is screened as :func:`_owner_json` screens it before
+    anything follows it, and a refused link reads as None. A regular record is read
+    unscreened, so the gate's fence over the whole apps folder (one entry there that
+    cannot be stat'd) cannot make every installed app unknown.
     """
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     try:
+        record = meta_path
+        if meta_path.is_symlink() or is_link_or_junction(meta_path):
+            screened = _screened_spec_path(meta_path, canonical_gate=True)
+            if screened is None:
+                logger.warning(
+                    "Metadata path %s is refused by the sensitive-path screen", meta_path
+                )
+                return None
+            record = screened
         try:
-            st = meta_path.stat()
+            st = record.stat()
         except FileNotFoundError:
             # A dangling link is a path that EXISTS and whose target cannot be
             # seen, which is not the same as nothing being there. Both predicates
@@ -703,7 +926,7 @@ def app_enabled_state(name: str) -> bool | None:
         if not stat.S_ISREG(st.st_mode):
             logger.warning("Metadata path %s is not a regular file", meta_path)
             return None
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data = app_file_reads.record_json(record)
         # The owner's disable, kept outside the app's tree, outranks this file.
         return bool(InstalledApp.from_dict(data).enabled) and not owner_disabled(name)
     # No `json.JSONDecodeError` member: it subclasses ValueError, so pairing the two is
@@ -757,7 +980,9 @@ def set_app_provenance(
     marker it persists WHICH source the app actually came from (*url* plus the
     originating external *registry* id, empty for the bundled catalog), the
     *commit* resolved in that source clone, and the verified *signer* if the
-    admission layer verified one.  Updates resolve from these fields instead of
+    admission layer verified one.  An install or update writes all of these with
+    its record instead (``registry_source_repository``, ``register_external_app``);
+    this changes them on a record that is already there.  Updates resolve from these fields instead of
     re-looking-up the bare name, so a same-named entry published by a different
     registry source cannot capture an installed app's updates.
 

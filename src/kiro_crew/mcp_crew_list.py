@@ -9,7 +9,12 @@ this body only renders its rows. The tool is advertised only while
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlencode
 
+from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
+    listed,
+    with_crew_list,
+)
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import Tool, ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -31,14 +36,39 @@ def _number(value: object, unit: str) -> str:
     return f"{value:g}{unit}"
 
 
+def _more(row: dict[str, Any], key: str) -> str:
+    """The count of *key* names past the hub's cap, said on that list's line."""
+    count = row.get(f"{key}_omitted")
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        return ""
+    return f" (+{count} more not listed: the list is capped)"
+
+
+def _default_model(row: dict[str, Any]) -> str:
+    """The model a session with no agent and no model starts on there, and the fallback;
+    ``unread`` for a default the hub left out beside a fallback it read; "" when it has neither."""
+    model, fallback = row.get("default_model"), row.get("fallback_model")
+    if not isinstance(model, str) and not isinstance(fallback, str):
+        return ""
+    text = (model or "auto (the backend picks)") if isinstance(model, str) else "unread"
+    if isinstance(fallback, str):
+        text += f" (fallback {fallback or 'off'})"
+    return text
+
+
 def _line(row: dict[str, Any]) -> str:
     name, cid = row.get("name") or "", row.get("id") or ""
     head = f"- `{name}` (crew=`{cid}`): {row.get('crew_state') or 'unknown'}"
-    # The verdict comes from the version gate, the text from a separate read:
+    # The verdict comes from the version read, the text from a separate one:
     # either can be missing without the other.
     flag = row.get("version_match")
     if flag is not None or row.get("version"):
-        match = "matches" if flag is True else "MISMATCH" if flag is False else "unknown"
+        if flag is True:
+            match = "matches"
+        elif flag is False:
+            match = "MISMATCH"
+        else:
+            match = "unknown"
         text = f"v{row['version']} " if row.get("version") else ""
         head += f", version {text}({match})"
     room = row.get("headroom")
@@ -54,6 +84,26 @@ def _line(row: dict[str, Any]) -> str:
         f"bound_here {_number(row.get('bound_here'), '')}"
     )
     parts = [head]
+    tags = [t for t in row.get("tags") or [] if isinstance(t, str)]
+    if tags:
+        parts.append(f"  tags: {', '.join(tags)}")
+    logins = row.get("logins")
+    if isinstance(logins, dict):
+        shown = [f"{k} {v}" for k, v in logins.items() if isinstance(v, str)]
+        parts.append(f"  logins: {', '.join(shown) or 'none reported'}")
+    skills = row.get("skills")
+    if isinstance(skills, list):
+        kept = ", ".join(s for s in skills if isinstance(s, str)) or "none"
+        parts.append(f"  skills: {kept}{_more(row, 'skills')}")
+    servers = row.get("mcp_servers")
+    if isinstance(servers, list):
+        states = row.get("mcp")
+        named = [
+            f"{s} {states.get(s) or 'unknown'}" if isinstance(states, dict) else s
+            for s in servers
+            if isinstance(s, str)
+        ]
+        parts.append(f"  mcp: {', '.join(named) or 'none'}{_more(row, 'mcp_servers')}")
     agents = [a for a in row.get("agents") or [] if isinstance(a, str)]
     if agents:
         default = row.get("default_agent") or ""
@@ -63,6 +113,9 @@ def _line(row: dict[str, Any]) -> str:
     models = [m for m in row.get("models") or [] if isinstance(m, str)]
     if models:
         parts.append(f"  models: {', '.join(models)}")
+    default = _default_model(row)
+    if default:
+        parts.append(f"  default model: {default}")
     missing = [m for m in row.get("unavailable") or [] if isinstance(m, str)]
     if missing:
         parts.append(f"  unread: {', '.join(missing)}")
@@ -70,8 +123,11 @@ def _line(row: dict[str, Any]) -> str:
 
 
 def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
+    # Opt-in: each crew then waits up to a few seconds on its login or MCP checks.
+    query = {key: "1" for key in ("logins", "mcp") if args.get(key) is True}
+    path = f"{ROUTE}?{urlencode(query)}" if query else ROUTE
     try:
-        resp = ctx.client.get(ROUTE, session_key=ctx.caller_key, timeout=GET_TIMEOUT_S)
+        resp = ctx.client.get(path, session_key=ctx.caller_key, timeout=GET_TIMEOUT_S)
     except DashboardError as refused:
         return redact(f"Error: could not list crews: {refused.error}")
     rows = [r for r in resp.get("crews") or [] if isinstance(r, dict)]
@@ -93,22 +149,8 @@ def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
 def crew_list_tool() -> Tool:
     """The ``crew_list`` row, a session-control read on the strict gate."""
     return Tool(
-        name=NAME,
-        description=(
-            "Preview. List the remote crews registered on this hub: id, name, connection "
-            "state, version match, a headroom snapshot (free memory and disk, load, "
-            "open hub workers), and the crew's agent and model names. Read-only. "
-            "Before your first crew or work_item call, read "
-            "references/remote-dispatch.md in the goal-conductor skill's directory "
-            "and follow it."
-        ),
-        schema={"type": "object", "properties": {}},
+        **listed(NAME),
         run=run_crew_list,
         identity="strict",
         routes=(f"GET {ROUTE}",),
     )
-
-
-def with_crew_list(tools: list[dict[str, Any]], enabled: bool) -> list[dict[str, Any]]:
-    """*tools* without ``crew_list`` while remote dispatch is off."""
-    return tools if enabled else [t for t in tools if t.get("name") != NAME]

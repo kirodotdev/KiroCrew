@@ -2,6 +2,7 @@
 
 ``resolve`` (one item, ``policy ∩ profile``), ``resolve_ordinal`` (the strictest of the
 two levels), ``gate_decision`` (the gate's verdict for one tool call),
+``command_chain_refusal`` (the ``command_chains: each`` check of one shell command)
 and ``resolve_pinned_commands`` (the ``commands`` force-pins). Pure functions over the
 carriers; a new query goes here.
 
@@ -28,10 +29,15 @@ from kiro_crew.platform.governance_parts.archetypes import (
 )
 from kiro_crew.platform.governance_parts.baseline import BASELINE_UNGATED
 from kiro_crew.platform.governance_parts.carriers import GovernanceCeiling, Profile
-from kiro_crew.platform.governance_parts.catalog import _SCOPE_ALIASES, COMMANDS_SCOPE
+from kiro_crew.platform.governance_parts.catalog import (
+    _SCOPE_ALIASES,
+    COMMAND_CHAINS_SCOPE,
+    COMMANDS_SCOPE,
+)
 from kiro_crew.platform.governance_parts.parsing import baseline_controls, with_inner_baseline
 from kiro_crew.platform.governance_parts.tool_calls import (
     _NO_TARGET_ITEM,
+    _NO_WRITE_TARGET_ITEM,
     _RUNNING_PREFIX,
     _UNSPLITTABLE_COMMAND_ITEM,
     _governed_targets,
@@ -230,7 +236,7 @@ def resolve(
     if not profile_dec.permitted:
         return Decision(
             False,
-            f"profile denies: {profile_dec.reason}",
+            f"profile denies: {(profile and profile.fallback_reason) or profile_dec.reason}",
             rule=profile_dec.rule,
             layer="profile",
             explicit_deny=profile_dec.explicit_deny,
@@ -248,6 +254,18 @@ def resolve(
     return Decision(True, "permitted", rule="rule2-intersect", layer=layer)
 
 
+def _mcp_title_restates_ref(tool_title: str, mcp_ref: str) -> bool:
+    """Whether *tool_title* is ``mcp__<server>__<tool>`` for ``mcp_ref`` ``@<server>/<tool>``.
+
+    Neither segment of a canonical reference contains ``/``, so the first ``/``
+    separates them.
+    """
+    if not (tool_title.startswith("mcp__") and mcp_ref.startswith("@")):
+        return False
+    server, sep, tool = mcp_ref[1:].partition("/")
+    return bool(sep and server and tool) and tool_title == f"mcp__{server}__{tool}"
+
+
 def gate_decision(
     ceiling: Optional[GovernanceCeiling],
     profile: Optional[Profile],
@@ -257,6 +275,7 @@ def gate_decision(
     raw_params: Optional[Mapping[str, object]] = None,
     diff_path: str = "",
     mcp_ref: str = "",
+    mcp_identity_trusted: bool = False,
     extra_titles: Tuple[str, ...] = (),
     alias_groups: Tuple[Tuple[str, ...], ...] = (),
     deny_aliases: Tuple[str, ...] = (),
@@ -285,7 +304,11 @@ def gate_decision(
     ``mcp__<server>__<tool>`` title form is read by splitting on the LAST ``__``,
     so it cannot represent a tool name containing ``__``, and a caller holding
     the untangled fields must not be made to encode them into a form that loses
-    the distinction.
+    the distinction. When ``mcp_identity_trusted`` says the fields came from a
+    provenance-verified source and the title is exactly their ``mcp__`` spelling,
+    the title's pair may refuse the call only by an explicit deny: its split would
+    read tool ``a__b`` as server ``<server>__a``, which an allow list naming the
+    server refuses, while a deny written in that spelling still binds.
 
     ``extra_titles`` carries any further NON-model-authored names the caller holds
     for the SAME call (the trusted ``_meta.kiro.toolName`` beside a prose display
@@ -326,9 +349,10 @@ def gate_decision(
     identity's ``tools`` pair, and a built-in's argument pair in a scope outside
     its row (the kindless read-and-write guess) may refuse the call only by an
     explicit deny, as ``deny_aliases`` do. Each scope of a built-in's row that
-    the arguments name no target in is asked about :data:`_NO_TARGET_ITEM`, so an
-    allow-mode confinement refuses a pathless search or a non-edit write rather
-    than never being asked. Empty keeps the old reading.
+    the arguments name no target in is asked about :data:`_NO_TARGET_ITEM`
+    (:data:`_NO_WRITE_TARGET_ITEM` in ``filesystem.write``), so an allow-mode
+    confinement refuses a pathless search or a non-edit write rather than never
+    being asked. Empty keeps the old reading.
 
     ``shell_command`` is a shell call's host-recovered command. When set and the
     title's own ``commands`` item is not already that command, the call is first
@@ -339,7 +363,9 @@ def gate_decision(
     command only when every chained part is listed too; a command that does not
     split is asked about ``_UNSPLITTABLE_COMMAND_ITEM``, which no allow list holds.
     Every other ``commands`` pair (the display title, a tool name) may refuse the
-    call only by an explicit deny.
+    call only by an explicit deny. ``command_chains: each`` adds a per-command check
+    of every shell call at the gate, after this decision permits it
+    (:func:`command_chain_refusal`).
     """
     builtin = "tools" in own_scopes
     if (builtin and not (extra_titles or alias_groups)) or ("mcp" in own_scopes and not mcp_ref):
@@ -360,9 +386,12 @@ def gate_decision(
         return kept
 
     _grouped = {s for group in alias_groups for s in group if s}
-    pairs = (
-        _own(classify_tool_title(tool_title), identity=False) if tool_title not in _grouped else []
-    )
+    title_pairs = classify_tool_title(tool_title) if tool_title not in _grouped else ()
+    if mcp_identity_trusted and _mcp_title_restates_ref(tool_title, mcp_ref):
+        # The ``mcp__`` spelling of the trusted identity: deny-only (docstring).
+        off_scope.extend(title_pairs)
+        title_pairs = ()
+    pairs = _own(title_pairs, identity=False)
     # Additional NON-model-authored titles the caller holds for the same call --
     # e.g. the trusted ``_meta.kiro.toolName`` beside an LLM-authored display
     # title. They are classified here, in ONE decision, rather than asked as
@@ -401,7 +430,7 @@ def gate_decision(
         image_pairs = tuple(p for p in image_pairs if p[0] in own_scopes)
         named = {scope for scope, _ in arg_pairs}
         arg_pairs += tuple(
-            (scope, _NO_TARGET_ITEM)
+            (scope, _NO_WRITE_TARGET_ITEM if scope == "filesystem.write" else _NO_TARGET_ITEM)
             for scope in own_scopes
             if scope not in ("tools", "mcp") and scope not in named
         )
@@ -448,6 +477,7 @@ def gate_decision(
             raw_params=raw_params,
             diff_path=diff_path,
             mcp_ref=mcp_ref,
+            mcp_identity_trusted=mcp_identity_trusted,
             extra_titles=(*extra_titles, f"{_RUNNING_PREFIX}{shell_command}"),
             alias_groups=alias_groups,
             deny_aliases=deny_aliases,
@@ -556,6 +586,38 @@ def gate_decision(
         if refusal is not None:
             return refusal
     return Decision(True, "permitted by all mapped scopes", rule="rule2-intersect")
+
+
+def command_chain_refusal(
+    ceiling: Optional[GovernanceCeiling],
+    profile: Optional[Profile],
+    command: str,
+) -> Optional[Decision]:
+    """The ``command_chains: each`` refusal of a shell *command*, or None.
+
+    None unless the strictest of the two levels' ``command_chains`` is ``each``.
+    Then the whole command and each command of its chain (``chain_commands``) are
+    asked ``commands`` (:func:`resolve`); a command that does not split is asked
+    about ``_UNSPLITTABLE_COMMAND_ITEM``, which no allow pattern matches. The first
+    refusal is returned, naming the refusing item. A caller asks this only after its
+    own ``commands`` decision permitted the command, so ``each`` admits nothing
+    ``whole`` refuses.
+    """
+    chains = resolve_ordinal(ceiling, profile, COMMAND_CHAINS_SCOPE)
+    if chains is None or chains.value != "each":
+        return None
+    from kiro_crew.platform.allowed_commands import chain_commands
+
+    parts = chain_commands(command)
+    if parts is None:
+        items = [command, _UNSPLITTABLE_COMMAND_ITEM]
+    else:
+        items = [command, *(part for part in parts if part != command)]
+    for item in items:
+        decision = resolve(ceiling, profile, COMMANDS_SCOPE, item)
+        if not decision.permitted:
+            return replace(decision, item=item)
+    return None
 
 
 def resolve_pinned_commands(

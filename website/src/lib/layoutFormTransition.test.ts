@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { COMPOSER_ATTR, leadingEdge, runLayoutFormChange, TRANSCRIPT_ATTR } from './layoutFormTransition'
+import { COMPOSER_ATTR, layoutFormChangePending, leadingEdge, runLayoutFormChange, TRANSCRIPT_ATTR } from './layoutFormTransition'
 
 type Transition = { finished: Promise<void>; resolve: () => void }
 let started: Array<() => void> = []
@@ -99,6 +99,37 @@ describe('runLayoutFormChange', () => {
     expect(root.dataset.layoutMorph).toBeUndefined()
     expect(scroller.hasAttribute(TRANSCRIPT_ATTR)).toBe(false)
     expect(dock.hasAttribute(COMPOSER_ATTR)).toBe(false)
+  })
+
+  it('reports an animated switch pending from its start until its update runs', () => {
+    transcript()
+    expect(layoutFormChangePending()).toBe(false)
+    runLayoutFormChange(vi.fn(), { toNarrow: false, cause: 'resize' })
+    expect(layoutFormChangePending()).toBe(true)
+    started[0]()
+    expect(layoutFormChangePending()).toBe(false)
+  })
+
+  it('stops reporting a switch pending when its transition settles without the update', async () => {
+    transcript()
+    runLayoutFormChange(vi.fn(), { toNarrow: true, cause: 'resize' })
+    expect(layoutFormChangePending()).toBe(true)
+    transitions[0].resolve()
+    await transitions[0].finished
+    await Promise.resolve()
+    expect(layoutFormChangePending()).toBe(false)
+    // The update running afterwards does not count the switch down twice.
+    started[0]()
+    runLayoutFormChange(vi.fn(), { toNarrow: false, cause: 'resize' })
+    expect(layoutFormChangePending()).toBe(true)
+  })
+
+  it('never reports an instant switch pending', () => {
+    delete (document as unknown as { startViewTransition?: unknown }).startViewTransition
+    const apply = vi.fn(() => { expect(layoutFormChangePending()).toBe(false) })
+    runLayoutFormChange(apply, { toNarrow: false, cause: 'resize' })
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(layoutFormChangePending()).toBe(false)
   })
 
   it('takes the markers off the first transition\'s nodes when a second switch names others', () => {

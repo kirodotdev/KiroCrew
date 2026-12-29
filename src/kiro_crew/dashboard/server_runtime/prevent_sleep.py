@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         SleepInhibitor,
         logger,
         register_pre_exec_stop,
+        tailnet,
         tailnet_serve,
     )
 
@@ -206,7 +207,12 @@ def _arm_prevent_sleep_poll(state: DashboardState, port: int) -> None:
 
 
 async def _tailnet_publish_keeps_awake(port: int) -> bool:
-    """Whether serve is currently fronting *port*, TTL-cached. Never raises."""
+    """Whether serve is currently fronting *port*, TTL-cached. Never raises.
+
+    False, without running the CLI, while governance pins
+    ``capabilities.tailnet_origin`` off: the pin closes running the tailnet CLI,
+    and ``dashboard.tailscale.enabled`` is a switch that does nothing under it.
+    """
     global _tailnet_awake_cache
     if not port:
         return False
@@ -215,11 +221,17 @@ async def _tailnet_publish_keeps_awake(port: int) -> bool:
     if expiry > now:
         return cached
     try:
-        serve = await asyncio.to_thread(tailnet_serve.serve_state, port)
-        # ``published is None`` means we could not tell. Treated as NOT published,
-        # because the fail-closed direction for this decision is letting the host
-        # sleep — an unresolvable probe must not pin a laptop awake indefinitely.
-        published = serve.published is True
+        # A pure read, off the loop: the policy read touches disk, and auditing
+        # would write a SEL row on every expiry of this cache.
+        if await asyncio.to_thread(tailnet.is_governance_pinned_off):
+            published = False
+        else:
+            https_port = await asyncio.to_thread(tailnet_serve.configured_https_port)
+            serve = await asyncio.to_thread(tailnet_serve.serve_state, port, https_port=https_port)
+            # ``published is None`` means we could not tell. Treated as NOT published,
+            # because the fail-closed direction for this decision is letting the host
+            # sleep — an unresolvable probe must not pin a laptop awake indefinitely.
+            published = serve.published is True
     except Exception:
         logger.debug("prevent-sleep tailnet probe failed", exc_info=True)
         published = False

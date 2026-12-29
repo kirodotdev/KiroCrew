@@ -24,10 +24,10 @@ misconfigured endpoint cannot OOM the gateway.
 **Egress consent.** The survey sends survey answers plus a stable per-install
 id to a third party (Aperture), so it is not a display feature — it is
 telemetry, and it rides the SAME consent gate as the usage beacon
-(``beacon.telemetry_permitted``). When that gate says no (``KIROCREW_TELEMETRY_DISABLED``,
-an enterprise ``capabilities.telemetry`` policy, ``telemetry.beacon_enabled``
-off, CI, a non-default data home, or the first-run privacy disclosure not yet
-acknowledged) the survey never reaches Aperture: eligibility fails closed and
+(``beacon.telemetry_permitted``). When that gate says no (``DO_NOT_TRACK``,
+``KIROCREW_TELEMETRY_DISABLED``, an enterprise ``capabilities.telemetry`` policy,
+``telemetry.beacon_enabled`` off, CI, or a non-default data home; no first-run
+acknowledgement is waited for) the survey never reaches Aperture: eligibility fails closed and
 submit is refused. This keeps the beacon family the
 repo's only default-on egress family (``governance.md``) rather than adding a
 second one.
@@ -58,6 +58,7 @@ from kiro_crew.dashboard.session_pulse_counter import (
     NEW_USER_SESSION_THRESHOLD,
     get_user_session_count,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -150,7 +151,7 @@ def _telemetry_permitted(audit_tool: str = "") -> bool:
 
     The survey egresses to a third party, so it rides the beacon's consent
     ladder rather than introducing a second default-on egress path. Reads the
-    same two config inputs the beacon and ``kirocrew telemetry status`` use.
+    same config input the beacon and ``kirocrew telemetry status`` use.
     Passing a non-empty ``audit_tool`` records the allow/deny verdict in the
     SEL trail. Callers run this off the event loop (``asyncio.to_thread``) since
     it does config-file I/O and writes the audit record.
@@ -158,7 +159,6 @@ def _telemetry_permitted(audit_tool: str = "") -> bool:
     cfg = KiroCrewConfig.load()
     return beacon.telemetry_permitted(
         enabled=cfg.telemetry.beacon_enabled,
-        acked=cfg.dashboard.privacy_acked,
         audit_tool=audit_tool,
     ).ok
 
@@ -257,9 +257,8 @@ async def api_feedback_submit(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     # Egress consent gate: refuse rather than send when telemetry is not
-    # permitted (opted out, governance-pinned, CI, non-default home, or the
-    # privacy disclosure not yet acknowledged). Off the event loop: it reads
-    # config and writes the SEL audit record.
+    # permitted (opted out, governance-pinned, CI or a non-default home). Off
+    # the event loop: it reads config and writes the SEL audit record.
     if not await asyncio.to_thread(_telemetry_permitted, "feedback_submit"):
         return web.json_response({"code": "telemetry_disabled"}, status=403)
 
@@ -318,12 +317,15 @@ async def api_feedback_submit(request: web.Request) -> web.Response:
         ],
     }
 
+    # Off the event loop: the OS bypass check can run blocking DNS.
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _INGESTION_URL)
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 _INGESTION_URL,
                 json=payload,
                 allow_redirects=False,
+                proxy=proxy,
                 timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT_SECONDS),
             ) as resp:
                 if 200 <= resp.status < 300:
@@ -368,7 +370,9 @@ async def api_feedback_eligible(request: web.Request) -> web.Response:
     if not user_id:
         return web.json_response({"eligible": False})
 
+    # Off the event loop: the OS bypass check can run blocking DNS.
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, _PROMPT_URL)
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 _PROMPT_URL,
@@ -382,6 +386,7 @@ async def api_feedback_eligible(request: web.Request) -> web.Response:
                     "locale": "en_US",
                 },
                 allow_redirects=False,
+                proxy=proxy,
                 timeout=aiohttp.ClientTimeout(total=_REQUEST_TIMEOUT_SECONDS),
             ) as resp:
                 if resp.status != 200:

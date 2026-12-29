@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+from types import SimpleNamespace
+from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -12,9 +14,10 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from redaction_structured_cases import github_classic
 
-from kiro_crew.dashboard.handlers.optimizer import (
-    OPTIMIZER_SYSTEM,
-    handle_optimize,
+from kiro_crew.dashboard.handlers.optimizer import handle_optimize
+from kiro_crew.dashboard.handlers.optimizer_prompt import (
+    OPTIMIZER_DEFAULT_INSTRUCTIONS,
+    OPTIMIZER_FRAMING,
 )
 from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
 
@@ -50,30 +53,30 @@ class TestOptimizerSystem:
     """Test the system prompt content."""
 
     def test_system_prompt_contains_length_limit(self):
-        assert "250 words" in OPTIMIZER_SYSTEM
+        assert "250 words" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_contains_preservation_rule(self):
-        assert "preserve existing behavior" in OPTIMIZER_SYSTEM
+        assert "preserve existing behavior" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_mentions_structure(self):
-        assert "numbered steps" in OPTIMIZER_SYSTEM
+        assert "numbered steps" in OPTIMIZER_DEFAULT_INSTRUCTIONS
 
     def test_system_prompt_keeps_file_mentions_verbatim(self):
         # A picked "@rel" mention attaches its file; a rewrite that rewords or
         # drops it is refused by the composer, so the model is told to keep it.
-        assert "FILE MENTIONS" in OPTIMIZER_SYSTEM
-        assert "keep every file mention verbatim" in OPTIMIZER_SYSTEM
+        assert "FILE MENTIONS" in OPTIMIZER_FRAMING
+        assert "keep every file mention verbatim" in OPTIMIZER_FRAMING
 
     def test_system_prompt_keeps_folder_mentions_verbatim(self):
         # A folder chip is derived from its "@rel/" token, and the composer
         # refuses a rewrite that changes the folder tokens, so the model is
         # told to keep them too.
-        assert '"@src/utils/"' in OPTIMIZER_SYSTEM
-        assert "trailing slash included" in OPTIMIZER_SYSTEM
+        assert '"@src/utils/"' in OPTIMIZER_FRAMING
+        assert "trailing slash included" in OPTIMIZER_FRAMING
 
 
 def _example_pairs() -> list[tuple[str, str]]:
-    examples = OPTIMIZER_SYSTEM.split("## Examples", 1)[1]
+    examples = OPTIMIZER_DEFAULT_INSTRUCTIONS.split("## Examples", 1)[1]
     return re.findall(r'INPUT: "(.*?)"\nOUTPUT: "(.*?)"\n', examples, re.DOTALL)
 
 
@@ -83,7 +86,7 @@ def _words(text: str) -> set[str]:
 
 def _preserve_clause() -> str:
     # The one clause the rules let a rewrite add that the user did not write.
-    match = re.search(r'add "(preserve existing behavior[^"]*)"', OPTIMIZER_SYSTEM)
+    match = re.search(r'add "(preserve existing behavior[^"]*)"', OPTIMIZER_DEFAULT_INSTRUCTIONS)
     assert match, "the rules no longer name the preserve clause"
     return match.group(1)
 
@@ -321,9 +324,26 @@ class TestOptimizerEndpoint:
         assert data["optimized"] == "Confirm and proceed with the previous action."
 
     @pytest.mark.asyncio
-    async def test_llm_error_returns_original(self):
+    async def test_a_failed_stream_answers_502(self):
+        """A rewrite that fails is an error, not "nothing to rewrite".
+
+        A 200 ``changed: false`` reads to the composer as an unchanged draft, so
+        Optimize Before Sending showed no failure notice and the next Send sent
+        the raw draft. A non-OK answer is what makes the composer show it.
+        """
+        mock_client = AsyncMock()
+
+        async def failing_stream(prompt):
+            del prompt
+            raise RuntimeError("LLM unavailable")
+            yield  # pragma: no cover - makes this an async generator
+
+        mock_client.stream = failing_stream
+
         mock_sessions = MagicMock()
-        mock_sessions.get_or_create = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
+        mock_sessions.get_or_create = AsyncMock(return_value=(mock_client, True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
 
         mock_state = MagicMock()
         mock_state.sessions = mock_sessions
@@ -333,9 +353,51 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module"
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
+        mock_sessions.release.assert_called_once_with("_optimizer")
+        mock_sessions.discard_conversation.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_rewrite_answers_504(self, monkeypatch):
+        """The 30s budget expiring is an error the composer shows, and the
+        dedicated conversation is still discarded. The handler's ``asyncio`` is
+        swapped for one whose ``wait_for`` raises at once, so no time passes.
+        """
+        import asyncio
+
+        from kiro_crew.dashboard.handlers import optimizer
+
+        class _ExpiredBudgetAsyncio:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            @staticmethod
+            async def wait_for(awaitable, timeout):
+                del timeout
+                awaitable.close()
+                raise asyncio.TimeoutError
+
+        monkeypatch.setattr(optimizer, "asyncio", _ExpiredBudgetAsyncio())
+
+        mock_sessions = MagicMock()
+        mock_sessions.get_or_create = AsyncMock(return_value=(AsyncMock(), True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
+
+        mock_state = MagicMock()
+        mock_state.sessions = mock_sessions
+
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the auth module", "context": ""})
+        request.app = _ready_app(mock_state)
+
+        resp = await handle_optimize(request)
+        assert resp.status == 504
+        assert json.loads(resp.body)["code"] == "optimizer_timeout"
+        mock_sessions.discard_conversation.assert_awaited_once()
+        _args, kwargs = mock_sessions.discard_conversation.await_args
+        assert kwargs.get("replay") is False
 
     @pytest.mark.asyncio
     async def test_quoted_response_stripped(self):
@@ -521,11 +583,279 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
         mock_sessions.discard_conversation.assert_awaited_once()
         _args, kwargs = mock_sessions.discard_conversation.await_args
         assert kwargs.get("replay") is False
+
+    @pytest.mark.asyncio
+    async def test_the_session_start_runs_outside_the_30s_budget(self, monkeypatch):
+        """Starting the session does not spend the 30s budget.
+
+        Under load a cold start alone can outlast the budget, and a budget that
+        covered it would cancel the start and hand the draft back unchanged. The
+        handler's ``asyncio`` is swapped for one whose ``wait_for`` records while
+        it runs, and the session start and the stream read that record, so the
+        test needs no wall-clock race.
+        """
+        import asyncio
+
+        from kiro_crew.dashboard.handlers import optimizer
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+
+        budget = {"running": False}
+
+        class _BudgetWatchingAsyncio:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            @staticmethod
+            async def wait_for(awaitable, timeout):
+                budget["running"] = True
+                try:
+                    return await asyncio.wait_for(awaitable, timeout)
+                finally:
+                    budget["running"] = False
+
+        monkeypatch.setattr(optimizer, "asyncio", _BudgetWatchingAsyncio())
+
+        mock_client = AsyncMock()
+        under_budget: dict[str, bool] = {}
+
+        async def fake_stream(prompt):
+            del prompt
+            under_budget["stream"] = budget["running"]
+            yield MagicMock(kind=EVENT_TEXT_CHUNK, text="Refactor the parser module.")
+            yield MagicMock(kind=EVENT_COMPLETE)
+
+        mock_client.stream = fake_stream
+
+        async def start(*args, **kwargs):
+            del args, kwargs
+            under_budget["start"] = budget["running"]
+            return mock_client, True, False
+
+        mock_sessions = MagicMock()
+        mock_sessions.get_or_create = AsyncMock(side_effect=start)
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
+
+        mock_state = MagicMock()
+        mock_state.sessions = mock_sessions
+
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+        request.app = _ready_app(mock_state)
+
+        resp = await handle_optimize(request)
+
+        assert under_budget == {"start": False, "stream": True}
+        assert json.loads(resp.body) == {
+            "optimized": "Refactor the parser module.",
+            "changed": True,
+        }
+        mock_sessions.release.assert_called_once_with("_optimizer")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("role_models", "role_efforts", "expected"),
+        [
+            ({"optimizer": "fast-model-1"}, {"optimizer": "low"}, ("fast-model-1", "low")),
+            # Unset: nothing is passed, so the start resolves the background pair.
+            ({"background": "bg-model-1"}, {"background": "high"}, (None, None)),
+        ],
+    )
+    async def test_the_session_starts_on_the_optimizer_role_pins(
+        self, monkeypatch, role_models, role_efforts, expected
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.handlers import optimizer
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+
+        cfg = KiroCrewConfig()
+        cfg.agent.role_models = role_models
+        cfg.agent.role_efforts = role_efforts
+        monkeypatch.setattr(
+            optimizer, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg), raising=False
+        )
+
+        mock_client = AsyncMock()
+
+        async def fake_stream(prompt):
+            del prompt
+            yield MagicMock(kind=EVENT_TEXT_CHUNK, text="Refactor the parser module.")
+            yield MagicMock(kind=EVENT_COMPLETE)
+
+        mock_client.stream = fake_stream
+        mock_sessions = MagicMock()
+        mock_sessions.get_or_create = AsyncMock(return_value=(mock_client, True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
+        mock_state = MagicMock()
+        mock_state.sessions = mock_sessions
+
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+        request.app = _ready_app(mock_state)
+
+        resp = await handle_optimize(request)
+
+        assert json.loads(resp.body)["changed"] is True
+        kwargs = mock_sessions.get_or_create.call_args.kwargs
+        assert (kwargs.get("model"), kwargs.get("reasoning_effort_override")) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stored", "instructions"),
+        [
+            ("Answer with one short paragraph.", "Answer with one short paragraph."),
+            ("", OPTIMIZER_DEFAULT_INSTRUCTIONS),
+        ],
+    )
+    async def test_the_model_gets_the_configured_instructions(
+        self, monkeypatch, stored, instructions
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.handlers import optimizer
+
+        cfg = KiroCrewConfig()
+        cfg.agent.optimizer_instructions = stored
+        monkeypatch.setattr(
+            optimizer, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg), raising=False
+        )
+        captured: list[str] = []
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+        request.app = _ready_app(_paste_mock_state(captured, "Refactor the parser."))
+
+        await handle_optimize(request)
+
+        system = re.match(r"\[System-[0-9a-f]+: (.*)\]\n\n<original_prompt", captured[0], re.DOTALL)
+        assert system is not None
+        assert system.group(1) == OPTIMIZER_FRAMING + instructions
+
+
+class _OptimizeRun(NamedTuple):
+    body: dict[str, object]
+    prompt: str
+    client: AsyncMock
+    sessions: MagicMock
+    audit: MagicMock
+
+
+class TestOptimizerInstructionsThatAskForATool:
+    """Instructions are text for the rewrite model. One that asks for a tool changes
+    neither the fixed framing in front of it nor the optimizer's refusal of every tool call."""
+
+    TOOL_INSTRUCTIONS = "Search the web for the draft's topic first, then rewrite the draft."
+
+    @pytest.fixture
+    def optimize(self, monkeypatch):
+        """Optimizes a draft whose model asks for a tool before it answers."""
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.handlers import optimizer
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_PERMISSION_REQUEST,
+            EVENT_TEXT_CHUNK,
+            LLMEvent,
+        )
+
+        cfg = KiroCrewConfig()
+        cfg.agent.optimizer_instructions = self.TOOL_INSTRUCTIONS
+        monkeypatch.setattr(
+            optimizer, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg), raising=False
+        )
+        audit = MagicMock()
+        monkeypatch.setattr(optimizer, "sel", lambda: audit)
+
+        async def run() -> _OptimizeRun:
+            prompts: list[str] = []
+            client = AsyncMock()
+
+            async def stream(prompt):
+                prompts.append(prompt)
+                yield LLMEvent(kind=EVENT_PERMISSION_REQUEST, title="web_search", request_id="r1")
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Refactor the parser module.")
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+            client.stream = stream
+            sessions = MagicMock()
+            sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+            sessions.discard_conversation = AsyncMock(return_value=True)
+            request = MagicMock()
+            request.json = AsyncMock(return_value={"prompt": "refactor the parser", "context": ""})
+            request.app = _ready_app(MagicMock(sessions=sessions))
+            response = await handle_optimize(request)
+            return _OptimizeRun(json.loads(response.body), prompts[0], client, sessions, audit)
+
+        return run
+
+    @pytest.mark.asyncio
+    async def test_the_rewrite_prompt_keeps_the_framing_ahead_of_the_instructions(self, optimize):
+        run = await optimize()
+
+        system = re.match(r"\[System-[0-9a-f]+: (.*)\]\n\n<original_prompt", run.prompt, re.DOTALL)
+        assert system is not None
+        assert system.group(1) == OPTIMIZER_FRAMING + self.TOOL_INSTRUCTIONS
+        assert "refactor the parser" in run.prompt.split("<original_prompt", 1)[1]
+
+    @pytest.mark.asyncio
+    async def test_the_tool_call_is_refused_and_audited_and_the_rewrite_still_returns(
+        self, optimize
+    ):
+        run = await optimize()
+
+        assert run.body == {"optimized": "Refactor the parser module.", "changed": True}
+        run.client.reject_tool.assert_awaited_once_with("r1")
+        run.client.approve_tool.assert_not_awaited()
+        run.audit.log_tool_invocation.assert_called_once()
+        row = run.audit.log_tool_invocation.call_args.kwargs
+        assert (row["tool_name"], row["outcome"], row["source"]) == (
+            "web_search",
+            "denied",
+            "optimizer",
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_session_stays_the_dedicated_background_one(self, optimize):
+        run = await optimize()
+
+        run.sessions.get_or_create.assert_awaited_once()
+        assert run.sessions.get_or_create.call_args.args == ("_optimizer",)
+        assert run.sessions.get_or_create.call_args.kwargs["agent"] == "kirocrew-lite"
+
+
+class TestOptimizerModelWhenUnset:
+    """What an unset Optimize Prompt Model runs on, as Settings words it.
+
+    The session starts on ``kirocrew-lite`` with no model of its own, so the session
+    ladder reads the template's model (the Background pin, written into the spec) and,
+    while that is ``auto``, the Default Model.
+    """
+
+    @pytest.mark.parametrize(
+        ("background_spec_model", "default_model", "expected"),
+        [
+            ("bg-model-1", "chat-model-1", "bg-model-1"),
+            ("auto", "chat-model-1", "chat-model-1"),
+        ],
+    )
+    def test_the_background_pin_then_the_default_model(
+        self, monkeypatch, background_spec_model, default_model, expected
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig, resolve_effective_model
+
+        monkeypatch.setattr(
+            KiroCrewConfig,
+            "_resolve_named_agent_model",
+            staticmethod(lambda name, agents_dir=None: background_spec_model),
+        )
+        cfg = KiroCrewConfig()
+        cfg.agent.model = default_model
+
+        assert resolve_effective_model(cfg, None, template="kirocrew-lite") == expected
 
 
 def _paste_mock_state(captured_prompt, reply_text):
@@ -1051,9 +1381,18 @@ class TestOptimizerWrapperHandling:
         assert data["optimized"] == prompt
 
     @pytest.mark.asyncio
-    async def test_wrapped_unchanged_sentinel_still_recognized(self):
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param("<answer>UNCHANGED</answer>", id="unchanged_sentinel_still_recognized"),
+            pytest.param(
+                "<optimized_prompt></optimized_prompt>", id="empty_reply_returns_original"
+            ),
+        ],
+    )
+    async def test_wrapped_reply_keeps_the_original(self, reply):
         captured: list = []
-        mock_state = _paste_mock_state(captured, "<answer>UNCHANGED</answer>")
+        mock_state = _paste_mock_state(captured, reply)
         request = MagicMock()
         request.json = AsyncMock(
             return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
@@ -1080,21 +1419,6 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == reply
-
-    @pytest.mark.asyncio
-    async def test_wrapped_empty_reply_returns_original(self):
-        captured: list = []
-        mock_state = _paste_mock_state(captured, "<optimized_prompt></optimized_prompt>")
-        request = MagicMock()
-        request.json = AsyncMock(
-            return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
-        )
-        request.app = _ready_app(mock_state)
-
-        resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module to be cleaner"
 
     @pytest.mark.asyncio
     async def test_xml_draft_echoed_back_stays_unchanged(self):
@@ -1164,3 +1488,101 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == "Refactor the auth module cleanly."
+
+
+_OWNER = "U0OWNER"
+#: The subject a messaging allow-list link puts in the dashboard session it mints.
+_NON_OWNER = "U0NONOWNER"
+_TEAMMATE = "U0TEAMMATE"
+_DRAFT = "refactor the auth module"
+_REWRITE = "Refactor the auth module, preserving existing behavior."
+
+
+def _owned_state() -> MagicMock:
+    state = _paste_mock_state([], _REWRITE)
+    state.owner_id = _OWNER
+    return state
+
+
+def _session_app(state, *, user: str, app: str | None) -> web.Application:
+    """The optimize route behind a stand-in for token auth's claims.
+
+    ``app=""`` is a dashboard session (the owner's, or an allow-list link's);
+    a name is an app token; ``None`` leaves the claim absent, as token auth does
+    for an internal caller.
+    """
+
+    @web.middleware
+    async def _claims(request: web.Request, handler):
+        request["user"] = user
+        if app is not None:
+            request["app"] = app
+        return await handler(request)
+
+    application = _optimize_app(state)
+    application.middlewares.append(_claims)
+    return application
+
+
+class TestOptimizeOwnerGate:
+    """A dashboard session that is not the owner's does not run the optimizer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"json": {"prompt": _DRAFT, "context": ""}}, id="draft"),
+            pytest.param({"json": {"prompt": ""}}, id="empty-draft"),
+            pytest.param({"data": b"{"}, id="invalid-json"),
+        ],
+    )
+    async def test_a_non_owner_dashboard_session_is_refused(self, monkeypatch, payload):
+        audit = MagicMock()
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+        state = _owned_state()
+        app = _session_app(state, user=_NON_OWNER, app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", **payload)
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "owner_only"
+        state.sessions.get_or_create.assert_not_called()
+        row = audit.log_api_access.call_args.kwargs
+        assert (row["caller"], row["operation"], row["outcome"]) == (
+            _NON_OWNER,
+            "optimizer.optimize",
+            "denied",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_owner_session_from_before_the_owner_was_set_must_sign_in_again(self):
+        state = _owned_state()
+        app = _session_app(state, user="local-app", app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 401
+            assert (await resp.json())["code"] == "stale_session_reauth"
+        state.sessions.get_or_create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("user", "app"),
+        [
+            pytest.param(_OWNER, "", id="owner"),
+            pytest.param(_TEAMMATE, "", id="shared-crew-teammate"),
+            pytest.param("plain-app", "plain-app", id="app-token"),
+            pytest.param("local-app", None, id="internal-caller"),
+        ],
+    )
+    async def test_every_other_caller_is_served_as_before(self, monkeypatch, user, app):
+        # The teammate is told apart by claims the Shared Crew gate publishes;
+        # the stand-in keeps the real table of routes a teammate does not get.
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+            lambda request: request.get("user") == _TEAMMATE,
+        )
+        state = _owned_state()
+        async with TestClient(TestServer(_session_app(state, user=user, app=app))) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 200
+            assert await resp.json() == {"optimized": _REWRITE, "changed": True}
+        state.sessions.get_or_create.assert_awaited_once()

@@ -967,13 +967,13 @@ def test_launcher_whose_venv_is_gone_is_not_usable(tmp_path):
     assert agent._bin_is_usable(launcher) is True
 
 
-def test_console_script_inside_a_venv_stays_usable(tmp_path):
+def test_console_script_inside_a_venv_stays_usable(interpreter_root):
     """A pip console script lives INSIDE `.venv/bin`, so its interpreter is its own
     sibling. Resolving `<parent>/../.venv` from there probes a nested `.venv/.venv`
     that never exists and would reject the most common source install -- dropping
     the built-in MCP servers, because resolution then falls through to the bare
     "kirocrew" sentinel."""
-    venv = tmp_path / "checkout" / ".venv"
+    venv = interpreter_root / "checkout" / ".venv"
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text("")
     (venv / "bin" / "python").chmod(0o755)  # a real interpreter is executable
@@ -984,13 +984,13 @@ def test_console_script_inside_a_venv_stays_usable(tmp_path):
     assert agent._bin_is_usable(script) is True
 
 
-def test_console_script_is_judged_by_its_own_shebang(tmp_path):
+def test_console_script_is_judged_by_its_own_shebang(tmp_path, interpreter_root):
     """A pip console script names its interpreter in the shebang, which is the only
     form that stays correct across install layouts -- a venv, a `python3.12 -m pip
     install` into ~/.local/bin, a distro package. Inferring sibling candidates from
     the launcher's directory instead would reject a wheel install whose interpreter
     is the system python."""
-    python = tmp_path / "usr" / "bin" / "python3.12"
+    python = interpreter_root / "usr" / "bin" / "python3.12"
     python.parent.mkdir(parents=True)
     python.write_text("")
     python.chmod(0o755)  # a real interpreter is executable
@@ -1047,13 +1047,14 @@ def _simulate_bundled_app_honest(monkeypatch, tmp_path, exe):
     )
 
 
-def _foreign_working_launcher(tmp_path):
+def _foreign_working_launcher(tmp_path, interpreter_root):
     """A launcher for another install: a pip console script whose venv exists."""
-    venv_bin = tmp_path / "crew-venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    interpreter = venv_bin / "python3"
+    interpreter = interpreter_root / "crew-venv" / "bin" / "python3"
+    interpreter.parent.mkdir(parents=True, exist_ok=True)
     interpreter.write_text("")
     interpreter.chmod(0o755)
+    venv_bin = tmp_path / "crew-venv" / "bin"
+    venv_bin.mkdir(parents=True, exist_ok=True)
     launcher = venv_bin / "kirocrew"
     launcher.write_text(f"#!{interpreter}\nprint('cli.sh install')\n")
     launcher.chmod(0o755)
@@ -1061,7 +1062,9 @@ def _foreign_working_launcher(tmp_path):
 
 
 @_posix_shim_only
-def test_gateway_start_leaves_another_installs_working_launcher(tmp_path, monkeypatch):
+def test_gateway_start_leaves_another_installs_working_launcher(
+    tmp_path, interpreter_root, monkeypatch
+):
     """A package/app start must NOT repoint a wheel install's working launcher.
 
     Both live on one machine by design, and this runs unattended on every start,
@@ -1070,7 +1073,7 @@ def test_gateway_start_leaves_another_installs_working_launcher(tmp_path, monkey
     """
     exe = _fake_bundle_launcher(tmp_path)
     _simulate_bundled_app_honest(monkeypatch, tmp_path, exe)
-    foreign = _foreign_working_launcher(tmp_path)
+    foreign = _foreign_working_launcher(tmp_path, interpreter_root)
     bin_dir = tmp_path / "localbin"
     bin_dir.mkdir()
     link = bin_dir / "kirocrew"
@@ -1081,11 +1084,11 @@ def test_gateway_start_leaves_another_installs_working_launcher(tmp_path, monkey
 
 
 @_posix_shim_only
-def test_explicit_setup_claims_the_name(tmp_path, monkeypatch):
+def test_explicit_setup_claims_the_name(tmp_path, interpreter_root, monkeypatch):
     """`kirocrew setup` names an install deliberately, so it MAY take over."""
     exe = _fake_bundle_launcher(tmp_path)
     _simulate_bundled_app_honest(monkeypatch, tmp_path, exe)
-    foreign = _foreign_working_launcher(tmp_path)
+    foreign = _foreign_working_launcher(tmp_path, interpreter_root)
     bin_dir = tmp_path / "localbin"
     bin_dir.mkdir()
     link = bin_dir / "kirocrew"
@@ -1114,14 +1117,17 @@ def test_gateway_start_repairs_a_dangling_launcher(tmp_path, monkeypatch):
 
 
 @_posix_shim_only
-def test_gateway_start_replaces_launcher_whose_interpreter_vanished(tmp_path, monkeypatch):
+def test_gateway_start_replaces_launcher_whose_interpreter_vanished(
+    tmp_path, interpreter_root, monkeypatch
+):
     """The launcher file exists but its venv was reaped: dead, so replaceable."""
     exe = _fake_bundle_launcher(tmp_path)
     _simulate_bundled_app_honest(monkeypatch, tmp_path, exe)
     stale_bin = tmp_path / "reaped-venv" / "bin"
     stale_bin.mkdir(parents=True)
     stale = stale_bin / "kirocrew"
-    stale.write_text(f"#!{stale_bin / 'python3'}\n")  # interpreter never created
+    reaped_interpreter = interpreter_root / "reaped-venv" / "bin" / "python3"
+    stale.write_text(f"#!{reaped_interpreter}\n")  # interpreter never created
     stale.chmod(0o755)
     bin_dir = tmp_path / "localbin"
     bin_dir.mkdir()
@@ -1145,12 +1151,12 @@ _posix_exec_bit_only = pytest.mark.skipif(
 
 
 @_posix_exec_bit_only
-def test_interpreter_that_is_not_executable_is_not_usable(tmp_path):
+def test_interpreter_that_is_not_executable_is_not_usable(tmp_path, interpreter_root):
     """A present-but-non-executable interpreter fails at exec time (EACCES), so
     the launcher naming it is as dead as one naming a reaped path -- existence
     alone must not qualify, or gateway startup would decline to repair a
     `kirocrew` that cannot run."""
-    python = tmp_path / "venvless" / "bin" / "python3"
+    python = interpreter_root / "venvless" / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text("")
     python.chmod(0o644)  # readable, NOT executable
@@ -1166,7 +1172,9 @@ def test_interpreter_that_is_not_executable_is_not_usable(tmp_path):
 
 
 @_posix_shim_only
-def test_gateway_start_does_not_shadow_a_working_launcher_elsewhere_on_path(tmp_path, monkeypatch):
+def test_gateway_start_does_not_shadow_a_working_launcher_elsewhere_on_path(
+    tmp_path, interpreter_root, monkeypatch
+):
     """Ownership is about the NAME on PATH, not one directory.
 
     A pipx bin dir, /usr/local/bin, or a distro package can own a working
@@ -1175,7 +1183,7 @@ def test_gateway_start_does_not_shadow_a_working_launcher_elsewhere_on_path(tmp_
     gateway start gets to make.
     """
     exe = _fake_bundle_launcher(tmp_path)
-    foreign = _foreign_working_launcher(tmp_path)
+    foreign = _foreign_working_launcher(tmp_path, interpreter_root)
     _simulate_bundled_app_honest(monkeypatch, tmp_path, exe)
     # `kirocrew` resolves on PATH to the other install, and nothing is in bin_dir.
     monkeypatch.setattr(
@@ -1188,10 +1196,12 @@ def test_gateway_start_does_not_shadow_a_working_launcher_elsewhere_on_path(tmp_
 
 
 @_posix_shim_only
-def test_explicit_setup_may_shadow_a_launcher_elsewhere_on_path(tmp_path, monkeypatch):
+def test_explicit_setup_may_shadow_a_launcher_elsewhere_on_path(
+    tmp_path, interpreter_root, monkeypatch
+):
     """`kirocrew setup` names this install, so it may publish into bin_dir."""
     exe = _fake_bundle_launcher(tmp_path)
-    foreign = _foreign_working_launcher(tmp_path)
+    foreign = _foreign_working_launcher(tmp_path, interpreter_root)
     _simulate_bundled_app_honest(monkeypatch, tmp_path, exe)
     monkeypatch.setattr(
         agent.shutil, "which", lambda c, **kw: str(foreign) if c == "kirocrew" else None

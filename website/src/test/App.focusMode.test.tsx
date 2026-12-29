@@ -10,7 +10,7 @@
  * chrome — a hidden header over a 42px reserved row looks identical in a
  * screenshot and reclaims nothing.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { readIndexCss } from './indexCssSource'
@@ -51,13 +51,15 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// `extra` lists the media features a case adds to the dark scheme.
+const mediaMatching = (extra: readonly string[]) => (query: string) => ({
+  matches: query === '(prefers-color-scheme: dark)' || extra.includes(query),
+  addEventListener: vi.fn(),
+  removeEventListener: vi.fn(),
+})
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
-  value: vi.fn().mockImplementation((query: string) => ({
-    matches: query === '(prefers-color-scheme: dark)',
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  })),
+  value: vi.fn().mockImplementation(mediaMatching([])),
 })
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
@@ -901,5 +903,43 @@ describe('focus mode — shell layout', () => {
       vi.mocked(isEmbeddedPane).mockReturnValue(false)
       Object.defineProperty(window, 'parent', { value: window, configurable: true })
     }
+  })
+})
+
+// A tablet in landscape: no hover and a coarse pointer, but wide enough for the
+// desktop form. The peek strips answer hover only (a tap's replayed mouseenter
+// opens nothing, see useTouchReplay), so focus mode there would hide the top bar
+// and the rail with no touch route back. It stays off, as on the phone form.
+describe('focus mode — a touch-only screen at desktop width', () => {
+  beforeEach(() => {
+    __resetFocusMode()
+    localStorage.clear()
+    setWindowWidth(1024)
+    vi.mocked(window.matchMedia).mockImplementation(mediaMatching(['(pointer: coarse)', '(hover: none)']))
+  })
+  afterEach(() => { vi.mocked(window.matchMedia).mockImplementation(mediaMatching([])) })
+
+  it('does not offer the focus-mode toggle', async () => {
+    renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    // Still the desktop top bar, so the toggle's absence is the gate and not the phone form.
+    expect(document.querySelector('header.topbar:not(.topbar-phone)')).toBeTruthy()
+    expect(screen.queryByTestId('focus-mode-toggle')).toBeNull()
+  })
+
+  it('keeps the chrome docked when focus mode is turned on anyway', async () => {
+    renderWithProviders(<App />, { route: '/chat' })
+    await screen.findByTestId('chat-page')
+    // The chord, or a remote pane relaying its own toggle, still sets the shared value.
+    await act(async () => { setFocusModeEnabled(true) })
+
+    const shell = screen.getByTestId('dashboard-shell')
+    expect(shell.style.gridTemplateRows).toBe('')
+    expect(screen.queryByTestId('focus-peek-top')).toBeNull()
+    expect(screen.queryByTestId('focus-peek-rail')).toBeNull()
+    const header = document.querySelector('header.topbar') as HTMLElement
+    expect(header.style.transform).toBe('')
+    expect(header.hasAttribute('inert')).toBe(false)
+    expect(document.body.classList.contains('mc-focus-mode')).toBe(false)
   })
 })

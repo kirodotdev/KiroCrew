@@ -1,0 +1,4 @@
++45
+The ssh-to-self floor reads a line again with each seam removed where a single-quoted span
+that ends in "$" touches the next one, as bash reads the two spans as one word. It only adds
+refusals.

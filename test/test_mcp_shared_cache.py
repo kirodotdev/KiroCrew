@@ -84,9 +84,7 @@ def patch_session_setup(monkeypatch, tmp_path):
     return tmp_path
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Successful resolution path.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestSuccessCaching:
@@ -181,9 +179,7 @@ class TestSuccessCaching:
         assert policy.unresolved == ""
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Startup-race short cache (no session key, 404).
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestShortCacheStartupRace:
@@ -264,9 +260,7 @@ class TestShortCacheStartupRace:
             assert policy.excluded == {"foo"}
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Long failure cache.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestLongCacheFailures:
@@ -593,9 +587,7 @@ class TestFailureCause:
         assert hits and hits[-1]["error"] == "TimeoutError"
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Warning suppression.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestWarningSuppression:
@@ -639,9 +631,7 @@ class TestWarningSuppression:
         assert len(msgs) == 3
 
 
-# ─────────────────────────────────────────────────────────────────────
 # Cross-cache interaction.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestCachesAreIndependent:
@@ -681,9 +671,7 @@ class TestCachesAreIndependent:
         assert policy.excluded == {"foo"}
 
 
-# ─────────────────────────────────────────────────────────────────────
 # The caller block's token reaches the read.
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestCallerTokenOnTheRead:

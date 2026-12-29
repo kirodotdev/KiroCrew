@@ -23,7 +23,7 @@ from kiro_crew.cli_commands import _cron
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronJob, CronSchedule, CronService, compute_next_run_ts
 from kiro_crew.cron_service import schedule
-from kiro_crew.dashboard.handlers.cron import api_cron_update, api_crons_create
+from kiro_crew.dashboard.handlers.cron import api_cron_update, api_crons, api_crons_create
 from kiro_crew.mcp_cron import _call_tool_inner
 
 _NEVER = "0 0 31 2 *"
@@ -41,7 +41,9 @@ def _cron_job(expr: str) -> CronJob:
 
 @pytest.mark.parametrize("expr", [_NEVER, "0 0 30 2 *", "0 0 31 4 *", "0 0 31 2,4 *"])
 def test_never_fires_warning_names_an_expression_with_no_date(expr: str) -> None:
-    warning = schedule.never_fires_warning(CronSchedule(kind="cron", cron_expr=expr))
+    sched = CronSchedule(kind="cron", cron_expr=expr)
+    assert schedule.never_fires(sched) is True
+    warning = schedule.never_fires_warning(sched)
     assert expr in warning
     assert "never runs" in warning
 
@@ -57,6 +59,7 @@ def test_never_fires_warning_names_an_expression_with_no_date(expr: str) -> None
     ],
 )
 def test_never_fires_warning_is_empty_for_a_schedule_that_fires(sched: CronSchedule) -> None:
+    assert schedule.never_fires(sched) is False
     assert schedule.never_fires_warning(sched) == ""
 
 
@@ -197,6 +200,7 @@ def _app(crons: object) -> web.Application:
         ack_notification=AsyncMock(),
         has_slot=MagicMock(return_value=False),
     )
+    app.router.add_get("/api/crons", api_crons)
     app.router.add_post("/api/crons", api_crons_create)
     app.router.add_route("*", "/api/crons/{job_id}", api_cron_update)
     return app
@@ -224,6 +228,119 @@ async def test_dashboard_create_and_update_carry_a_warnings_list(tmp_path) -> No
         assert resp.status == 200, fine
         assert "warnings" not in fine
     assert [j.schedule.cron_expr for j in svc.list_jobs()] == ["*/5 * * * *"]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_list_marks_a_job_that_never_runs(tmp_path) -> None:
+    svc = CronService(base_dir=tmp_path)
+    never = svc.add_job("never", "m", cron_expr=_NEVER)
+    fine = svc.add_job("fine", "m", cron_expr="*/5 * * * *")
+    async with TestClient(TestServer(_app(svc))) as client:
+        resp = await client.get("/api/crons")
+        body = json.loads(await resp.text())
+        assert resp.status == 200, body
+    rows = {row["id"]: row for row in body["jobs"]}
+    assert rows[never.id]["never_runs"] is True
+    assert rows[never.id]["next_run_ts"] is None
+    assert rows[fine.id]["never_runs"] is False
+
+
+# -- the job's state in `cron list` and the gateway log ---------------------------
+
+
+@pytest.mark.usefixtures("_cli_home")
+def test_cli_list_marks_a_job_that_never_runs_and_says_how_to_fix_it(capsys) -> None:
+    svc = CronService(base_dir=config_dir())
+    never = svc.add_job("never", "m", cron_expr=_NEVER)
+    fine = svc.add_job("fine", "m", cron_expr="*/5 * * * *")
+    _cron(argparse.Namespace(cron_action="list", folder=None))
+    out, _err = capsys.readouterr()
+    lines = out.splitlines()
+    (never_row,) = [line for line in lines if never.id in line and "[folder:" in line]
+    assert never_row.lstrip().startswith("⚠️")
+    (fine_row,) = [line for line in lines if fine.id in line and "[folder:" in line]
+    assert fine_row.lstrip().startswith("✅")
+    (hint,) = [line for line in lines if "never runs:" in line]
+    assert _NEVER in hint and "matches no calendar date" in hint
+    assert f"kirocrew cron update {never.id} --cron" in hint
+
+
+def test_timer_log_line_for_a_dateless_cron_names_the_cause_not_the_exception(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(schedule, "_BAD_CRON_WARNED", {})
+    caplog.set_level(logging.WARNING, logger="kiro_crew.cron")
+    assert schedule._next_cron_boundary_ts(_cron_job(_NEVER), 1_800_000_000.0) is None
+    (record,) = [r for r in caplog.records if r.name == "kiro_crew.cron"]
+    message = record.getMessage()
+    assert "CroniterBadDateError" not in message and "failed to find" not in message
+    assert _NEVER in message and "matches no calendar date" in message
+    assert "kirocrew cron update never-job --cron" in message
+
+
+# -- the job's state in the chat command and the agent's tool ----------------------
+
+
+def test_chat_cron_list_marks_a_job_that_never_runs(tmp_path) -> None:
+    from kiro_crew.messaging.commands import _cron_list
+
+    svc = CronService(base_dir=tmp_path)
+    never = svc.add_job("never", "m", cron_expr=_NEVER)
+    fine = svc.add_job("fine", "m", cron_expr="*/5 * * * *")
+    paused = svc.add_job("paused", "m", cron_expr=_NEVER)
+    assert svc.enable_job(paused.id, False)
+    lines = _cron_list(svc, {}).splitlines()
+    (never_row,) = [line for line in lines if never.id in line]
+    assert never_row.startswith("⚠ ")
+    assert "never runs" in never_row and "matches no calendar date" in never_row
+    assert "⏭" not in never_row
+    (fine_row,) = [line for line in lines if fine.id in line]
+    assert fine_row.startswith("✅ ") and "never runs" not in fine_row
+    assert "⏭ in" in fine_row
+    (paused_row,) = [line for line in lines if paused.id in line]
+    assert paused_row.startswith("⏸️ ") and "never runs" not in paused_row
+
+
+@pytest.fixture
+def _mcp_jobs(_mcp_store):
+    svc = CronService(base_dir=_mcp_store)
+    owner = "dashboard:never-fires-slot"
+    svc.add_job("feb31", "m", cron_expr=_NEVER, session_key=owner)
+    svc.add_job("fine", "m", cron_expr="*/5 * * * *", session_key=owner)
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_compact_marks_a_job_that_never_runs() -> None:
+    out = _call_tool_inner("cron_list", {})
+    assert out.startswith("2 cron job(s): 2 active, 0 paused\n")
+    never_block, fine_block = [b for b in out.split("\n• ")[1:]]
+    assert never_block.startswith("feb31 never runs [agent]\n")
+    assert "Next run:" not in never_block
+    (hint,) = [line for line in never_block.splitlines() if "never runs:" in line]
+    assert _NEVER in hint and "matches no calendar date" in hint
+    assert "cron_update(" in hint
+    assert fine_block.startswith("fine active [agent]\n")
+    assert "Next run:" in fine_block and "never runs" not in fine_block
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_json_carries_never_runs() -> None:
+    out = json.loads(_call_tool_inner("cron_list", {"json": True}))
+    by_name = {rec["name"]: rec for rec in out["jobs"]}
+    assert by_name["feb31"]["never_runs"] is True
+    assert by_name["feb31"]["enabled"] is True
+    assert by_name["fine"]["never_runs"] is False
+
+
+@pytest.mark.usefixtures("_mcp_jobs")
+def test_mcp_cron_list_verbose_shape_is_unchanged_for_a_job_that_never_runs() -> None:
+    """``verbose=true`` is documented byte-stable for callers that parse it, so the
+    marker lives in the compact and JSON shapes only."""
+    out = _call_tool_inner("cron_list", {"verbose": True})
+    never_block, fine_block = [b for b in out.split("\n• ")[1:]]
+    assert never_block.startswith("feb31 (active) [agent]\n")
+    assert "never runs" not in never_block
+    assert fine_block.startswith("fine (active) [agent]\n")
 
 
 # -- an interval raised to the store minimum --------------------------------------

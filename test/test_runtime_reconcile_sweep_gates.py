@@ -216,6 +216,7 @@ def test_the_slice_enumerator_reads_every_scope_under_the_slice(
 ) -> None:
     """Kernel truth is the union of the slice's own members and every scope's."""
     from kiro_crew import session_scope_reap as reap
+    from kiro_crew.shared_crew.containment import principal_slice_name
 
     slice_dir = tmp_path / "kirocrew-agents-tok.slice"
     slice_dir.mkdir()
@@ -224,13 +225,18 @@ def test_the_slice_enumerator_reads_every_scope_under_the_slice(
         scope = slice_dir / name
         scope.mkdir()
         (scope / "cgroup.procs").write_text(body, encoding="utf-8")
-    # A sibling that is not a scope must not contribute.
+    # A Shared Crew principal slice's scopes are this install's own.
+    principal = slice_dir / principal_slice_name("alice", instance_slice=slice_dir.name)
+    (principal / "c.scope").mkdir(parents=True)
+    (principal / "c.scope" / "cgroup.procs").write_text("55\n", encoding="utf-8")
+    # A slice that is not one of its principal slices must not contribute.
     other = slice_dir / "nested.slice"
-    other.mkdir()
-    (other / "cgroup.procs").write_text("99\n", encoding="utf-8")
+    (other / "d.scope").mkdir(parents=True)
+    for leaf in (other, other / "d.scope"):
+        (leaf / "cgroup.procs").write_text("99\n", encoding="utf-8")
 
     monkeypatch.setattr(reap, "_instance_scope_dir", lambda: (slice_dir, ""))
-    assert reap.instance_slice_pids() == {11, 22, 33, 44}
+    assert reap.instance_slice_pids() == {11, 22, 33, 44, 55}
 
 
 def test_an_unresolvable_slice_reads_as_empty(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -372,7 +378,7 @@ async def test_the_reconcile_announces_a_finished_run_as_finished(agent_root: Pa
     assert captured, "the finished orphan must produce a notification"
     note = captured[0]
     assert (
-        "✅ finished before gateway restart" in note
+        "completed: finished before gateway restart" in note
     ), f"a finished answer is a whole result; got {note!r}"
     assert "cut off mid-turn" not in note, "the finished answer must not be called a fragment"
     tomb = read_tombstone("window-orphan")

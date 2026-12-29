@@ -1,5 +1,5 @@
-// A local-mint refusal that holds is logged once, not on every Crew Companion
-// tick. The refusal itself is unchanged: every call still answers "" and no
+// A local-mint refusal that holds is logged once, not on every tick
+// of the app window host. The refusal itself is unchanged: every call still answers "" and no
 // secret is read or sent.
 const { test } = require("node:test");
 const assert = require("node:assert");
@@ -44,7 +44,7 @@ function sources({ remoteHost, getGatewayProcess = () => null }) {
     isWindows: false,
     log: (line) => lines.push(line),
     sendStatus: () => {},
-    snapshotGatewayPortPids: async () => null,
+    mintPortPids: async () => null,
     getGatewayProcess,
     psPpid: async () => "",
     holdsHomeGatewayLock: async () => false,

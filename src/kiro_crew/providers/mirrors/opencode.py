@@ -33,8 +33,11 @@ Measured against opencode 1.18.30
 Crew writes no opencode config file of its own beyond the permission routing
 (``AcpClient._opencode_routing_config`` seeds ``OPENCODE_CONFIG_CONTENT`` with the
 one setting ``tool_gate`` demands, plus one ``deny`` rule per switched-off MCP tool
--- see :func:`opencode_projection`), and the MCP servers deliberately do NOT travel
-there. That channel works, but ``OPENCODE_CONFIG_CONTENT`` MERGES with the project
+-- see :func:`opencode_projection`; for a conductor's or a Bot's own chat and a
+``spawn_run`` sub-agent, ``OpencodeLaunch.resolve_spawn`` also switches off each
+server opencode's own config mounts when that edit reads back), and Crew's MCP
+servers deliberately do NOT travel there. That channel works, but
+``OPENCODE_CONFIG_CONTENT`` MERGES with the project
 and user config rather than replacing them, and declaring the same server in both
 the config block and the array DOUBLE-MOUNTS it: both children spawn, because the
 array does not go through config resolution at all. So the array is the one
@@ -48,6 +51,7 @@ import re
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import (
     CONTROL_PLANE_SERVERS,
     SessionMcpProjection,
@@ -55,7 +59,6 @@ from kiro_crew.acp.session_mcp import (
 )
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.providers.mirrors.base import (
     RESOURCES_NO_READER,
@@ -138,10 +141,11 @@ def is_session_bound_work_ledger_stub(stub: Mapping[str, Any], session_token: st
     * the name is the work-ledger server's;
     * it is a stdio element (tagged ``stdio`` or untagged) whose argv runs the
       broker stub module and registers under exactly one ``--server``, that name;
-    * its ``env`` is exactly one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
-      *session_token*, which must be nonempty. The gateway clears a stub's env and
-      the client adds only that token, so any other pair, a second token, or a
-      token naming another session means the element is not this session's stub.
+    * its ``env`` is one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
+      *session_token*, which must be nonempty, plus only ``PER_CHAT_ENV=1`` for a
+      confined session (``session_servers.stub_env_binds``). Any other pair, a
+      second token, or a token naming another session means the element is not
+      this session's stub.
 
     Fails closed: anything unreadable answers ``False``. Restrictions, ``disabled``
     and the ``tools`` allowlist are not decided here; the caller still applies them.
@@ -158,16 +162,10 @@ def is_session_bound_work_ledger_stub(stub: Mapping[str, Any], session_token: st
         return False
     if _stub_registered_servers(stub.get("args")) != [server]:
         return False
-    env = stub.get("env")
-    if not isinstance(env, list) or len(env) != 1:
-        return False
-    pair = env[0]
-    return (
-        isinstance(pair, Mapping)
-        and set(pair) == {"name", "value"}
-        and pair.get("name") == STUB_SESSION_TOKEN_ENV
-        and pair.get("value") == session_token
-    )
+    from kiro_crew.mcp_gateway.session_servers import stub_env_binds
+
+    # The token, and for a confined session exactly the per-chat mark after it.
+    return stub_env_binds(stub.get("env"), session_token)
 
 
 def without_stdio_tag(element: dict[str, Any]) -> dict[str, Any]:
@@ -301,6 +299,7 @@ def place_single_binary_array(
     session_key: str = "",
     channel_id: str = "",
     session_token: str = "",
+    tool_limited: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``mcpServers`` array for a single-binary harness, both halves of it.
 
@@ -324,12 +323,17 @@ def place_single_binary_array(
     and only when its server is not withheld for an unhonoured restriction. It still
     passes the ``tools`` allowlist, which also refuses a server switched off whole. A
     spec-described work-ledger entry stays withheld and is never handed a credential.
+
+    *tool_limited* receives each *unhonoured* server the spec selects, which is the one
+    left out for it; a switch-off of a server the agent never picked withholds nothing.
     """
     withheld = withheld_servers(frozenset()) | unhonoured
+    limited = tool_limited if tool_limited is not None else set()
     kept: list[dict[str, Any]] = []
     for element in projection.servers:
         name = element.get("name")
         if name in unhonoured:
+            limited.add(str(name))
             logger.warning(
                 "%s session MCP: withholding server %r -- one of its tools is switched off "
                 "and this session cannot put that per-tool rule in force (see the earlier "
@@ -373,6 +377,8 @@ def place_single_binary_array(
                 label,
                 name,
             )
+            if name in unhonoured and projection.allowlist.grants(str(name)):
+                limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
             logger.info(
@@ -385,6 +391,53 @@ def place_single_binary_array(
             continue
         out.append(without_stdio_tag(dict(stub)))
     return out
+
+
+def relayed_projection(
+    projection: SessionMcpProjection,
+    *,
+    label: str,
+    stub_elements: Collection[Mapping[str, Any]] = (),
+    session_key: str = "",
+    channel_id: str = "",
+    session_token: str = "",
+) -> SessionProjection:
+    """The whole session projection of a harness that takes no per-tool rule from Crew.
+
+    One owner for goose, DeepSeek, Copilot, Strands and Antigravity. The array is placed
+    as :func:`place_single_binary_array` places it. A server with a tool switched off
+    stays mounted, Crew's own control plane included, and the pair goes into
+    ``hidden_tools``: the client starts that server through Crew's relay, which keeps the
+    tool out of the harness's reach (:mod:`kiro_crew.acp.mcp_relay_launch`). Only a
+    server with a pattern the relay cannot match is withheld whole.
+    """
+    # circular import: the relay's launch module reads the backend sets through this
+    # package's importers.
+    from kiro_crew.acp.mcp_relay_launch import hideable_tools
+
+    hidden, unhonoured = hideable_tools(projection.disabled_tools)
+    tool_limited: set[str] = set()
+    out = place_single_binary_array(
+        projection,
+        label=label,
+        tool_limited=tool_limited,
+        unhonoured=unhonoured,
+        stub_elements=stub_elements,
+        session_key=session_key,
+        channel_id=channel_id,
+        session_token=session_token,
+    )
+    return SessionProjection(
+        params={"mcpServers": out},
+        disabled_servers=projection.disabled_servers,
+        restricted_servers=unhonoured,
+        unhonoured_servers=unhonoured,
+        hidden_tools=hidden,
+        zero_tools=projection.zero_tools,
+        derived_spec_snapshot=projection.derived_spec_snapshot,
+        agent_spec=projection.agent_spec,
+        withheld_servers=tuple((name, WITHHELD_TOOL_LIMIT) for name in sorted(tool_limited)),
+    )
 
 
 def opencode_projection(
@@ -624,12 +677,15 @@ class OpenCodeMirror(AgentConfigMirror):
                 _D.NO_CHANNEL,
                 "kiro-cli's per-tool settings (shell denyByDefault and allowedCommands, the "
                 "write allowlist, deniedPaths, web_fetch.blocked) have no field on the ACP "
-                "session/new element set or the seeded permission config, and Crew feeds this "
-                "session's permission requests no spec allowlist, so the field is applied "
-                "nowhere. Its subagent.availableAgents is the exception: Crew's spawn gate reads "
-                "it from the parent's spec on every backend (subagent_parts/agent_policy.py), so "
-                "no notice names it. Crew fires this backend's spec hooks, and that "
-                "session-start notice already names what of toolsSettings goes unapplied "
+                "session/new element set or the seeded permission config. Two are applied on "
+                "this channel anyway: the shell denyByDefault and write fallbackAction deny "
+                "allowlists are stamped on this session's own permission requests "
+                "(acp/spec_tools_allowlists.py), which the seeded permission ask raises for "
+                "every bash and file-write call. The rest (deniedPaths, web_fetch.blocked and "
+                "the other entries) is applied nowhere. Its subagent.availableAgents is also "
+                "applied: Crew's spawn gate reads it from the parent's spec on every backend "
+                "(subagent_parts/agent_policy.py). Crew fires this backend's spec hooks, and "
+                "that session-start notice already names what of toolsSettings goes unapplied "
                 "(acp.kas_agents.spec_keys_without_carrier)",
                 channel=TOOLS_SETTINGS_GATE_CHANNEL,
             ),

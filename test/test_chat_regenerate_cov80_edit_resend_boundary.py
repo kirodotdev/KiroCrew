@@ -185,6 +185,27 @@ async def test_edit_resend_denies_an_app_that_does_not_own_the_slot(state) -> No
 
 
 @pytest.mark.asyncio
+async def test_app_edit_resend_keeps_its_actor_and_chimes(state) -> None:
+    """The app relays a person's edit: the app actor stays, with no quiet mark."""
+    slot = state.get_or_create_slot("s1")
+    slot._app = "some-app"
+    slot.append("user", "first")
+    slot.append("assistant", "answer")
+    slot.drain()
+    run = AsyncMock()
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run):
+        resp = await api_chat_slot_edit_resend(
+            _app_request(state, "s1", "some-app", {"index": 0, "content": "edited"})
+        )
+        assert resp.status == 200, resp.text
+        await slot.task
+
+    assert run.await_args.kwargs["_turn_actor"] == "app"
+    assert "_sound_automation" not in run.await_args.kwargs
+
+
+@pytest.mark.asyncio
 async def test_edit_resend_denies_an_app_reaching_a_channel_linked_session(state) -> None:
     """Owning the slot is not owning the session it is linked to.
 
@@ -733,3 +754,23 @@ async def test_edit_resend_refuses_the_commit_when_the_reservation_is_displaced(
     finally:
         for pending in usurpers:
             pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_edit_resend_refuses_a_bool_index(state) -> None:
+    """``true`` is not message 1: a bool index must not select and truncate a row."""
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", "first")
+    slot.append("user", "second")
+    slot.drain()
+
+    with (
+        patch("kiro_crew.dashboard.chat_persistence._save_slot_to_history"),
+        patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=AsyncMock()),
+    ):
+        async with _client(state) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/edit-resend", json={"index": True, "content": "edited"}
+            )
+            assert resp.status == 400
+    assert [m["content"] for m in slot.messages] == ["first", "second"]

@@ -31,6 +31,7 @@ import { namedCeiling } from './namedCeiling'
 import { composerDraftStoreFor } from '../utils/composerDraftStore'
 import { Routes, Route, useNavigate } from 'react-router-dom'
 import RemoteArtifactDetailPage from '../pages/RemoteArtifactDetailPage'
+import { FRAME_PING_MESSAGE_TYPE } from '../lib/widgetSrcdoc'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { ArtifactComment } from '../types'
@@ -812,6 +813,26 @@ describe('RemoteArtifactDetailPage', async () => {
       expect(vi.mocked(api).postRemoteArtifactComment).not.toHaveBeenCalled()
     })
 
+    it('an unsent sidebar comment does not follow a param-only navigation to another artifact', async () => {
+      vi.mocked(api).remoteArtifactDetail = vi.fn((_p: string, id: string) => Promise.resolve(mdDetail({ external_id: id, title: id })))
+      vi.mocked(api).remoteArtifactComments = vi.fn().mockResolvedValue({ comments: [mkComment()] })
+      renderPage(<><SwitchArtifact to="ext-99" label="go to B" /><SwitchArtifact to={EXT_ID} label="go to A" /></>)
+      await screen.findByText(MD_BODY)
+      // Warm B's cache, then come back to A, as above.
+      fireEvent.click(screen.getByRole('button', { name: 'go to B' }))
+      await screen.findByText('ext-99')
+      fireEvent.click(screen.getByRole('button', { name: 'go to A' }))
+      await screen.findByText(EXT_ID)
+      await sidebarRevealed()
+      fireEvent.click(screen.getByRole('button', { name: 'Add comment' }))
+      fireEvent.change(screen.getByPlaceholderText('Add a comment on the whole artifact…'), { target: { value: 'about A, unsent' } })
+      fireEvent.click(screen.getByRole('button', { name: 'go to B' }))
+      await screen.findByText('ext-99')
+      await sidebarRevealed()
+      expect(screen.queryByDisplayValue('about A, unsent')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument()
+    })
+
     it('the "not saved" notice does not follow a param-only navigation to another artifact', async () => {
       // Same reuse: the notice names A's passage and A's draft waits under A's
       // key; over B it would point at text that is not there.
@@ -986,9 +1007,10 @@ describe('RemoteArtifactDetailPage', async () => {
       Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post }, configurable: true })
       fireEvent.click(await screen.findByText('anchored note'))
       // The HTML body lives in a null-origin sandbox, so the scroll request can
-      // only travel by postMessage.
-      await waitFor(() => expect(post).toHaveBeenCalled())
-      expect(post.mock.calls[0][0]).toMatchObject({ id: anchored.id })
+      // only travel by postMessage. The frame's alive ping can reach it first.
+      const sent = () => post.mock.calls.map(([m]) => m).filter((m) => m.type !== FRAME_PING_MESSAGE_TYPE)
+      await waitFor(() => expect(sent()).not.toHaveLength(0))
+      expect(sent()[0]).toMatchObject({ id: anchored.id })
       expect(screen.queryByPlaceholderText('Reply…')).not.toBeInTheDocument()
     })
   })

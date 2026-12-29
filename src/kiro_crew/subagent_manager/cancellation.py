@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, AbstractSet, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, AbstractSet, Any, Iterable, Mapping, Sequence
 
 from ._component import ManagerComponent
 
@@ -41,7 +41,9 @@ class CancellationCoordinator(ManagerComponent):
         The default serves an unexpected cancellation. ``context_overflow``
         serves a first-turn overflow and forces the replacement onto a fresh
         dedicated runtime after the original attempt's handle (shared) or
-        process (dedicated) has finished teardown. ``session_not_found`` serves a
+        process (dedicated) has finished teardown; ``backend_failover`` does the
+        same for a first request a backend refused, then moves the run to the next
+        ``agent.acp_failover`` member. ``session_not_found`` serves a
         live backend that lost the run's session: the teardown's reset keeps the
         durable pointer, so the replacement re-loads the same id.
 
@@ -81,6 +83,8 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
+            from kiro_crew.subagent_manager import recovery_reasons
+
             try:
                 # Explicit handshake: wait for the original task's finally
                 # (session release/reset, slot decrement, task-registry pop)
@@ -98,7 +102,8 @@ class CancellationCoordinator(ManagerComponent):
                 if info.done or info._reap_started or info.reaped or self._manager._shutting_down:
                     info._recovering = False
                     return
-                if reason == "context_overflow":
+                await recovery_reasons.refuse_beside_unended_kill(info)
+                if reason in ("context_overflow", "backend_failover"):
                     # Reset preserves a dedicated session's durable pointer so
                     # an ordinary keep run can resume it. This session was
                     # rejected before its first turn, however, and loading it
@@ -110,7 +115,7 @@ class CancellationCoordinator(ManagerComponent):
                     # and so does a run whose rejected SID was never captured.
                     session_key = f"subagent:{info.id}"
                     rejected_sid = str(getattr(info, "_session_id", "") or "")
-                    if not rejected_sid:
+                    if not rejected_sid and reason != "backend_failover":
                         # The identity capture after session acquisition is
                         # best-effort, while the allocation may already have
                         # persisted a resumable mapping for this key. Without
@@ -124,6 +129,9 @@ class CancellationCoordinator(ManagerComponent):
                             "rejected session identity unknown; cannot retire it "
                             "before recovery respawn"
                         )
+                    # A backend refusing its sign-in at session start leaves no
+                    # SID: then only an absent mapping lets the hop go on, and
+                    # any mapped SID fails closed below like a mismatch.
                     removed, current_sid = self._manager._sessions.forget_conversation_if_sid(
                         session_key, rejected_sid
                     )
@@ -168,6 +176,10 @@ class CancellationCoordinator(ManagerComponent):
                     info._pid = None
                     info._session_sharing = False
                     info._shared_provider = None
+                if reason == "backend_failover":
+                    from kiro_crew.acp_failover_chain import take_runtime_hop
+
+                    await take_runtime_hop(info, self._manager)
                 # Re-acquire a slot through capacity, not blind increment:
                 # the cancelled attempt's finally freed our slot and may have drained a queued
                 # spawn into it. Wait (bounded) for a free slot so recovery
@@ -229,27 +241,13 @@ class CancellationCoordinator(ManagerComponent):
                     # arm with it so a sibling cannot read this member as
                     # done-but-unarmed. The report's own arm is a backstop.
                     self._manager.arm_report_in_flight(info)
-                    if reason == "context_overflow":
-                        info.error = (
-                            "agent context exceeded the model window and the dedicated-session "
-                            "recovery could not start"
-                        )
-                        tombstone_cause = "error"
-                    elif reason == "session_not_found":
-                        info.error = (
-                            "the backend lost this run's session and the fresh-runtime "
-                            "re-run could not start"
-                        )
-                        tombstone_cause = "error"
-                    else:
-                        info.error = "cancelled (recovery failed)"
-                        tombstone_cause = "cancelled"
+                    info.error, tombstone_cause = recovery_reasons.recovery_failed(reason, info)
                     info.elapsed = time.time() - info.started
                     Stats().inc_subagent_failed()
                     # The shutdown's cancel under a tab is left to the next start; a give-up is not.
                     cancelled = tombstone_cause == "cancelled"
                     if not (cancelled and self._manager._leave_for_next_start(info)):
-                        self._manager._write_tombstone(info, tombstone_cause)
+                        await self._manager._write_tombstone_off_loop(info, tombstone_cause)
                     self._manager._record_cost(info)
                 if not info.elapsed:
                     # Report needs an elapsed even when the record above was
@@ -320,7 +318,7 @@ class CancellationCoordinator(ManagerComponent):
                     # Under a tab, the next start's orphan sweep announces a run
                     # the shutdown cancelled here; a tombstone would hide it.
                     if not self._manager._leave_for_next_start(info):
-                        self._manager._write_tombstone(info, "cancelled")
+                        await self._manager._write_tombstone_off_loop(info, "cancelled")
                 raise
 
         _t = asyncio.create_task(_resume_guarded())
@@ -460,6 +458,7 @@ class CancellationCoordinator(ManagerComponent):
             id=str(params.get("_preassigned_id") or ""),
             task=str(params.get("task") or "(stopped before start)"),
             parent_session_key=str(params.get("parent_session_key") or ""),
+            root_session_key=str(params.get("_root_session_key") or ""),
             agent=str(params.get("agent") or ""),
             app=str(params.get("app") or ""),
             user_stopped=not error,
@@ -579,11 +578,9 @@ class CancellationCoordinator(ManagerComponent):
         """
         if not parent_session_key:
             return ()
-        mine = [
-            info
-            for info in self._manager._agents.values()
-            if info.parent_session_key == parent_session_key
-        ]
+        # A dismissed card the wave digest still holds left ``_agents`` undelivered.
+        records = [*self._manager._agents.values(), *self._manager._dismissed_held_infos.values()]
+        mine = [info for info in records if info.parent_session_key == parent_session_key]
 
         # Parked on a spawn-approval prompt and never started: NOT this teardown's to
         # stop, which is the rule ``cancel_for_parent_impl`` already applies one method
@@ -665,14 +662,6 @@ class CancellationCoordinator(ManagerComponent):
             agent_id for agent_id in approval_parked if agent_id
         )
         self._manager._teardown_cancelled_ids.update(batching)
-        # A follow-up watcher is a SECOND announce path for the same run, and the id gate
-        # cannot see it: when a queued follow-up cannot be delivered the watcher announces a
-        # SYNTHETIC failure built with a fresh id, so it walks past a gate keyed on the run
-        # that produced it -- the same shape as the wave digest's flush record. Disarm it at
-        # the source for the same reason. The accepted continuation is cancelled rather than
-        # announced: its parent has ended, so an announcement would itself recreate the
-        # retired conversation.
-        #
         # Include watcher-held records as well as ``_agents``. A watcher deliberately
         # outlives its completed run and can therefore be the only remaining owner record
         # after completed-state eviction.
@@ -684,21 +673,27 @@ class CancellationCoordinator(ManagerComponent):
             )
             if info.parent_session_key == parent_session_key
         }
-        for info in followup_infos.values():
+        self.disarm_followups(followup_infos.values())
+        return selected
+
+    def disarm_followups(self, infos: "Iterable[SubagentInfo]") -> None:
+        """Drop the follow-ups accepted for *infos*, and end the watcher that would send them.
+
+        A watcher is a SECOND announce path that the id gate cannot see: it announces a
+        follow-up it cannot deliver in a synthetic record with a fresh id.
+        """
+        for info in infos:
             if getattr(info, "pending_followups", None):
                 info.pending_followups = []
                 self._manager._audit_followup(info, "followup_suppressed")
-            followup_watcher = self._manager._followup_watchers.get(info.id)
-            if followup_watcher is not None and not followup_watcher.done():
+            watcher = self._manager._followup_watchers.get(info.id)
+            if watcher is not None and not watcher.done():
                 self._manager._cancel_task_intentionally(
-                    followup_watcher,
-                    info,
-                    reason="parent teardown cancelled owned follow-up",
+                    watcher, info, reason="parent teardown cancelled owned follow-up"
                 )
             self._manager._followup_watchers.pop(info.id, None)
             getattr(self._manager, "_followup_watcher_parents", {}).pop(info.id, None)
             getattr(self._manager, "_followup_watcher_infos", {}).pop(info.id, None)
-        return selected
 
     async def cancel_for_teardown_impl(
         self,
@@ -919,14 +914,14 @@ class CancellationCoordinator(ManagerComponent):
                 # incarnation that owns it. That claimer reads the mark set above
                 # before and after its start write, and cancels the row instead of
                 # starting it (``claim_and_start``).
-                claimed_unstarted = (
-                    await self._manager._admission.taskq_row_is_claimed_unstarted_async(agent_id)
+                claimed_generation = (
+                    await self._manager._admission.taskq_unstarted_claim_generation_async(agent_id)
                 )
-                if claimed_unstarted:
-                    logger.info(
-                        "Teardown: leaving %s to its claimer -- the row is claimed and "
-                        "not started; the claimer reads the teardown mark and cancels it",
-                        agent_id,
+                if claimed_generation is not None:
+                    from kiro_crew.subagent_manager.parent_end_record import leave_to_claimer
+
+                    await leave_to_claimer(
+                        agent_id, parent_session_key, verb, attempt=claimed_generation
                     )
                 elif (late := self._manager._agents.get(agent_id)) is not None and not late.done:
                     # ``cancel`` only for a CONFIRMED live record. It reaches ``_unqueue``,
@@ -967,9 +962,8 @@ class CancellationCoordinator(ManagerComponent):
         a spawn-approval prompt remain pending because that prompt has its own
         explicit reject action. The running sweep also takes this parent's rows
         whose start is in flight (``starting_claim_ids_for``) and stops each
-        through ``cancel``, which joins the start before it stops the run, and a
-        running nested run whose ``root_session_key`` is this key, which this
-        chat's Subagents panel draws.
+        through ``cancel``, which joins the start before it stops the run. The window pass and
+        the running sweep also take a nested row or run whose root is this key, as the panel shows.
         """
         if not parent_session_key:
             return (0, 0)
@@ -992,21 +986,22 @@ class CancellationCoordinator(ManagerComponent):
         # rows meanwhile (``_refill_apply``), so a fetch queued on the writer
         # thread before this stop can neither put back a row it is cancelling
         # nor window a store-only row the pending read below would then skip.
-        self._hold_parent_refill(parent_session_key)
+        # A nested row (taken by its root) is fenced under its own parent's key.
+        window = [
+            params
+            for params in [*self._manager._queue, *self._manager._undurable_in_dispatch.values()]
+            if parent_session_key
+            in (params.get("parent_session_key"), params.get("_root_session_key"))
+            and not params.get("_resume_id")
+        ]
+        fenced = {parent_session_key, *(str(p.get("parent_session_key") or "") for p in window)}
+        for key in fenced - {""}:
+            self._hold_parent_refill(key)
         try:
             # ``_stop_queued`` drops these window entries before its first await,
             # so a stagger timer cannot start a queued agent once the stop began.
             queued_stopped, held = await self._stop_queued(
-                [
-                    str(params.get("_preassigned_id") or "")
-                    for params in [
-                        *self._manager._queue,
-                        *self._manager._undurable_in_dispatch.values(),
-                    ]
-                    if params.get("parent_session_key", "") == parent_session_key
-                    and not params.get("_resume_id")
-                ],
-                parent_session_key,
+                [str(params.get("_preassigned_id") or "") for params in window], parent_session_key
             )
             # This parent's rows waiting outside the in-memory window, read after
             # the window pass. A row started from disk meanwhile is caught by the
@@ -1021,7 +1016,8 @@ class CancellationCoordinator(ManagerComponent):
             # The pump pass this schedules runs on the next loop turn: after the
             # running sweep below has taken its ids, so a row it starts is not
             # reaped with them.
-            self._release_parent_refill(parent_session_key)
+            for key in fenced - {""}:
+                self._release_parent_refill(key)
             # Each row the pass stopped asked for the depth in its queued-stop
             # report. A pass that stopped none -- nothing was left, or it failed
             # or was cancelled first -- asks here, so a card whose count went
@@ -1402,9 +1398,8 @@ class CancellationCoordinator(ManagerComponent):
         for the row needs no join: its start is one generation-fenced
         ``admitted -> starting`` write (``claim_and_start``), so whichever of
         the two lands first refuses the other, and a run the start registered
-        is a live one the running sweep reaps. Each id's parent
-        (*parent_session_key*, whose rows the ids
-        are) is filed beside it in ``_batched_stop_parents``, for a third
+        is a live one the running sweep reaps. Each id's own parent (its entry's, a nested
+        row's sub-agent; else *parent_session_key*) sits in ``_batched_stop_parents``, for a third
         reader: a parent-end teardown's snapshot
         (``snapshot_teardown_children``), which reads ``_queue`` and
         ``_agents`` and would otherwise leave the batch's report of each row
@@ -1445,7 +1440,10 @@ class CancellationCoordinator(ManagerComponent):
         joins = {agent_id: loop.create_future() for agent_id in ids}
         batched.update(joins)
         parents: dict[str, str] = self._manager.__dict__.setdefault("_batched_stop_parents", {})
-        parents.update(dict.fromkeys(ids, parent_session_key))
+        own = {**entries, **undurable}
+        parents.update(
+            {i: (own[i] or {}).get("parent_session_key") or parent_session_key for i in ids}
+        )
 
         held: list[str] = []
 
@@ -1779,6 +1777,7 @@ class CancellationCoordinator(ManagerComponent):
                 reason="shutdown memory-pressure recheck",
             )
         self._manager._pressure_recheck_handle = None
+        self._manager._cancel_digest_hold_timers()
         memory_sampler = getattr(self._manager, "_memory_sampler_handle", None)
         if memory_sampler is not None and not memory_sampler.cancelled():
             self._manager._cancel_task_intentionally(
@@ -1971,20 +1970,23 @@ class CancellationCoordinator(ManagerComponent):
                     QUEUED_STOP_TOMBSTONE_CAUSE,
                 )
 
+                def _clear_recoverable_tombstone(agent_id: str, owner_queued: bool) -> bool:
+                    tombstone = read_tombstone(agent_id)
+                    cause = (tombstone or {}).get("cause")
+                    if owner_queued or cause == QUEUED_STOP_TOMBSTONE_CAUSE:
+                        return False
+                    return clear_tombstone(agent_id)
+
                 for task, owner in zip(stragglers, abandoned):
                     if owner is None or not task.cancelled():
                         continue
                     if owner._reported_to_parent:
                         continue
                     try:
-                        marker = (read_tombstone(owner.id) or {}).get("cause")
-                        if marker == QUEUED_STOP_TOMBSTONE_CAUSE:
-                            # The marker a stop whose cancel did not land leaves:
-                            # the next boot settles the row ``cancelled`` on it,
-                            # and the run never started, so there is nothing to
-                            # re-deliver.
-                            continue
-                        if clear_tombstone(owner.id):
+                        owner._report_abandoned = True  # a write still in flight clears itself
+                        if await asyncio.to_thread(
+                            _clear_recoverable_tombstone, owner.id, owner.queued
+                        ):
                             logger.warning(
                                 "cancel_all: %s's completion was not delivered — "
                                 "re-admitted to orphan recovery for the next start",

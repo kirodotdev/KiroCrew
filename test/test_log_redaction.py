@@ -16,6 +16,7 @@ from kiro_crew.log_redaction import (
     install_log_redaction,
     uninstall_log_redaction,
 )
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 #: A signed JWT. With the security package loaded the filter runs the credential plan,
@@ -126,8 +127,8 @@ class TestSecretRedactionFilter:
     def test_token_url_parameter_value_redacted(self) -> None:
         """A URL's ``?token=`` / ``&token=`` value is masked and the parameter name kept.
 
-        Once the credential plan is loaded, a path's, with no URL around it, stays visible
-        (a known gap of the rule table); the floor before the plan loads masks it.
+        Once the credential plan is loaded, a path's, with no URL around it, is masked
+        too: the rule table reads ``token=`` after ``&`` as the ``token`` key's value.
         """
         filt = SecretRedactionFilter([])
         result = filt.redact(
@@ -140,7 +141,23 @@ class TestSecretRedactionFilter:
 
         assert compat.credential_plan
         path = "then /y?a=1&token=zzzopaque987&b=2"
-        assert filt.redact(path) == path
+        assert filt.redact(path) == "then /y?a=1&token=[REDACTED: credential]&b=2"
+
+    @pytest.mark.parametrize("key", ["auth_token", "accessToken", "access-token", "authToken"])
+    def test_a_credential_first_in_a_url_query_is_masked_in_a_log_line(self, key: str) -> None:
+        """A knowledge source URL whose key is its first query parameter, as a failed
+        sync logs it: the value is masked as it is after ``&``, and the URL stays."""
+        from kiro_crew.security.redaction_structured import compat
+
+        assert compat.credential_plan
+        filt = SecretRedactionFilter([])
+        lead = f"URL sync failed: source=s1 url=https://h.invalid/x?{key}="
+        for tail in ("", "&page=2", ": 404"):
+            assert filt.redact(f"{lead}Xk9fQ2mP4nR7sT1v{tail}") == (
+                f"{lead}[REDACTED: credential]{tail}"
+            ), tail
+        public = "URL sync failed: source=s1 url=https://h.invalid/x?code=Xk9fQ2mP4nR7sT1v&state=s1"
+        assert filt.redact(public) == public
 
 
 class TestBearerFloor:
@@ -227,17 +244,12 @@ class TestInstallLogRedaction:
         """
         import kiro_crew.log_redaction as shared
 
-        name = "_kirocrew_test_log_redaction_reload_copy"
-        spec = importlib.util.spec_from_file_location(name, shared.__file__)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, name, mod)
-        spec.loader.exec_module(mod)
+        mod = load_private_copy(shared.__name__, "_log_redaction_reload_copy", monkeypatch)
 
         mod.install_log_redaction(["sk-secret-key-12345"])
         installed = logging.getLogRecordFactory()
         try:
-            spec.loader.exec_module(mod)  # the reload: same module object, same namespace
+            mod.__spec__.loader.exec_module(mod)  # the reload: same module object, same namespace
             assert logging.getLogRecordFactory() is installed
             assert "sk-secret-key-12345" not in _make_record("k=sk-secret-key-12345").msg
 

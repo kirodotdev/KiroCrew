@@ -1,0 +1,2 @@
++8
+security/soft_confirm.py: event_command reads a non-shell call's own command or cmd argument through hooks.raw_shell_commands, the source the deny tier already judges, so the DeepSeek Harness's bash (kind "other") gets the soft-confirm card and the unattended audit row. A docstring paragraph and three lines; no pattern or catalog row changes.

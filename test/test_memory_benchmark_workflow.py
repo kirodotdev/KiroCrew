@@ -29,6 +29,8 @@ import pytest
 import yaml
 from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "memory-benchmark.yml"
 
 pytestmark = pytest.mark.skipif(
@@ -187,7 +189,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, env=_git_env(), check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_git_env(),
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 def _git_repo(tmp_path: Path) -> Path:
@@ -249,8 +258,10 @@ def test_a_brand_new_baseline_tree_is_detected_and_committed(tmp_path: Path) -> 
         cwd=repo,
         env=_git_env(),
         capture_output=True,
-        text=True, encoding="utf-8",
+        text=True,
+        encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert "bench_baselines/accepted/locomo10_now.json" in committed
     calls = (repo / "gh-calls.log").read_text(encoding="utf-8")

@@ -1039,14 +1039,17 @@ class TestProcessCommandLine:
         assert pc.process_command_line(2_000_000_000) == ""
 
     @pytest.mark.skipif(sys.platform != "win32", reason="the WMI/PowerShell arm is Windows-only")
-    def test_windows_cmdline_survives_a_character_outside_the_code_page(self):
-        # The Windows arm reads the command line back through PowerShell, and
-        # both ends of that pipe are pinned to UTF-8 so a character the host
-        # code page cannot represent survives the round trip. With either end
-        # left on the code page it is silently best-fitted away and the probe
-        # answers a plausible string that does not equal the real command line
-        # -- which is what the callers compare to decide whether a listening
-        # PID is our own gateway.
+    @pytest.mark.parametrize("language_mode", ["FullLanguage", "ConstrainedLanguage"])
+    def test_windows_cmdline_survives_a_character_outside_the_code_page(
+        self, monkeypatch, language_mode
+    ):
+        # The Windows arm reads the command line back through PowerShell, which
+        # writes stdout in the console code page, so a character that page
+        # cannot represent must still survive the round trip, in either language
+        # mode. Lost, it is silently best-fitted away and the probe answers a
+        # plausible string that does not equal the real command line -- which is
+        # what the callers compare to decide whether a listening PID is our own
+        # gateway.
         #
         # The needle is chosen against the live code page rather than hardcoded:
         # which characters are lost depends on the host (cp1252 loses the CJK
@@ -1068,19 +1071,27 @@ class TestProcessCommandLine:
         # the unfixed decode, so prove the chosen one really is unrepresentable.
         with pytest.raises(UnicodeEncodeError):
             needle.encode(code_page)
+        if language_mode == "ConstrainedLanguage":
+            real_check_output = subprocess.check_output
 
-        child = subprocess.Popen(
-            [sys.executable, "-c", f"import time; _ = {needle!r}; time.sleep(30)"],
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+            def _constrained(argv: list[str], **kwargs: object) -> object:
+                *head, script = argv
+                switch = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "
+                return real_check_output([*head, switch + script], **kwargs)
+
+            monkeypatch.setattr(pc.subprocess, "check_output", _constrained)
+
+        argv = [sys.executable, "-c", f"import time; _ = {needle!r}; time.sleep(30)"]
+        child = subprocess.Popen(argv, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             cl = pc.process_command_line(child.pid)
             # "" stays tolerated for the same reason as the probe above: a cold
             # PowerShell plus a WMI query can exceed the 10s timeout on a loaded
             # runner, and that is the documented failure return, not a defect.
-            # A NON-empty answer, though, is the real command line or it is wrong.
+            # A NON-empty answer, though, is the real command line or it is wrong:
+            # exactly the string process_argv_matches_exact compares.
             if cl:
-                assert needle in cl
+                assert cl == subprocess.list2cmdline(argv)
         finally:
             child.kill()
             child.wait(timeout=10)

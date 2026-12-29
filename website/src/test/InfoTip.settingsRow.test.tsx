@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { SettingsSelect, SettingsToggle } from '../components/settings'
 import { HOVER_LEAVE_GRACE_MS, HOVER_OPEN_DELAY_MS } from '../components/InfoTip'
+import { pressMouse } from './mousePress'
 
 describe('InfoTip in a settings row', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -21,7 +22,7 @@ describe('InfoTip in a settings row', () => {
     // A press inside the bubble (which pins the tip) and the click that follows
     // reach neither the row's handler nor anything that would close the tip.
     fireEvent.pointerDown(tip, { pointerType: 'mouse', button: 0 })
-    fireEvent.mouseDown(tip)
+    pressMouse(tip)
     fireEvent.click(tip)
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByRole('tooltip')).toBe(tip)
@@ -54,7 +55,7 @@ describe('InfoTip in a settings row', () => {
     fireEvent.pointerLeave(tip, { pointerType: 'mouse' })
     act(() => { vi.advanceTimersByTime(HOVER_LEAVE_GRACE_MS + 1) })
     expect(screen.getByRole('tooltip')).toBe(tip)
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(onChange).not.toHaveBeenCalled()
   })

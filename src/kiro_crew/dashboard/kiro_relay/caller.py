@@ -199,12 +199,19 @@ class HostBinding:
     def caller_for(
         self, kiro_user_id: str, *, email: str = "", display_name: str = ""
     ) -> RelayCaller | None:
-        """The caller the relay named, or ``None`` when this Crew does not honor them.
+        """The caller for *kiro_user_id*, or ``None`` when this Crew does not honor them.
 
-        A personal Crew honors the header only for its signed-in owner. A team Crew
-        takes the person as the relay names them, because Kiro minted their token
-        only after checking their grant, and makes them a teammate. *email* and
-        *display_name* are labels only and play no part in the decision.
+        *kiro_user_id* is the ID the relay client stamped. When the relay's message
+        carried the person's access token, it is that token's ``sub``, which the
+        relay client checked against Kiro's signature, this Crew's endpoint and kind,
+        and the frame's user before stamping it; a frame whose token failed is never
+        stamped. A frame with no token is stamped as the relay named it, until the
+        relay sends the token on every frame (``relay_client.ingress``).
+
+        A personal Crew honors the ID only for its signed-in owner. A team Crew makes
+        the person a teammate: Kiro minted their token only after checking their
+        grant. *email* and *display_name* are labels only and play no part in the
+        decision.
         """
         if not is_kiro_user_id(kiro_user_id):
             return None
@@ -224,3 +231,32 @@ class HostBinding:
             email=display_email(email),
             display_name=display_name if is_display_name(display_name) else "",
         )
+
+
+def relay_team_may_reach() -> bool:
+    """Whether a team on the Kiro relay can reach this Crew, or might.
+
+    True while the relay client holds a team binding. While the relay is on but
+    holds no binding (from boot until the first lease binds, and after a dropped
+    connection until the next), the ingress's ``team_capable`` answers: whether
+    the lease settings the running client started with could bind as a team. A
+    Crew that leases on its own Kiro sign-in stays private. A personal binding,
+    the relay off, or a gateway booted with ``--no-tunnel`` (no tunnel starts,
+    so no relay binds) is False. Reads the ingress the gateway published at app
+    build (``ingress.published_relay_ingress``): in-memory state only, so it is
+    safe on the event loop and loads no relay client.
+    """
+    from kiro_crew.dashboard.kiro_relay.ingress import published_relay_ingress
+    from kiro_crew.tunnel import publish_disabled
+
+    ingress = published_relay_ingress()
+    if ingress is None or getattr(ingress, "enabled", False) is not True:
+        return False
+    binding = getattr(ingress, "binding", None)
+    if binding is not None:
+        # A live binding answers first, whatever the boot flags say.
+        return getattr(binding, "crew_kind", None) is CrewKind.TEAM
+    if publish_disabled():
+        # Booted with --no-tunnel: no tunnel starts, so no relay will bind.
+        return False
+    return getattr(ingress, "team_capable", True) is not False

@@ -106,12 +106,18 @@ def _register_crewmate_prune_gate(app: web.Application, state: DashboardState) -
                     state.crewmate_prune_settled.wait(), timeout=_CREWMATE_PRUNE_GATE_TIMEOUT_S
                 )
             except asyncio.TimeoutError:
+                message = "Bots are being tidied; retry shortly."
+                from kiro_crew.dashboard import crew_api_errors
+
+                if crew_api_errors.answers_refusals_in_contract_shape(request.path):
+                    return crew_api_errors.contract_error(
+                        503,
+                        "prune_in_progress",
+                        message,
+                        crew_api_errors.request_id_for(request),
+                    )
                 return web.json_response(
-                    {
-                        "error": "Bots are being tidied; retry shortly.",
-                        "code": "prune_in_progress",
-                    },
-                    status=503,
+                    {"error": message, "code": "prune_in_progress"}, status=503
                 )
         return await handler(request)
 
@@ -160,7 +166,7 @@ def _kick_crewmate_prune(state: DashboardState) -> None:
 
     Each removed crewmate then gets the teardown ``DELETE /api/agents/{name}``
     runs (``_remove_member_leftovers``), before the event is set: a staged
-    avatar and the goal check-ins switched on from its Goals tab go with the
+    avatar and the goal check-ins switched on from its Schedules tab go with the
     row. A removed row is exactly what the sync wrote -- its name is its
     ``kiro_agent`` and every other field sits at its default -- so that record
     is put back into the config the teardown resolves its slug from.
@@ -179,7 +185,9 @@ def _kick_crewmate_prune(state: DashboardState) -> None:
         crons = getattr(state, "crons", None)
         sessions = getattr(state, "sessions", None)
         for name in gone:
-            leftovers = await _remove_member_leftovers(name, cfg, name, crons, "startup", sessions)
+            leftovers = await _remove_member_leftovers(
+                name, cfg, name, crons, "startup", sessions, state=state
+            )
             for outcome, kind, _detail in leftovers:
                 if outcome == "failed":
                     logger.warning("crewmate prune: could not remove the %s of %r", kind, name)
@@ -285,8 +293,11 @@ async def _converge_channel_transcripts(state: DashboardState) -> None:
     they must be merged into the channel transcript before a slot is built
     from it. Idempotent, so it is a cheap no-op on
     every subsequent boot. Off-loop: it takes the per-session cross-process
-    flock, which must never block the event loop.
+    flock, which must never block the event loop. A merge that takes long goes on
+    beside the restore, and its chat alone waits for it (``late_merges``).
     """
+    from kiro_crew.dashboard import late_merges
+
     try:
         # Slot names the session map claims as real dashboard sessions, so a
         # dashboard session that merely happens to be named like a channel
@@ -298,11 +309,7 @@ async def _converge_channel_transcripts(state: DashboardState) -> None:
         # transcript, never these copies, so this is ordering, not evidence. Nothing
         # here waits for the pass: the readiness path stays as it was.
         _remove = state.crewmate_prune_settled.is_set()
-        merged = await asyncio.to_thread(
-            migrate_channel_transcripts, dashboard_slots=_claimed, remove=_remove
-        )
-        if merged:
-            logger.info("Merged %d leftover channel transcript copies", merged)
+        await late_merges.run(state, _claimed, remove=_remove)
         if not _remove:
             _kick_deferred_transcript_removal(state, _claimed)
     except Exception:

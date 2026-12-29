@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -182,3 +183,44 @@ READS: list[
 async def test_a_held_recheck_still_reads_as_pending(monkeypatch, spawn_kwargs, check) -> None:
     async with held_recheck(monkeypatch, **spawn_kwargs) as (mgr, info):
         await check(mgr, info)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_both_agent_prechecks_of_a_continuation_carry_its_conversation_key(
+    monkeypatch, tmp_path
+) -> None:
+    """A continuation that names an agent is handed its conversation's own run directory.
+
+    The off-loop agent check resolves that directory only when it is given the
+    conversation key; without it the gate validates the agent on the event loop.
+    Both callers pass the key: admission, and the pump's re-check of a deferred spawn.
+    """
+    from kiro_crew.subagent_persistence import create_agent_folder
+
+    key = "subagent:abc123"
+    own = tmp_path / "ws" / "subagent_abc123"
+    own.mkdir(parents=True)
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "ws"))
+    create_agent_folder("abc123", task="original", memory_mode="temporary")
+    keys: list[object] = []
+    check_agent = SubagentManager._check_agent_off_loop
+
+    async def recording_check(self, *args, **kwargs):
+        keys.append(kwargs.get("conversation_key"))
+        return await check_agent(self, *args, **kwargs)
+
+    monkeypatch.setattr(SubagentManager, "_check_agent_off_loop", recording_check)
+    validated_on_loop: list[bool] = []
+
+    def validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
+        validated_on_loop.append(threading.current_thread() is threading.main_thread())
+        return agent, "", ""
+
+    monkeypatch.setattr(subagent_mod, "_validate_agent", validate)
+
+    async with held_recheck(monkeypatch, agent="reviewer", cwd=str(own), conversation_key=key):
+        assert keys == [key], "admission did not pass the conversation key"
+
+    assert len(keys) >= 2 and set(keys) == {key}, keys
+    assert validated_on_loop and not any(validated_on_loop), validated_on_loop

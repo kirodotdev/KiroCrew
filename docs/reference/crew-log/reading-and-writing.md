@@ -35,8 +35,9 @@ running closers, so it can raise `already_owned`; if anything then fails, the le
 is released rather than leaked. `child_gone` is a predicate the subagent closer
 consults — see [crash repair](#crash-repair).
 
-`repair_interrupted_turn(*, child_gone=None) -> int` runs the same repair on a
-handle already held and returns how many closers it wrote.
+`repair_interrupted_turn(*, child_gone=None) -> int | None` runs the same repair
+on a handle already held and returns how many closers it wrote, or `None` when the
+repair refused to act.
 
 Read-only helpers at module level: `crew_log_root(kind)`, `crew_log_dir(kind, unit_id)`,
 `crew_log_path(kind, unit_id)`, `segment_paths(kind, unit_id)`,
@@ -71,7 +72,8 @@ previous one. A duplicate or backward `seq` raises
 because it can be a damaged line the low-level reader skipped. Rendering-only callers
 may pass `strict_seq=False`, but a state fold must keep the default.
 
-`resume` and `cursor` make a tail read cost the tail: `cursor` (a `ReadCursor`) is
+`resume` and `cursor` make a tail read cost the tail: `cursor` (a `ReadCursor`,
+imported with `ResumePoint` from `kiro_crew.crew_log.store`) is
 filled with the last yielded entry's `ResumePoint`, and passing that point back as
 `resume` opens the file at that record instead of decoding everything below it. A
 point is ignored when `seq` is below it, or when the store's cut count or the record
@@ -179,12 +181,14 @@ be well formed and owned, and the `src` acceptable
 [`event_type_not_owned`](errors.md#event_type_not_owned),
 [`namespace_violation`](errors.md#namespace_violation)); a declared type's payload
 must match its field schema ([`bad_data_field`](errors.md#bad_data_field)); a `ref`
-must be representable ([`bad_ref`](errors.md#bad_ref)); a `thread` must name an
-existing, earlier, readable entry in this same file
-([`bad_thread`](errors.md#bad_thread)); and the serialized line must fit the ceiling
-([`entry_too_large`](errors.md#entry_too_large)).
+must be representable ([`bad_ref`](errors.md#bad_ref)); and a `thread` must be a
+positive seq ([`bad_thread`](errors.md#bad_thread)).
 
-Then ownership is claimed and the tail is re-scanned under the unit's `.lock`.
+Then ownership is claimed and the tail is re-scanned under the unit's `.lock`, and
+two more checks run there, still before any byte is written: a `thread` must name an
+existing, earlier, readable entry in this same file
+([`bad_thread`](errors.md#bad_thread)), and the serialized line must fit the ceiling
+([`entry_too_large`](errors.md#entry_too_large)).
 `seq` is assigned as `last_seq + 1` where `last_seq` is read back from the file's
 own tail window on **every** write, never trusted from the cached property. `time`
 is assigned by the writer. So a refusal always means nothing happened, and a return
@@ -259,7 +263,8 @@ the next append re-supplies the missing newline. An interior line that is
 newline-terminated but unparseable is left on disk and skipped on read, because
 truncating at it would discard everything after it.
 
-**Interrupted-turn closers — the sessions' logs only, and only with `repair=True`.**
+**Interrupted-turn closers — the sessions' logs only, and only with `repair=True` or
+`repair_interrupted_turn`.**
 One closer per still-open opener, written in this order with a fixed value per type:
 
 | Open opener | Closer written | Fixed value |
@@ -276,8 +281,9 @@ something that happened before the crash. Seq continues from the tail.
 Two guards keep repair from writing over uncertainty. A trailing orphan
 `message/chunk` run whose citing entry never landed is truncated *before* any closer
 is written. And if the fold that decides what is open skipped any record at all —
-blank, malformed, or unreadable — repair writes **nothing** and reports zero
-closers, rather than closing openers based on a history it could not fully read.
+blank, malformed, or unreadable — repair writes **nothing**, rather than closing
+openers based on a history it could not fully read. `repair_interrupted_turn` then
+returns `None`, which a caller can tell apart from the `0` of a tail with nothing open.
 
 `subagent/spawned` is the one opener repair will leave open. It is closed only for a
 child the `child_gone` predicate reports finished; with no predicate supplied the
@@ -291,10 +297,12 @@ is checked across every boundary. A pruned front — an oldest segment starting 
 1 — is a supported state that `iter_from` reads and that `resolve` reports as
 `pruned`.
 
-The write side creates one segment. No code in `kiro_crew.crew_log` rolls a new
-segment or prunes an old one, so `log.jsonl` is the only segment a writer
-produces. A front gap is legal for a reader; a mid-chain gap is
-[`segment_gap`](errors.md#segment_gap).
+A session unit's writer rolls at a turn boundary. Once the newest nonempty segment
+holds 8 MiB (`SEGMENT_ROLL_BYTES`), a write whose first entry is `turn/started`,
+with no sub-agent outstanding, starts a new segment `log.<first_seq>.jsonl` with
+the same header. Crew and member units do not roll, so `log.jsonl` is their only
+segment. No code in `kiro_crew.crew_log` prunes an old segment. A front gap is
+legal for a reader; a mid-chain gap is [`segment_gap`](errors.md#segment_gap).
 
 Retention works on whole units, not segments: `store.sweep_expired` deletes a whole
 closed `session` unit once it is older than `session.archive_retention_days`. A

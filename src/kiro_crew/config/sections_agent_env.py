@@ -1,21 +1,19 @@
 """The environment an agent process receives, and the policy that filters it.
 
 ``agent.env`` (its name policy -- grammar, denied names, prefixes and suffixes, the
-credential class -- and its load-time refusals and scrub), ``agent.child_env_defaults``
-and ``agent.deepseek_env``.
+credential class -- and its load-time refusals and scrub), ``agent.child_env_defaults``,
+``agent.deepseek_env`` and ``agent.strands_env``.
 
 An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the facade.
 """
 
 from __future__ import annotations
 
-import logging
 import os as _os
 import re as _re
+from urllib.parse import urlsplit as _urlsplit
 
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def deepseek_env_plaintext_keys(raw: object) -> tuple[str, ...]:
@@ -82,14 +80,20 @@ def coerce_deepseek_env(raw: object) -> dict[str, str]:
 #: Crew's agent environment scrub removes it from every agent child (Bedrock
 #: travels as ``AWS_BEARER_TOKEN_BEDROCK``); and ``AWS_PROFILE`` because it names
 #: a profile in ``~/.aws``, which the sandbox masks from the child. The one list:
-#: the dashboard write check and the harness's spawn check both read it.
+#: the dashboard write check and the harness's spawn check both read it. The two
+#: base URLs and ``ANTHROPIC_AUTH_TOKEN`` are not CLI names: Kiro Crew's gate module
+#: reads them in the Python worker to point the ``openai`` and ``anthropic``
+#: providers at another endpoint.
 STRANDS_ENV_NAMES = frozenset(
     {
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
         "AWS_BEARER_TOKEN_BEDROCK",
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "GEMINI_API_KEY",
         "OLLAMA_HOST",
         "OLLAMA_MODEL",
@@ -99,48 +103,202 @@ STRANDS_ENV_NAMES = frozenset(
     }
 )
 
+#: How to fix a literal value under ``agent.strands_env``, the tail of every refusal
+#: of one (the dashboard write, the publish floor, the harness's spawn check). It
+#: says outright that a URL, region or host needs a reference too, because the map
+#: holds more than keys, and it names the dashboard card that writes the reference.
+#: It names no key, vault name or value, so the refusals stay safe to log. The
+#: scheme is spelled out rather than built from ``SECRET_URI_PREFIX``: code scanning
+#: reads that name as a secret and would flag the log line this text reaches.
+STRANDS_ENV_LITERAL_GUIDANCE = (
+    "Every value in this mapping except a base URL (ANTHROPIC_BASE_URL, "
+    "OPENAI_BASE_URL, LITELLM_BASE_URL, OLLAMA_HOST), including a region, must be a "
+    "'secret://<vault name>' reference, so config.json never holds the value "
+    "itself. The Model provider card under Settings > Agent Harness saves each value "
+    "to Secrets and maps it for you. To map one by hand, save the value under "
+    "Settings > Secrets, then map it as 'secret://<vault name>'."
+)
 
-def validate_strands_env_patch(value: object) -> dict[str, str | None]:
-    """Validate an ``agent.strands_env`` CHANGE written through the dashboard.
+#: The ``agent.strands_env`` names that hold an address rather than a key. Each may
+#: be plain text (the owner has to see where the key goes), and every value of one,
+#: plain or from the vault, passes :func:`strands_base_url_issue` at save and spawn.
+STRANDS_ENV_URL_NAMES = frozenset(
+    {"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "LITELLM_BASE_URL", "OLLAMA_HOST"}
+)
+
+#: The two URL names that point at a server the owner runs, which may also be plain
+#: ``http`` to a private-range IP literal. A host name is not enough: it can resolve
+#: anywhere. The vendor wires keep ``http`` to this machine only.
+STRANDS_ENV_LAN_URL_NAMES = frozenset({"LITELLM_BASE_URL", "OLLAMA_HOST"})
+
+_PRIVATE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+
+
+def _is_loopback_host(host: str) -> bool:
+    # Imported here: this module's globals are mirrored by the sections facade,
+    # whose import list is frozen.
+    import ipaddress
+
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def strands_base_url_issue(name: str, url: str) -> str:
+    """Why *url* may not be the address under *name*, or ``""``.
+
+    ``https://`` anywhere; ``http://`` only to this machine, or, for
+    :data:`STRANDS_ENV_LAN_URL_NAMES`, to a private-range IP literal. Never a user
+    name, password or fragment. A bare ``host:port`` under ``OLLAMA_HOST`` reads as
+    ``http``, as Ollama's own client reads it. The answer never quotes the URL: it
+    can carry a token, and the refusal reaches the log and the chat. Kiro Crew's
+    gate module carries a copy of this rule; a test runs the same cases on both.
+    """
+    value = url.strip()
+    if name == "OLLAMA_HOST" and "://" not in value:
+        value = f"http://{value}"
+    try:
+        parts = _urlsplit(value)
+        parts.port  # noqa: B018 -- raises on a port that is not a number
+    except ValueError:
+        return "is not a URL"
+    if parts.scheme not in ("https", "http") or not parts.hostname:
+        return "must be an https:// URL"
+    if "@" in parts.netloc:
+        return "must not carry a user name or password"
+    if "#" in value:
+        return "must not carry a #fragment"
+    if parts.scheme == "https" or _is_loopback_host(parts.hostname):
+        return ""
+    if name in STRANDS_ENV_LAN_URL_NAMES:
+        import ipaddress
+
+        try:
+            address = ipaddress.ip_address(parts.hostname)
+        except ValueError:
+            return "uses http with a host name; use the server's IP address, or https"
+        if any(address in ipaddress.ip_network(net) for net in _PRIVATE_NETWORKS):
+            return ""
+        return "uses http to a public address; use https"
+    return "uses http to another machine; use https"
+
+
+def strands_env_plaintext_keys(raw: object) -> tuple[str, ...]:
+    """:func:`deepseek_env_plaintext_keys` for ``agent.strands_env``: a base URL is
+    not a key, so a plain-text one under :data:`STRANDS_ENV_URL_NAMES` that passes
+    :func:`strands_base_url_issue` is left out. One the rule refuses (a user name and
+    password in it, say) is still refused at write time, so it never reaches disk."""
+    if not isinstance(raw, dict):
+        return ()
+    return tuple(
+        key
+        for key in deepseek_env_plaintext_keys(raw)
+        if not (
+            key in STRANDS_ENV_URL_NAMES
+            and isinstance(raw[key], str)
+            and not strands_base_url_issue(key, raw[key])
+        )
+    )
+
+
+#: The one name a dashboard write may map under ``agent.deepseek_env``: the key the
+#: harness's default provider route reads (Settings > Agent Harness > DeepSeek
+#: Harness > Provider key). The map itself may hold more, for another provider
+#: route, but those are set in the config file and checked at spawn
+#: (``_validate_deepseek_env_mapping``).
+DEEPSEEK_ENV_NAMES = frozenset({"DEEPSEEK_API_KEY"})
+
+#: The env maps the dashboard writes as KEYED changes, each with the Settings > Agent
+#: Harness row that writes it: the PATCH merges a change into the saved map
+#: (:func:`merge_env_patch`), and a change card refuses to carry the whole map.
+DASHBOARD_KEYED_ENV_MAPS: dict[str, str] = {
+    "agent.strands_env": "Strands",
+    "agent.deepseek_env": "DeepSeek Harness",
+}
+
+
+def _validate_env_patch(
+    path: str,
+    value: object,
+    names: frozenset[str],
+    unknown_name: str,
+    literal: str,
+    url_names: frozenset[str] = frozenset(),
+) -> dict[str, str | None]:
+    """Validate a CHANGE to the env map at *path*, written through the dashboard.
 
     The value is a change, not the whole map: each key it names is set to its
     reference, or removed when the value is ``None``, and every key it does not
-    name is kept (:func:`merge_strands_env_patch`, applied under the config lock).
+    name is kept (:func:`merge_env_patch`, applied under the config lock).
     So two saves of different variables cannot each write back a map without the
     other's entry, whatever order they land in.
 
     Stricter than :func:`coerce_deepseek_env` on purpose: a dashboard write is
     refused, not repaired, so nothing a person did not see lands on disk. Every
-    key must be one of :data:`STRANDS_ENV_NAMES` and every value ``None`` or a
+    key must be one of *names* and every value ``None`` or a
     ``secret://<vault name>`` reference whose name can round-trip through the
-    vault (non-empty, no surrounding whitespace). The publish floor refuses a
-    plaintext value again at write time; this is the first line.
+    vault (non-empty, no surrounding whitespace). A name in *url_names* may also
+    hold a plain-text address that passes :func:`strands_base_url_issue`. The
+    publish floor refuses a plaintext value again at write time; this is the
+    first line.
 
     Raises ``ValueError`` naming the offending KEY only, never a value or a vault
-    name, because the message is returned to the client and logged.
+    name, because the message is returned to the client and logged; *unknown_name*
+    and *literal* end the refusal of an unread name and of a literal value.
     """
     if not isinstance(value, dict):
-        raise ValueError("agent.strands_env must be an object")
+        raise ValueError(f"{path} must be an object")
     out: dict[str, str | None] = {}
     for key, ref in value.items():
-        if not isinstance(key, str) or key not in STRANDS_ENV_NAMES:
-            raise ValueError("agent.strands_env names a variable the Strands harness does not read")
+        if not isinstance(key, str) or key not in names:
+            raise ValueError(f"{path} {unknown_name}")
         if ref is None:
             out[key] = None
             continue
+        if isinstance(ref, str) and key in url_names and not ref.startswith(SECRET_URI_PREFIX):
+            issue = strands_base_url_issue(key, ref)
+            if issue:
+                raise ValueError(f"{path} entry {key!r} {issue}")
+            out[key] = ref
+            continue
         if not isinstance(ref, str) or not ref.startswith(SECRET_URI_PREFIX):
-            raise ValueError(
-                f"agent.strands_env entry {key!r} must be a 'secret://<vault name>' reference"
-            )
+            raise ValueError(f"{path} entry {key!r} {literal}")
         name = ref[len(SECRET_URI_PREFIX) :]
         if not name or name != name.strip():
-            raise ValueError(f"agent.strands_env entry {key!r} names no usable vault entry")
+            raise ValueError(f"{path} entry {key!r} names no usable vault entry")
         out[key] = ref
     return out
 
 
-def merge_strands_env_patch(stored: object, change: dict[str, str | None]) -> dict[str, str]:
-    """``agent.strands_env`` as *stored*, with a validated *change* applied.
+def validate_strands_env_patch(value: object) -> dict[str, str | None]:
+    """An ``agent.strands_env`` change: names from :data:`STRANDS_ENV_NAMES`."""
+    return _validate_env_patch(
+        "agent.strands_env",
+        value,
+        STRANDS_ENV_NAMES,
+        "names a variable the Strands harness does not read",
+        "holds a literal value. " + STRANDS_ENV_LITERAL_GUIDANCE,
+        url_names=STRANDS_ENV_URL_NAMES,
+    )
+
+
+def validate_deepseek_env_patch(value: object) -> dict[str, str | None]:
+    """An ``agent.deepseek_env`` change: :data:`DEEPSEEK_ENV_NAMES` only."""
+    return _validate_env_patch(
+        "agent.deepseek_env",
+        value,
+        DEEPSEEK_ENV_NAMES,
+        "accepts only DEEPSEEK_API_KEY from the dashboard",
+        "must be a 'secret://<vault name>' reference",
+    )
+
+
+def merge_env_patch(stored: object, change: dict[str, str | None]) -> dict[str, str]:
+    """An env map as *stored*, with a validated *change* applied.
 
     A key the change maps to ``None`` is removed, any other key it names is set,
     and every key it does not name is kept as stored. A stored value that is not
@@ -195,14 +353,18 @@ def coerce_child_env_defaults(raw: object) -> dict[str, str]:
     canonical ``str(int)`` form (``"04"`` becomes ``"4"``). Nothing is stripped.
     The warning names the key only, never the value.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("agent.child_env_defaults is not a mapping; ignoring it")
+            _warn_agent_field_once("agent.child_env_defaults is not a mapping; ignoring it")
         return {}
     out: dict[str, str] = {}
     for key, value in raw.items():
         if key not in CHILD_ENV_DEFAULT_NAMES:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.child_env_defaults: ignoring %r, only %s are accepted",
                 key if isinstance(key, str) else type(key).__name__,
                 ", ".join(sorted(CHILD_ENV_DEFAULT_NAMES)),
@@ -217,7 +379,7 @@ def coerce_child_env_defaults(raw: object) -> dict[str, str]:
             else 0
         )
         if not CHILD_ENV_DEFAULT_MIN <= count <= CHILD_ENV_DEFAULT_MAX:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.child_env_defaults: ignoring %s, the value must be a decimal "
                 "integer string from %d to %d",
                 key,
@@ -545,9 +707,13 @@ def coerce_agent_env(raw: object) -> dict[str, str]:
     imports the sandbox module. A config write refuses all of these up front
     (:func:`agent_env_write_refusals`); this drop is for a hand edit.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     if not isinstance(raw, dict):
         if raw is not None:
-            logger.warning("agent.env is not a mapping; ignoring it")
+            _warn_agent_field_once("agent.env is not a mapping; ignoring it")
         return {}
     out: dict[str, str] = {}
     for key, value in raw.items():
@@ -555,7 +721,7 @@ def coerce_agent_env(raw: object) -> dict[str, str]:
         if reason is None and isinstance(key, str) and isinstance(value, str):
             out[key] = value
         else:
-            logger.warning("agent.env: ignoring %r, %s", key, reason)
+            _warn_agent_field_once("agent.env: ignoring %r, %s", key, reason)
     return out
 
 

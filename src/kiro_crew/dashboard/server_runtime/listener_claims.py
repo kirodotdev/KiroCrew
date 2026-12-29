@@ -8,10 +8,13 @@ listener-lost exit.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from threading import RLock
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
         logger,
         platform_compat,
         port_resolution,
+        release_site,
         run_marker,
         shutdown_event,
     )
@@ -64,9 +68,15 @@ def _write_instance_credentials(
 ) -> None:
     """Publish this gateway's internal-API credential.
 
-    Writes up to three files with different lifetimes:
+    Before any credential it writes the identity record, ``run/gateway-<port>.pid``
+    and its ``.start`` token (:func:`run_marker.write_identity_record`): every CLI
+    command that sends the owner secret checks the peer it reached against that
+    record, so a credential on disk without it is refused. Best-effort, as
+    ``write_marker`` is: it never raises, so it cannot stop the gateway starting.
 
-    * ``run/gateway-<port>.secret`` -- ALWAYS, and FIRST. Paired with the port
+    Then writes up to three files with different lifetimes:
+
+    * ``run/gateway-<port>.secret`` -- ALWAYS, and first of these. Paired with the port
       rather than the listener, for readers that resolve a port and nothing
       finer. First because it is load-bearing for boot: a pod waits on it.
     * ``run/gateway-<port>-<address>.secret`` -- whenever the bound address is
@@ -99,6 +109,7 @@ def _write_instance_credentials(
 
     Blocking fs I/O; the caller offloads this whole function.
     """
+    run_marker.write_identity_record(int(port))
     _write_secret_file(run_marker.secret_path(int(port)), secret)
     # One sidecar per address this generation actually bound. The SET of them is
     # what a client reads to answer "does this gateway hold every family the host
@@ -144,16 +155,33 @@ def _write_secret_file(secret_path: Path, secret: str) -> None:
     """Write *secret* to *secret_path* with mode 0o600.
 
     Creates the parent directory if needed. On failure the (possibly
-    truncated) file is removed and the original ``OSError`` is re-raised.
+    truncated) file is removed and the original ``OSError`` is re-raised. On
+    Windows an open refused because another program holds the file is retried
+    for a moment first, off the event loop only.
     Caller is responsible for any further cleanup (e.g. tearing down the app
     runner). Both blocking steps (``mkdir`` and the ``os.open``/``os.close`` +
     ``restrict_to_owner`` write) live here so the caller can offload the whole
     thing with a single ``run_in_executor`` (no-blocking-call-on-event-loop).
     """
+    from kiro_crew.atomic_write import retry_read_sharing_window
+
     try:
         secret_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Replace an existing file whatever its Windows attributes: the chmod's
+        # write bit clears read-only, which refuses every write open, and the
+        # truncation waits until the file is open, because Windows refuses a
+        # truncating open of a hidden or system file. Only a regular file at the
+        # name is chmodded: the mode change must not reach through a link.
+        with contextlib.suppress(FileNotFoundError):
+            if stat.S_ISREG(os.lstat(secret_path).st_mode):
+                os.chmod(secret_path, 0o600)
+        # Only the open is retried: it is the step a holder that denies write
+        # sharing refuses, and nothing has been truncated or written yet.
+        fd = retry_read_sharing_window(
+            lambda: os.open(str(secret_path), os.O_WRONLY | os.O_CREAT, 0o600), secret_path
+        )
         try:
+            os.ftruncate(fd, 0)
             # Enforce perms even if the file already exists at looser mode.
             # restrict_to_owner (fail-loud), NOT fchmod_safe: fchmod_safe swallows
             # OSError, which would defeat the cleanup-and-reraise below — a
@@ -194,11 +222,18 @@ def _register_listener_guard_shutdown(app: web.Application, state: DashboardStat
     front of the primary, and each guard restores its neighbour only while it is
     still the installed handler. Detaching the primary first therefore restores
     nothing and leaves the secondary's handler installed on the loop for good.
+    The entry-port guards are armed between the two
+    (:func:`_arm_entry_listener_guards`), so they are detached between them,
+    newest first.
     """
 
     async def _listener_guard_shutdown(app_: web.Application) -> None:
-        for attr in ("_secondary_listener_guard", "_listener_guard"):
-            guard = getattr(state, attr, None)
+        guards = [
+            getattr(state, "_secondary_listener_guard", None),
+            *reversed(getattr(state, "_entry_listener_guards", ())),
+            getattr(state, "_listener_guard", None),
+        ]
+        for guard in guards:
             if guard is not None:
                 guard.stop()
 
@@ -246,8 +281,8 @@ def _arm_listener_guard(
         # a rebind window is a stretch of time when nobody holds it. The
         # port-keyed credential is deliberately untouched -- it names the
         # generation, not a listener, and a booting pod waits on it.
-        on_listener_lost=lambda: _withdraw_listener_sidecar(state, "primary"),
-        on_listener_restored=lambda: _republish_listener_sidecar(state, "primary"),
+        on_listener_lost=lambda: _listener_lost(state, "primary"),
+        on_listener_restored=lambda: _listener_restored(state, "primary"),
     )
     guard.arm()
     state._listener_guard = guard
@@ -384,12 +419,215 @@ def _arm_secondary_listener_guard(
         secondary.site,
         shutdown_event,
         bind_factory=_bind_once,
-        on_listener_lost=lambda: _withdraw_listener_sidecar(state, "secondary"),
-        on_listener_restored=lambda: _republish_listener_sidecar(state, "secondary"),
+        on_listener_lost=lambda: _listener_lost(state, "secondary"),
+        on_listener_restored=lambda: _listener_restored(state, "secondary"),
         on_give_up=lambda reason: _secondary_listener_given_up(state, port, secondary, reason),
     )
     guard.arm()
     state._secondary_listener_guard = guard
+
+
+def _login_host_lock(state: DashboardState) -> RLock:
+    """The lock that serializes the two Windows guards' writes of the login-host record.
+
+    Made on first use; ``dict.setdefault`` is atomic, so two guards firing at once
+    still share one lock.
+    """
+    # A local import: owner functions run against the facade's globals.
+    from threading import RLock
+
+    lock: RLock = vars(state).setdefault("_login_host_rlock", RLock())
+    return lock
+
+
+def _loopback_literal(address: str) -> str:
+    """The loopback literal of *address*'s family: ``::1`` for v6, else ``127.0.0.1``."""
+    return "::1" if ":" in address else "127.0.0.1"
+
+
+def _sync_login_host(state: DashboardState) -> bool:
+    """Write the login-host record from which listeners are down right now.
+
+    Only a gateway that bound BOTH loopback families owns the record here: one that
+    holds a single family keeps whatever boot wrote (``_start_secondary_loopback_site``
+    records a refused family, and no record means the host lacks it), so a guard
+    never names, or clears the warning for, an address this gateway never held.
+    Nothing down clears the record; one listener down names the literal the other
+    still holds; both down leaves the record as it was. Returns whether the write
+    landed. Serialized, because the two guards' hooks can run at once.
+    """
+    with _login_host_lock(state):
+        sidecars = getattr(state, "_listener_sidecars", {})
+        if "primary" not in sidecars or "secondary" not in sidecars:
+            return True
+        down: set[str] = getattr(state, "_listeners_down", set())
+        port = sidecars["primary"][0]
+        held = [
+            _loopback_literal(claim[1]) for which, claim in sidecars.items() if which not in down
+        ]
+        if len(held) == len(sidecars):
+            return run_marker.write_login_host(port, "")
+        if not held:
+            return True
+        return run_marker.write_login_host(port, held[0])
+
+
+def _listener_lost(state: DashboardState, which: str) -> bool:
+    """A listener died: stop advertising it and record at once that ``localhost`` is shared.
+
+    The guard retries the bind for a while before it gives up, and through those
+    retries the freed address can already be another process's. So the login-host
+    record (``run_marker.write_login_host``) changes from the moment of the loss,
+    not only at the give-up, and clients that read it stop treating ``localhost``
+    as this gateway's. Returns False when either step did not land, which the
+    guard answers by ending this listener's life.
+    """
+    if not _withdraw_listener_sidecar(state, which):
+        return False
+    with _login_host_lock(state):
+        down: set[str] | None = getattr(state, "_listeners_down", None)
+        if down is None:
+            down = set()
+            setattr(state, "_listeners_down", down)
+        down.add(which)
+        return _sync_login_host(state)
+
+
+def _listener_restored(state: DashboardState, which: str) -> None:
+    """A rebind bound the address again: re-advertise it and update the record.
+
+    A record that cannot be rewritten while a listener is still down would keep
+    naming the address that is down, which another process may hold, so that ends
+    the gateway the way a lost primary does.
+    """
+    _republish_listener_sidecar(state, which)
+    with _login_host_lock(state):
+        down: set[str] = getattr(state, "_listeners_down", set())
+        down.discard(which)
+        if not _sync_login_host(state) and down:
+            _request_listener_lost_exit(state, "the login-host record could not be updated")
+
+
+async def _entry_listener_probe(host: str, port: int, *, timeout: float) -> bool:
+    """The entry guards' probe: sends nothing and says the listener answers.
+
+    A request to the entry port is judged by the entry gate, and the guard's own
+    ``GET /api/live`` is not a Crew API path there: each probe would be answered 404
+    and written to the security event log as a refusal. The guard still checks on
+    every interval that the LISTEN socket is open, and still hears a failed accept
+    from the loop, which are the two signs of the defect it exists for.
+    """
+    return True
+
+
+def _arm_entry_listener_guards(
+    state: DashboardState,
+    runner: web.AppRunner,
+    sites: Sequence[web.SockSite],
+    ref: Any,
+) -> None:
+    """Watch each entry-port listener and rebind it if it dies. Windows only.
+
+    The same Windows defect as :func:`_arm_listener_guard`: one failed ``accept()``
+    closes a LISTEN socket for good while the process lives on. Each entry site
+    gets its own guard, which rebinds the loopback address and port it read from
+    the live socket through ``_bind_once``. When a guard cannot, the entry port is
+    closed and the gateway keeps serving its own listener
+    (:func:`_close_entry_port`): the entry port is one the owner added for callers
+    on other machines, and the programs on this machine do not depend on it.
+
+    Call it right after the primary guard is armed and before the secondary one:
+    the shutdown hook stops the guards in the reverse of that order
+    (:func:`_register_listener_guard_shutdown`). The caller then asks
+    :func:`_listener_closed_before_arming`.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return
+    loop = asyncio.get_running_loop()
+
+    def _given_up(reason: str) -> None:
+        # A guard runs its hooks on a worker thread; the listeners, the guards and
+        # the gate belong to the loop.
+        loop.call_soon_threadsafe(_close_entry_port, state, ref, reason)
+
+    def _rebound() -> None:
+        # A guard that was in the middle of a rebind when the port was closed still
+        # finishes it. That listener is closed again here.
+        loop.call_soon_threadsafe(_reclose_entry_listeners, state, ref)
+
+    for site in sites:
+        if not getattr(getattr(site, "_server", None), "sockets", None):
+            continue
+        guard = ListenerGuard(
+            runner,
+            site,
+            shutdown_event,
+            bind_factory=_bind_once,
+            probe=_entry_listener_probe,
+            on_listener_restored=_rebound,
+            on_give_up=_given_up,
+        )
+        guard.arm()
+        state._entry_listener_guards.append(guard)
+
+
+def _close_entry_port(state: DashboardState, ref: Any, reason: str) -> None:
+    """Close the entry port after a guard gave up, and tell the owner. On the loop.
+
+    *ref* is the app's ``entry_gate.GateRef``. Both entry listeners go, the one that
+    still serves too: a proxy that dials ``localhost`` would otherwise reach the
+    entry on one address and not the other. Their guards are stopped first, newest
+    first, so none rebinds what is being closed. The gateway's own listener and its
+    guard are not touched, and nothing reopens the port: a restart of the gateway
+    does.
+    """
+    if ref.closed:
+        return
+    guards = list(getattr(state, "_entry_listener_guards", ()))
+    # Not ``guard.stop()``: that cancels the probe task, and a rebind running inside
+    # it would be cut off after its listener opened, with no guard holding that
+    # listener. A retired guard finishes a rebind it had begun, and
+    # :func:`_reclose_entry_listeners` closes that listener.
+    for guard in reversed(guards):
+        guard.retire()
+    told = ref.close([guard.site for guard in guards], reason)
+    if told is None:
+        return
+    logger.warning("%s (%s)", told.body, reason)
+    try:
+        state.notification_bus.push(told)
+    except Exception:
+        logger.debug("the entry-port-closed notification failed", exc_info=True)
+
+
+def _reclose_entry_listeners(state: DashboardState, ref: Any) -> None:
+    """Close an entry listener a guard reopened after the port was closed. On the loop.
+
+    :func:`_close_entry_port` does not interrupt a rebind a guard has already begun,
+    so one may land after it. A stopped guard begins no other. Does nothing while
+    the port is open.
+    """
+    if not ref.closed:
+        return
+    for guard in getattr(state, "_entry_listener_guards", ()):
+        release_site(guard.site)
+
+
+def _listener_closed_before_arming(state: DashboardState) -> str:
+    """Which listener was already closed when its guard was armed: ``"primary"``,
+    ``"entry"`` or ``""`` for none.
+
+    The entry binds are awaits between each listener's start and its guard. A guard
+    reads the name it rebinds from the live socket, and a closed socket has none,
+    so such a guard would later rebind some other port and call it a recovery.
+    Always ``""`` off Windows, where no guard is armed.
+    """
+    primary = getattr(state, "_listener_guard", None)
+    if primary is not None and not primary.listener_open():
+        return "primary"
+    if any(not guard.listener_open() for guard in getattr(state, "_entry_listener_guards", ())):
+        return "entry"
+    return ""
 
 
 def _reconcile_listener_publication(
@@ -467,6 +705,11 @@ def _secondary_listener_given_up(
     not the one-explicit-sign-in degradation this terminal action exists for, so
     it escalates to the primary's action -- ending the process, which is what
     makes the readable value stop authenticating anywhere.
+
+    Serving on, the address is one this host has and this gateway cannot get
+    back, so it is treated as held by another process, exactly as a refused
+    first bind is: the gateway records the literal it still holds and every
+    login link names it instead of ``localhost`` (``run_marker.write_login_host``).
     """
     if not _withdraw_listener_sidecar(state, "secondary"):
         logger.critical(
@@ -481,12 +724,34 @@ def _secondary_listener_given_up(
         )
         _request_listener_lost_exit(state, reason)
         return
+    held = "127.0.0.1" if secondary.address == "::1" else "::1"
+    with _login_host_lock(state):
+        # The secondary stays down for good, so later primary events keep the warning.
+        down: set[str] | None = getattr(state, "_listeners_down", None)
+        if down is None:
+            down = set()
+            setattr(state, "_listeners_down", down)
+        down.add("secondary")
+        written = run_marker.write_login_host(port, held)
+    if not written:
+        logger.critical(
+            "The second loopback listener on [%s]:%d is gone (%s) and the login-host "
+            "record could not be written, so clients would still trust localhost; "
+            "exiting with status %d instead of serving on",
+            secondary.address,
+            port,
+            reason,
+            LISTENER_LOST_EXIT_CODE,
+        )
+        _request_listener_lost_exit(state, reason)
+        return
     logger.warning(
         "The second loopback listener on [%s]:%d is not coming back (%s). The gateway "
         "keeps serving its primary listener; clients dialling a name that resolves to "
-        "[%s] will sign in explicitly.",
+        "[%s] will sign in explicitly, and login links name %s instead of localhost.",
         secondary.address,
         port,
         reason,
         secondary.address,
+        held,
     )

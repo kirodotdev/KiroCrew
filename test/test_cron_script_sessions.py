@@ -1,6 +1,6 @@
 """``ScriptContext`` opens and seeds dashboard sessions with the cron's own credential.
 
-``POST /api/token/local`` refuses a sandboxed child, so the five methods present the
+``POST /api/token/local`` refuses a sandboxed child, so the six methods present the
 ``X-Internal-Secret`` / ``X-Session-Key`` pair ``notify()`` uses plus the run's signed
 session token. No bearer token is minted on this path.
 """
@@ -68,6 +68,19 @@ def gateway(monkeypatch: pytest.MonkeyPatch):
     return SimpleNamespace(seen=seen, answers=answers)
 
 
+def _still_loading() -> urllib.error.HTTPError:
+    body = json.dumps({"error": "Sessions are still loading.", "code": "session_loading"})
+    return _Refused("http://x", 409, "Conflict", {}, io.BytesIO(body.encode()))  # type: ignore[arg-type]
+
+
+class _Refused(urllib.error.HTTPError):
+    """A refusal whose body every reader finds whole."""
+
+    def read(self, *_size) -> bytes:
+        self.fp.seek(0)
+        return self.fp.read()
+
+
 def _cron_headers(req) -> dict[str, str]:
     return {
         "secret": req.get_header("X-internal-secret"),
@@ -97,6 +110,76 @@ class TestListSessionFolders:
 
         with pytest.raises(RuntimeError, match="Token required"):
             ctx.list_session_folders()
+
+
+class TestListSessions:
+    def test_gets_the_slot_list_as_the_cron_and_projects_it(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "title": "Ops", "running": True, "memory_mode": "persistent"},
+            {"key": "chat-2", "title": "Secret", "memory_mode": "incognito"},
+        ]
+
+        rows = ctx.list_sessions()
+
+        assert [(r["slot"], r["status"]) for r in rows] == [("chat-1", "working")]
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots"
+        assert req.get_method() == "GET"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_row_without_read_times_reads_unread_unknown(self, ctx, gateway):
+        # A member-bound cron's list carries no read_epoch or last_read_ts.
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "unread_ts": "2026-11-26T11:00:00+00:00"},
+        ]
+
+        (row,) = ctx.list_sessions()
+
+        assert row["unread"] is None
+
+    def test_a_non_list_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = {"error": "Token required"}
+
+        with pytest.raises(RuntimeError, match="list_sessions.*Token required"):
+            ctx.list_sessions()
+
+    def test_a_run_right_after_the_gateway_waits_for_the_chats(self, ctx, gateway, monkeypatch):
+        path = ("GET", "/api/chat/slots")
+        pauses: list[float] = []
+
+        def _they_are_back(seconds: float) -> None:
+            pauses.append(seconds)
+            gateway.answers[path] = [{"key": "chat-1", "title": "Ops", "running": True}]
+
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(monotonic=lambda: 0.0, sleep=_they_are_back),
+        )
+        gateway.answers[path] = _still_loading()
+
+        assert [row["slot"] for row in ctx.list_sessions()] == ["chat-1"]
+        assert len(gateway.seen) == 2 and len(pauses) == 1
+
+    def test_chats_that_never_come_back_are_an_error(self, ctx, gateway, monkeypatch):
+        now = [0.0]
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0], sleep=lambda seconds: now.append(now.pop() + seconds)
+            ),
+        )
+        gateway.answers[("GET", "/api/chat/slots")] = _still_loading()
+
+        with pytest.raises(RuntimeError, match="session_loading"):
+            ctx.list_sessions()
+        assert now == [cron_script._CHATS_WAIT_SECS]
 
 
 class TestCreateSessionFolder:
@@ -165,6 +248,22 @@ class TestOpenSession:
             "agent": "worker",
             "model": "sonnet",
         }
+
+    def test_muted_is_sent_only_when_asked(self, ctx, gateway):
+        gateway.answers[("POST", "/api/chat/slots")] = {"key": "chat-79"}
+
+        ctx.open_session("Quiet", muted=True)
+        ctx.open_session("Loud")
+
+        sent = [json.loads(req.data) for req in gateway.seen]
+        assert [body.get("muted") for body in sent] == [True, None]
+
+    @pytest.mark.parametrize("value", ["true", 1, None])
+    def test_a_muted_that_is_not_a_bool_is_refused_before_any_request(self, ctx, gateway, value):
+        with pytest.raises(TypeError, match="muted must be True or False"):
+            ctx.open_session("Quiet", muted=value)
+
+        assert gateway.seen == []
 
     def test_omitted_fields_are_left_to_the_gateway(self, ctx, gateway):
         """An absent field takes the gateway default; an empty string must not pin one."""
@@ -284,6 +383,61 @@ class TestSetSessionMode:
 
         with pytest.raises(RuntimeError, match="unexpected response"):
             ctx.set_session_mode("chat-77", "trust")
+
+
+class TestCloseSession:
+    """``close_session`` asks the gateway to close one slot, the tab's ✕.
+
+    The gateway owns the rule that a cron closes only a slot it created, so the
+    method sends the slot as given and surfaces the gateway's refusal code.
+    """
+
+    def test_deletes_the_slot_as_the_cron_and_returns_the_receipt(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = {"ok": True}
+
+        assert ctx.close_session("chat-77") == {"ok": True}
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/chat-77"
+        assert req.get_method() == "DELETE"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_slot_name_stays_one_path_segment(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/a%2Fb%3Fc")] = {"ok": True}
+
+        ctx.close_session("a/b?c")
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/a%2Fb%3Fc"
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [(403, "not_creator"), (403, "owner_only"), (404, "slot_not_found")],
+    )
+    def test_a_refusal_raises_with_the_gateway_code(self, ctx, gateway, status, code):
+        """Another creator's slot, and a slot that is not open (a second close)."""
+        body = json.dumps({"error": "refused", "code": code}).encode()
+        gateway.answers[("DELETE", "/api/chat/slots/owner-tab")] = urllib.error.HTTPError(
+            "http://127.0.0.1:7788/api/chat/slots/owner-tab",
+            status,
+            "Refused",
+            {},
+            io.BytesIO(body),
+        )
+
+        with pytest.raises(RuntimeError, match=rf"close_session\(\) failed: HTTP {status}.*{code}"):
+            ctx.close_session("owner-tab")
+
+    def test_a_non_dict_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = ["unexpected"]
+
+        with pytest.raises(RuntimeError, match="unexpected response"):
+            ctx.close_session("chat-77")
 
 
 class TestCrewLogAppend:
@@ -413,6 +567,73 @@ class TestCrewLogAppend:
             ctx.crew_log_append("stock_check", {"price": 1})
 
 
+class TestDashboardRead:
+    """``dashboard_read`` hands back the bound crewmate's applied page and its values."""
+
+    _PATH = "/api/agent-panel/dashboard/read"
+
+    def test_gets_the_page_as_the_cron_and_returns_the_body(self, ctx, gateway):
+        body = {
+            "page_html": "<p>hi</p>",
+            "page_version": 3,
+            "fields": {"goal": "text"},
+            "read": {"fields": {"goal": "ship"}, "missing": []},
+        }
+        gateway.answers[("GET", self._PATH)] = body
+
+        assert ctx.dashboard_read() == body
+
+        (req,) = gateway.seen
+        assert req.full_url == f"http://127.0.0.1:7788{self._PATH}"
+        assert req.get_method() == "GET"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_refusal_raises_with_its_code_in_the_message(self, ctx, gateway):
+        body = json.dumps(
+            {
+                "error": "this cron job is bound to no Bot, so it has no dashboard to read",
+                "code": "cron_not_member_bound",
+            }
+        ).encode()
+        gateway.answers[("GET", self._PATH)] = urllib.error.HTTPError(
+            f"http://127.0.0.1:7788{self._PATH}", 403, "Forbidden", {}, io.BytesIO(body)
+        )
+
+        with pytest.raises(
+            RuntimeError, match=r"dashboard_read\(\) failed \(cron_not_member_bound\)"
+        ):
+            ctx.dashboard_read()
+
+    def test_a_gateway_without_the_door_is_one_clear_line(self, ctx, gateway):
+        gateway.answers[("GET", self._PATH)] = urllib.error.HTTPError(
+            f"http://127.0.0.1:7788{self._PATH}",
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(b"404: Not Found"),
+        )
+
+        with pytest.raises(RuntimeError, match=r"gateway_too_old.*update Kiro Crew"):
+            ctx.dashboard_read()
+
+
+#: The member gate's text for a cron bound to a Bot; it names no call a script has.
+_MEMBER_SCOPE_DENIED = "This operation requires the owner. Use the member's scoped tools instead."
+
+
+def _member_scope_refusal(path: str) -> urllib.error.HTTPError:
+    """The 403 the member gate answers a cron bound to a Bot on *path*."""
+    body = json.dumps({"error": _MEMBER_SCOPE_DENIED, "code": "member_scope_denied"}).encode()
+    return urllib.error.HTTPError(
+        f"http://127.0.0.1:7788{path}", 403, "Forbidden", {}, io.BytesIO(body)
+    )
+
+
 class TestTheCronCredential:
     def test_an_http_refusal_carries_status_and_body(self, ctx, gateway):
         """A 403 body names the remedy; ``HTTP Error 403: Forbidden`` alone does not."""
@@ -450,6 +671,55 @@ class TestTheCronCredential:
 
         (req,) = gateway.seen
         assert req.get_header("X-session-key") == f"cron:{_JOB}"
+
+    @pytest.mark.parametrize(
+        "method,path,call",
+        [
+            ("POST", "/api/chat/slots", lambda c: c.open_session("Nightly", folder_id="f9")),
+            ("POST", "/api/chat?ws=1", lambda c: c.send_to_session("chat-77", "triage")),
+            ("POST", "/api/chat/mode", lambda c: c.set_session_mode("chat-77", "trust")),
+            ("DELETE", "/api/chat/slots/chat-77", lambda c: c.close_session("chat-77")),
+        ],
+        ids=["open_session", "send_to_session", "set_session_mode", "close_session"],
+    )
+    def test_a_bot_bound_cron_refusal_names_what_to_use_instead(
+        self, ctx, gateway, method, path, call
+    ):
+        """The gateway's ``member_scope_denied`` text names no call a script can make."""
+        gateway.answers[(method, path)] = _member_scope_refusal(path)
+
+        with pytest.raises(RuntimeError) as refused:
+            call(ctx)
+
+        assert "member_scope_denied" in str(refused.value)
+        assert "a cron bound to a Bot" in str(refused.value)
+        assert 'ctx.notify(text, session="origin")' in str(refused.value)
+
+    @pytest.mark.parametrize(
+        "method,path,call",
+        [
+            ("GET", "/api/chat/folders", lambda c: c.list_session_folders()),
+            ("GET", "/api/chat/slots", lambda c: c.list_sessions()),
+            ("POST", "/api/chat/folders", lambda c: c.create_session_folder("Ops")),
+            (
+                "POST",
+                "/api/agent-panel/dashboard/record",
+                lambda c: c.crew_log_append("stock_check", {"price": 1}),
+            ),
+        ],
+        ids=["list_session_folders", "list_sessions", "create_session_folder", "crew_log_append"],
+    )
+    def test_a_bot_bound_refusal_of_another_call_keeps_only_the_gateway_reason(
+        self, ctx, gateway, method, path, call
+    ):
+        """A call that is not a session call is not told to use ``notify()`` instead."""
+        gateway.answers[(method, path)] = _member_scope_refusal(path)
+
+        with pytest.raises(RuntimeError) as refused:
+            call(ctx)
+
+        assert _MEMBER_SCOPE_DENIED in str(refused.value)
+        assert "a cron bound to a Bot" not in str(refused.value)
 
     def test_a_transport_failure_raises(self, ctx, gateway):
         gateway.answers[("POST", "/api/chat/slots")] = OSError("connection refused")

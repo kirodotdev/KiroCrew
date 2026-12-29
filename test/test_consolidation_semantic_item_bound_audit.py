@@ -18,6 +18,7 @@ import logging
 from unittest.mock import patch
 
 import pytest
+from kind_label_helpers import label_answer
 from test_consolidation_semantic_item_bound import (
     _BOUND,
     _CODE,
@@ -106,7 +107,9 @@ async def test_no_audit_when_writes_are_off_or_the_lease_is_lost(
         c, _item(_SMALL_KEY, _SMALL), _item(_LARGE_KEY, _LARGE), while_thinking=while_thinking
     )
 
-    assert len(prompts) == 1, "the pass reached the model, so the refusal was screened"
+    # Kind routing's enforce label call, when the default makes one, is not the pass's turn.
+    turns = [p for p in prompts if not p.startswith("Label stored memory items.")]
+    assert len(turns) == 1, "the pass reached the model, so the refusal was screened"
     assert outcome is _CONSOLIDATION_REFUSED
     assert _audited(store) == []
     assert store.get_rejection_stats().get(_CODE) is None
@@ -275,6 +278,8 @@ async def test_a_v1_pass_audits_after_its_history_entry_under_the_commit_it_made
     monkeypatch.setattr(store, "log_reject_event", audit)
 
     async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+        if (labels := label_answer(prompt)) is not None:
+            return labels
         return {
             "history_entry": "Talked about two project facts.",
             "semantic": [_item(_SMALL_KEY, _SMALL), _item(_LARGE_KEY, _LARGE)],

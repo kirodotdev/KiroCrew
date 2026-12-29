@@ -114,6 +114,19 @@ MARKDOWN_FILE_SUFFIX = ".kcsession.md"
 #: role name this module did not expect.
 _ROLE_LABELS = {"user": "User", "assistant": "Assistant"}
 
+#: Heading for a ``user`` message the bundle marks ``injected`` (a prompt the
+#: gateway sent on someone else's behalf, ``session_transfer._assemble_bundle``),
+#: so a cron's message does not read as one the person typed. A kind not listed
+#: gets the generic label.
+_INJECTED_LABELS = {
+    "cron": "Cron",
+    "mcp_app": "App",
+    "workflow": "Workflow",
+    "subagent": "Sub-agent",
+    "nudge": "Wake",
+}
+_INJECTED_LABEL = "Injected"
+
 #: Provenance rows, in display order: the bundle/``source`` key and its label. A
 #: field the source gateway could not read is absent from ``source`` rather than
 #: empty (``session_transfer.build_source_record``), so an absent row means "not
@@ -167,10 +180,25 @@ def _escape_cell(value: str) -> str:
     workspace name, a model id — never message content, which is written as
     ordinary block text where neither character means anything.
     """
-    markdown_safe = (
-        value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-    )
-    return html.escape(markdown_safe, quote=False)
+    one_line = value.replace("\n", " ").replace("\r", " ")
+    return _escape_inline(one_line).replace("|", "\\|")
+
+
+#: The ASCII punctuation that opens a CommonMark inline construct in a metadata
+#: line: a backslash escape, a code span, emphasis, a link or image bracket.
+#: ``<`` and ``&`` (raw HTML, autolinks, entities) are html-escaped instead.
+_INLINE_ACTIVE_RE = re.compile(r"([\\`*_\[\]])")
+
+
+def _escape_inline(value: str) -> str:
+    """*value* as literal text in a metadata line (a heading or a table cell).
+
+    A title, role label, timestamp or provenance value is data, so a bundle
+    whose title reads ``![t](https://host/t.png)`` must not render an image
+    (fetched when the file is viewed) or a link. Each character that opens an
+    inline construct is backslash-escaped; message bodies never pass here.
+    """
+    return html.escape(_INLINE_ACTIVE_RE.sub(r"\\\1", value), quote=False)
 
 
 # ── the structural guard ───────────────────────────────────────────────────────
@@ -232,10 +260,13 @@ _MAX_CLOSERS = 8
 #: and 7 end at a blank line, and the separator is preceded by one, so they can
 #: never reach the next heading and need no entry.
 #:
-#: The openers are the parser's own, flags included. The parser reads ``\s`` as
-#: Unicode whitespace and folds case by Unicode rules, so ``<pre`` followed by a
-#: no-break space opens a block it will not end: a table that stopped at ASCII
-#: would find no closer for a block the parser had already opened.
+#: Each opener accepts whatever any supported parser release opens, since a
+#: table narrower than the parser finds no closer for a block it already opened.
+#: Every release reads ``\s`` as Unicode whitespace, so ``<pre`` followed by a
+#: no-break space opens a block it will not end. 4.2 folds a tag name's case by
+#: Unicode rules (``<ſcript>``); 4.3 opens a declaration on a lowercase letter
+#: (``<!doctype``). The table is read only for a block the parser opened, so
+#: the wider form never closes one that is not there.
 #:
 #: For a comment the closer is a whole comment rather than a bare ``-->``: the
 #: line is a complete, self-contained comment in Markdown, so it is right
@@ -245,7 +276,7 @@ _HTML_BLOCK_CLOSERS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"<!--"), "<!-- -->"),
     (re.compile(r"<\?"), "?>"),
     (re.compile(r"<!\[CDATA\["), "]]>"),
-    (re.compile(r"<![A-Z]"), ">"),
+    (re.compile(r"<![A-Za-z]"), ">"),
 )
 
 
@@ -370,7 +401,8 @@ def _fenced(content: str) -> str:
 
 
 def _message_heading(message: dict[str, Any]) -> str:
-    """``## User`` / ``## Assistant``, with the message's timestamp when it has one.
+    """``## User`` / ``## Assistant`` (an ``injected`` message's sender instead), with the
+    message's timestamp when it has one.
 
     The timestamp is printed as the transcript recorded it — an ISO 8601 instant
     with its offset — rather than reformatted for a locale: this file is read on
@@ -387,10 +419,13 @@ def _message_heading(message: dict[str, Any]) -> str:
     text — so neither is this module's to trust.
     """
     role = str(message.get("role", "") or "")
-    label = html.escape(
-        _single_line(_ROLE_LABELS.get(role, role.title() or "Message")), quote=False
-    )
-    ts = html.escape(_single_line(str(message.get("ts", "") or "")), quote=False)
+    injected = message.get("injected")
+    if injected:
+        text = _INJECTED_LABELS.get(str(injected), _INJECTED_LABEL)
+    else:
+        text = _ROLE_LABELS.get(role, role.title() or "Message")
+    label = _escape_inline(_single_line(text))
+    ts = _escape_inline(_single_line(str(message.get("ts", "") or "")))
     return f"## {label} — {ts}\n" if ts else f"## {label}\n"
 
 
@@ -405,7 +440,7 @@ def iter_session_markdown(bundle: dict[str, Any]) -> Iterator[str]:
     ``title`` and non-user ``content`` went through ``session_transfer``'s egress
     scrubbers on the way in, and this renderer adds no new source of text.
     """
-    title = html.escape(_single_line(str(bundle.get("title", "") or "")), quote=False)
+    title = _escape_inline(_single_line(str(bundle.get("title", "") or "")))
     yield f"# {title}\n" if title else "# Session\n"
 
     source = bundle.get("source")

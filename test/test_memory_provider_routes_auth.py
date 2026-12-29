@@ -56,6 +56,38 @@ async def test_an_app_token_is_refused(served) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("subject", ["local-app", "local-startup"])
+async def test_a_session_from_before_the_owner_is_told_to_sign_in_again(served, subject) -> None:
+    """Signed in before an owner was configured: still refused and audited, and the
+    refusal is the 401 the other owner gates give it, so the dashboard asks for a new
+    sign-in."""
+    request = make_request(
+        served.env.state, "/api/memory/provider", owner=True, owner_subject=subject, session=""
+    )
+    with pytest.raises(handlers.web.HTTPUnauthorized) as refused:
+        await handlers.api_memory_provider_get(request)
+    assert json.loads(refused.value.text)["code"] == "stale_session_reauth"
+    assert served.audits[-1]["args"][2] == "denied"
+
+
+@pytest.mark.asyncio
+async def test_only_the_configured_owner_reads_the_provider(served) -> None:
+    """Another user and a caller with no credential keep 403 ``owner_only``; the
+    owner's own session reads the provider."""
+    other = make_request(
+        served.env.state, "/api/memory/provider", owner=True, owner_subject="U_ELSE", session=""
+    )
+    bare = make_request(served.env.state, "/api/memory/provider", session="")
+    for request in (other, bare):
+        with pytest.raises(handlers.web.HTTPForbidden) as refused:
+            await handlers.api_memory_provider_get(request)
+        assert json.loads(refused.value.text)["code"] == "owner_only"
+
+    response = await handlers.api_memory_provider_get(_owner(served, "/api/memory/provider"))
+    assert response.status == 200
+
+
+@pytest.mark.asyncio
 async def test_no_app_and_no_agent_can_switch(served) -> None:
     body = {"mode": "replace", "id": FIXTURE_ID}
     with pytest.raises(handlers.web.HTTPForbidden):
@@ -235,6 +267,30 @@ def test_the_app_proxy_refuses_a_declared_provider_route(monkeypatch) -> None:
     assert routes_proxy._is_memory_provider_route("fixture", "./memory-provider//v1/search")
     assert not routes_proxy._is_memory_provider_route("fixture", "memory-provider-ui/state")
     assert not routes_proxy._is_memory_provider_route("fixture", "settings")
+
+
+def test_the_app_proxy_refuses_a_provider_route_in_any_letter_case(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.apps import routes, routes_proxy
+
+    decls = [SimpleNamespace(route="memory-provider"), SimpleNamespace(route="/plugins/kit")]
+    manifest = SimpleNamespace(
+        contributes=SimpleNamespace(memoryProviders=SimpleNamespace(usable=lambda: decls))
+    )
+    monkeypatch.setattr(routes, "get_app_manifest", lambda name: manifest)
+    refused = routes_proxy._is_memory_provider_route
+    assert refused("fixture", "MEMORY-PROVIDER/v1/search")
+    assert refused("fixture", "Memory-Provider")
+    assert refused("fixture", "plugins/KIT/v1/put")
+    assert refused("fixture", "Plugins/kit/v1/put")
+    # U+212A KELVIN SIGN: a router that ignores case by Unicode rules reads it as ``k``.
+    assert refused("fixture", "plugins/\u212ait/v1/put")
+    # Only the route's own segments fold: a longer name and a later segment stay apart.
+    assert not refused("fixture", "MEMORY-PROVIDER-UI/state")
+    assert not refused("fixture", "plugins/KITS")
+    assert not refused("fixture", "notes/Memory-Provider/v1/put")
+    assert not refused("fixture", "PLUGINS")
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,7 @@
++16
+The git/tar self-dial floor builds the config a git command hands its child
+once per read: `_child_config_parameters` de-quotes each `--config-env` name's
+values once per call and keeps its entries in the read memo, keyed by the
+override list and those values, so an exported numbered config reaching many git
+commands builds its keys-by-values product once. The added lines are the
+docstring, the per-call values cache, the memo lookup and the memo store.

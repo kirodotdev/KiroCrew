@@ -13,12 +13,14 @@ New refusal paths for a save belong here.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history import METADATA_LINE_CORRUPT, transcript_lock_stems
 
@@ -658,6 +660,109 @@ def paired_window_snapshot(
                 _keep_owed_after_refusal(slot)
                 return None
     return window, queue_snapshot, queue_candidates, disk_older
+
+
+def saved_rows_still_held(slot: _ChatSlot, window: list[dict]) -> int:
+    """How many rows of the saved *window* the slot's window still holds.
+
+    ``len(window)`` unless the window's front was folded into the frozen prefix
+    while the save wrote (``slot_transcript._fold_head``: the cap trim, or the
+    idle release). Those rows left the window, so counting them as its on-disk
+    part would let a later fold credit rows that were never saved. Rows are
+    matched by identity: the snapshot holds the very row objects the window does.
+    """
+    held = slot._messages
+    if not window or not held or held[0] is window[0]:
+        return len(window)
+    first = held[0]
+    for i, row in enumerate(window):
+        if row is first:
+            return len(window) - i
+    return len(window)
+
+
+def rotation_generation(meta: object) -> int:
+    """The ``rotation_generation`` of metadata line *meta*; 0 when it has none or no number."""
+    try:
+        return int(meta.get("rotation_generation", 0) or 0) if isinstance(meta, dict) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def may_have_rotated_unseen(conv_log, history_key: str) -> bool:
+    """Whether a transcript pinned at generation 0 rotated after the edit read it.
+
+    Every rotation advances the generation, a file with no metadata line included,
+    so the pin catches it; the edit's own probe refused archived rows, so any now
+    also mean a rotation landed.
+    """
+    from kiro_crew.dashboard.chat_rewind import _rotated
+
+    return _rotated(conv_log, history_key)
+
+
+def prefix_rows_after_rotation(
+    slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
+) -> int | None:
+    """How many rows a save keeps as its frozen prefix after a rotation, or ``None`` for none.
+
+    ``_disk_older_count`` counts the rows older than the window in the transcript
+    at ``rotation_generation`` *generation* (``slot._disk_older_generation``). A
+    size rotation by another writer (``ConversationLog.append``: a workflow or cron
+    result, a channel turn) keeps only the newest rows and advances that
+    generation, so the count can then name rows the window holds, and a save that
+    copies that many writes them twice. On another generation the prefix is the
+    rows above the last copy of the window's first row (an earlier one is an
+    older twin or an earlier save's duplicate), else above the first copy of any
+    other window row (the first row reads differently on disk, or the rotation
+    took it). With no copy it is 0 when the window had rows on disk, since the
+    rotation took the older rows with it, and every row when it had none.
+    ``None``, keep the count, on the same generation. The caller never raises
+    the count. Called under the lock; *existing_meta* is the line read there.
+    """
+    if not existing_meta or rotation_generation(existing_meta) == generation:
+        return None
+    from kiro_crew.history_projection import _split_transcript_head
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        lines, _undecodable = _split_transcript_head(data)
+    except UnicodeDecodeError:
+        # Rows that are not UTF-8 read as U+FFFD, as the full read gives them
+        # (the save repairs such a file before it writes): counting them here
+        # must not fail every save of the chat.
+        text = data.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    del data
+
+    def key(row: dict) -> object:
+        if mid := row_mid(row):
+            return mid
+        content = row.get("content")
+        return (row.get("ts"), row.get("role"), content) if isinstance(content, str) else None
+
+    keys = [key(row) for row in window if row.get("role") not in _TRANSIENT_ROLES]
+    first_key, held = (keys[0] if keys else None), set(keys) - {None}
+    found = other = None
+    for i, line in enumerate(lines[1:] if held else ()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or (row_key := key(row)) not in held:
+            continue
+        if row_key == first_key:
+            found = i
+        elif other is None:
+            other = i
+    if found is not None or other is not None:
+        return found if found is not None else other
+    if any(row.get("role") not in _TRANSIENT_ROLES for row in window[: slot._disk_window_len]):
+        return 0
+    return max(0, len(lines) - 1)
 
 
 def routing_snapshot(slot: _ChatSlot) -> tuple[str, str, TranscriptBinding]:

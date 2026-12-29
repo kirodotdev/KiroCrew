@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import ui_index
+from kiro_crew import guide_catalog, ui_index
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -74,8 +74,8 @@ PHRASINGS = [
     ("开发者页面", "zh-CN", "settings.tab.developer"),
     ("connect my phone", "en", "shell.connect-phone"),
     ("连接手机", "zh-CN", "shell.connect-phone"),
-    ("kiro account balance", "en", "shell.kiro-account"),
-    ("账户余额", "zh-CN", "shell.kiro-account"),
+    ("kiro account balance", "en", "settings.tab.kiro-account"),
+    ("Kiro 账户", "zh-CN", "settings.tab.kiro-account"),
     ("report a bug", "en", "shell.report-problem"),
     ("报告问题", "zh-CN", "shell.report-problem"),
     ("focus mode", "en", "shell.focus-mode"),
@@ -106,6 +106,15 @@ def test_novice_phrasing_finds_the_control(query: str, lang: str, target: str) -
 def test_the_clear_phrasings_rank_the_control_first(query: str, lang: str, top: str) -> None:
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and d["results"][0]["id"] == top, d
+
+
+def test_phone_access_is_the_remote_crew_setting_alone() -> None:
+    # The card's own name; the rail's pairing button keeps its pairing phrases.
+    d = ui_index.find_ui("phone access", "en")
+    assert d["results"][0]["id"] == "setting:instances.phone-access", d
+    assert d["ambiguous"] is False, d
+    # Found, but no guide points at it: its button makes a sign-in code.
+    assert "instances.phone-access" not in guide_catalog.guidable_settings()
 
 
 # ── exact placements ──
@@ -143,14 +152,16 @@ def test_a_rail_row_is_the_desktop_rail_or_the_phone_menu(
     assert _req(phone) == ["mobile", "not_on_sessions_page", gate]
 
 
-def test_the_kiro_account_row_is_phone_menu_only() -> None:
-    loc = _loc("kiro account balance", "shell.kiro-account")
+def test_the_kiro_account_is_a_tab_of_account_and_settings() -> None:
+    # The phone's own Kiro Account row is gone: the account and its credits
+    # live on the Settings page's Kiro account tab at every width.
+    loc = _loc("kiro account balance", "settings.tab.kiro-account")
     (p,) = loc["placements"]
-    assert _path(p) == ["Open menu", "Kiro Account"]
-    assert p["entry"] == "menu"
-    assert _req(p) == ["mobile", "not_on_sessions_page", "kiro_account_entry"]
-    zh = _loc("账户余额", "shell.kiro-account", "zh-CN")
-    assert _path(zh["placements"][0]) == ["打开菜单", "Kiro 账户"]
+    assert _path(p) == ["Settings", "Kiro account"]
+    assert p["route"] == "/settings/kiro-account" and p["entry"] == "tab"
+    assert p["requires"] == []
+    zh = _loc("Kiro 账户", "settings.tab.kiro-account", "zh-CN")
+    assert _path(zh["placements"][0]) == ["设置", "Kiro 账户"]
 
 
 def test_report_problem_quotes_the_visible_link_text() -> None:
@@ -194,7 +205,8 @@ def test_open_inbox_hangs_under_the_bell() -> None:
     (p,) = loc["placements"]
     assert loc["kind"] == "link" and loc["label"] == "Open inbox"
     assert _ids(p) == ["shell.notifications", "shell.notifications.open-inbox"]
-    assert p["entry"] == "menu" and p["requires"] == []
+    # Both of the bell's bodies draw this link, so Smart notification does not gate it.
+    assert p["entry"] == "menu" and _req(p) == []
 
 
 def test_focus_mode_is_a_desktop_header_toggle() -> None:

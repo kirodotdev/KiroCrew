@@ -31,14 +31,16 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import (
     atomic_write,
     fsync_dir,
     replace_with_retry,
     retry_read_sharing_window,
 )
+from kiro_crew.config import write_provenance
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
@@ -46,6 +48,10 @@ from kiro_crew.dashboard.revocation_gen import (
     current_revocation_gen_or_none,
 )
 from kiro_crew.dashboard.token_secret import _get_secret, auth_store_staging_dir
+from kiro_crew.dashboard.urls import dashboard_path_prefix
+
+if TYPE_CHECKING:
+    from aiohttp import web
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,20 @@ logger = logging.getLogger(__name__)
 # will be forced through the regular ``kirocrew token`` URL flow again
 # to start a fresh chain.
 MAX_REFRESH_TTL_SECS = 30 * 86400  # 30 days
+
+# How long a persisted refusal record (a revoked cookie nonce, a spent refresh jti, a revoked
+# chain, a chain's peer binding) is kept past the credential's own expiry. The expiry check
+# on the token already refuses it then, so the record only needs to outlive a forward step
+# of the wall clock: pruned at expiry, a clock set ahead drops it, the next write stores the
+# loss, and once the clock is corrected the credential is inside its lifetime again with
+# nothing left to refuse it.
+REVOCATION_RECORD_MARGIN_SECS = 30 * 86400
+
+
+def revocation_record_lapsed(exp: float, now: float) -> bool:
+    """Whether a refusal record for a credential expiring at *exp* may be pruned at *now*."""
+    return exp + REVOCATION_RECORD_MARGIN_SECS < now
+
 
 # Cookies are path-restricted so they are only sent on the refresh
 # endpoint, never on regular dashboard traffic.
@@ -68,6 +88,9 @@ MAX_REFRESH_TTL_SECS = 30 * 86400  # 30 days
 # future "/api/auth/*" handler that should NOT see the refresh cookie
 # must add its own scrubbing — but that's a deliberate choice we'd
 # rather make than have logout silently no-op.
+#
+# Behind a prefix-stripping proxy the browser-facing path is
+# ``<prefix>/api/auth``: writers take it from ``refresh_cookie_path``.
 REFRESH_COOKIE_PATH = "/api/auth"
 
 # Per-port cookie name prefixes. Browser cookies are NOT isolated by port
@@ -99,10 +122,25 @@ COOKIE_JAR_PRUNE_THRESHOLD_BYTES = 6 * 1024
 # treated as theft and the chain is revoked.
 REFRESH_GRACE_SECS = 60
 
+
+def grace_clock_now() -> float:
+    """Seconds on the clock the multi-tab grace window is aged on beside the wall clock.
+
+    The platform deadline clock (``platform_compat.deadline_now()``): on Linux, macOS and
+    Windows a wall-clock step cannot move it and a host suspend does not stop it. Only
+    differences between two readings in this process mean anything.
+    """
+    return platform_compat.deadline_now()
+
+
 # Longest a duplicate refresh waits for the rotation write that is still in flight for its
 # own jti. Past it the duplicate is answered as retryable instead of being judged on a state
 # that has not settled.
 REFRESH_PENDING_WAIT_SECS = 15.0
+
+#: Why :func:`validate_refresh_token` refuses a chain with no ``family`` claim: one
+#: minted before credential families, which cannot be told from an app's chain.
+PRE_FAMILY_CHAIN_REASON = "chain predates credential families"
 
 # Grace acceptance is CHAIN-HEAD-ONLY. We retain exactly ONE recently-consumed
 # jti per chain — the single most-recently-rotated one (the chain head) — as
@@ -206,6 +244,11 @@ class RefreshStateManager:
     refresh could still hit reuse-detection. This is a rare, self-correcting
     window (the user simply re-mints via the ``kirocrew token`` URL) and keeping
     short-lived race state off disk avoids persisting live token material.
+    Because the entry never outlives the process, its age is measured on the wall
+    clock and also on :func:`grace_clock_now`, a clock that keeps counting through a
+    suspend (``CLOCK_BOOTTIME`` on Linux). So a wall clock set back cannot keep it
+    alive past the window, even across a suspend. The refresh handler takes both
+    samples when it starts on the request.
     """
 
     def __init__(self, state_path: Path | None = None) -> None:
@@ -235,7 +278,7 @@ class RefreshStateManager:
         # every bound chain to unbound, which is the shape of gap this record
         # exists to close.
         self._chain_peers: dict[str, tuple[str, float]] = {}
-        # chain_id -> (jti, ts, ip, replacement_pair_json) for the single
+        # chain_id -> (jti, ts, ip, replacement_pair_json, steady_ts) for the single
         # most-recently-consumed jti on the chain (the CHAIN HEAD). The
         # multi-tab grace window re-serves this replacement pair instead of
         # minting yet another rotation when the just-consumed head jti is
@@ -248,7 +291,7 @@ class RefreshStateManager:
         # signal. The recorded replacement always carries the current live
         # head token, so re-serving it can never roll a shared cookie jar back
         # to an already-consumed jti.
-        self._grace_replacements: dict[str, tuple[str, float, str, str]] = {}
+        self._grace_replacements: dict[str, tuple[str, float, str, str, float]] = {}
         # The rotation whose write is in flight, per chain: ``(jti, ip, done)``. Set in the
         # same critical section that marks the jti consumed and removed in the one that
         # installs the grace entry or rolls the mark back, so a duplicate refresh that finds a
@@ -385,7 +428,13 @@ class RefreshStateManager:
         # overwriting any prior entry for the chain. Only that newest jti authenticates a
         # same-IP replay; an older rotated one trips reuse-detection instead.
         with self._lock:
-            self._grace_replacements[chain_id] = (jti, time.time(), ip, replacement)
+            self._grace_replacements[chain_id] = (
+                jti,
+                time.time(),
+                ip,
+                replacement,
+                grace_clock_now(),
+            )
             self._pending_rotations.pop(chain_id, None)
         return True
 
@@ -529,6 +578,7 @@ class RefreshStateManager:
         jti: str,
         ip: str,
         now: float | None = None,
+        mono_now: float | None = None,
     ) -> str | None:
         """Return the CHAIN-HEAD replacement payload if the multi-tab grace applies.
 
@@ -536,11 +586,19 @@ class RefreshStateManager:
         recently-consumed jti per chain — the most-recently-rotated one (the
         chain head) — and only accept a replay of *that* jti. The presented
         ``jti`` must equal the recorded head jti, and the replay must be from
-        the same source IP within ``REFRESH_GRACE_SECS``. If so we re-serve the
-        head's replacement pair (which carries the current live, not-yet-consumed
+        the same source IP within ``REFRESH_GRACE_SECS``, measured on both the
+        wall clock and :func:`grace_clock_now`. If so we re-serve the head's
+        replacement pair (which carries the current live, not-yet-consumed
         refresh token) instead of minting yet another rotation — absorbing the
         benign single-refresh race where a duplicate request presents the
         just-consumed head.
+
+        ``now`` (wall clock) and ``mono_now`` (:func:`grace_clock_now`, which
+        keeps counting through a suspend, ``CLOCK_BOOTTIME`` on Linux) are the
+        two samples. Each defaults to a reading taken here. The refresh handler
+        passes both as taken when it started on the request, so time spent awaiting
+        peer verification or a pending rotation does not count against the
+        request.
 
         Any OLDER rotated jti (one the active tab has already rotated past) does
         NOT match the head and returns ``None``, so the caller treats it as
@@ -557,11 +615,13 @@ class RefreshStateManager:
         """
         if now is None:
             now = time.time()
+        if mono_now is None:
+            mono_now = grace_clock_now()
         with self._lock:
             entry = self._grace_replacements.get(chain_id)
             if entry is None:
                 return None
-            head_jti, ts, cached_ip, replacement = entry
+            head_jti, ts, cached_ip, replacement, steady_ts = entry
             # Chain-head-only: accept a replay of ONLY the single most-recently-
             # rotated jti. Anything older is suspected reuse -> no grace.
             if jti != head_jti:
@@ -570,26 +630,33 @@ class RefreshStateManager:
                 return None
             if now - ts > REFRESH_GRACE_SECS:
                 return None
+            if mono_now - steady_ts > REFRESH_GRACE_SECS:
+                return None
             return replacement
 
     def evict_expired(self, now: float | None = None) -> None:
-        """Drop entries whose expiry has passed."""
+        """Drop records whose expiry is older than ``REVOCATION_RECORD_MARGIN_SECS``."""
         if now is None:
             now = time.time()
+        steady_now = grace_clock_now()
         with self._lock:
             for jti, exp in list(self._consumed_jtis.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._consumed_jtis.pop(jti, None)
             for chain_id, exp in list(self._revoked_chains.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._revoked_chains.pop(chain_id, None)
             for chain_id, peer_entry in list(self._chain_peers.items()):
-                if peer_entry[1] < now:
+                if revocation_record_lapsed(peer_entry[1], now):
                     self._chain_peers.pop(chain_id, None)
             for chain_id, entry in list(self._grace_replacements.items()):
-                # Grace entries are short-lived: drop any whose recorded
-                # timestamp is older than 2x the grace window.
-                if now - entry[1] > REFRESH_GRACE_SECS * 2:
+                # Grace entries are short-lived: drop any older than 2x the
+                # grace window on either clock, the wall clock or the
+                # grace_clock_now() clock, which keeps counting through a suspend.
+                if (
+                    now - entry[1] > REFRESH_GRACE_SECS * 2
+                    or steady_now - entry[4] > REFRESH_GRACE_SECS * 2
+                ):
                     self._grace_replacements.pop(chain_id, None)
 
     def clear_all(self) -> None:
@@ -863,12 +930,19 @@ class RefreshStateManager:
             # the strength of this return: without it the consumed JTI is only in
             # the page cache, and a power-off leaves a store where the refresh
             # token this request burned validates AGAIN on the next start.
+            # The Linux launcher masks this file and pins the inode its pre-spawn pass
+            # saw, so a save landing between the pass and the pin refused the spawn. The
+            # staged inode is the one the rename below publishes, so it is recorded as
+            # the gateway's own write before either rename (``config.write_provenance``).
             atomic_write(
                 staged,
                 payload,
                 fsync=True,
                 restrict_to_owner=True,
                 restrict_on_error="warn",
+                on_staged=(
+                    write_provenance.staging_hook(self._state_path) if os.name == "posix" else None
+                ),
             )
             try:
                 replace_with_retry(staged, self._state_path)
@@ -972,7 +1046,10 @@ def generate_refresh_token(
     require_peer: bool = False,
     peer_key: str = "",
     owner_mint: bool = False,
+    family: str = "",
+    ancestors: str = "",
     embed_parent_port: str = "",
+    embed_forward_port: str = "",
 ) -> tuple[str, str, str, float]:
     """Generate a refresh token.
 
@@ -1032,12 +1109,25 @@ def generate_refresh_token(
         # Carried across rotation like ``boot`` so the access token a refresh
         # mints keeps the owner-mint claim (see token_auth_tokens.OWNER_MINT_CLAIM).
         payload_dict["owner_mint"] = "1"
+    if family:
+        # The link this chain descends from (``token_auth_tokens.FAMILY_CLAIM``), carried
+        # across rotation so ``revoke_token_family`` ends the chain with its link.
+        payload_dict["family"] = family
+    if ancestors:
+        # The families that link descends from (``token_auth_tokens.ANCESTORS_CLAIM``),
+        # carried with ``family`` so revoking any of them ends the chain too.
+        payload_dict["ancestors"] = ancestors
     if embed_parent_port:
         # The embedding parent dashboard's port (``token_embed_parent_port``).
         # Carried across rotation so the access token a refresh mints keeps the
         # CSP ``frame-ancestors`` parent; without it the framed pane goes blank
         # on its next load after the first refresh.
         payload_dict["embed_parent_port"] = embed_parent_port
+    if embed_forward_port:
+        # The pane's own forward port (``apps/pane_ports.py``), carried with the
+        # parent port it pairs with so a rotated session still binds the app web
+        # origin record to the port the hub minted for.
+        payload_dict["embed_forward_port"] = embed_forward_port
     payload = json.dumps(payload_dict, separators=(",", ":")).encode()
     encoded_payload = _b64url_encode(payload)
     signature = _sign(payload)
@@ -1050,7 +1140,9 @@ def validate_refresh_token(token: str) -> tuple[bool, str, str, str, str, float]
     Validates HMAC, ``kind=refresh``, ``session_exp``, that the chain has not
     been revoked, and that the token's revocation generation is current (a
     ``revoke_all_sessions()`` bump rejects it with reason ``"session
-    revoked"``). Does NOT consult the consumed-jti map — callers decide whether
+    revoked"``), and that the chain carries a ``family`` that is not revoked (a chain
+    without one predates families and is refused, :data:`PRE_FAMILY_CHAIN_REASON`).
+    Does NOT consult the consumed-jti map — callers decide whether
     to apply consumption semantics (the refresh endpoint does, the ``/auth/me``
     peek does not).
     """
@@ -1116,7 +1208,53 @@ def validate_refresh_token(token: str) -> tuple[bool, str, str, str, str, float]
     token_boot = str(payload.get("boot", ""))
     if token_boot and token_boot != current_boot_id():
         return False, user_id, "session ended at gateway restart", chain_id, jti, session_exp
+    family = payload.get("family", "")
+    ancestors = payload.get("ancestors", "")
+    family = family if isinstance(family, str) else ""
+    ancestors = ancestors if isinstance(ancestors, str) else ""
+    if not family:
+        # Every chain the exchange mints carries ``family`` (the link's nonce, which
+        # every signed token has) and every rotation carries it on, so a chain without
+        # one predates families. It may be one an app token opened when app exchanges
+        # were given a chain: its rotations drop the ``app`` claim and nothing on it
+        # names the app, so a disable or uninstall cannot end it, and it cannot be
+        # told from an owner's chain. Every one is refused: a browser that signed in
+        # before the upgrade signs in again once.
+        return False, user_id, PRE_FAMILY_CHAIN_REASON, chain_id, jti, session_exp
+    # Deferred: the access-token module owns the family denylist and is the heavier
+    # import, and this module must stay importable without it.
+    from kiro_crew.dashboard.token_auth_tokens import credential_family_refusal
+
+    family_refusal = credential_family_refusal(family, ancestors)
+    if family_refusal:
+        return False, user_id, family_refusal, chain_id, jti, session_exp
     return True, user_id, "", chain_id, jti, session_exp
+
+
+def _refresh_token_str_claim(token: str, claim: str) -> str:
+    """A refresh token's string *claim*, or ``""`` when it is absent or not a string."""
+    try:
+        payload = json.loads(_b64url_decode(token.split(".")[0]))
+    except Exception:
+        return ""
+    value = payload.get(claim, "") if isinstance(payload, dict) else ""
+    return value if isinstance(value, str) else ""
+
+
+def refresh_token_family(token: str) -> str:
+    """A refresh chain's ``family`` claim, or ``""`` when it has none.
+
+    Same read-only, validate-first contract as :func:`refresh_token_boot`.
+    """
+    return _refresh_token_str_claim(token, "family")
+
+
+def refresh_token_ancestors(token: str) -> str:
+    """A refresh chain's ``ancestors`` claim, or ``""`` when it has none.
+
+    Same read-only, validate-first contract as :func:`refresh_token_boot`.
+    """
+    return _refresh_token_str_claim(token, "ancestors")
 
 
 def refresh_token_boot(token: str) -> str:
@@ -1165,13 +1303,25 @@ def refresh_token_embed_parent_port(token: str) -> str:
     decimal port in range is returned, the shape ``token_embed_parent_port``
     accepts, so a rotation never carries a claim the CSP reader would refuse.
     """
+    return _refresh_token_port_claim(token, "embed_parent_port")
+
+
+def refresh_token_embed_forward_port(token: str) -> str:
+    """A refresh chain's ``embed_forward_port`` claim, or ``""`` when it has none.
+
+    The same contract as :func:`refresh_token_embed_parent_port`.
+    """
+    return _refresh_token_port_claim(token, "embed_forward_port")
+
+
+def _refresh_token_port_claim(token: str, claim: str) -> str:
     try:
         payload = json.loads(_b64url_decode(token.split(".")[0]))
     except Exception:
         return ""
     if not isinstance(payload, dict):
         return ""
-    value = payload.get("embed_parent_port", "")
+    value = payload.get(claim, "")
     if isinstance(value, str) and value.isdigit() and 1 <= int(value) <= 65535:
         return value
     return ""
@@ -1221,6 +1371,17 @@ def refresh_cookie_name(port: str | int) -> str:
     return f"{REFRESH_COOKIE_PREFIX}{port}"
 
 
+def refresh_cookie_path(request: web.Request) -> str:
+    """The refresh cookie's path: ``/api/auth`` under the sub-path of ``dashboard.url``.
+
+    ``/api/auth`` itself when that sub-path is at or under ``/api/auth``.
+    """
+    # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- a cookie Path value, never a response body
+    path = dashboard_path_prefix(request.app.get("dashboard_url", "")) + REFRESH_COOKIE_PATH
+    # At or under /api/auth the browser already sends /api/auth: one path, one copy.
+    return REFRESH_COOKIE_PATH if path.startswith(REFRESH_COOKIE_PATH + "/") else path
+
+
 def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) -> bool:
     """True if *cookies* hold an access or refresh cookie for the Host's port.
 
@@ -1236,16 +1397,18 @@ def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) 
 
 
 def foreign_port_cookies(
-    cookie_names: Iterable[str], current_port: str | int
+    cookie_names: Iterable[str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
 ) -> list[tuple[str, str]]:
     """Return ``(name, path)`` pairs for per-port auth cookies of OTHER ports.
 
     ``cookie_names`` is what the browser sent (e.g. ``request.cookies``);
     ``current_port`` is the port THIS gateway resolved for the request
     (``_cookie_port_from_host``), whose own pair is always preserved.
+    ``refresh_path`` is where this request's refresh cookie lives
+    (``refresh_cookie_path``).
 
     The returned ``path`` matches how each cookie was originally set
-    (access = ``/``, refresh = ``/api/auth``) because cookie deletion is
+    (access = ``/``, refresh = ``<prefix>/api/auth``) because cookie deletion is
     path-sensitive: a ``Set-Cookie`` with ``max_age=0`` only removes a
     cookie when its ``path`` matches the one used to set it. Suffixes must
     be digit-only, so non-port names — including the legacy ``mc_token``
@@ -1259,7 +1422,7 @@ def foreign_port_cookies(
     for name in cookie_names:
         for prefix, path in (
             (ACCESS_COOKIE_PREFIX, ACCESS_COOKIE_PATH),
-            (REFRESH_COOKIE_PREFIX, REFRESH_COOKIE_PATH),
+            (REFRESH_COOKIE_PREFIX, refresh_path),
         ):
             if not name.startswith(prefix):
                 continue
@@ -1278,5 +1441,55 @@ def cookie_jar_needs_pruning(cookies: Mapping[str, str]) -> bool:
     accumulation approaches the limit — see ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``
     for why small jars are deliberately left alone.
     """
-    total = sum(len(name) + len(value) + 2 for name, value in cookies.items())
-    return total > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+    return _cookie_jar_bytes(cookies) > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+
+
+def _cookie_jar_bytes(cookies: Mapping[str, str]) -> int:
+    return sum(len(name) + len(value) + 2 for name, value in cookies.items())
+
+
+def _cookie_token_issued_at(value: str) -> float:
+    """The ``iat`` a cookie's token payload carries, or 0 when it has none.
+
+    Read without the key: another port's token is signed with that gateway's
+    key, and this answer only orders cookies for pruning, never trusts one.
+    """
+    try:
+        return float(json.loads(_b64url_decode(value.split(".", 1)[0]))["iat"])
+    except Exception:
+        return 0.0
+
+
+def prunable_foreign_port_cookies(
+    cookies: Mapping[str, str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
+) -> list[tuple[str, str]]:
+    """The :func:`foreign_port_cookies` a successful auth should expire now.
+
+    None while the jar is under ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``. Above it,
+    whole ports are dropped until the jar is back under it, the port whose
+    newest token was issued longest ago first. "Another port" is not "a dead
+    port": a hub page with embedded panes holds its live siblings' cookies in
+    this same jar, and a live gateway keeps re-issuing its tokens while a dead
+    one's only age, so dead ports usually go before live ones (best effort: a
+    sibling idle for hours can sort before a port that died minutes ago). A
+    payload with no readable ``iat`` sorts first. Foreign ports keep going
+    until the jar is under the threshold or none remain, as before.
+    """
+    if not cookie_jar_needs_pruning(cookies):
+        return []
+    by_port: dict[str, list[tuple[str, str]]] = {}
+    for name, path in foreign_port_cookies(cookies, current_port, refresh_path):
+        by_port.setdefault(name.rsplit("_", 1)[1], []).append((name, path))
+    newest = {
+        port: max(_cookie_token_issued_at(cookies[name]) for name, _path in pairs)
+        for port, pairs in by_port.items()
+    }
+    size = _cookie_jar_bytes(cookies)
+    stale: list[tuple[str, str]] = []
+    for port in sorted(by_port, key=lambda p: (newest[p], p)):
+        if size <= COOKIE_JAR_PRUNE_THRESHOLD_BYTES:
+            break
+        for name, path in by_port[port]:
+            stale.append((name, path))
+            size -= len(name) + len(cookies[name]) + 2
+    return stale

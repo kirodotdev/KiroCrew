@@ -23,7 +23,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import { setActiveSlot, clearMessages, resolveQuestionCard } from '../store/chatSlice'
-import { markSlotRead, remoteSlotRead, sseSlots } from '../store/dashboardSlice'
+import { markSlotRead, remoteSlotRead, sseSlots, sseSlotsPartial } from '../store/dashboardSlice'
 import { _resetSlotReadRelayForTest, emitSlotRead } from '../lib/slotReadRelay'
 import {
   UNREAD_ON_ATTENTION_KEY, _resetMemberThreadTurnsForTest, chatMessageMarksUnread, isMemberThreadSlot,
@@ -95,6 +95,15 @@ describe('chatMessageMarksUnread', () => {
 
   it('still badges the other assistant notices, such as a stuck turn', () => {
     expect(chatMessageMarksUnread('assistant', 'stuck_turn')).toBe(true)
+  })
+
+  it.each(['trust_reset_notice', 'trust_kept_notice'])("never badges a boot's Trust row (%s)", (kind) => {
+    expect(chatMessageMarksUnread('system', undefined, kind)).toBe(false)
+  })
+
+  it('still badges any other system row, kind or not', () => {
+    expect(chatMessageMarksUnread('system')).toBe(true)
+    expect(chatMessageMarksUnread('system', undefined, 'skill_load')).toBe(true)
   })
 })
 
@@ -190,6 +199,8 @@ describe('unread badge over the dashboard socket', () => {
     renderHook(() => useWebSocket(), { wrapper })
     const ws = WS_INSTANCES[0]
     act(() => { ws.simulateOpen() })
+    // Every list the socket sends is labelled first; these are whole lists.
+    globalStore.dispatch(sseSlotsPartial(false))
     return ws
   }
   const unread = () => globalStore.getState().dashboard.unreadSlots
@@ -208,6 +219,16 @@ describe('unread badge over the dashboard socket', () => {
       slot: BACKGROUND, role: 'assistant', ts: '2026-09-28T00:00:00Z',
       content: '♻️ This session was recycled by the watchdog (memory limit (2425MB)).',
       meta: { kind: 'compaction', notice: 'session_recycled', mid: 'm-recycle' },
+    } })
+    expect(unread()).not.toContain(BACKGROUND)
+  })
+
+  it.each(['trust_kept_notice', 'trust_reset_notice'])("off: a boot's Trust row (%s) leaves a background session unbadged", (kind) => {
+    const ws = mount()
+    send(ws, { type: 'chat_message', data: {
+      slot: BACKGROUND, role: 'system', ts: '2026-09-28T00:00:00Z',
+      content: 'Trust mode is still on: Kiro Crew restarted without being stopped.',
+      meta: { kind, approval_mode: 'trust', mid: 'm-trust' },
     } })
     expect(unread()).not.toContain(BACKGROUND)
   })

@@ -15,18 +15,21 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def timed_step(name: str) -> Iterator[None]:
+def timed_step(name: str, *, level: int = logging.INFO) -> Iterator[None]:
     """Log ``memory-boot step=<name> wall_ms=<int> cpu_ms=<int>`` when the block exits.
 
     The CPU figure is the calling thread's, so run it in the thread doing the work.
     The line is logged on an exception too, which then propagates unchanged.
+    A step that repeats long after boot passes ``level=logging.DEBUG`` for its
+    repeats, so the gateway log keeps one INFO line per boot step.
     """
     wall = time.perf_counter()
     cpu = time.thread_time()
     try:
         yield
     finally:
-        logger.info(
+        logger.log(
+            level,
             "memory-boot step=%s wall_ms=%d cpu_ms=%d",
             name,
             (time.perf_counter() - wall) * 1000,

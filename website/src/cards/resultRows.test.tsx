@@ -52,6 +52,12 @@ describe('a recurring schedule always states its recurrence', () => {
     expect(fmtCardCron('0 */2 * * *')).toBe('Every 2 hours')
   })
 
+  it('keeps a step that does not divide the hour or the day exact', () => {
+    // `*/45` fires at :00 and :45; `0 */23` at 00:00 and 23:00.
+    expect(fmtCardCron('*/45 * * * *')).toBe('*/45 * * * *')
+    expect(fmtCardCron('0 */23 * * *')).toBe('0 */23 * * *')
+  })
+
   it('keeps an expression neither humanizer knows exact', () => {
     expect(fmtCardCron('0 0 * * 1,2,4,6')).toBe('0 0 * * 1,2,4,6')
     expect(fmtCardCron('30 * * * *')).toBe('30 * * * *')

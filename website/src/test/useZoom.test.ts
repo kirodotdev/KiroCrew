@@ -202,7 +202,7 @@ test('routes Sans and Mono through the theme role tokens, System through neither
   expect(readBody()).toContain('-apple-system')
 })
 
-test('cycleFamily rotates sans → mono → system → opendyslexic → sans', () => {
+test('cycleFamily rotates sans → mono → system → opendyslexic → atkinson → sans', () => {
   const { result } = renderHook(() => useZoom())
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('mono')
@@ -210,6 +210,8 @@ test('cycleFamily rotates sans → mono → system → opendyslexic → sans', (
   expect(result.current.family).toBe('system')
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('opendyslexic')
+  act(() => result.current.cycleFamily())
+  expect(result.current.family).toBe('atkinson')
   act(() => result.current.cycleFamily())
   expect(result.current.family).toBe('sans')
 })
@@ -307,6 +309,87 @@ test('opendyslexic in CLI mode resolves body to the mono variant, keeps data-fon
     expect(readBody()).toContain("'OpenDyslexicMono'")
     // But the DOM attribute reports the user's chosen family, not "mono".
     expect(html.dataset.fontFamily).toBe('opendyslexic')
+  } finally {
+    delete html.dataset.ui
+  }
+})
+
+// ── Atkinson Hyperlegible Next / Mono (accessibility built-in) ──
+// The parallel a11y built-in added after OpenDyslexic (same wiring): a dedicated
+// Font Family option that ships a bundled proportional face plus its own
+// monospace face, does NOT read theme role tokens, and publishes its own --mono
+// override so code blocks render in 'Atkinson Hyperlegible Mono'. The proportional
+// face is 'Atkinson Hyperlegible Next' (the 2025 family), never the 2019 original.
+
+test('atkinson sets --font-body to the bundled Atkinson Hyperlegible Next stack', () => {
+  const { result } = renderHook(() => useZoom())
+  const readBody = () => document.documentElement.style.getPropertyValue('--font-body')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readBody()).toContain("'Atkinson Hyperlegible Next'")
+  expect(readBody()).toContain('sans-serif')
+  // Deliberately NOT routed through --theme-font-* — the a11y font must reach
+  // the user regardless of the installed theme pack's declared faces.
+  expect(readBody()).not.toContain('--theme-font')
+})
+
+test('atkinson publishes data-font-family="atkinson" on <html>', () => {
+  // The attribute survives with the user's actual choice — not auto-resolved to
+  // "mono" even in CLI mode, so the JetBrains-Mono-tuned rail letter-spacing
+  // rule (data-font-family="mono") does not harm Atkinson's wide-spur glyphs.
+  const { result } = renderHook(() => useZoom())
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(document.documentElement.dataset.fontFamily).toBe('atkinson')
+})
+
+test('atkinson persists to localStorage under mc-font-family', () => {
+  const { result } = renderHook(() => useZoom())
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(localStorage.getItem('mc-font-family')).toBe('atkinson')
+})
+
+test('atkinson overrides --mono to Atkinson Hyperlegible Mono for code blocks', () => {
+  // Code blocks and inline code read var(--mono). Without this override the
+  // dashboard would render body text in Atkinson but keep JetBrains Mono for
+  // code — inconsistent for a user who picked the font for legibility.
+  const { result } = renderHook(() => useZoom())
+  const readMono = () => document.documentElement.style.getPropertyValue('--mono')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readMono()).toContain("'Atkinson Hyperlegible Mono'")
+  expect(readMono()).toContain('monospace')
+})
+
+test('leaving atkinson clears the --mono inline override', () => {
+  // Switching away must let the :root default (JetBrains Mono) take over again;
+  // otherwise sans/mono/system would keep code blocks in the Atkinson mono face.
+  const { result } = renderHook(() => useZoom())
+  const readMono = () => document.documentElement.style.getPropertyValue('--mono')
+
+  act(() => result.current.setFontFamily('atkinson'))
+  expect(readMono()).toContain("'Atkinson Hyperlegible Mono'")
+
+  act(() => result.current.setFontFamily('sans'))
+  // The inline --mono is removed so the :root declaration takes over.
+  expect(readMono()).toBe('')
+})
+
+test('atkinson in CLI mode resolves body to the mono variant, keeps data-font-family', () => {
+  // Mirrors the OpenDyslexic CLI branch: body renders in the mono face, but the
+  // DOM attribute still reports 'atkinson' so the JetBrains-Mono-tuned rail
+  // letter-spacing rule is not triggered.
+  const html = document.documentElement
+  const readBody = () => html.style.getPropertyValue('--font-body')
+
+  html.dataset.ui = 'cli'
+  try {
+    const { result } = renderHook(() => useZoom())
+    act(() => result.current.setFontFamily('atkinson'))
+
+    // Body renders in Atkinson Hyperlegible Mono, not the proportional face.
+    expect(readBody()).toContain("'Atkinson Hyperlegible Mono'")
+    // But the DOM attribute reports the user's chosen family, not "mono".
+    expect(html.dataset.fontFamily).toBe('atkinson')
   } finally {
     delete html.dataset.ui
   }

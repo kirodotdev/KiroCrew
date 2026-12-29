@@ -93,7 +93,11 @@ async def test_a_torn_header_is_an_existing_board_and_is_not_discarded(monkeypat
     status, body = await _record(
         CONDUCTOR, {"action": "create", "title": "new", "acceptance": ACCEPTANCE}
     )
-    assert (status, body["code"]) == (503, "crew_log_unrecorded"), body
+    assert body["code"] == "no_ledger", body
+    assert "rebuild_from_projection" in body["error"]
+    assert (wl.conductor_dir(CONDUCTOR) / "conductor.json").read_text(
+        encoding="utf-8"
+    ) == "{not json"
     assert wl.read_work_item(CONDUCTOR, old.item_id) is not None
 
 
@@ -836,9 +840,11 @@ def test_a_rebuild_refuses_while_a_units_header_cannot_be_read():
         },
         src="gateway",
     )
-    # A unit whose header is unreadable: an empty directory beside the real one.
+    # A unit whose header is unreadable: a segment holding no header, beside the real
+    # one. A folder with no segment at all holds no record and does not refuse.
     root = store.crew_log_dir(lg.KIND_SESSION, "u-conductor").parent
     (root / "u-torn").mkdir()
+    (root / "u-torn" / "log.jsonl").write_text("not a header\n")
     with pytest.raises(wl.WorkLedgerError) as caught:
         wl.rebuild_from_projection(CONDUCTOR)
     assert caught.value.code == "crew_log_incomplete"

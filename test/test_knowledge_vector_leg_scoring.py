@@ -18,6 +18,7 @@ import json
 import random
 import struct
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -216,9 +217,13 @@ class TestBlobSniff:
     def json_loads_spy(self, monkeypatch):
         calls: list[object] = []
         real = json.loads
+        # ``retrieval.json`` is the stdlib module, so the patch reaches every
+        # thread: count only this test's calls, not a daemon thread's.
+        own_thread = threading.get_ident()
 
         def spy(s, *a, **kw):
-            calls.append(s)
+            if threading.get_ident() == own_thread:
+                calls.append(s)
             return real(s, *a, **kw)
 
         monkeypatch.setattr(retrieval.json, "loads", spy)

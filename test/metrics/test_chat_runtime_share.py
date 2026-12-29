@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from session_handle_helpers import bare_session_handle
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.metrics import chat_runtime_share as crs
@@ -483,7 +484,7 @@ class _Backend:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         from kiro_crew.acp.types import METHOD_SESSION_UPDATE, JsonRpcMessage
 
         async def answer():
@@ -567,6 +568,7 @@ class _UnsharedClient:
     def __init__(self, clock: _Clock, *, delay: float, backend: str) -> None:
         self._acp_backend = backend
         self._registered_session = False
+        self._relay_notes_due = False
         # The injected turn clock, moved by this double's backend instead of by waiting.
         self._turn_clock = clock.monotonic
         self._turn_done = asyncio.Event()
@@ -667,11 +669,9 @@ async def test_a_turn_on_a_process_of_its_own_is_counted_unshared(
 
 
 def test_a_kas_queued_notice_is_counted(rec):
-    from kiro_crew.acp.session_handle import AcpSessionHandle
-
     runtime = _Runtime(77)
     _leases(runtime, 2, key="key-a")
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
+    handle = bare_session_handle()
     handle._runtime = runtime
     handle._session_key = "dashboard:chat-1-1"  # holds one of the two leases
     update = {

@@ -25,9 +25,11 @@ stdout (JSON):
 
 ``verdict``: ``exhausted`` (total >= budget — monotone: more shards or missing
 meters can only ADD spend, so it stands even on a partial view) | ``unmetered``
-(ANY watched slot had no shard row — the caller must treat spend as unknown,
+(ANY watched slot had no shard row, or a row that holds its turn's spend in
+dollars or tokens and no credits — the caller must treat spend as unknown,
 not as zero: today's shards are written by the dashboard chat runner, so a
-session outside it burns invisibly) | ``truncated`` (the under-budget scan is
+session outside it burns invisibly, and a harness that bills in dollars or
+tokens leaves credits at 0) | ``truncated`` (the under-budget scan is
 incomplete: older shards were skipped, a shard was unreadable, or a matched
 row was corrupt — spend outside the readable view could flip the answer) |
 ``within`` (complete scan, every slot metered, under budget).
@@ -51,6 +53,32 @@ def data_home() -> Path:
     return Path(env) if env else Path.home() / ".kiro" / "crew"
 
 
+#: The fields a usage row holds a turn's spend in when its harness does not
+#: bill in credits: dollars, then the token counts.
+_OTHER_UNIT_FIELDS = ("cost", "input", "output", "cache_create", "cache_read")
+
+
+def _spend_outside_credits(row: dict[str, object]) -> bool | None:
+    """Whether a usage row holds spend in dollars or tokens.
+
+    ``None`` when one of those fields holds something that is not an amount (a
+    bool, a negative or non-finite number, text): the row is corrupt and says
+    nothing either way. Otherwise ``True`` when one is above zero, and
+    ``False`` when each is absent, null or zero.
+    """
+    spent = False
+    for name in _OTHER_UNIT_FIELDS:
+        value = row.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if value < 0 or (isinstance(value, float) and not math.isfinite(value)):
+            return None
+        spent = spent or value > 0
+    return spent
+
+
 def rollup(
     slots: list[str], usage_dir: Path, max_shards: int | None
 ) -> tuple[dict[str, dict[str, float]], int, bool]:
@@ -60,6 +88,10 @@ def rollup(
     retained shard, the default). Truncation is reported, never silent: spend
     older than the window would otherwise vanish from the total and turn a
     genuinely exhausted item back into ``within``.
+
+    A slot no row names is marked ``unmetered``. So is a slot with a row that
+    holds no credits and its turn's spend in dollars or tokens: the sum of its
+    credits says nothing about what it spent.
     """
     per_slot: dict[str, dict[str, float]] = {key: {"credits": 0.0, "turns": 0.0} for key in slots}
     wanted = set(slots)
@@ -109,6 +141,17 @@ def rollup(
                 and value >= 0
             ):
                 bucket["credits"] += float(value)
+                if not value:
+                    # A row with no credits is a free turn only when no other
+                    # unit holds its spend: a harness that bills in dollars or
+                    # tokens writes those and leaves credits at 0, so the
+                    # slot's spend is unknown in credits, not zero. A field
+                    # that holds no amount makes the row corrupt, as below.
+                    elsewhere = _spend_outside_credits(row)
+                    if elsewhere is None:
+                        truncated = True
+                    elif elsewhere:
+                        bucket["unmetered"] = 1.0
             else:
                 # A matched tokens row whose credits are missing, non-finite,
                 # or negative is a CORRUPT row, not a free one: silently

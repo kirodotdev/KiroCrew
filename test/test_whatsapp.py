@@ -229,3 +229,35 @@ class TestGroupGateKeyNormalization:
         gate = GroupGate([{"jid": "   "}, {"name": "no jid at all"}])
         assert not gate.configured("")
         assert not gate.evaluate("", sender_is_operator=True, addressed=True).respond
+
+
+class TestInfiniteCooldownIsNotACrash:
+    """JSON accepts ``Infinity``; ``int()`` of it raises OverflowError, not ValueError."""
+
+    def test_config_coercion_falls_back_to_the_default(self):
+        import json
+
+        from kiro_crew.config.sections_channels import _coerce_whatsapp_groups
+
+        raw = json.loads('[{"jid": "1203630000000@g.us", "cooldown_s": 1e999}]')
+        (entry,) = _coerce_whatsapp_groups(raw)
+        assert entry["cooldown_s"] == 120
+
+    def test_gate_falls_back_to_the_default(self):
+        gate = GroupGate(
+            [
+                {
+                    "jid": "1203630000000@g.us",
+                    "mode": "rules",
+                    "rules": "x",
+                    "cooldown_s": float("inf"),
+                }
+            ]
+        )
+        assert gate._cooldown(gate._entries["1203630000000@g.us"]) == 120.0
+
+    def test_gate_falls_back_to_the_default_for_a_bignum(self):
+        gate = GroupGate(
+            [{"jid": "1203630000000@g.us", "mode": "rules", "rules": "x", "cooldown_s": 10**400}]
+        )
+        assert gate._cooldown(gate._entries["1203630000000@g.us"]) == 120.0

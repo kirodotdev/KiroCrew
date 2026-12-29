@@ -4,8 +4,9 @@ import { Trans } from 'react-i18next'
 import { HardDriveDownload, RotateCcw, Save, ShieldAlert } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, EmptyState } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import { SettingsLink } from '../../components/SettingsLink'
-import { fmtBytes, fmtNumber, fmtDateTimeNumeric } from '../../i18n/format'
+import { fmtBytes, fmtNumber, fmtDateTime, fmtDateTimeNumeric } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { MEMORY_QUERY_PREFIXES, MemoryScopeNotice, memoryQueryRetry } from './MemoryStoreCard'
 import { queryReadFailed } from '../../utils/queryReadFailed'
@@ -125,8 +126,7 @@ export default function MemoryBackupsCard({ store, privateMemory = false }: { st
 
   return (
     <Card>
-      <CardTitle>{i18nT('pages.overview.memoryBackupsCard.backups')}</CardTitle>
-      {privateMemory && <p className="mb-3 text-[13px] text-muted">{i18nT('memoryV2.backup_contents')}</p>}
+      <CardTitle>{i18nT('pages.overview.memoryBackupsCard.backups')} {privateMemory && <InfoTip text={i18nT('memoryV2.backup_contents')} />}</CardTitle>
       {rows.length > 0 && <p className="mb-3 text-[13px] text-muted">{i18nT('memoryV2.restore_preserves_current')}</p>}
       <div className="flex gap-2 items-center flex-wrap mb-2">
         <Btn onClick={() => backUpNow.mutate()} disabled={backUpNow.isPending}>
@@ -197,7 +197,7 @@ export default function MemoryBackupsCard({ store, privateMemory = false }: { st
               </tr>
             ) : rows.map(row => (
               <tr key={row.name} className="hover:bg-bg-hover transition-colors">
-                <td className="px-2.5 py-2 border-b border-border text-sm">{fmtDateTimeNumeric(row.taken_at)}</td>
+                <td className="px-2.5 py-2 border-b border-border text-sm"><time dateTime={row.taken_at} title={fmtDateTimeNumeric(row.taken_at)}>{fmtDateTime(row.taken_at)}</time></td>
                 <td className="px-2.5 py-2 border-b border-border text-sm">{fmtBytes(row.size_bytes)}</td>
                 <td className="px-2.5 py-2 border-b border-border text-sm">
                   <div className="flex flex-col items-start gap-2">

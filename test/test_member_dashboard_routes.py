@@ -85,7 +85,7 @@ def _env(tmp_path, _floor_monkeypatch):
     # No app token, and the owner gate open: both are the sibling routes' boundaries
     # and are asserted structurally below rather than re-tested here.
     _floor_monkeypatch.setattr(routes, "_deny_app_caller", _none)
-    _floor_monkeypatch.setattr(routes, "_owner_only", _none)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", _none)
     # No DM session in a test, so a change records no history entry. That is the
     # documented degradation: the record is the file, the entry is history.
     _floor_monkeypatch.setattr(routes, "_write_session", lambda slug, member: "")
@@ -319,7 +319,7 @@ async def test_a_live_dashboard_comes_back_with_its_values_filled_in(monkeypatch
         def __init__(self, slot, unit="", panel_record=None):
             self.slot = slot
 
-        def subscribe(self, manifest):
+        def subscribe(self, manifest, agentic=False):
             return []
 
         def read(self, manifest, agentic=None):
@@ -393,6 +393,32 @@ def test_no_worker_session_key_survives_the_render_mask():
     # A control: the mask is not simply blanking the payload.
     assert item["events"][1]["text"] == "all green"
     assert item["id"] == "it_1"
+
+
+def test_the_page_mask_asks_the_redactor_once_per_distinct_string(monkeypatch):
+    """A board repeats the same keys and words on every item, so the mask asks the
+    redactor about each distinct string once, and still redacts every occurrence."""
+    secret = github_classic()
+    asked: "list[str]" = []
+
+    def counted(text: str) -> str:
+        asked.append(text)
+        return redact_via_context(text)
+
+    from kiro_crew.dashboard.handlers import member_dashboard_page_safe
+
+    monkeypatch.setattr(member_dashboard_page_safe, "redact_via_context", counted)
+    items = [
+        {"item_id": f"it_{n % 5}", "state": "open", "events": [{"kind": "report", "text": secret}]}
+        for n in range(40)
+    ]
+
+    masked = routes._page_safe({"items": items})
+
+    assert len(asked) == len(set(asked)), "a string was redacted more than once"
+    assert secret not in json.dumps(masked)
+    assert len(masked["items"]) == 40
+    assert masked["items"][7]["item_id"] == "it_2"
 
 
 class _Slots:
@@ -543,7 +569,7 @@ async def test_a_stale_copy_is_still_composed_with_its_values(monkeypatch, tmp_p
         def __init__(self, slot, unit="", panel_record=None):
             self.slot = slot
 
-        def subscribe(self, manifest):
+        def subscribe(self, manifest, agentic=False):
             return []
 
         def read(self, manifest, agentic=None):
@@ -640,7 +666,7 @@ async def test_every_route_denies_an_app_caller_and_gates_the_values_it_serves()
         else:
             assert "_resolve" in called, f"{name} does not resolve the member"
         if name in _VALUE_SERVING_READS:
-            assert "_owner_only" in called, f"{name} is not owner-gated"
+            assert "require_owner_dashboard_request" in called, f"{name} is not owner-gated"
     reader_gate = next(
         node
         for node in ast.walk(tree)
@@ -683,8 +709,8 @@ async def test_a_non_owner_cannot_read_a_crewmates_values():
         return web.json_response({"error": "owner authorization required"}, status=403)
 
     _deny.operations = []
-    original = mod._owner_only
-    mod._owner_only = _deny
+    original = mod.require_owner_dashboard_request
+    mod.require_owner_dashboard_request = _deny
     try:
         async with _client() as client:
             resp = await client.get(_q(""))
@@ -693,7 +719,7 @@ async def test_a_non_owner_cannot_read_a_crewmates_values():
                 "fold values reach a caller the sibling board refuses"
             )
     finally:
-        mod._owner_only = original
+        mod.require_owner_dashboard_request = original
     assert _deny.operations == ["members.dashboard"], (
         "the read must name its own operation, so the SEL denial says which surface " "was refused"
     )
@@ -734,9 +760,7 @@ async def test_the_instance_store_and_the_route_agree_on_the_states():
     } == {"empty", "live", "stale", "error"}
 
 
-# --------------------------------------------------------------------------- #
 # the helpers the route leans on, driven directly
-# --------------------------------------------------------------------------- #
 
 #: The REAL helper, bound at import time. The autouse ``_env`` fixture stubs
 #: ``routes._write_session`` so the route cases get a dashboard with no history row,
@@ -1251,7 +1275,7 @@ class TestAStagedPageReachesOnlyItsOwnersPreview:
         """Both page routes, and the refetch that answers their values.
 
         The preview is served by `_serve`, which neither route reaches before its own
-        `_owner_only` call -- so the staged page inherits the applied page's gate rather
+        `require_owner_dashboard_request` call -- so the staged page inherits the applied page's gate rather
         than carrying one of its own.
         """
         from kiro_crew.dashboard.handlers import member_dashboard
@@ -1262,7 +1286,7 @@ class TestAStagedPageReachesOnlyItsOwnersPreview:
             member_dashboard.api_member_dashboard_refetch,
         ):
             source = self._source(handler)
-            assert "_owner_only(" in source, handler.__name__
+            assert "require_owner_dashboard_request(" in source, handler.__name__
             # Returned on refusal, not merely computed: a gate whose answer is dropped
             # is not a gate.
             assert "return owner_denied" in source, handler.__name__
@@ -1628,7 +1652,7 @@ class TestThePageIsToldWhenThePersonLastSpoke:
             def __init__(self, slot, unit="", panel_record=None):
                 pass
 
-            def subscribe(self, manifest):
+            def subscribe(self, manifest, agentic=False):
                 return []
 
             def read(self, manifest, agentic=None):

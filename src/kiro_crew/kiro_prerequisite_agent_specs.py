@@ -38,11 +38,11 @@ _SPECS_STILL_MISSING_ERROR = (
 #: Marker identifying a kiro-cli agent-spec REJECTION in the probe's captured
 #: output, as opposed to any other reason the probe produced text.
 #:
-#: ``kiro-cli agent validate`` exits 0 whether or not it accepted the file — the
-#: verdict is carried only in the message it writes — so the exit status cannot
-#: be used and this match is the whole signal. On acceptance it writes nothing at
-#: all; on rejection it writes ``Error: Json supplied at <path> is invalid:
-#: <reason>``.
+#: The exit status cannot carry the verdict. Older ``kiro-cli agent validate``
+#: builds exit 0 whether or not they accepted the file, and 3.4.0 exits 1 both
+#: for a rejection and for a run that never read the file (signed out, say). The
+#: message is the whole signal: acceptance writes nothing, and a rejection writes
+#: ``Error: Json supplied at <path> is invalid: <reason>``.
 #:
 #: Matching the schema-rejection wording rather than "the probe printed
 #: something" is deliberate and load-bearing in BOTH directions. A probe that
@@ -366,10 +366,12 @@ async def repair_agent_specs(self: KiroPrerequisiteService, caller: str = "") ->
             result["agent_spec_repair_error"] = error
             return result
         error = await self._repair_agent_specs()
-        if not error and AGENT_FILENAME in rejected_before:
+        if not error and rejected_before:
             # Acceptance is only re-answerable by the binary, and the overlay
             # cannot ask it. Re-probe so a rewrite that actually fixed the
-            # rejection clears the card instead of leaving stale state up.
+            # rejection clears the card instead of leaving stale state up. Any
+            # latched rejection counts, not only the main spec's: the rebuild
+            # rewrites the lite spec too (``_install_aim_capabilities``).
             # Affordable and in-policy here: this is the explicit-action half
             # of the probe's boot-and-explicit-action budget.
             try:
@@ -435,10 +437,13 @@ async def _probe_spec_acceptance(
                 # user-supplied, so it can carry a credential.
                 detail = _sanitize_detail(structural)
             continue
+        # signed_in: validate refuses to run without the sign-in whoami just
+        # confirmed, so it must see Kiro CLI's identity store as whoami does.
         result = await self._audited_probe(
             "probe_agent_spec",
             executable,
             ["agent", "validate", "--path", str(spec_path)],
+            signed_in=True,
         )
         if _SPEC_REJECTION_MARKER not in (result.output or ""):
             continue

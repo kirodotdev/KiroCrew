@@ -223,9 +223,15 @@ describe("main.js executes under a stubbed electron (load test)", () => {
     assert.equal(run.status, 0, `driver exited ${run.status}\n${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /^APP_EXIT:0$/m);
     assert.doesNotMatch(run.stdout, /MAIN_LOADED/);
-    assert.match(run.log, /single-instance lock held by another process; exiting/);
-    assert.match(run.log, /stale SingletonLock in .*userData/);
-    assert.match(run.log, /no SingletonLock file/);
+    if (process.platform === "win32") {
+      assert.match(run.log, /single-instance lock not acquired; exiting\. Either a Kiro Crew process .*userData/);
+      assert.match(run.log, /or Chromium could not create .*userData\\lockfile\./);
+      assert.doesNotMatch(run.log, /forwarded|SingletonLock/);
+    } else {
+      assert.match(run.log, /single-instance lock held by another process; exiting/);
+      assert.match(run.log, /stale SingletonLock in .*userData/);
+      assert.match(run.log, /no SingletonLock file/);
+    }
     assert.doesNotMatch(run.log, /native logging armed/);
   });
 

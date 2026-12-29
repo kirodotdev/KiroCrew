@@ -117,6 +117,49 @@ describe('TagManagerList — shared CRUD (both modes)', () => {
     await waitFor(() => expect(api.updateChatTag).toHaveBeenCalledWith('t1', { status: true }))
   })
 
+  it('sends one status save for two clicks that land before the pending render', async () => {
+    const save = deferred<{ ok: boolean }>()
+    vi.mocked(api.updateChatTag).mockReturnValueOnce(save.promise)
+    renderList({ mode: 'manage' })
+    const status = await screen.findByTestId('tag-status-t1')
+    // Two clicks in one browser task: one act scope holds React's render back
+    // until both have run, so the second sees no pending render.
+    act(() => {
+      fireEvent.click(status)
+      fireEvent.click(status)
+    })
+    await waitFor(() => expect(api.updateChatTag).toHaveBeenCalledWith('t1', { status: true }))
+    await act(async () => { save.resolve({ ok: true }) })
+    expect(vi.mocked(api.updateChatTag).mock.calls).toEqual([['t1', { status: true }]])
+  })
+
+  it('does not resend a status save that another tag\'s save re-enabled', async () => {
+    vi.mocked(api.chatTags).mockResolvedValueOnce([
+      { id: 't1', name: 'Alpha', color: '#ff0000', order: 0, agent: 'none', agent_provenanced: true, agent_store_degraded: false },
+      { id: 't3', name: 'Gamma', color: '#0000ff', order: 1, agent: 'none', agent_provenanced: true, agent_store_degraded: false },
+    ])
+    const alphaSave = deferred<{ ok: boolean }>()
+    const gammaSave = deferred<{ ok: boolean }>()
+    vi.mocked(api.updateChatTag).mockReturnValueOnce(alphaSave.promise).mockReturnValueOnce(gammaSave.promise)
+    renderList({ mode: 'manage' })
+    const alpha = await screen.findByTestId('tag-status-t1')
+    fireEvent.click(alpha)
+    await waitFor(() => expect(alpha).toBeDisabled())
+    fireEvent.click(screen.getByTestId('tag-status-t3'))
+    // The hook now reports Gamma's save, so Alpha's button renders enabled
+    // while Alpha's own save is still in flight.
+    await waitFor(() => expect(alpha).toBeEnabled())
+    fireEvent.click(alpha)
+    await act(async () => {
+      alphaSave.resolve({ ok: true })
+      gammaSave.resolve({ ok: true })
+    })
+    expect(vi.mocked(api.updateChatTag).mock.calls).toEqual([
+      ['t1', { status: true }],
+      ['t3', { status: true }],
+    ])
+  })
+
   it('surfaces update failures through ErrorNotice', async () => {
     vi.mocked(api.updateChatTag).mockRejectedValueOnce(new Error('Rename could not be saved.'))
     renderList({ mode: 'manage' })
@@ -730,6 +773,22 @@ describe('TagManagerList — agent policy A1', () => {
       alphaSave.resolve({ ok: true })
       bravoSave.resolve({ ok: true })
     })
+  })
+
+  it('sends one policy save for two choices that land before the pending render', async () => {
+    const save = deferred<{ ok: boolean }>()
+    vi.mocked(api.updateChatTag).mockReturnValueOnce(save.promise)
+    renderList({ mode: 'manage' })
+    const group = await screen.findByRole('radiogroup', { name: 'Agent permissions for Alpha' })
+    // Two choices in one browser task: one act scope holds React's render back
+    // until both have run, so the second sees no pending render.
+    act(() => {
+      fireEvent.click(within(group).getByRole('radio', { name: 'Agent: add only' }))
+      fireEvent.click(within(group).getByRole('radio', { name: 'Agent: add & remove' }))
+    })
+    await waitFor(() => expect(api.updateChatTag).toHaveBeenCalledWith('t1', { agent: 'add-only' }))
+    await act(async () => { save.resolve({ ok: true }) })
+    expect(vi.mocked(api.updateChatTag).mock.calls).toEqual([['t1', { agent: 'add-only' }]])
   })
 
   it('moves focus with arrow keys without saving each option it passes', async () => {

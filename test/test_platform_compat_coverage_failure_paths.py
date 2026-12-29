@@ -47,14 +47,12 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Lock release failures
 #
 # Every release path swallows its error on purpose: it runs from a ``finally``,
 # where raising would replace the real exception with a bookkeeping one. Forcing
 # the failure is the only way to execute those handlers, since a real fd never
 # refuses to unlock.
-# ---------------------------------------------------------------------------
 
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -136,9 +134,7 @@ class TestLockReleaseFailures:
         assert fake.calls == [_FakeMsvcrt.LK_UNLCK], "the unlock was attempted once"
 
 
-# ---------------------------------------------------------------------------
 # Start-time identity and ppid -- the remaining failure returns
-# ---------------------------------------------------------------------------
 
 
 class TestProcessStartIdRemainingPaths:
@@ -177,9 +173,7 @@ class TestGetPpidWindowsLoaderFailure:
         assert pc.get_ppid(77) == -1
 
 
-# ---------------------------------------------------------------------------
 # Trusted binary resolution and the process-table snapshots
-# ---------------------------------------------------------------------------
 
 
 class TestEnsureUtf8ConsoleRewrapFailure:
@@ -269,9 +263,7 @@ class TestWindowsParentMapWalk:
         assert pc._windows_process_parent_map() == {100: 4}
 
 
-# ---------------------------------------------------------------------------
 # PID-recycling lifetime validation
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsLineageLifetimes:
@@ -621,9 +613,7 @@ class TestDescendantHandlesAsyncWindows:
         assert closed == []
 
 
-# ---------------------------------------------------------------------------
 # Kill paths
-# ---------------------------------------------------------------------------
 
 
 class TestKillProcessTreeBroadcastGuard:
@@ -718,10 +708,41 @@ class TestWindowsKillWithoutTaskkill:
         assert pc.kill_process_tree(4242, pc.SIGKILL) is True
         assert captured["argv"][1:] == ["/T", "/F", "/PID", "4242"]
 
+    def test_the_tree_kill_bound_is_the_callers(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            pc, "trusted_system_bin", lambda _name: r"C:\Windows\System32\taskkill.exe"
+        )
+        bounds: list[float] = []
 
-# ---------------------------------------------------------------------------
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            bounds.append(kwargs["timeout"])
+            return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        monkeypatch.setattr(pc.subprocess, "run", _run)
+        pc.kill_process_tree(4242, pc.SIGKILL)
+        pc.kill_process_tree(  # flake-ok: a fake run records the bound; nothing waits on it
+            4242, pc.SIGKILL, timeout=120.0
+        )
+        assert bounds == [5, 120.0]
+
+    def test_a_tree_kill_past_its_bound_raises_timeout_error(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            pc, "trusted_system_bin", lambda _name: r"C:\Windows\System32\taskkill.exe"
+        )
+
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(pc.subprocess, "run", _run)
+        with pytest.raises(TimeoutError, match="did not finish"):
+            pc.kill_process_tree(4242, pc.SIGKILL)
+
+
 # Directory links -- the junction fallback
-# ---------------------------------------------------------------------------
 
 
 class TestSymlinkJunctionFallback:
@@ -751,9 +772,7 @@ class TestSymlinkJunctionFallback:
         assert created == [(str(target), str(link))]
 
 
-# ---------------------------------------------------------------------------
 # Per-pid RSS -- the Win32 failure return
-# ---------------------------------------------------------------------------
 
 
 class TestProcRssForPidWindowsLoaderFailure:

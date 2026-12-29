@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A Bot's worker carries the work protocol ``kirocrew-worker`` carries, or says why not.
 
-Two agents work one item for a conductor: ``kirocrew-worker`` (Conductor mode and
-Ultra Mode workers) and ``kirocrew-mate-worker`` (a Bot's worker). They are prompted
+Two agents work one item for a conductor: ``kirocrew-worker`` (conductor-mode
+workers) and ``kirocrew-mate-worker`` (a Bot's worker). They are prompted
 from different places (``agent_parts/spec_prompts.py`` and ``crewmate_prompts.json``
 ``worker.principles``), so a protocol rule that lands on one is easy to leave off
 the other. These tests fail when the worker prompt gains a section that the Bot's
@@ -184,3 +184,15 @@ def test_both_workers_carry_the_same_coding_rules() -> None:
     assert worker_prompt().startswith(agent._WORKER_SYSTEM_PROMPT.rstrip())
     assert worker_prompt().endswith(tail)
     assert _mate_worker_prompt().endswith(tail)
+
+
+def test_both_workers_end_their_turn_instead_of_waiting_for_a_reply() -> None:
+    """A worker that waits for its conductor's reply holds that reply back.
+
+    A message sent while the worker's turn runs is held until the turn ends, so a
+    worker that sleeps or polls a file for it stalls both sides."""
+    rule = " ".join(agent._LEDGER_WORKER_RULES["reply_ends_turn"].split())
+    assert "Never `wait`, `sleep` or poll a file for that reply" in rule
+    assert "The reply arrives as your next message." in rule
+    assert agent._LEDGER_WORKER_RULES["reply_ends_turn"] in agent._WORKER_SYSTEM_PROMPT
+    assert "Never `wait`, `sleep` or poll a file" in " ".join(_mate_worker_prompt().split())

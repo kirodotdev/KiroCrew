@@ -282,6 +282,36 @@ class TestProbe:
         assert both["disabledInFile"] is None
         assert both["disabledReason"] == "invalid"
 
+    @pytest.mark.parametrize(
+        ("shared", "store", "listed", "off", "off_in_file"),
+        [
+            # The store's own list does not replace the file's: a session adds them.
+            ({"disabledTools": ["a"]}, {"disabledTools": ["b"]}, ["b"], ["b", "a"], ["a"]),
+            ({"disabledTools": ["a"]}, {"disabledTools": []}, [], ["a"], ["a"]),
+            ({"disabledTools": ["a"]}, None, ["a"], ["a"], ["a"]),
+            ({}, {"disabledTools": ["b"]}, ["b"], ["b"], []),
+            ({"disabledTools": "a"}, {}, None, None, []),
+            # A hand edit left something else in the list: the row still lists.
+            ({"disabledTools": ["a", {}]}, None, ["a", {}], ["a"], ["a"]),
+        ],
+    )
+    def test_stamp_config_state_names_the_tools_the_kiro_global_file_switches_off(
+        self,
+        sandbox: SimpleNamespace,
+        shared: dict[str, Any],
+        store: dict[str, Any] | None,
+        listed: list[str] | None,
+        off: list[str] | None,
+        off_in_file: list[str],
+    ) -> None:
+        row: dict[str, Any] = {"name": "figma", "status": "ok"}
+        if listed is not None:
+            row["disabledTools"] = listed
+        stores = {} if store is None else {"figma": {"command": "x", **store}}
+        mcp_mod._stamp_config_state(row, {"figma": {"command": "x", **shared}}, stores)
+        assert row.get("disabledTools") == off
+        assert row["disabledToolsShared"] == off_in_file
+
     def test_stamp_config_state_never_touches_the_filesystem(
         self, sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -623,8 +653,8 @@ class TestProbe:
         """``team/foo`` and ``team-foo`` both alias to ``team-foo`` and are two
         servers. Uninstalling the row ``team-foo`` removes ITS key and leaves
         ``team/foo`` byte for byte; the row the survivor then stands for is
-        uninstalled by its own, second, Uninstall. Red under the collision set
-        ``_config_keys_for`` returned: one Uninstall deleted both configurations."""
+        uninstalled by its own, second, Uninstall. Red when the key lookup answers the whole
+        collision set: one Uninstall then deletes both configurations."""
         import kiro_crew.dashboard.handlers.mcp as handler
 
         survivor = {"command": "uvx", "args": ["team-foo-server", "--port", "9"], "env": {"A": "1"}}

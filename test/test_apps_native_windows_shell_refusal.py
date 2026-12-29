@@ -94,7 +94,11 @@ async def test_detect_probe_starts_nothing_and_warns_once_on_native_windows(
 
     assert detected == set()
     assert started == []
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.apps.registry" and r.levelno == logging.WARNING
+    ]
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
     message = warnings[0].getMessage()
     assert "native Windows" in message
@@ -120,7 +124,11 @@ async def test_detect_probe_does_not_warn_for_an_entry_it_would_not_probe(
 
     assert detected == set()
     assert started == []
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.apps.registry" and r.levelno >= logging.WARNING
+    ] == []
 
 
 @pytest.mark.asyncio

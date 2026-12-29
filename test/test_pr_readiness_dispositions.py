@@ -84,6 +84,18 @@ exit 90
 """
 
 
+ZERO_BACKOFF_GATE = """import importlib.util
+import sys
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("pr_status_without_backoff", {gate!r})
+status = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(status)
+status._GATE_READ_BACKOFF_SECS = (0, 0)
+sys.exit(status.main([{gate!r}] + sys.argv[1:]))
+"""
+
+
 def _steps() -> list[dict]:
     spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     return spec["jobs"]["readiness"]["steps"]
@@ -160,7 +172,16 @@ class GateRunner:
         return proc, self._outputs()
 
     def fail_comment_reads(self) -> None:
+        """Make every comment read fail, and run the gate without its retry backoff.
+
+        The gate retries a failed read twice, 2 s then 4 s apart, before it reports
+        ok=false. The wrapper runs the same ``main`` with that backoff at zero, so a
+        failure that outlasts the retries costs no wall-clock time here.
+        """
         (self.fixtures / "comments_fail").touch()
+        wrapper = self.temp.parent / "gate_without_backoff.py"
+        wrapper.write_text(ZERO_BACKOFF_GATE.format(gate=str(GATE)), encoding="utf-8")
+        self.env["GATE"] = str(wrapper)
 
     def drop_permission_api(self) -> None:
         (self.fixtures / "permissions.json").unlink()

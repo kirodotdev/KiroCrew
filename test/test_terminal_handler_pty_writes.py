@@ -281,6 +281,29 @@ class TestWriteSerialization:
         assert sent == screen + cwd_report + screen
         assert sess.ws is new_ws
 
+    @pytest.mark.asyncio
+    async def test_replay_starts_with_the_pty_size(self):
+        """A reattach replays output drawn for the PTY's size. A browser tab that
+        cannot measure itself yet parses it at xterm's 80x24 default; its later
+        fit then matches the PTY, the shell gets no SIGWINCH, and the cursor
+        stays where the reflow left it. So the PTY's size comes before any
+        replayed byte."""
+        ws = MagicMock()
+        frames: list = []
+        ws.send_bytes = AsyncMock(side_effect=frames.append)
+        ws.send_str = AsyncMock(side_effect=lambda data: frames.append(json.loads(data)))
+        sess = _make_session(ws=None)
+        sess.cols, sess.rows = 210, 14
+        sess.scrollback.extend(b"user@host:~/workspace$ ")
+        sess.output_bytes = len(sess.scrollback)
+
+        assert await terminal._replace_terminal_ws(sess, ws) is True
+
+        assert frames[:2] == [
+            {"type": "size", "cols": 210, "rows": 14},
+            b"user@host:~/workspace$ ",
+        ]
+
     def test_replay_strip_keeps_everything_that_is_not_a_question(self):
         """Look-alikes and cut-off sequences pass through byte for byte: a
         modifier reset (``CSI > 4 n``), a colour SET, a colour query left
@@ -299,11 +322,58 @@ class TestWriteSerialization:
         assert terminal._strip_terminal_queries(b"a\x1b[6nb\x1b]11;?\x07c") == b"abc"
 
     @pytest.mark.asyncio
-    async def test_failed_ready_send_keeps_previous_owner(self):
+    @pytest.mark.parametrize("shell_ready", [True, False])
+    async def test_replayed_follows_catch_up_before_publication(self, shell_ready):
+        ws = MagicMock()
+        ws.closed = False
+        sess = _make_session(ws=None)
+        sess.shell_ready = shell_ready
+        sess.scrollback.extend(b"saved")
+        sess.output_bytes = len(sess.scrollback)
+        frames = []
+
+        async def send_bytes(data):
+            frames.append(data)
+            if data == b"saved":
+                await terminal._record_and_forward_terminal_output(sess, b"catch-up")
+
+        async def send_str(data):
+            frame = json.loads(data)
+            if frame["type"] != "size":
+                assert sess.output_lock.locked()
+            assert sess.ws is None
+            frames.append(frame)
+
+        ws.send_bytes = AsyncMock(side_effect=send_bytes)
+        ws.send_str = AsyncMock(side_effect=send_str)
+
+        assert await terminal._replace_terminal_ws(sess, ws) is True
+        expected = [
+            {"type": "size", "cols": 80, "rows": 24},
+            b"saved",
+            b"catch-up",
+            {"type": "replayed"},
+        ]
+        if shell_ready:
+            expected.append(
+                {"type": "ready", "shell": sess.shell, "fence_shells": sess.fence_shells}
+            )
+        assert frames == expected
+        assert sess.ws is ws
+        assert sess.shell_ready is shell_ready
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_frame", ["replayed", "ready"])
+    async def test_failed_control_send_keeps_previous_owner(self, failed_frame):
         old_ws = MagicMock()
         new_ws = MagicMock()
         new_ws.send_bytes = AsyncMock()
-        new_ws.send_str = AsyncMock(side_effect=ConnectionResetError)
+
+        async def send_str(data):
+            if json.loads(data)["type"] == failed_frame:
+                raise ConnectionResetError
+
+        new_ws.send_str = AsyncMock(side_effect=send_str)
         sess = _make_session(ws=old_ws, disconnect=123.0)
         sess.shell_ready = True
         sess.last_title = "old title"
@@ -465,6 +535,7 @@ class TestWriteSerialization:
             await asyncio.Event().wait()
 
         stalled_ws.send_bytes = AsyncMock(side_effect=blocked_replay)
+        stalled_ws.send_str = AsyncMock()
         healthy_ws.send_bytes = AsyncMock()
         healthy_ws.send_str = AsyncMock()
         sess = _make_session(ws=old_ws)

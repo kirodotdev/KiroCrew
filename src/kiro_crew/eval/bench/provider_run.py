@@ -19,6 +19,8 @@ State lives in :func:`~kiro_crew.config.loader_locations.memory_provider_bench_d
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import json
 import logging
 import os
@@ -31,6 +33,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from kiro_crew.atomic_write import append_line, replace_with_retry
 
 from . import scorers, stats
 from .answer import Budget, BudgetExhausted, Llm, answer_query
@@ -244,7 +248,7 @@ class BenchRun:
 
     @classmethod
     def from_record(cls, raw: object) -> BenchRun | None:
-        if not isinstance(raw, dict) or not _RUN_ID.match(str(raw.get("id") or "")):
+        if not isinstance(raw, dict) or not _RUN_ID.fullmatch(str(raw.get("id") or "")):
             return None
         try:
             options = RunOptions.from_request(dict(raw.get("options") or {}))
@@ -280,7 +284,8 @@ def _atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.replace(tmp, path)
+        # A status read holds the run file open; on Windows that fails a bare rename.
+        replace_with_retry(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -296,20 +301,68 @@ def save(run: BenchRun) -> None:
 
 
 def _append(run_id: str, suffix: str, lines: Iterable[dict[str, Any]]) -> None:
-    body = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    body = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
     if not body:
         return
     with _io_lock:
         path = _dir() / f"{run_id}{suffix}"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(body)
+        # All the lines or none: _read_lines raises for good on one a full disk cut.
+        append_line(path, body)
+
+
+async def _write_through_a_pause(func: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """One worker job no cancellation may drop: a pause or the loop's shutdown that lands
+    while it waits for a worker or runs lets it finish, then stops the run as it would have.
+    An executor future, not a task, so the shutdown's cancel of every task never reaches it."""
+    job = asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
+    try:
+        await asyncio.shield(job)
+    except asyncio.CancelledError:
+        while not job.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(job)
+        raise
+
+
+def _append_unit(
+    run_id: str, rows: list[dict[str, Any]], usage: Callable[[], dict[str, Any]], **tags: Any
+) -> None:
+    """A unit's result rows plus the usage its provider reported for it, as one worker job.
+
+    Drained in the job that writes the rows: a pause that cancels the job before a worker
+    takes it leaves the blocks to the run's rest row, and a job a worker took writes both.
+    A ``q`` tag gives the usage row another key: a unit run again keeps the same key's row.
+    """
+    drained = usage()
+    if drained.get("reported"):
+        rows.append({"q": "usage", **tags, "dims": ["M12"], "cat": "usage", **drained})
+    _append(run_id, ".results.jsonl", rows)
+
+
+def _append_cut(run: BenchRun, pid: str, unit: ItemUnit, rows: list[dict[str, Any]]) -> None:
+    """A budget-cut unit's scored rows and its warning, as one worker job. A unit whose
+    results already hold an earlier attempt's query rows (a resume redoing it) keeps that
+    attempt whole: the cut redo writes no rows. The warning counts the query rows the unit
+    keeps, only while they are fewer than its queries, once per provider and unit."""
+    kept = {
+        r.get("q")
+        for r in _read_lines(run.id, ".results.jsonl")
+        if r.get("provider") == pid and r.get("unit") == unit.unit_id and r.get("cat") != "usage"
+    }
+    if not kept:
+        _append(
+            run.id, ".results.jsonl", [{**r, "provider": pid, "unit": unit.unit_id} for r in rows]
+        )
+    head, count = f"{pid}: {unit.unit_id} cut by the call budget after ", len(kept or rows)
+    if count < len(unit.queries) and not any(w.startswith(head) for w in run.warnings):
+        run.warnings.append(f"{head}{count} of {len(unit.queries)} queries")
 
 
 def _read_lines(run_id: str, suffix: str) -> list[dict[str, Any]]:
     """A run's JSONL file. Only a missing file is empty: a damaged or unreadable one
     raises, so cleanup never reads "nothing created" from it."""
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return []
     try:
         raw = (_dir() / f"{run_id}{suffix}").read_text(encoding="utf-8")
@@ -342,7 +395,7 @@ def read_results(run_id: str) -> list[dict[str, Any]]:
 
 
 def load(run_id: str) -> BenchRun | None:
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return None
     try:
         raw = json.loads((_dir() / f"{run_id}.json").read_text(encoding="utf-8"))
@@ -391,7 +444,7 @@ def get(run_id: str) -> BenchRun | None:
 
 def list_runs() -> list[BenchRun]:
     try:
-        names = [p.stem for p in _dir().glob("r_*.json") if _RUN_ID.match(p.stem)]
+        names = [p.stem for p in _dir().glob("r_*.json") if _RUN_ID.fullmatch(p.stem)]
     except OSError:
         return []
     runs = [r for r in (get(n) for n in names) if r is not None]
@@ -402,9 +455,18 @@ def prune() -> None:
     for run in list_runs()[RUNS_KEPT:]:
         if run.state in ACTIVE_STATES:
             continue
-        for suffix in (".json", ".ledger.jsonl", ".results.jsonl", ".report.json"):
+        # The side files go first and the ``.json`` last, only once every side file
+        # is gone: ``list_runs`` reads only the ``.json``, so a side file a Windows
+        # reader holds open keeps its run listed and the next prune retries it.
+        side_files_gone = True
+        for suffix in (".ledger.jsonl", ".results.jsonl", ".report.json"):
             try:
-                (_dir() / f"{run.id}{suffix}").unlink()
+                (_dir() / f"{run.id}{suffix}").unlink(missing_ok=True)
+            except OSError:
+                side_files_gone = False
+        if side_files_gone:
+            try:
+                (_dir() / f"{run.id}.json").unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -415,7 +477,7 @@ def save_report(run_id: str, report: dict[str, Any]) -> None:
 
 
 def read_report(run_id: str) -> dict[str, Any] | None:
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return None
     try:
         raw = json.loads((_dir() / f"{run_id}.report.json").read_text(encoding="utf-8"))
@@ -521,6 +583,18 @@ def _dims_for(suite: SuiteInfo, query: ItemQuery) -> list[str]:
     return [dim]
 
 
+class _UnitCut(BudgetExhausted):
+    """The call budget ran out inside a unit; carries the rows it had already scored.
+
+    A budget stop is final (a resume refuses it), so the runner writes these rows
+    before the stop ends the run, or the answers they paid for are lost.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.rows = rows
+
+
 async def _score_unit(
     run: BenchRun,
     suite: SuiteInfo,
@@ -582,15 +656,18 @@ async def _score_unit(
                 row["stale"] = scorers.stale_hit(ranked, query.forbid_ids, k_max)
             row["noise"] = scorers.noise_share(ranked, query.gold_ids, k_max)
         if options.mode in ("answer", "both") and reader is not None and suite.needs_reader:
-            answered = await answer_query(
-                query,
-                hits,
-                scorer=suite.scorer,
-                reader=reader,
-                judge=judge,
-                budget=budget,
-                budget_chars=options.budget_chars,
-            )
+            try:
+                answered = await answer_query(
+                    query,
+                    hits,
+                    scorer=suite.scorer,
+                    reader=reader,
+                    judge=judge,
+                    budget=budget,
+                    budget_chars=options.budget_chars,
+                )
+            except BudgetExhausted as exc:
+                raise _UnitCut(rows) from exc
             row["correct"] = answered.correct
             row["abstained"] = answered.abstained
         rows.append(row)
@@ -762,6 +839,7 @@ async def run_bench(
                 _stop_if_cancelled(run)
                 unit = corpus.units[u_index]
                 store = f"bench/{run.id}/{unit.unit_id}"
+                cut: _UnitCut | None = None
                 await asyncio.to_thread(
                     _append,
                     run.id,
@@ -781,10 +859,17 @@ async def run_bench(
                         count = sum(len(s.messages) for s in unit.sessions)
                     ingest_ms = (time.monotonic() - started) * 1000.0
                     _stop_if_cancelled(run)
-                    scored = await _settle_and_score(
-                        run, suite, pid, target, unit, corpus, reader, judge, budget
-                    )
-                    rows = scored[0] if scored is not None else []
+                    try:
+                        scored = await _settle_and_score(
+                            run, suite, pid, target, unit, corpus, reader, judge, budget
+                        )
+                    except _UnitCut as exc:
+                        # Written before the reset, which can raise, and through a pause,
+                        # since a resume has no budget left to answer them again.
+                        cut, scored, rows = exc, None, []
+                        await _write_through_a_pause(_append_cut, run, pid, unit, exc.rows)
+                    else:
+                        rows = scored[0] if scored is not None else []
                     if scored is not None:
                         rows.append(
                             {
@@ -819,20 +904,21 @@ async def run_bench(
                 for row in rows:
                     row["provider"] = pid
                     row["unit"] = unit.unit_id
-                await asyncio.to_thread(_append, run.id, ".results.jsonl", rows)
+                # Drained per unit, so the client's block cap never drops a call and a
+                # unit run again replaces its own row rather than adding a second one.
+                # A cut unit's usage: its own key (a resume may redo and cut it), best effort.
+                key = f"usage:{secrets.token_hex(8)}" if cut is not None else "usage"
+                write = _write_through_a_pause if cut is not None else asyncio.to_thread
+                tags = {"provider": pid, "unit": unit.unit_id, "q": key}
+                with contextlib.suppress(OSError) if cut is not None else contextlib.nullcontext():
+                    await write(_append_unit, run.id, rows, target.usage, **tags)
+                if cut is not None:
+                    raise cut
                 progress["done"] = u_index + 1
                 run.llm_calls = run.options.max_llm_calls - (budget.max_calls - budget.used)
                 run.checkpoint = {"provider": p_index, "unit": u_index + 1}
                 await asyncio.to_thread(save, run)
                 notify(run)
-            usage = target.usage()
-            if usage.get("reported"):
-                await asyncio.to_thread(
-                    _append,
-                    run.id,
-                    ".results.jsonl",
-                    [{"provider": pid, "q": "usage", "dims": ["M12"], "cat": "usage", **usage}],
-                )
             timings = getattr(target, "timings", {})
             if timings:
                 await asyncio.to_thread(
@@ -869,12 +955,29 @@ async def run_bench(
         if run.state in ("done", "failed", "cancelled", "budget_exhausted"):
             run.finished_at = time.time()
         _live.pop(run.id, None)
-        for target in targets.values():
+        rest: list[dict[str, Any]] = []
+        for pid, target in targets.items():
+            try:
+                # What no finished unit drained (a unit that raised, a pause, the
+                # isolation probe), under a key of its own so a resume never replaces it.
+                left = target.usage()
+                if left.get("reported"):
+                    key = f"usage:{secrets.token_hex(8)}"
+                    rest.append(
+                        {"provider": pid, "q": key, "dims": ["M12"], "cat": "usage", **left}
+                    )
+            except Exception:  # noqa: BLE001 - a lost usage row never fails the run
+                logger.debug("draining a bench target's usage failed", exc_info=True)
             try:
                 await target.close()
             except Exception:  # noqa: BLE001 - closing a scratch target never fails the run
                 logger.debug("closing a bench target failed", exc_info=True)
         await asyncio.to_thread(save, run)
+        if rest:
+            try:
+                await asyncio.to_thread(_append, run.id, ".results.jsonl", rest)
+            except Exception:  # noqa: BLE001 - a lost usage row never fails the run
+                logger.debug("recording the bench targets' usage failed", exc_info=True)
         await asyncio.to_thread(prune)
         notify(run)
     return run

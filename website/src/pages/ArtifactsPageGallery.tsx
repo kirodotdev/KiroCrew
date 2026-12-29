@@ -20,6 +20,7 @@ import { KindPill, isoToTs } from '../components/library/LibraryTable'
 import type { LibraryDrag } from '../components/library/LibraryTable'
 import { WidgetThumb, ContentThumb, ImageThumb, WebAppThumb } from '../components/library/ArtifactThumbs'
 import { LiveSiteLink } from '../components/library/LiveSiteLink'
+import { ArtifactActionDetails, ArtifactActionsMenu, hasArtifactMenuItems } from '../components/library/artifactActions'
 import ErrorNotice from '../components/ErrorNotice'
 import Clickable from '../components/Clickable'
 import { i18nT } from '../i18n/t'
@@ -37,7 +38,8 @@ export type GridEntry = { kind: 'local'; key: string; art: Artifact }
 
 type LibCtx = {
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  /** Absent when this tab may not remove an artifact. */
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null
@@ -63,7 +65,7 @@ export function PublicationMark({ a, onOpen }: { a: Artifact; onOpen: (slug: str
       <Share2
         id={badgeId}
         size={12}
-        className={a.publication.last_error ? 'text-danger shrink-0' : a.publication.notice ? 'text-warn shrink-0' : 'text-ok shrink-0'}
+        className={a.publication.expired ? 'text-muted shrink-0' : a.publication.last_error ? 'text-danger shrink-0' : a.publication.notice ? 'text-warn shrink-0' : 'text-ok shrink-0'}
         aria-label={publicationBadgeLabel(a.publication, providerName)}
       >
         <title>{publicationBadgeLabel(a.publication, providerName)}</title>
@@ -74,9 +76,9 @@ export function PublicationMark({ a, onOpen }: { a: Artifact; onOpen: (slug: str
 
 /** A publication's last sync failure, inline under the card's name. Lifted
  *  above the open button so the hand-off is reachable; its clicks stay here
- *  instead of opening the card. */
+ *  instead of opening the card. None once the copy expired: the badge says so. */
 export function PublicationSyncError({ a }: { a: Artifact }) {
-  if (!a.publication?.last_error) return null
+  if (!a.publication?.last_error || a.publication.expired) return null
   return (
     <span role="presentation" className="relative z-10 block mt-1" onClick={(e) => e.stopPropagation()}>
       {/* The hand-off is on: a library card holds no unsaved input. */}
@@ -165,6 +167,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             {author && <span className="block text-[11px] text-muted mt-0.5">{i18nT('pages.artifactsPage.by_author', { author })}</span>}
             <LiveSiteLink slug={a.slug} />
             <PublicationSyncError a={a} />
+            <ArtifactActionDetails artifact={a} surface="list" />
           </div>
           <KindPill kind={a.kind} />
         </div>
@@ -207,6 +210,8 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
                 ? <Loader2 size={13} className="animate-spin" />
                 : <Star size={13} className={a.pinned ? 'fill-current' : ''} />}
             </button>
+            {/* With edition actions the pop-out moves into a "More actions" menu beside them. */}
+            {hasArtifactMenuItems() ? <ArtifactActionsMenu artifact={a} /> : (
             <button
               type="button"
               onClick={() => openPopout(a.slug, a.name)}
@@ -216,12 +221,14 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             >
               <ExternalLink size={13} />
             </button>
+            )}
             {/* `aria-disabled` while removing, not `disabled`: the press that
               * started the removal holds focus here, and a disabled button would
               * drop it to <body> when a failed removal leaves the card mounted.
               * No press claim: onDelete opens a modal confirm and only then
               * starts the removal, which flips `deleting` before the next
               * discrete event, so `deleting` alone refuses a second press. */}
+            {onDelete && (
             <button
               type="button"
               aria-disabled={deleting}
@@ -236,6 +243,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             >
               {deleting ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
             </button>
+            )}
           </div>
         </div>
       </div>
@@ -383,7 +391,7 @@ export function LibraryMasonry({
   /** Fill the remaining page height only when no remote sections need the page axis. */
   fillPage: boolean
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null

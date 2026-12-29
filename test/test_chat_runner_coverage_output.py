@@ -567,14 +567,18 @@ class TestMarkKiroSignedOut:
 class TestDeliverLinkedSlackMessage:
     @pytest.mark.asyncio
     async def test_no_slack_client_is_a_noop(self, tmp_path):
+        # Linked, with no client and no reconnect running: nothing to post through.
         state = _state(tmp_path)
         state.slack_client = None
+        state.slack_reconnect_wait = None
+        state.sessions.get_slack_link = MagicMock(return_value=("111.222", "C123"))
 
         await chat_runner._deliver_linked_slack_message(
             state, _slot(), state.sessions, "dashboard:x", "signed out"
         )
 
-        state.sessions.get_slack_link.assert_not_called()
+        state.sessions.get_slack_link.assert_called_once_with("dashboard:x")
+        assert state.slack_client is None
 
     @pytest.mark.asyncio
     async def test_unlinked_session_is_a_noop(self, tmp_path):
@@ -642,6 +646,7 @@ class TestCrossSurfaceReply:
         # so chunk_for_transport cannot compare it. 0 = not byte-capped, which
         # is the character path this test is about.
         transport.capabilities.max_message_bytes = 0
+        transport.send_markdown = transport.send_message
         link = MagicMock(channel_id="123", thread_id=None, channel_type="telegram")
 
         with patch.object(chat_runner, "_resolve_channel_target", return_value=(link, transport)):
@@ -656,6 +661,7 @@ class TestCrossSurfaceReply:
         transport.capabilities.max_message_chars = 4096
         transport.capabilities.max_message_bytes = 0
         transport.send_message.side_effect = RuntimeError("offline")
+        transport.send_markdown = transport.send_message
         link = MagicMock(channel_id="123", thread_id=None, channel_type="telegram")
 
         with (

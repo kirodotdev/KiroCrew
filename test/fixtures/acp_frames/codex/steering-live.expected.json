@@ -5,11 +5,12 @@
         "authStatus": {}
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
-        "acp": false,
+        "acp": true,
         "http": true,
         "sse": false
       },
@@ -18,18 +19,20 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
-        "subagents": {},
-        "systemPrompt": {}
+        "systemPrompt": {},
+        "title": {}
       }
     },
-    "agent_version": "2.3.0",
+    "agent_version": "2.15.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -46,7 +49,36 @@
     }
   },
   {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "active": true,
+          "description": "stub",
+          "label": "Custom model gateway"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
     "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
       {
         "category": "mode",
         "currentValue": "agent",
@@ -72,21 +104,6 @@
           {
             "name": "Default",
             "value": "default"
-          }
-        ],
-        "type": "select"
-      },
-      {
-        "category": "model",
-        "currentValue": "gpt-5-codex",
-        "description": "Model Codex uses for the session",
-        "id": "model",
-        "name": "Model",
-        "options": [
-          {
-            "description": null,
-            "name": "5 Codex",
-            "value": "gpt-5-codex"
           }
         ],
         "type": "select"
@@ -128,8 +145,30 @@
     "session_update": "session_info_update"
   },
   {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
     "frame": "response",
     "id": 4
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg_2",
+        "text": "STUB-REPLY-2"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-REPLY-2",
+      "thinking": false
+    }
   },
   {
     "action": "update",
@@ -141,12 +180,6 @@
       258400
     ],
     "usage_cost": null
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",

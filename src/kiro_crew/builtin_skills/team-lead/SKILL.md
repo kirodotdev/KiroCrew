@@ -1,6 +1,6 @@
 ---
 name: team-lead
-description: "Run a goal as a team when you can also do the work yourself: decide what you keep, dispatch the rest, and keep the status board honest. The delta over goal-conductor, which carries the dispatch, patrol and acceptance procedure this one points at. Load it when you are handed a goal, not a task."
+description: "Load it when you are handed a goal, not a task, and can also do the work yourself: run it as a team, decide what you keep, dispatch the rest, keep the status board honest. Procedure: goal-conductor's."
 ---
 
 # Team Lead
@@ -142,14 +142,14 @@ bind. Where a `message` would be refused outright, your prompt says so:
 
 ## 5. Running the team itself
 
-Five calls about the TEAM rather than about an item. Each one is decided by a
+Seven calls about the TEAM rather than about an item. Each one is decided by a
 mechanism that already exists, so none of them is a judgement you make from
 feel. Where a rule above already says WHAT to do, the paragraph here names only
 the mechanism that decides it.
 
 **Size waves by capacity, then give it back.** Size every wave, reseed waves
 included, by `resource_status` as goal-conductor's "Capacity decides the wave"
-says; that rule owns the per-posture counts. Then give the capacity back:
+and "Keep the host healthy" say. Then give the capacity back:
 `work_ledger_record` `action=close` the item once it is terminal and its result
 is read, and `session_close` the child, so the server's
 `MAX_SLOTS_PER_CREATOR` and `MAX_LIVE_SLOTS` ceiling frees a seat.
@@ -175,7 +175,7 @@ owner's consolidation verb rather than your merge mechanism.
 Round 0 says. A tracker that rules is a second lead, and two leads over one
 fleet is how an item gets dispatched twice.
 
-**One owner per shared file, one integrator per output, and a worker for the
+**One owner per shared artifact, one integrator per output, and a worker for the
 next step of its own line only**: your prompt's rules on owners and on worker
 reuse apply as written there.
 

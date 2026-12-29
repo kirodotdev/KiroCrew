@@ -4,7 +4,9 @@ build's guards and verification, and the orchestration with the heavy steps stub
 
 from __future__ import annotations
 
+import importlib
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -15,9 +17,10 @@ from wheel_engine_helpers import (
     _stub_children,
 )
 
-from kiro_crew.platform import wheel_engine
+from kiro_crew.platform import wheel_engine, wheel_engine_platform
 from kiro_crew.platform.wheel_engine import ManagedVenvLayout, WheelUpdateError, promote
 from kiro_crew.platform_compat import IS_POSIX
+from kiro_crew.release_channel import distribution_name
 
 # The engine is POSIX-only by construction: cli.sh is a POSIX installer, and
 # running_from_managed_venv() answers False on Windows, so no production path
@@ -26,6 +29,16 @@ from kiro_crew.platform_compat import IS_POSIX
 # venv bin/ layout — so they are skipped as a module rather than papered over
 # with per-test shims that would test nothing real.
 pytestmark = pytest.mark.skipif(not IS_POSIX, reason="the shadow-venv engine is POSIX-only")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its tree.
+
+    The cache is keyed on the path and its mtime, and a passed test's tmp dir is
+    deleted, so the next parameter can get the same path and read its dist-info.
+    """
+    importlib.invalidate_caches()
 
 
 _FEED_BASE = "https://updates.crew.kiro.dev"
@@ -37,6 +50,8 @@ class TestManifestFetchOrchestration:
     ) -> None:
         calls: list[str] = []
         raw = _raw(_manifest())
+        # A host no platform wheel is published for reads latest-cli.json alone.
+        monkeypatch.setattr(wheel_engine_platform, "host_wheel_tag", lambda: None)
         monkeypatch.setattr(
             wheel_engine,
             "_fetch_bytes",
@@ -55,6 +70,123 @@ class TestManifestFetchOrchestration:
         )
         assert calls == ["fetch", "verify"]
         assert payload["version"] == "9.9.9"
+
+
+class TestPlatformManifest:
+    """A host with a platform wheel reads ``latest-cli-<tag>.json`` first."""
+
+    _TAG = "manylinux_2_28_x86_64"
+
+    def _platform_raw(self, version: str = "9.9.9") -> bytes:
+        doc = _manifest(version=version)
+        doc["wheel_url"] = doc["wheel_url"].replace(
+            "-py3-none-any.whl", f"-py3-none-{self._TAG}.whl"
+        )
+        return _raw(doc)
+
+    def _fetch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: dict) -> list[str]:
+        urls: list[str] = []
+        monkeypatch.setattr(wheel_engine_platform, "host_wheel_tag", lambda: self._TAG)
+        self.workdirs: list[Path] = []
+        monkeypatch.setattr(
+            wheel_engine,
+            "_verify_signature",
+            lambda canonical, signature, workdir, **k: self.workdirs.append(workdir),
+        )
+
+        def fetch(url, cap, timeout, **_kw):
+            urls.append(url)
+            answer = answers[url.rsplit("/", 1)[-1]]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(wheel_engine, "_fetch_bytes", fetch)
+        return urls
+
+    def _call(self, tmp_path: Path, **kw):
+        return wheel_engine.fetch_verified_manifest(
+            channel="stable",
+            feed_base=_FEED_BASE,
+            artifact_base=_ARTIFACT_BASE,
+            workdir=tmp_path,
+            **kw,
+        )
+
+    def test_the_platform_manifest_names_the_platform_wheel(self, tmp_path, monkeypatch):
+        urls = self._fetch(
+            tmp_path,
+            monkeypatch,
+            {
+                "latest-cli.json": _raw(_manifest()),
+                f"latest-cli-{self._TAG}.json": self._platform_raw(),
+            },
+        )
+        payload = self._call(tmp_path)
+        assert payload["wheel_url"].endswith(f"-py3-none-{self._TAG}.whl")
+        assert urls == [
+            f"{_FEED_BASE}/feed/stable/latest-cli.json",
+            f"{_FEED_BASE}/feed/stable/latest-cli-{self._TAG}.json",
+        ]
+        # Each check gets its own scratch directory under the update's workdir: the
+        # no-/dev/fd fallback creates fixed names O_EXCL there.
+        assert len(set(self.workdirs)) == 2
+        assert all(w.parent == tmp_path for w in self.workdirs)
+
+    @pytest.mark.parametrize("code", [403, 404])
+    def test_an_absent_platform_manifest_falls_back_to_the_pure_wheel(
+        self, tmp_path, monkeypatch, code
+    ):
+        import urllib.error
+
+        absent = WheelUpdateError("could not fetch")
+        absent.__cause__ = urllib.error.HTTPError("u", code, "missing", {}, None)  # type: ignore[arg-type]
+        self._fetch(
+            tmp_path,
+            monkeypatch,
+            {f"latest-cli-{self._TAG}.json": absent, "latest-cli.json": _raw(_manifest())},
+        )
+        assert self._call(tmp_path)["wheel_url"].endswith("-py3-none-any.whl")
+
+    def test_a_network_failure_is_not_absence(self, tmp_path, monkeypatch):
+        self._fetch(
+            tmp_path,
+            monkeypatch,
+            {
+                f"latest-cli-{self._TAG}.json": WheelUpdateError("timed out"),
+                "latest-cli.json": _raw(_manifest()),
+            },
+        )
+        with pytest.raises(WheelUpdateError, match="timed out"):
+            self._call(tmp_path)
+
+    def test_a_platform_manifest_naming_the_pure_wheel_is_refused(self, tmp_path, monkeypatch):
+        self._fetch(
+            tmp_path,
+            monkeypatch,
+            {
+                "latest-cli.json": _raw(_manifest()),
+                f"latest-cli-{self._TAG}.json": _raw(_manifest()),
+            },
+        )
+        with pytest.raises(WheelUpdateError, match="canonical artifact URL"):
+            self._call(tmp_path)
+
+    def test_a_platform_manifest_for_another_version_falls_back(self, tmp_path, monkeypatch):
+        """A promoted stable or a mirrored insider publishes no platform wheels, so
+        the platform manifest still names the previous version: the channel's own
+        version wins and the pure wheel is installed."""
+        self._fetch(
+            tmp_path,
+            monkeypatch,
+            {
+                f"latest-cli-{self._TAG}.json": self._platform_raw(version="9.9.8"),
+                "latest-cli.json": _raw(_manifest()),
+            },
+        )
+        payload = self._call(tmp_path)
+        assert payload["version"] == "9.9.9"
+        assert payload["wheel_url"].endswith("-py3-none-any.whl")
 
 
 class TestPromotion:
@@ -297,6 +429,30 @@ class TestApplyWheelUpdateOrchestration:
             promoted / wheel_engine._SHADOW_SENTINEL
         ).exists(), "a promoted tree must never carry the incomplete sentinel"
 
+    def test_the_apply_builds_with_the_extras_this_tree_carries(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._wire(monkeypatch, tmp_path)
+        seen: list[object] = []
+
+        def build(wheel: Path, shadow: Path, *_args: object, **kwargs: object) -> None:
+            seen.append(kwargs.get("extras"))
+            (shadow / "bin").mkdir(parents=True)
+            (shadow / "pyvenv.cfg").write_text("")
+            (shadow / wheel_engine._SHADOW_SENTINEL).write_text("")
+
+        monkeypatch.setattr(wheel_engine, "build_shadow_venv", build)
+        # Not raising: the assertion below, not the setattr, is what pins the name,
+        # since a renamed read would hand the build the runner's own extras.
+        monkeypatch.setattr(wheel_engine, "_carried_extras", lambda: ("feishu",), raising=False)
+        wheel_engine.apply_wheel_update(
+            channel="stable",
+            feed_base=_FEED_BASE,
+            artifact_base=_ARTIFACT_BASE,
+            expected_version="9.9.9",
+        )
+        assert seen == [("feishu",)]
+
     def test_already_promoted_completes_launcher_handoff_without_rebuilding(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -332,6 +488,125 @@ class TestApplyWheelUpdateOrchestration:
         assert repointed == [True], "the launcher handoff must be completed"
         assert calls == [], "recovery must NOT re-fetch, re-download, or rebuild"
         assert not (promoted / wheel_engine._SHADOW_SENTINEL).exists()
+
+    def _promoted_9_9_9(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        *,
+        has_sdk: bool,
+        sdk_version: str = "1.4.0",
+    ) -> tuple[ManagedVenvLayout, list[str]]:
+        """9.9.9 promoted by the unattended update, whose own metadata pins lark-oapi
+        for `feishu`, while the running tree, the legacy venv, carries `feishu`."""
+        layout, calls = self._wire(monkeypatch, tmp_path)
+        running = layout.legacy / "bin" / "python3"
+        running.write_text("", encoding="utf-8")
+        running.chmod(0o755)
+        promoted = layout.versioned_tree("9.9.9")
+        (promoted / "bin").mkdir(parents=True)
+        (promoted / "pyvenv.cfg").write_text("")
+        (promoted / "bin" / "python3").write_text("")
+        (promoted / "bin" / "python3").chmod(0o755)
+        site = promoted / "lib" / "python3.12" / "site-packages"
+        installed = {distribution_name(): ('lark-oapi<2,>=1.4; extra == "feishu"', "aiohttp>=3")}
+        if has_sdk:
+            installed["lark-oapi"] = ()
+        for name, requires in installed.items():
+            version = sdk_version if name == "lark-oapi" else "9.9.9"
+            info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+            info.mkdir(parents=True)
+            lines = "".join(f"Requires-Dist: {r}\n" for r in requires)
+            (info / "METADATA").write_text(
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{lines}",
+                encoding="utf-8",
+            )
+        os.symlink(str(promoted.resolve()), str(layout.stable_link))
+        monkeypatch.setattr(wheel_engine, "_carried_extras", lambda: ("feishu",))
+        return layout, calls
+
+    def _rebuild(
+        self, monkeypatch: pytest.MonkeyPatch, calls: list[str], error: str = ""
+    ) -> list[object]:
+        """A build that replaces the tree at its name, as the real one does, and
+        records the extras it is handed; *error* fails it after the venv exists."""
+        extras: list[object] = []
+
+        def build(wheel: Path, shadow: Path, *_args: object, **kwargs: object) -> None:
+            calls.append("build")
+            extras.append(kwargs.get("extras"))
+            shutil.rmtree(shadow)
+            (shadow / "bin").mkdir(parents=True)
+            (shadow / "pyvenv.cfg").write_text("")
+            (shadow / wheel_engine._SHADOW_SENTINEL).write_text("")
+            if error:
+                raise WheelUpdateError(error)
+
+        monkeypatch.setattr(wheel_engine, "build_shadow_venv", build)
+        return extras
+
+    @pytest.mark.parametrize("has_sdk", [False, True], ids=["sdk-missing", "sdk-present"])
+    def test_an_already_promoted_tree_lacking_a_carried_extra_is_built_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_sdk: bool
+    ) -> None:
+        """The unattended update promoted 9.9.9 before lark-oapi reached the running
+        tree, so the update builds 9.9.9 again with `feishu`. A promoted tree that has
+        the SDK only gets the launcher handoff."""
+        layout, calls = self._promoted_9_9_9(monkeypatch, tmp_path, has_sdk=has_sdk)
+        extras = self._rebuild(monkeypatch, calls)
+        promoted = layout.versioned_tree("9.9.9")
+
+        result = self._apply()
+
+        assert result == promoted
+        assert layout.stable_link.resolve(strict=True) == promoted.resolve()
+        assert calls == ([] if has_sdk else ["manifest", "download", "build", "verify"])
+        assert extras == ([] if has_sdk else [("feishu",)])
+
+    def test_a_promoted_tree_with_the_sdk_outside_its_pin_is_built_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """lark-oapi 2.0 in the promoted tree does not meet 9.9.9's `<2,>=1.4` pin
+        for `feishu`, so it counts as missing and the release is built again."""
+        layout, calls = self._promoted_9_9_9(
+            monkeypatch, tmp_path, has_sdk=True, sdk_version="2.0.0"
+        )
+        extras = self._rebuild(monkeypatch, calls)
+
+        result = self._apply()
+
+        assert result == layout.versioned_tree("9.9.9")
+        assert calls == ["manifest", "download", "build", "verify"]
+        assert extras == [("feishu",)]
+
+    @pytest.mark.parametrize(
+        ("refused", "error"),
+        [
+            (True, "updates on this host follow the lts channel"),
+            (False, "pip install into the shadow venv exited 1"),
+        ],
+        ids=["refused", "pip"],
+    )
+    def test_a_failed_update_of_a_promoted_tree_leaves_the_running_tree_the_restart_target(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refused: bool, error: str
+    ) -> None:
+        """Installing 9.9.9 again fails, at the channel pin before anything is fetched or
+        in pip: a restart starts the running tree, not a 9.9.9 that lacks lark-oapi."""
+        layout, calls = self._promoted_9_9_9(monkeypatch, tmp_path, has_sdk=False)
+
+        def refuse(channel: str) -> None:
+            raise WheelUpdateError(error)
+
+        if refused:
+            monkeypatch.setattr(wheel_engine, "check_policy_channel", refuse)
+        else:
+            self._rebuild(monkeypatch, calls, error=error)
+
+        with pytest.raises(WheelUpdateError, match=error):
+            self._apply()
+
+        assert calls == ([] if refused else ["manifest", "download", "build"])
+        assert layout.stable_link.resolve(strict=True) == layout.legacy.resolve()
 
     def test_a_dangling_stable_link_is_rebuilt_not_reported_promoted(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -13,6 +13,9 @@ import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/
 import { api, ApiError, type CredentialRedactionState } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import OwnerOnly from '../../components/OwnerOnly'
+import StatusNotice from '../../components/StatusNotice'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { reportForError } from '../../utils/errorReport'
 
 /* ── Credential redaction toggle ─────────────────────────────────────────────
@@ -51,8 +54,9 @@ export function isOwnerGateRefusal(error: unknown): boolean {
   return errorCode(error) === STALE_OWNER_SESSION_CODE
 }
 
-function useCredentialRedactionRead() {
+function useCredentialRedactionRead(enabled: boolean) {
   return useQuery<CredentialRedactionState>({
+    enabled,
     queryKey: ['credential-redaction'],
     queryFn: api.credentialRedaction,
     // An owner-gated refusal is a fact about the viewer, not a transient:
@@ -64,7 +68,8 @@ function useCredentialRedactionRead() {
 
 function CredentialRedactionCard() {
   const qc = useQueryClient()
-  const { data, isLoading, isError, error, isFetching, refetch } = useCredentialRedactionRead()
+  const held = useOwnerOnlyAction('credential_redaction.write')
+  const { data, isLoading, isError, error, isFetching, refetch } = useCredentialRedactionRead(!held)
   const set = useMutation({
     mutationFn: (enabled: boolean) => api.setCredentialRedaction(enabled),
     onSuccess: state => {
@@ -91,7 +96,14 @@ function CredentialRedactionCard() {
 
   return (
     <SettingsCard>
-      {isLoading ? (
+      {held ? (
+        // The gateway refuses a teammate this read, so it is not asked.
+        <StatusNotice
+          tone="info"
+          message={i18nT('pages.settings.securityPanel.credential_redaction_owner_only')}
+          testId="credential-redaction-owner-only"
+        />
+      ) : isLoading ? (
         <div data-testid="credential-redaction-loading" aria-busy="true">
           <SkeletonToggleRow />
         </div>
@@ -110,7 +122,9 @@ function CredentialRedactionCard() {
           {(view.locked_by_policy || refusedByPolicy) && (
             <p id={LOCKED_NOTE_ID} className="flex items-center gap-1.5 m-0 text-[12px] text-muted" data-testid="credential-redaction-locked">
               <Lock size={12} className="shrink-0" aria-hidden />
-              {i18nT('pages.settings.securityPanel.credential_redaction_locked')}
+              {view.locked_by_policy && view.locked_by_edition
+                ? i18nT('pages.settings.securityPanel.credential_redaction_locked_edition')
+                : i18nT('pages.settings.securityPanel.credential_redaction_locked')}
             </p>
           )}
           {/* A rejected PUT is an error the agent can usually fix (an owner-gate
@@ -171,7 +185,11 @@ export function RedactionAllowedHostsCard() {
   })
   const revoke = useMutation({
     mutationFn: ({ workspace, host }: { workspace: string; host: string }) => api.redactionRevokeHost(workspace, host),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] }),
+    onSuccess: () => {
+      // The bell's briefs carry the links the gateway blocked, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
+      return queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+    },
   })
   const rows = Object.entries(data?.workspaces ?? {}).flatMap(([workspace, hosts]) => hosts.map(host => ({ workspace, host })))
   return (
@@ -229,7 +247,7 @@ export function RedactionSection() {
         <CredentialRedactionCard />
       </SettingsSection>
       <SettingsSection title={i18nT('pages.settings.securityPanel.redaction_allowed_hosts_section')}>
-        <RedactionAllowedHostsCard />
+        <OwnerOnly action="security_policy.write"><RedactionAllowedHostsCard /></OwnerOnly>
       </SettingsSection>
     </>
   )

@@ -266,8 +266,14 @@ def test_wiring_with_admission_off_claims_no_queueing_or_containment(monkeypatch
         assert caps.queueing is CapabilityState.DISABLED
         assert caps.containment is CapabilityState.DISABLED
         assert caps.containment_level is EnforcementLevel.NONE
-        with pytest.raises(LookupError):
+        with pytest.raises(people.UsageOff):
             wiring.admission_usage()
+        # The People page reads it as a setting, not as a failed count.
+        view = people.people_view(
+            local_operator_principal("local-app"), [], reg=people.ObservedPeople()
+        )
+        assert view["usage_off"] is True
+        assert view["usage_available"] is False
     finally:
         wiring.uninstall()
 
@@ -283,7 +289,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
         return f"refused:{reason.value if reason else ''}"
 
     out = await turn_gate.run_channel_turn(
-        session_key="slack:1", text="hi", automation=False, run=run, refused=refused
+        session_key="slack:1", text="hi", automation=False, run=run, refused=refused, owner=""
     )
     assert out == "answered"
 
@@ -293,7 +299,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
 
     monkeypatch.setattr(service, "admit", refuse)
     out = await turn_gate.run_channel_turn(
-        session_key="slack:2", text="hi", automation=True, run=run, refused=refused
+        session_key="slack:2", text="hi", automation=True, run=run, refused=refused, owner=""
     )
     assert out == "refused:crew_queue_full"
     assert seen["budget_key"] == ag.AUTOMATION_PRINCIPAL.id
@@ -319,7 +325,14 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
         # The real handler checks in_channel_turn() and runs its body on re-entry.
         calls.append(turn_gate.in_channel_turn())
 
-    args = {"slack": _Slack(), "channel": "C1", "text": "hi", "thread_ts": None, "msg_ts": "1.2"}
+    args = {
+        "slack": _Slack(),
+        "channel": "C1",
+        "user_id": "U1",
+        "text": "hi",
+        "thread_ts": None,
+        "msg_ts": "1.2",
+    }
     await turn_gate.run_slack_message(handler, args)
     assert calls == [True]
 
@@ -335,15 +348,15 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
 
 @pytest.fixture
 def native_slack(monkeypatch):
+    from kiro_crew import platform_compat
     from kiro_crew import safety_override as overrides
-    from kiro_crew import safety_override_grant
     from kiro_crew.slack import handler
 
     grant = overrides.SafetyOverride()
     monkeypatch.setattr(overrides, "sel", Mock())
     monkeypatch.setattr(overrides, "yolo_policy_permits", lambda: True)
     monkeypatch.setattr(overrides, "_yolo_policy_permitted_now", lambda: True)
-    ManualClock(start=50_000.0).install(monkeypatch, safety_override_grant)
+    monkeypatch.setattr(platform_compat, "deadline_now", ManualClock(start=50_000.0).monotonic)
     monkeypatch.setattr(handler, "safety_override", lambda: grant)
     monkeypatch.setattr(handler, "_owner_id", "UOWNER")
     monkeypatch.setattr(handler, "_dashboard_state", None)
@@ -402,6 +415,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
             automation=False,
             run=running,
             refused=refused,
+            owner="",
         )
     )
     command = None
@@ -434,7 +448,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
         if revoked:
             assert "🔒 YOLO mode disabled." in replies
         if user == "UOTHER":
-            assert "⛔ Owner-only command." in replies
+            assert any(reply.startswith("⛔ Only the owner can use that.") for reply in replies)
     finally:
         release.set()
         if command is not None and not command.done():

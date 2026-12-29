@@ -133,7 +133,7 @@ def test_handler_signature(domain: str) -> None:
 
 #: Modules in the package that are not tool domains: the tool table and its
 #: dashboard port. Every other module must be a registered domain.
-_SUPPORT_MODULES = frozenset({"table", "dashboard_client"})
+_SUPPORT_MODULES = frozenset({"table", "dashboard_client", "app_tools_owner_actions"})
 
 
 def test_domain_modules_covers_the_package() -> None:
@@ -207,7 +207,9 @@ def test_the_session_control_rows_are_the_strict_rows() -> None:
     table = _dashboard_table()
     assert SESSION_CONTROL_TOOLS == table.names("strict")
     session_rows = {
-        n for n in table.names() if n.startswith("session_") or n in ("work_dispatch", "crew_list")
+        n
+        for n in table.names()
+        if n.startswith("session_") or n in ("work_dispatch", "crew_list", "worker_capabilities")
     }
     assert session_rows == set(SESSION_CONTROL_TOOLS)
 
@@ -235,6 +237,8 @@ def test_the_dashboard_advertises_its_rows_in_order(monkeypatch) -> None:
     # Held on: with it off, `tools/list` drops `backend` from two rows on purpose
     # (test_session_harness_preview.py), which is not what this test compares.
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
+    # Held on for the same reason: with it off, `work_dispatch` drops `guidance`.
+    monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     # Held off, the default: `crew_list` is then the one row not listed.
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
 

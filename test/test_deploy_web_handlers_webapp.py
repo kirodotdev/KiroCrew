@@ -10,7 +10,7 @@ banner sentence carries no jargon; a pending confirm survives a deploy that rais
 from __future__ import annotations
 
 import json as _j2
-import os
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -218,50 +218,52 @@ def test_resolve_webapp_public_dir_uses_a_supplied_artifact_without_reading_agai
 def test_reaper_remediation_is_a_runnable_absolute_command(monkeypatch, tmp_path):
     """The bare script name was not runnable: it is on nobody's PATH.
 
-    The path is also not a constant — installs rooted at ``~/.kirocrew`` and at
-    ``~/.kiro/crew`` both occur — so it is resolved from the live skills dir
-    rather than spelled out.
+    The path is also not a constant -- it depends on where Kiro Crew is
+    installed -- so it is resolved from the packaged skill rather than spelled out.
     """
-    import kiro_crew.skills as skills_mod
+    import kiro_crew.deploy as deploy_pkg
 
     fake_skills = tmp_path / "skills"
-    monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake_skills)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", fake_skills)
     cmd = handlers._reaper_remediation("myprofile", "us-west-2")
-    assert cmd.startswith(str(fake_skills))
-    assert cmd.endswith("--profile myprofile --region us-west-2")
-    assert "artifact-deploy/scripts/install-reaper.sh" in cmd.replace(os.sep, "/")
+    script, *flags = shlex.split(cmd)
+    assert script == (fake_skills / "artifact-deploy" / "scripts" / "install-reaper.sh").as_posix()
+    assert flags == ["--profile", "myprofile", "--region", "us-west-2"]
+
+
+class _UnresolvableRoot:
+    """A packaged skills root whose every path join raises, like an unresolvable root."""
+
+    def __truediv__(self, _other: object) -> object:
+        raise RuntimeError("no skills root")
 
 
 def test_reaper_remediation_survives_an_unresolvable_skills_root(monkeypatch):
     """Remediation text must never be what breaks the 409."""
-    import kiro_crew.skills as skills_mod
+    import kiro_crew.deploy as deploy_pkg
 
-    def boom():
-        raise RuntimeError("no skills root")
-
-    monkeypatch.setattr(skills_mod, "skills_dir", boom)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", _UnresolvableRoot())
     cmd = handlers._reaper_remediation("p", "r")
     assert cmd == "install-reaper.sh --profile p --region r"
 
 
 def test_base_remediation_names_the_template_by_absolute_path(monkeypatch, tmp_path):
-    import kiro_crew.skills as skills_mod
+    import kiro_crew.deploy as deploy_pkg
 
     fake_skills = tmp_path / "skills"
-    monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake_skills)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", fake_skills)
     cmd = handlers._base_remediation("myprofile", "us-west-2")
-    template = str(fake_skills / "artifact-deploy" / "templates" / "base-stack.yaml")
-    assert f"--template-file {template} " in cmd
-    assert cmd.endswith("install-reaper.sh --profile myprofile --region us-west-2")
+    words = shlex.split(cmd)
+    template = (fake_skills / "artifact-deploy" / "templates" / "base-stack.yaml").as_posix()
+    assert words[words.index("--template-file") + 1] == template
+    assert words[-5].endswith("install-reaper.sh")
+    assert words[-4:] == ["--profile", "myprofile", "--region", "us-west-2"]
 
 
 def test_base_remediation_survives_an_unresolvable_skills_root(monkeypatch):
-    import kiro_crew.skills as skills_mod
+    import kiro_crew.deploy as deploy_pkg
 
-    def boom():
-        raise RuntimeError("no skills root")
-
-    monkeypatch.setattr(skills_mod, "skills_dir", boom)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", _UnresolvableRoot())
     cmd = handlers._base_remediation("", "")
     assert cmd == (
         "aws cloudformation deploy --stack-name kirocrew-deploy-base "
@@ -600,3 +602,29 @@ def test_pending_confirm_readds_entry_when_deploy_raises(monkeypatch, tmp_path):
     assert "TimeoutExpired" in body["details"]
     # And the entry is retryable rather than lost.
     assert [e["site_id"] for e in pending_mod.list_pending()] == ["shopfront"]
+
+
+def test_remediation_names_the_packaged_skill_not_the_data_home_copy(monkeypatch, tmp_path):
+    """The owner runs these outside the sandbox; the data-home copy is agent-writable."""
+    import kiro_crew.deploy as deploy_pkg
+    import kiro_crew.skills as skills_mod
+
+    data_home_skills = tmp_path / "data-home-skills"
+    monkeypatch.setattr(skills_mod, "skills_dir", lambda: data_home_skills)
+    packaged = deploy_pkg._SKILLS_DIR / "artifact-deploy"
+    words = shlex.split(handlers._base_remediation("p", "us-west-2"))
+    template = words[words.index("--template-file") + 1]
+    script = words[words.index("&&") + 1]
+    assert template == (packaged / "templates" / "base-stack.yaml").as_posix()
+    assert script == (packaged / "scripts" / "install-reaper.sh").as_posix()
+    assert Path(template).is_file() and Path(script).is_file()
+    assert str(data_home_skills) not in handlers._base_remediation("p", "us-west-2")
+
+
+def test_base_step_comes_before_the_reaper_step(monkeypatch, tmp_path):
+    import kiro_crew.deploy as deploy_pkg
+
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", tmp_path / "skills")
+    base, reaper = handlers._base_remediation("p", "r").split(" && ")
+    assert base.startswith("aws cloudformation deploy --stack-name kirocrew-deploy-base ")
+    assert reaper == handlers._reaper_remediation("p", "r")

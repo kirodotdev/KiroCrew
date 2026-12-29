@@ -6,6 +6,8 @@ import { updateSlotFolder } from '../store/dashboardSlice'
 import { setAgentSwitchNotice } from '../store/chatSlice'
 import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { readsOfflineNow } from '../lib/offlineReading'
 
 /* The session the user last moved here, in memory only: it marks a move, so a
  * session created into a folder, or seen after a reload, is never marked. */
@@ -16,6 +18,7 @@ export function setMovedSlot(key: string | null) {
   movedSlot = key
   movedListeners.forEach(l => l())
 }
+registerModuleStateReset(() => setMovedSlot(null))
 export function useMovedSlot(): string | null {
   return useSyncExternalStore(cb => { movedListeners.add(cb); return () => { movedListeners.delete(cb) } }, () => movedSlot)
 }
@@ -62,6 +65,9 @@ export function useMoveSlotToFolder(): (
   const { mutate } = useMoveSlotMutation({ reportRollback: true })
   // `mutate` is referentially stable across renders, so the returned callback is too.
   return useCallback((slotKey: string, folderId: string | null, opts?: MoveSlotOptions) => {
+    // An embedded pane offline moves nothing: the optimistic move would show a
+    // filing the gateway never receives.
+    if (readsOfflineNow(store.getState().dashboard)) return
     mutate({ slotKey, folderId, onCommitted: opts?.onCommitted })
   }, [mutate])
 }

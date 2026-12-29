@@ -39,6 +39,7 @@ export const IMPORTABLE_EXT_KINDS: Record<string, Artifact['kind']> = {
   '.svg': 'svg',
   '.json': 'json',
   '.txt': 'text',
+  '.canvas': 'canvas',
 }
 
 /**
@@ -135,23 +136,4 @@ export async function planFileImport(file: File): Promise<ImportPlanResult> {
   const content = decodeTextStrict(bytes)
   if (content === null) return { ok: false, reason: 'not-text' }
   return { ok: true, plan: { name: file.name, kind, content } }
-}
-
-/**
- * True when the store did NOT round-trip the imported text verbatim.
- *
- * The artifacts API redacts credential-like material out of `content` on every
- * READ (`handlers/artifacts.py::_serialize` runs `redact_exfiltration_urls()` +
- * `redact_credentials()`), while the POST stores what it was given. A file
- * carrying real credential material therefore lands verbatim but reads back as
- * placeholders — and the next edit from the dashboard would save those
- * placeholders over the imported text, silently destroying it.
- *
- * Comparing the created artifact's returned content against what was sent
- * detects exactly that case. `returned` is typed `unknown` because a response
- * without a `content` field must not be read as "redacted": absent content is
- * not evidence of a mismatch.
- */
-export function wasContentRedacted(sent: string, returned: unknown): boolean {
-  return typeof returned === 'string' && returned !== sent
 }

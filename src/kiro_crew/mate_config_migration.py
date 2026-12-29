@@ -34,12 +34,15 @@ from typing import Any, Callable
 
 from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
+from kiro_crew.build_reuse import one_build
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.hook_event_governance import CARRIED_NAME_KEY
 from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
     has_mate_config,
+    mate_id_of_file,
     source_agents_dir,
     write_mate_spec,
 )
@@ -50,8 +53,9 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     _limiting_settings,
     carried_policy,
     carry_restrictions,
+    record_carry,
 )
-from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried
+from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
     MATE_CONDUCTOR_AGENT,
     MATE_WORKER_AGENT,
@@ -119,11 +123,16 @@ def _read_ledger() -> dict[str, Any]:
 
 
 def _write_ledger(data: dict[str, Any]) -> None:
-    from kiro_crew.atomic_write import atomic_write
+    """Rewrite the ledger in place; every caller holds ``mate_ledger_lock.ledger_lock``.
+
+    A running Linux sandbox bind-mounts the ledger read-only, and a rename over it
+    would detach that seal, so the record keeps its inode.
+    """
+    from kiro_crew.atomic_write import rewrite_in_place
 
     path = _ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
+    rewrite_in_place(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
 
 
 def _names(data: dict[str, Any]) -> set[str]:
@@ -378,6 +387,23 @@ def _crew_owned_shadow(cfg: KiroCrewConfig, name: str) -> Any:
     return path
 
 
+def _put_back(target: Any, path: Any) -> None:
+    """Move a retired private copy *target* back to *path*, recorded as Crew's copy first, so
+    the move's new change time cannot make its hooks read as the owner's."""
+    import os
+
+    from kiro_crew.host_import_ledger import crew_written
+
+    payload = target.read_bytes()
+    try:
+        doc = json.loads(payload)
+        hooks = doc.get("hooks") if isinstance(doc, dict) else True
+    except ValueError:
+        hooks = True  # hooks that cannot be told are recorded too
+    with crew_written(path, hooks, payload=payload, copied=True):
+        os.replace(target, path)
+
+
 def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], None]:
     """Move crewmate *name*'s private copy *path* out of the agents folder and drop its lineage.
 
@@ -414,7 +440,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
         try:
             agent_state.clear_fork_info(name)
         except BaseException:
-            os.replace(target, path)
+            _put_back(target, path)
             raise
     refresh_materialized_agents(heal_default=False)
     logger.info("crewmate migration: retired %s's private copy to %s", name, target)
@@ -422,7 +448,7 @@ def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], No
     def undo() -> None:
         with agent_mod.agents_spec_lock(agents_dir):
             if not path.exists():
-                os.replace(target, path)
+                _put_back(target, path)
             agent_state.set_fork_info(name, info["forked_from"], info["private_to"])
         refresh_materialized_agents(heal_default=False)
         logger.info("crewmate migration: put %s's private copy back at %s", name, path)
@@ -475,6 +501,23 @@ def moved_from_agents() -> frozenset[str]:
     )
 
 
+def _unsafe_row(name: object, member_id: str) -> bool:
+    """Whether row *name* or its *member_id* is not one path component; logs a warning.
+
+    Both become file names (``mates/agents/<name>.json``, the member directory), so a
+    stored row that names a path is left alone. The row's values are not logged.
+    """
+    from kiro_crew.members import is_single_path_component
+
+    if is_single_path_component(name) and (not member_id or is_single_path_component(member_id)):
+        return False
+    logger.warning(
+        "crewmate migration: row %r skipped: its name or member_id is not a single path component",
+        str(name)[:40],
+    )
+    return True
+
+
 def _mint_candidates(cfg: KiroCrewConfig) -> set[str]:
     """The used rows with no ``member_id`` that move once given an identity. Reads only.
 
@@ -498,21 +541,23 @@ def _mint_candidates(cfg: KiroCrewConfig) -> set[str]:
     for name, binding in cfg.agents.items():
         if name in ("default", getattr(cfg, "default_agent", "")):
             continue
+        if _unsafe_row(name, ""):
+            continue
         if str(getattr(binding, "member_id", "") or "").strip():
             continue
         if is_legacy_binding(name, binding) or getattr(binding, "source", "") not in (
             _IDENTITY_SOURCES
         ):
             continue
-        if not _on_unowned_user_spec(getattr(binding, "kiro_agent", "")):
-            continue
+        # Before the spec lookup, which reads every agent spec: most rows were never used.
         try:
             if not _chatted(cfg, name, sessions_dir):
                 continue
         except HistoryUnreadable as exc:
             logger.info("crewmate migration: %r kept as it is: %s", name, exc)
             continue
-        out.add(name)
+        if _on_unowned_user_spec(getattr(binding, "kiro_agent", "")):
+            out.add(name)
     return out
 
 
@@ -574,12 +619,17 @@ def _candidates(
     ``member_id``, ones already on their own file, and moved ones. A binding with
     no ``kiro_agent`` maps to ``""`` and is read as the default template.
     """
+    from kiro_crew.agent import claimed_agent_names
+
     out: dict[str, str] = {}
     ledger = _read_ledger()
+    claimed: frozenset[str] | None = None
     for name, binding in cfg.agents.items():
         if name == "default":
             continue
         member_id = str(getattr(binding, "member_id", "") or "").strip()
+        if _unsafe_row(name, member_id):
+            continue
         if not member_id and name not in minting:
             logger.debug("crewmate migration: %r has no member id; not a crewmate", name)
             continue
@@ -600,10 +650,14 @@ def _candidates(
         # (``mate_worker.member_chat_agent``), so it moves as a row bound to that
         # template does (owner decision in docs/decisions, case N5); it stays recorded as ``""``,
         # the value the repoint compares against.
-        if source == name and has_mate_config(name) and not _shadowed_by_user_agent(name):
-            # A file that a user-level spec still shadows is not read yet: a move
-            # that stopped before retiring its private copy is resumed.
-            continue
+        if source == name and has_mate_config(name):
+            # The folder is read once for all crewmates: a name no spec claims has no shadow.
+            if claimed is None:
+                claimed = claimed_agent_names(paths_mod.kiro_agents_dir())
+            if name not in claimed or not _shadowed_by_user_agent(name):
+                continue
+            # A file that a user-level spec still shadows is not read yet: a move that
+            # stopped before retiring its private copy is resumed.
         out[name] = source
     return out
 
@@ -673,27 +727,28 @@ def _describe(label: str, tokens: set[tuple[str, ...]]) -> str:
 
 
 def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
-    """``(event, entry)`` for every hook *spec* declares, each entry canonical."""
+    """``(event, entry)`` per hook in *spec*, canonical, a carried name as ``<Event>/<name>``."""
     hooks = spec.get("hooks")
     if isinstance(hooks, list):
-        # The array form: each entry names its own event (``trigger``, or ``event``).
-        return {
-            (
-                (
-                    str(e.get("trigger") or e.get("event") or "hook")
-                    if isinstance(e, dict)
-                    else "hook"
-                ),
-                _canon(e),
-            )
-            for e in hooks
-        }
+        from kiro_crew.mate_spec_policy import hook_names
+
+        # The object-form entry the worker fires, named over the whole list; else by its own event.
+        names = hook_names("", hooks)
+        found: set[tuple[str, str]] = set()
+        for e in hooks:
+            twin = object_form_hooks([e], names) if isinstance(e, dict) else None
+            named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
+            raw = {(str(named or "hook"), _canon(e))}
+            found |= raw if twin is None else _hook_entries({"hooks": twin})
+        return found
     if not isinstance(hooks, dict):
         return set()
     out: set[tuple[str, str]] = set()
     for event, entries in hooks.items():
         for entry in entries if isinstance(entries, list) else [entries]:
-            out.add((str(event), _canon(entry)))
+            name = entry.get(CARRIED_NAME_KEY) if isinstance(entry, dict) else None
+            tail = {CARRIED_NAME_KEY: name.partition("/")[2] if isinstance(name, str) else None}
+            out.add((str(event), _canon({**entry, **tail} if isinstance(entry, dict) else entry)))
     return out
 
 
@@ -1114,7 +1169,7 @@ def _governed_source(source_agent: str) -> dict[str, Any]:
         raw = agent_specs.load_agent_spec(source_agents_dir(source_agent), source_agent)
     except agent_specs.AgentSpecUnreadable as exc:
         raise MateConfigError(str(exc)) from exc
-    raw_prompt = raw.get("prompt")
+    raw_prompt = agent_specs.spec_prompt(raw)
     if not (isinstance(raw_prompt, str) and raw_prompt.strip()):
         # A prompt-less agent resolves to the engine's fallback text, which is
         # not something the agent carried, so it is no addition to the worker.
@@ -1199,7 +1254,7 @@ def _read_back(name: str) -> dict[str, Any]:
     """The written file as the worker merge reads it (``resolve_worker_spec``)."""
     mates_dir = paths_mod.mate_agents_dir()
     spec = agent_specs.load_agent_spec(mates_dir, name)
-    prompt = spec.get("prompt")
+    prompt = agent_specs.spec_prompt(spec)
     if isinstance(prompt, str) and prompt.strip():
         spec["prompt"] = agent_specs.resolve_prompt(spec, agent_id=name, agents_dir=mates_dir)
     else:
@@ -1227,9 +1282,9 @@ def repair_partial_platform_servers() -> list[str]:
     except OSError:
         return repaired
     for path in files:
-        name = path.stem
-        if is_mate_service_agent(name):
-            # The generated conductor and worker specs share the folder.
+        name = mate_id_of_file(path)
+        if not name or is_mate_service_agent(name):
+            # Not a Bot's own file; the generated conductor and worker specs share the folder.
             continue
         try:
             with agents_spec_lock(path.parent):
@@ -1257,17 +1312,22 @@ def migrate_existing_crewmates(
     del work_dir
     report = MigrationReport()
     repair_partial_platform_servers()
+    from kiro_crew.mate_held_rescope import rescope_held_limits
     from kiro_crew.mate_mount_repair import restore_withheld_mounts
     from kiro_crew.mate_policy_repair import restore_dropped_policy
 
     # Before the moves, so only a Bot an earlier start moved is read.
     restore_withheld_mounts(cfg)
     restore_dropped_policy(cfg)
+    rescope_held_limits()
     try:
         cfg = cfg or KiroCrewConfig.load()
         paths_mod.mate_agents_dir().mkdir(parents=True, exist_ok=True)
-        to_mint = _mint_candidates(cfg)
-        candidates = _candidates(cfg, to_mint)
+        # Each row asks which spec declares a name, so one block reads each spec once. The
+        # scan alone: a move below grants tools by governance answers it must read fresh.
+        with one_build():
+            to_mint = _mint_candidates(cfg)
+            candidates = _candidates(cfg, to_mint)
         if not candidates:
             report.threads_repointed = repoint_moved_threads()
             return report
@@ -1293,10 +1353,13 @@ def migrate_existing_crewmates(
     changes: dict[str, str] = {}
     #: Per crewmate, the restrictions its worker could not carry exactly.
     held: dict[str, list[dict[str, str]]] = {}
-    #: Per crewmate, the ``member_id`` its held restrictions were recorded under.
+    #: Per crewmate carried, the names it gave hooks (``mate_restriction_carry.NAMES_KEY``).
+    rows: dict[str, list[dict[str, str]]] = {}
+    #: Per crewmate, the ``member_id`` its held restrictions and hook names are recorded under.
     held_as: dict[str, str] = {}
     for name, source in candidates.items():
         label = _label(cfg, name)
+        agent = source or _DEFAULT_TEMPLATE
         if source == MATE_CONDUCTOR_AGENT:
             # Bound to the conductor already (the first crewmate a fresh install
             # creates): its chat runs where it will keep running, so it owes no
@@ -1312,12 +1375,17 @@ def migrate_existing_crewmates(
                 continue
             verified.append(name)
             continue
-        shadow = _crew_owned_shadow(cfg, name) if _shadowed_by_user_agent(name) else None
+        # A hit is kept for the pass; only a miss is looked up again below, as a
+        # spec another process held open may be readable by then. A crewmate on
+        # its own file is a candidate only because ``_candidates`` found it shadowed.
+        on_own_file = source == name and has_mate_config(name)
+        shadowed = on_own_file or _shadowed_by_user_agent(name)
+        shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro
             # Crew wrote: it moves, and the copy is retired before its repoint.
             retire[name] = shadow
-        elif _shadowed_by_user_agent(name):
+        elif shadowed or _shadowed_by_user_agent(name):
             # A user-level agent Kiro Crew does not own carries the crewmate's id,
             # so a file under that id would never be read: resolution prefers the
             # user level. Kept where it is, said once; that spec is never written.
@@ -1353,7 +1421,9 @@ def migrate_existing_crewmates(
                 continue
             # Its held limits are recorded just before its repoint, once this
             # start has written and proven the file it moves onto.
-            fallback, held[name] = carry_restrictions(cfg, base, name, raw, fallback)
+            fallback, held[name], rows[name] = carry_restrictions(
+                cfg, base, name, raw, fallback, agent
+            )
             try:
                 _write_file(name, fallback)
                 _read_back(name)
@@ -1379,7 +1449,7 @@ def migrate_existing_crewmates(
             report.dry_run_failed[name] = reason
             logger.warning("crewmate migration: %s stays on %r because %s", label, source, reason)
             continue
-        planned, held[name] = carry_restrictions(cfg, base, name, old, planned)
+        planned, held[name], rows[name] = carry_restrictions(cfg, base, name, old, planned, agent)
         try:
             _write_file(name, planned)
             written = _read_back(name)
@@ -1438,15 +1508,11 @@ def migrate_existing_crewmates(
             ) -> None:
                 # Intent first: the thread pass is owed before the binding moves.
                 _record_migrated(name, source, moved=False)
-                if held.get(name):
+                if name in rows:
                     # Under the identity this move just gave the row, before it is
-                    # published, so its sessions find its held limits.
-                    from kiro_crew.mate_held_rules import record_held
-
-                    allocated = cfg.agents.get(name)
-                    member_id = getattr(allocated, "member_id", "") or ""
-                    record_held(name, member_id, held[name])
-                    held_as[name] = member_id
+                    # published, so its sessions find its held limits and hook names.
+                    held_as[name] = member_id = getattr(cfg.agents.get(name), "member_id", "") or ""
+                    record_carry(name, member_id, held.get(name) or None, rows[name])
                 if name in retire:
                     undos.append(_retire_shadow(cfg, name, retire[name]))
 

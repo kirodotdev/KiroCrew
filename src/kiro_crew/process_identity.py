@@ -392,7 +392,8 @@ async def record_live_children_after_turn(source: Any) -> None:
     one bounded, swallowing call to ``refresh_process_tree``: a turn never
     fails or hangs on this walk. A cancellation propagates (as it does on the
     teardown path); a caller running this from a ``finally`` beside a resource
-    release must run that release FIRST, both because this is bounded at
+    release must run that release FIRST (or hold the cancel until it ran, as the
+    dashboard turn's ``_close_event_stream`` does), both because this is bounded at
     :data:`TREE_REFRESH_TIMEOUT` seconds and because a cancel here would
     otherwise skip a release sequenced after it.
 
@@ -598,6 +599,20 @@ async def process_survived_async(handle: ProcessHandle) -> bool:
     return await loop.run_in_executor(subprocess_executor(), process_survived, handle)
 
 
+def _log_pending_drain(
+    exc: platform_compat.WindowsTreeDrainPending, root: str, *, who: str, key: str
+) -> None:
+    """Log a Windows tree drain the cleanup sweep still owns as one WARNING, not an ERROR."""
+    logger.warning(
+        "%s: Windows tree of %s did not finish one bounded drain pass for %s (%d member(s) "
+        "pending cleanup); its handles stay pinned and the cleanup sweep keeps reaping it",
+        who,
+        root,
+        key,
+        exc.pending,
+    )
+
+
 async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> str | None:
     """Finish the tree a gone leader left behind, or say why it could not be.
 
@@ -619,6 +634,9 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
     * Verified, but no identity-verified member still in it vouches for it
       (:func:`_group_member_vouches`): once our members are gone the number is
       free for another tree, so the group is not signalled -- reported.
+    * Either of those two first gets a moment to end by itself
+      (:func:`_group_emptied`): the members of a leader that just exited are
+      often exiting too, and a group that ends is a finished tree.
     * Vouched for: ``os.killpg`` on the retained id, behind the same broadcast
       guard ``kill_process_tree`` carries. ``ProcessLookupError`` from it is the
       group emptying between the probe and the signal -- nothing to kill; any
@@ -664,6 +682,9 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
                 handle.start_id,
                 platform_compat.SIGKILL,
             )
+        except platform_compat.WindowsTreeDrainPending as exc:
+            _log_pending_drain(exc, f"exited pid {pid}", who=who, key=key)
+            return f"Windows tree cleanup incomplete for exited pid {pid}: {failure_name(exc)}"
         except Exception as exc:
             failure = failure_name(exc)
             logger.error(
@@ -693,6 +714,13 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
     if not platform_compat.pgroup_exists(number):
         logger.debug("%s: process group %d of exited pid %d is empty for %s", who, number, pid, key)
         return None
+    if pgid is not None and await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _group_member_vouches, handle
+    ):
+        return await _signal_retained_group(handle, who=who, key=key, leader_alive=False)
+    if await _group_emptied(number):
+        logger.debug("%s: process group %d of exited pid %d ended for %s", who, number, pid, key)
+        return None
     if pgid is None:
         logger.error(
             "%s: pid %d exited but process group %d still has members and was not verified "
@@ -706,22 +734,36 @@ async def _finish_gone_leader(handle: ProcessHandle, *, who: str, key: str) -> s
             f"pid {pid} exited but its process group {number} still has members and could not "
             "be verified as this run's; not signalled"
         )
-    if not await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _group_member_vouches, handle
-    ):
-        logger.error(
-            "%s: process group %d of exited pid %d still has members but none could be "
-            "verified as this run's; not signalled (%s)",
-            who,
-            pgid,
-            pid,
-            key,
-        )
-        return (
-            f"pid {pid} exited and its process group {pgid} still has members, but none could "
-            "be verified as this run's; not signalled"
-        )
-    return await _signal_retained_group(handle, who=who, key=key, leader_alive=False)
+    logger.error(
+        "%s: process group %d of exited pid %d still has members but none could be "
+        "verified as this run's; not signalled (%s)",
+        who,
+        pgid,
+        pid,
+        key,
+    )
+    return (
+        f"pid {pid} exited and its process group {pgid} still has members, but none could "
+        "be verified as this run's; not signalled"
+    )
+
+
+#: How long a gone leader's group that may not be signalled has to end by itself.
+_GROUP_SETTLE_READS = 20
+_GROUP_SETTLE_SECS = 0.05
+
+
+async def _group_emptied(pgid: int) -> bool:
+    """Whether process group *pgid* ends by itself within the settle time.
+
+    A leader that exits takes its children with it, but not in the same instant: one
+    that is still exiting, or that nobody has reaped yet, is a member for the probe.
+    """
+    for _ in range(_GROUP_SETTLE_READS):
+        await asyncio.sleep(_GROUP_SETTLE_SECS)
+        if not platform_compat.pgroup_exists(pgid):
+            return True
+    return False
 
 
 async def _signal_retained_group(
@@ -852,6 +894,9 @@ async def _kill_pinned_windows_tree(
     except ValueError as exc:
         logger.error("%s: kill guard refused pid %r for %s", who, pid, key)
         return failure_name(exc)
+    except platform_compat.WindowsTreeDrainPending as exc:
+        _log_pending_drain(exc, f"pid {pid}", who=who, key=key)
+        return f"Windows tree cleanup incomplete for pid {pid}: {failure_name(exc)}"
     except Exception as exc:
         failure = failure_name(exc)
         logger.error(
@@ -1479,7 +1524,9 @@ async def kill_verified_process(
                 failure = await _finish_gone_leader(handle, who=who, key=key)
             except OSError as exc:
                 failure = failure_name(exc)
-        if failure is not None:
+        # A pending drain is logged once, as a WARNING, where it is caught
+        # (``_log_pending_drain``): the sweep still owns it, so no second ERROR.
+        if failure is not None and platform_compat.WindowsTreeDrainPending.__name__ not in failure:
             logger.error("%s: SIGKILL of pid %d failed for %s: %s", who, pid, key, failure)
         return join_failures(
             failure,

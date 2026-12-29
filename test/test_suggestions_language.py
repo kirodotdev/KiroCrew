@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from user_rate_limit_helpers import _start_rate_limit_minute
 
 from kiro_crew import suggestions
 from kiro_crew.config.loader import KiroCrewConfig
@@ -152,6 +153,105 @@ async def test_a_slow_regeneration_after_a_language_switch_never_blocks_a_reques
     assert cache.suggestions == [{"text": "続ける", "kind": "code"}]
 
 
+@pytest.mark.asyncio
+async def test_the_answer_names_its_language_before_during_and_after_a_change(monkeypatch) -> None:
+    release = asyncio.Event()
+
+    async def _held_oneliner(_sessions, _prompt, **_kw):
+        await asyncio.wait_for(release.wait(), timeout=30)
+        return json.dumps([{"text": "Weiter", "kind": "code"}])
+
+    monkeypatch.setattr(suggestions, "_build_context", lambda _state: _CONTEXT)
+    monkeypatch.setattr(suggestions, "run_bg_oneliner", _held_oneliner)
+    state = _state()
+    cache = _cached(state, "en")
+
+    try:
+        # Before: the set was written for the language that is set.
+        _configure(monkeypatch, "en")
+        body = await asyncio.wait_for(_get(state), timeout=30)
+        assert (body["language"], body["language_changed"]) == ("en", False)
+
+        # During: the old set is still served, and the answer says whose it is.
+        _configure(monkeypatch, "de")
+        body = await asyncio.wait_for(_get(state), timeout=30)
+        assert body["suggestions"] == [{"text": "Keep going", "kind": "code"}]
+        assert (body["language"], body["language_changed"], body["stale"]) == ("en", True, True)
+        assert cache._task is not None
+    finally:
+        release.set()
+        if cache._task is not None:
+            await asyncio.wait_for(cache._task, timeout=30)
+
+    # After: the new set carries the new tag.
+    body = await asyncio.wait_for(_get(state), timeout=30)
+    assert body["suggestions"] == [{"text": "Weiter", "kind": "code"}]
+    assert (body["language"], body["language_changed"], body["stale"]) == ("de", False, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("written_for", "now", "changed"),
+    [("", "", False), ("", "de", True), ("de", "", True)],
+    ids=["none-set", "first-choice", "taken-away"],
+)
+async def test_a_first_choice_and_taking_the_language_away_count_as_a_change(
+    monkeypatch, written_for, now, changed
+) -> None:
+    release = asyncio.Event()
+
+    async def _held_oneliner(_sessions, _prompt, **_kw):
+        # The new set is not written before the answer is read.
+        await asyncio.wait_for(release.wait(), timeout=30)
+        return "[]"
+
+    monkeypatch.setattr(suggestions, "_build_context", lambda _state: _CONTEXT)
+    monkeypatch.setattr(suggestions, "run_bg_oneliner", _held_oneliner)
+    state = _state()
+    cache = _cached(state, written_for)
+    _configure(monkeypatch, now)
+
+    try:
+        body = await asyncio.wait_for(_get(state), timeout=30)
+    finally:
+        release.set()
+        if cache._task is not None:
+            await asyncio.wait_for(cache._task, timeout=30)
+
+    assert (body["language"], body["language_changed"]) == (written_for, changed)
+
+
+@pytest.mark.asyncio
+async def test_the_language_is_read_after_the_wait_for_a_first_generation(monkeypatch) -> None:
+    async def _oneliner_during_a_change(_sessions, _prompt, **_kw):
+        _configure(monkeypatch, "de")  # the language changes while the set is written
+        return json.dumps([{"text": "Keep going", "kind": "code"}])
+
+    monkeypatch.setattr(suggestions, "_build_context", lambda _state: _CONTEXT)
+    monkeypatch.setattr(suggestions, "run_bg_oneliner", _oneliner_during_a_change)
+    _configure(monkeypatch, "en")
+
+    body = await asyncio.wait_for(_get(_state()), timeout=30)
+
+    assert body["suggestions"] == [{"text": "Keep going", "kind": "code"}]
+    # Both flags go by the same reading: the set just written is stale already.
+    assert (body["language"], body["language_changed"], body["stale"]) == ("en", True, True)
+
+
+@pytest.mark.asyncio
+async def test_a_set_never_written_is_for_the_language_set_now(monkeypatch) -> None:
+    async def _generation_raises(_state, **_kw):
+        raise RuntimeError("no set written")
+
+    _configure(monkeypatch, "de")
+    monkeypatch.setattr(suggestions, "generate_suggestions", _generation_raises)
+
+    body = await asyncio.wait_for(_get(_state()), timeout=30)
+
+    assert (body["suggestions"], body["generated_at"]) == ([], 0)
+    assert (body["language"], body["language_changed"]) == ("de", False)
+
+
 # All a new install has to offer: no memory and no sessions, so the context is a
 # time line under the 50-character floor that grounds a model call.
 _THIN_CONTEXT = "## Current Time\nMonday 09:00"
@@ -186,3 +286,45 @@ async def test_a_generation_that_yields_nothing_is_an_empty_list(monkeypatch, on
     monkeypatch.setattr(suggestions, "run_bg_oneliner", oneliner)
 
     assert await suggestions.generate_suggestions(_state(), ui_language="zh-CN") == []
+
+
+def _paused(monkeypatch: pytest.MonkeyPatch) -> tuple[SimpleNamespace, list[float]]:
+    """A state on KAS inside the minute after Kiro's per-user rate limit."""
+    now = _start_rate_limit_minute(monkeypatch)
+    state = SimpleNamespace(
+        sessions=SimpleNamespace(_configured_bg_backend_raw=lambda: "kas"),
+        _background_tasks=set(),
+    )
+    return state, now
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["first", "force", "stale"])
+async def test_no_generation_and_no_cache_write_under_the_rate_limit(monkeypatch, path) -> None:
+    _configure(monkeypatch, "en")
+    prompts = _capture_prompts(monkeypatch, json.dumps([{"text": "Fresh", "kind": "code"}]))
+    state, now = _paused(monkeypatch)
+    cache = suggestions.get_suggestions_cache(state)
+    if path == "stale":
+        cache.suggestions = [{"text": "Keep going", "kind": "code"}]
+        cache.generated_at = 1.0  # far past the interval
+        cache.language = "en"
+    before = (list(cache.suggestions), cache.generated_at)
+    query = "?force=1" if path == "force" else ""
+    request = make_mocked_request("GET", f"/api/suggestions{query}", app={"state": state})
+
+    body = json.loads((await suggestions.api_suggestions(request)).text)
+    if cache._task is not None:
+        await cache._task
+
+    assert prompts == []
+    assert (cache.suggestions, cache.generated_at) == before
+    assert body["suggestions"] == before[0]  # empty: the welcome screen shows its own cards
+
+    now[0] += 60.0  # the minute is over
+    request = make_mocked_request("GET", f"/api/suggestions{query}", app={"state": state})
+    await suggestions.api_suggestions(request)
+    if cache._task is not None:
+        await cache._task
+    assert len(prompts) == 1
+    assert cache.suggestions == [{"text": "Fresh", "kind": "code"}]

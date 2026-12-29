@@ -1,0 +1,4 @@
++12
+The advisory history audit's suspicious-command list in `denied_rules` gains a PowerShell or
+cmd form of several actions its POSIX entries cover, plus a one-line comment naming the group
+(#52459). The list stays report-only; nothing is refused.

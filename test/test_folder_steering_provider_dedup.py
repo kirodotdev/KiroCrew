@@ -13,6 +13,7 @@ document. These pins hold both directions at the collector and at the builder.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ import pytest
 from kiro_crew import agent_sdk, folder_steering
 from kiro_crew.acp import skill_projection as projection
 from kiro_crew.acp.types import (
+    ACP_BACKEND_ANTIGRAVITY,
     PROVIDER_LABEL_BY_BACKEND,
     PROVIDER_LABEL_CODEX,
     PROVIDER_LABEL_DEEPSEEK,
@@ -101,6 +103,7 @@ def _opt_out(project: Path) -> None:
         (PROVIDER_LABEL_CODEX, False, True),
         (PROVIDER_LABEL_OPENCODE, False, True),
         (PROVIDER_LABEL_PI, False, True),
+        (PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY], False, True),
         (PROVIDER_LABEL_DEEPSEEK, False, False),
         ("acme-config-authored-harness", False, False),
         (None, False, False),
@@ -279,6 +282,7 @@ def _launch_provider(project: Path, documents: dict[str, str]):
         native_context_documents=dict(documents),
         native_steering=False,
         member_dispatch_mounted=None,
+        loads_project_memory=False,
     )
 
 
@@ -704,7 +708,9 @@ def test_opencode_and_pi_receive_project_and_global_steering_once_and_not_agents
     """OpenCode and Pi read no ``.kiro/steering`` tree themselves, so Crew's load
     sends the project and global steering once, at session start and after a
     compaction. An ``inclusion: auto`` document stays out, and so does the
-    project's ``AGENTS.md``, which each harness reads from its working directory."""
+    project's ``AGENTS.md``, which each harness reads from its working directory.
+    Antigravity shares the trees-once half of this (its dedicated test below);
+    its ``AGENTS.md`` arrives through the load instead."""
     _declare([SHIPPED_STEERING_RESOURCE])
     _write(trees["project"] / "AGENTS.md", AGENTS_GUIDE)
     _write(
@@ -726,20 +732,161 @@ def test_opencode_and_pi_receive_project_and_global_steering_once_and_not_agents
     assert AGENTS_GUIDE not in msg
 
 
+def _claude_provider(project: Path, envelope: str):
+    """A real Claude Code ``AcpProvider`` on *project*: ``"default"`` built the session
+    envelope with no ``settingSources``, ``"excluded"`` built it on the project-owned
+    settings path (``["user"]``), ``"none"`` built no envelope yet."""
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+    from kiro_crew.providers.acp import AcpProvider
+
+    provider = AcpProvider(acp_backend=ACP_BACKEND_CLAUDE, work_dir=str(project), model="auto")
+    client = provider._client
+    if envelope == "excluded":
+        client._claude_local_settings_excluded = True
+        client._claude_inline_settings = {}
+    if envelope != "none":
+        client._claude_session_meta()
+    return provider
+
+
+#: Project memory files that bring ``<project>/AGENTS.md`` into a Claude Code session.
+_IMPORTING_MEMORY = {
+    "claude-dir-import": {".claude/CLAUDE.md": "@../AGENTS.md\n"},
+    "root-import": {"CLAUDE.md": "# Project\n\nSee @AGENTS.md for the rules.\n"},
+}
+
+
+def _claude_provider_turn(tmp_path, trees, provider, *, fresh: bool) -> str:
+    msg, _ = _builder(tmp_path).build_message(
+        "hello",
+        fresh,
+        "dashboard:claude",
+        provider_type=PROVIDER_CLAUDE_CODE,
+        project=str(trees["project"]),
+        steering_dirs=(),
+        needs_reinjection=not fresh,
+        context_provider=provider,
+    )
+    return msg
+
+
+@pytest.mark.parametrize("fresh", [True, False], ids=["fresh", "after-compaction"])
+@pytest.mark.parametrize("memory", list(_IMPORTING_MEMORY), ids=list(_IMPORTING_MEMORY))
+def test_claude_leaves_out_an_agents_md_its_project_memory_imports(tmp_path, trees, fresh, memory):
+    """A Claude Code session that loads the project's memory files reads the
+    ``AGENTS.md`` its ``CLAUDE.md`` imports, so Crew's load leaves that file out, at
+    session start and after a compaction; the project's other steering still arrives."""
+    _declare([SHIPPED_STEERING_RESOURCE])
+    _write(trees["project"] / "AGENTS.md", AGENTS_GUIDE)
+    for rel, body in _IMPORTING_MEMORY[memory].items():
+        _write(trees["project"] / rel, body)
+    provider = _claude_provider(trees["project"], "default")
+    msg = _claude_provider_turn(tmp_path, trees, provider, fresh=fresh)
+    assert AGENTS_GUIDE not in msg
+    for rule in (PROJECT_RULE, GLOBAL_RULE):
+        assert msg.count(rule) == 1, rule
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks")
+def test_claude_leaves_out_an_agents_md_its_claude_md_links_to(tmp_path, trees):
+    """``CLAUDE.md`` that is a link to ``AGENTS.md`` is that file, read by Claude Code."""
+    _declare([SHIPPED_STEERING_RESOURCE])
+    _write(trees["project"] / "AGENTS.md", AGENTS_GUIDE)
+    try:
+        (trees["project"] / "CLAUDE.md").symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    provider = _claude_provider(trees["project"], "default")
+    assert AGENTS_GUIDE not in _claude_provider_turn(tmp_path, trees, provider, fresh=True)
+
+
+@pytest.mark.parametrize("fresh", [True, False], ids=["fresh", "after-compaction"])
+@pytest.mark.parametrize(
+    ("envelope", "memory"),
+    [
+        pytest.param("excluded", {".claude/CLAUDE.md": "@../AGENTS.md\n"}, id="excluded-path"),
+        pytest.param("none", {".claude/CLAUDE.md": "@../AGENTS.md\n"}, id="not-started"),
+        pytest.param(None, {".claude/CLAUDE.md": "@../AGENTS.md\n"}, id="no-provider"),
+        pytest.param("default", {"CLAUDE.md": "# Project\n"}, id="no-import"),
+        pytest.param("default", {"CLAUDE.md": "```\n@AGENTS.md\n```\n"}, id="fenced-import"),
+        pytest.param(
+            "default", {"CLAUDE.md": "Write `see @AGENTS.md here` first.\n"}, id="code-span"
+        ),
+        pytest.param("default", {"CLAUDE.local.md": "@AGENTS.md\n"}, id="local-memory-file"),
+    ],
+)
+def test_claude_keeps_agents_md_without_both_facts(tmp_path, trees, fresh, envelope, memory):
+    """Crew keeps its copy unless the live session loads the project's memory files
+    AND one of them directly imports or links to ``AGENTS.md``: the excluded settings
+    path, a session not started, no provider, and a memory file that does not import
+    it (none, only inside a fence or a code span, or a file not counted) all keep it."""
+    _declare([SHIPPED_STEERING_RESOURCE])
+    _write(trees["project"] / "AGENTS.md", AGENTS_GUIDE)
+    for rel, body in memory.items():
+        _write(trees["project"] / rel, body)
+    provider = None if envelope is None else _claude_provider(trees["project"], envelope)
+    msg = _claude_provider_turn(tmp_path, trees, provider, fresh=fresh)
+    assert msg.count(AGENTS_GUIDE) == 1
+
+
+@pytest.mark.parametrize(
+    ("envelope", "loads"),
+    [("default", True), ("excluded", False), ("none", False)],
+)
+def test_the_claude_client_records_whether_its_envelope_left_the_project_tier_in(
+    tmp_path, envelope, loads
+):
+    """Read from the envelope actually built: no ``settingSources`` means Claude Code
+    loads the project's memory files; ``["user"]`` or no envelope yet does not, and a
+    reset of the process clears the record."""
+    provider = _claude_provider(tmp_path, envelope)
+    assert provider.loads_project_memory is loads
+    assert provider._client.loads_project_memory is loads
+    provider._client._reset_state()
+    assert provider.loads_project_memory is False
+
+
 def test_crew_loads_spec_steering_names_exactly_the_harnesses_handed_no_spec():
-    """kiro-cli and KAS load the trees themselves; the others have no path yet."""
+    """kiro-cli and KAS load the trees themselves; the others read no kiro agent spec."""
     labels = set(PROVIDER_LABEL_BY_BACKEND.values())
+    antigravity_label = PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY]
     assert {label for label in labels if acp_driver.crew_loads_spec_steering(label)} == {
         PROVIDER_CLAUDE_CODE,
         PROVIDER_LABEL_CODEX,
         PROVIDER_LABEL_OPENCODE,
         PROVIDER_LABEL_PI,
+        antigravity_label,
     }
     assert {label for label in labels if acp_driver.reads_project_agents_md(label)} == {
         PROVIDER_LABEL_CODEX,
         PROVIDER_LABEL_OPENCODE,
         PROVIDER_LABEL_PI,
     }
+
+
+@_needs_pinned_walk
+def test_antigravity_loads_spec_steering_once_and_delivers_project_agents_md_once(tmp_path, trees):
+    """Antigravity ACP 1.4.4 does not read ``AGENTS.md`` from the session cwd
+    (measured live), so Crew injects the spec's ``.kiro/steering`` trees
+    once (deduped from folder steering) AND delivers the project's ``AGENTS.md``
+    through the steering load."""
+    _declare([SHIPPED_STEERING_RESOURCE])
+    _write(trees["project"] / "AGENTS.md", "AGENTS-GUIDE-antigravity")
+    msg, _ = _builder(tmp_path).build_message(
+        "hello",
+        True,
+        "dashboard:antigravity",
+        provider_type=PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY],
+        project=str(trees["project"]),
+        steering_dirs=trees["dirs"],
+    )
+    section = msg[msg.index(FOLDER_STEERING_HEADER) :]
+    for rule in (PROJECT_RULE, GLOBAL_RULE, OWN_RULE):
+        assert msg.count(rule) == 1, rule
+    assert section.count(OWN_RULE) == 1
+    assert PROJECT_RULE not in section
+    assert GLOBAL_RULE not in section
+    assert msg.count("AGENTS-GUIDE-antigravity") == 1
 
 
 def test_one_unglobbable_entry_does_not_empty_the_others(tmp_path, trees):

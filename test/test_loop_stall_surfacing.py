@@ -27,12 +27,17 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import (
+    LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT,
     LOOP_STALL_EXIT_AFTER_MAX,
     LOOP_STALL_EXIT_AFTER_MIN,
     KiroCrewConfig,
     _clamp_security_bounds,
     consume_managed_service_launch_environment,
+    launched_as_managed_service,
     load_loop_stall_exit_after,
     resolve_loop_stall_exit_after,
 )
@@ -43,6 +48,8 @@ from kiro_crew.dashboard.crash_dump_store import (
     dumps_with_stacks,
 )
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+from kiro_crew.pod.config import PodConfig
+from kiro_crew.pod.runtime import build_pod_env
 
 
 def _dump(tmp_path: Path, name: str = "loopstall-20260803T000000Z.txt") -> Path:
@@ -206,6 +213,86 @@ class TestLoopStallBudgetConfig:
         assert resolve_loop_stall_exit_after({}, launch_environment) == 90
         assert resolve_loop_stall_exit_after({}, environment) == 25
 
+    def test_pod_gateway_uses_the_managed_budget(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.delenv("KIROCREW_SERVICE_MANAGED", raising=False)
+        environment = build_pod_env(PodConfig.load(), tmp_path / "home", 7999, tmp_path / "co")
+
+        launch_environment = consume_managed_service_launch_environment(environment)
+
+        assert resolve_loop_stall_exit_after({}, launch_environment) == (
+            LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT
+        )
+        explicit = {"loop_stall_exit_after_secs": 25}
+        assert resolve_loop_stall_exit_after(explicit, launch_environment) == 25
+        # Every descendant of a pod gateway is still in that pod.
+        assert environment["KIROCREW_POD"] == "1"
+        assert "KIROCREW_SERVICE_MANAGED" not in launch_environment
+
+    @pytest.mark.parametrize(
+        ("marker", "expected"),
+        [
+            ("1", LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT),
+            ("0", 25),
+            ("", 25),
+            ("true", 25),
+            (None, 25),
+        ],
+    )
+    def test_supervised_marker_selects_the_managed_budget(
+        self, marker: str | None, expected: int
+    ) -> None:
+        environment = {} if marker is None else {"KIROCREW_SUPERVISED": marker}
+
+        launch_environment = consume_managed_service_launch_environment(environment)
+
+        assert resolve_loop_stall_exit_after({}, launch_environment) == expected
+        assert launch_environment.get("KIROCREW_SUPERVISED") == marker
+        assert "KIROCREW_SUPERVISED" not in environment
+        assert "KIROCREW_SUPERVISED" not in platform_compat.kept_for_reexec()
+
+    def test_supervised_marker_beside_the_other_markers(self) -> None:
+        environment = {
+            "KIROCREW_SERVICE_MANAGED": "1",
+            "KIROCREW_POD": "1",
+            "KIROCREW_SUPERVISED": "1",
+        }
+
+        launch_environment = consume_managed_service_launch_environment(environment)
+
+        assert launch_environment == {
+            "KIROCREW_SERVICE_MANAGED": "1",
+            "KIROCREW_POD": "1",
+            "KIROCREW_SUPERVISED": "1",
+        }
+        assert environment == {"KIROCREW_POD": "1"}
+        kept = platform_compat.kept_for_reexec()
+        assert "KIROCREW_SERVICE_MANAGED" not in kept
+        assert "KIROCREW_SUPERVISED" not in kept
+        assert resolve_loop_stall_exit_after({}, launch_environment) == 90
+
+    def test_supervised_marker_leaves_explicit_budget_and_service_identity(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config.loader import _invalidate_config_cache
+
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"loop_stall_exit_after_secs": 25}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+        monkeypatch.delenv("KIROCREW_SERVICE_MANAGED", raising=False)
+        monkeypatch.setenv("KIROCREW_SUPERVISED", "1")
+        _invalidate_config_cache()
+        try:
+            launch_environment = consume_managed_service_launch_environment()
+
+            assert load_loop_stall_exit_after(launch_environment) == 25
+            assert "KIROCREW_SUPERVISED" not in os.environ
+            assert platform_compat.kept_for_reexec()["KIROCREW_SUPERVISED"] == "1"
+            assert launched_as_managed_service() is False
+        finally:
+            _invalidate_config_cache()
+
     def test_operator_budget_is_preserved_for_managed_services(self) -> None:
         explicit = {"loop_stall_exit_after_secs": 25}
         assert resolve_loop_stall_exit_after(explicit, {"KIROCREW_SERVICE_MANAGED": "1"}) == 25
@@ -219,8 +306,8 @@ class TestLoopStallBudgetConfig:
         )
         watchdog.start()
         try:
-            # The alarm is armed for the 90 s managed budget.
-            assert arms == [90]
+            # The 90 s managed budget: the alarm is its backstop, one budget late.
+            assert arms == [180]
         finally:
             watchdog.stop()
 

@@ -303,13 +303,14 @@ async function main() {
   await page.locator('textarea[data-composer-input]').click()
   await page.keyboard.type(DRAFT)
   await page.waitForTimeout(300)
-  const narrowPlusMenuAbsent = (await page.getByTitle('Add files & options').count()) === 0
-  await page.getByTestId('composer-more-trigger').click()
+  // One "+" menu on a phone too, and no ⋯ overflow beside it.
+  const narrowOverflowAbsent = (await page.getByTestId('composer-more-trigger').count()) === 0
+  await page.getByTitle('Add files & options').click()
   await page.waitForTimeout(400)
-  await page.screenshot({ path: `${OUT}/5-narrow-overflow-entry-point.png` })
-  // Sketch has to still be reachable: the row is capped at two controls, so the
-  // pencil BECAME this trigger. If Sketch vanished, the fix would have traded one
-  // unreachable action for another.
+  await page.screenshot({ path: `${OUT}/5-narrow-plus-menu-entry-point.png` })
+  // Sketch has to still be reachable: the row is capped at two controls, so it
+  // is a row in "+". If Sketch vanished, one unreachable action would replace
+  // another.
   const narrowSketchReachable = (await page.getByTitle('Sketch').count()) > 0
   await page.getByTestId('composer-collapse-row').click()
   await page.waitForTimeout(900)
@@ -351,7 +352,7 @@ async function main() {
     draftAfterRestore: restoredValue,
     draftSurvived: restoredValue === DRAFT,
     // The narrow layout, at 390px.
-    narrowPlusMenuAbsent,
+    narrowOverflowAbsent,
     narrowBarSurvivedReload: narrowRestoredFromReload,
     narrowSketchStillReachable: narrowSketchReachable,
     narrowCollapseWorked: narrowCollapsed,
@@ -386,12 +387,10 @@ async function main() {
   if (!report.draftSurvived) failures.push(`draft lost: got ${JSON.stringify(restoredValue)}`)
   // The narrow layout is asserted, not merely photographed: this is the half that
   // shipped broken, and a frame nobody opens would not have caught it.
-  if (!narrowPlusMenuAbsent) {
-    failures.push('at 390px the "+" drop-up still mounted, so this run did not exercise the touch host at all')
-  }
+  if (!narrowOverflowAbsent) failures.push('at 390px a ⋯ overflow still mounted beside "+"')
   if (!narrowCollapsed) failures.push('at 390px the collapse gesture did not reach the composer')
   if (!narrowComposerGone) failures.push('at 390px the composer stayed mounted while collapsed')
-  if (!narrowSketchReachable) failures.push('at 390px Sketch lost its host when the pencil became the overflow trigger')
+  if (!narrowSketchReachable) failures.push('at 390px Sketch lost its host in the "+" menu')
   // The persistence claim, measured rather than asserted in prose: the collapse is
   // a PREFERENCE, and that it outlives a reload is exactly why a focus gesture
   // that silently no-ops while collapsed is a standing dead end and not a blip.

@@ -158,6 +158,12 @@ class _Log:
     def read_messages(self, session_key: str) -> list[dict]:
         return list(self._rows)
 
+    def read_newest_first(self, session_key, consume, *, chained=False):
+        return consume(reversed(self._rows))
+
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self._rows))
+
 
 class TestAcpPromptSeam:
     def _replay(self, text: str) -> str:
@@ -383,7 +389,7 @@ class TestEveryGovernedPath:
         """A save whose pass runs in full whatever the setting (``always_scan``: a
         teammate's turn) never reads the entry the owner's save built with it off."""
         from kiro_crew.dashboard import chat_persistence
-        from kiro_crew.dashboard.slot_persistence.transcript_merge import _row_digest
+        from kiro_crew.dashboard.row_digests import row_digest
         from kiro_crew.security.redaction_switch import always_scan
 
         token = _github_token()
@@ -398,7 +404,7 @@ class TestEveryGovernedPath:
             if build == "entry":
                 return chat_persistence._build_message_entry(dict(row), attachments=attachments)
             entry, _line = chat_persistence._build_message_line(
-                dict(row), attachments=attachments, digest=_row_digest(row)
+                dict(row), attachments=attachments, digest=row_digest(row)
             )
             return entry
 
@@ -1291,11 +1297,20 @@ def _callee(call: ast.Call) -> str:
 
 @functools.lru_cache(maxsize=1)
 def _source_texts() -> dict[str, str]:
+    """Every ``src/`` module's text, read once for this file's tests (about 190 MiB)."""
     return {
         path.relative_to(_SRC).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(_SRC.rglob("*.py"))
         if "/tests/" not in path.as_posix() and not path.name.endswith("_test.py")
     }
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _release_source_texts():
+    """Drop the cached texts when this module ends: pytest keeps the module for the
+    session, so the cache would otherwise stay resident for the rest of the worker."""
+    yield
+    _source_texts.cache_clear()
 
 
 def _source_modules(*needles: str) -> dict[str, ast.Module]:
@@ -1318,7 +1333,8 @@ class TestEveryOutputSiteIsListed:
 
     #: Callers of ``messaging.renderer.display_safe_for`` that open no seam and run no
     #: full pass: inside a seam their caller opened they follow the setting, and
-    #: outside one they keep redacting.
+    #: outside one they keep redacting. A caller of ``log_redaction.redact_log_shapes``
+    #: listed here says why it runs that pass itself.
     _FOLLOWS_ITS_CALLER = {
         "dashboard/messaging_api/channel_delivery.py": (
             "the send legs: inside api_send_message's CHANNELS seam they follow the setting; "
@@ -1327,6 +1343,15 @@ class TestEveryOutputSiteIsListed:
         "messaging/cards/render.py": "a card rendered for the post or the turn that carries it",
         "messaging/inbound_spool.py": "the restart notice that quotes a spooled message back",
         "notifications/bridge_transport.py": "measures a note's shown length and sends nothing",
+        "platform/update_provider.py": (
+            "runs the log line's shape pass on an update command's whole output before the "
+            "logged excerpt is cut; its Bearer pass runs whatever the setting"
+        ),
+        "slack/thread_jobs.py": (
+            "slack_display: the !jobs reply inside the Slack handler's CHANNELS seam follows the "
+            "setting; a background job's stop notice reaches it outside any seam and keeps "
+            "redacting"
+        ),
     }
 
     def test_the_tables_cover_the_seams(self):
@@ -1400,13 +1425,15 @@ class TestEveryOutputSiteIsListed:
         ("rel", "function", "seam"),
         [
             ("slack/code_channels/surface.py", "display_text", redaction_seams.CHANNELS),
-            ("dashboard/chat_turn/tool_rows.py", "_on_tool_call", redaction_seams.CHANNELS),
+            ("apps/slack_sdk.py", "_scrub", redaction_seams.CHANNELS),
+            ("dashboard/chat_turn/tool_rows.py", "_mirror_step_title", redaction_seams.CHANNELS),
             ("mcp_core_parts/history.py", "_redact_history_output", redaction_seams.CHAT),
         ],
     )
     def test_a_shared_sink_opens_its_seam_for_every_caller(self, rel, function, seam):
-        """The code channel's display sink and the chat-history tool's output pass open
-        the seam inside the sink, so each of their callers follows the setting."""
+        """The code channel's display sink, ``ctx.slack``'s sink and the chat-history tool's
+        output pass open the seam inside the sink, so each of their callers follows the
+        setting."""
         tree = _source_modules(function)[rel]
         (fn,) = [
             n

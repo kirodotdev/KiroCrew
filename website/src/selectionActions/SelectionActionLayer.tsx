@@ -32,6 +32,7 @@ import { resolveSelectionActions, type ResolvedSelectionAction } from './selecti
 import { SelectionInvocation, type InvocationOptions, type InvocationView } from './selectionInvocation'
 import { selectedTextFor, type SelectionSourceKind } from './selectionSources'
 import { itemIcon } from './useAppSelectionActions'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const MARGIN = 8
 const GAP = 8
@@ -43,6 +44,7 @@ let mintForItems: InvocationOptions['mint'] = mintAppFrame
 export function setSelectionActionMintForTest(mint?: InvocationOptions['mint']): void {
   mintForItems = mint ?? mintAppFrame
 }
+registerModuleStateReset(setSelectionActionMintForTest)
 
 /** A floating surface's size, never wider or taller than the viewport allows. */
 export function fitViewport(width: number, height: number): { width: number; height: number } {
@@ -133,7 +135,7 @@ function AppsMenu({ source, text, anchor }: { source: SelectionSourceKind; text:
       onKeyDown={onKeyDown}
       data-testid="selection-apps-menu"
       // Never taller than the screen: every row stays reachable by scrolling.
-      className={`fixed z-[9999] flex flex-col p-1 rounded-lg bg-bg-elevated border border-border shadow-lg overflow-y-auto overscroll-contain ${touch ? 'left-safe-offset-2 right-safe-offset-2 bottom-safe-offset-2 max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-env(safe-area-inset-top,0px)-16px)]' : ''}`}
+      className={`fixed z-[9999] flex flex-col p-1 rounded-lg bg-bg-elevated border border-border shadow-lg overflow-y-auto overscroll-contain ${touch ? 'left-safe-offset-2 right-safe-offset-2 bottom-safe-offset-2 max-h-[calc(100dvh-var(--safe-area-bottom)-env(safe-area-inset-top,0px)-16px)]' : ''}`}
       style={pos ?? undefined}
     >
       {read.phase === 'loading' && (
@@ -227,7 +229,7 @@ function ItemPopover({ item, source, text, anchor }: { item: ResolvedSelectionAc
       data-testid="selection-action-popover"
       // Never taller than the screen: the header and Close stay on screen and
       // the app's body shrinks (its frame scrolls inside).
-      className={`fixed z-[9999] flex flex-col rounded-lg bg-bg-elevated border border-border shadow-lg overflow-hidden max-h-[calc(100dvh-env(safe-area-inset-bottom,0px)-env(safe-area-inset-top,0px)-16px)] ${touch ? 'left-safe-offset-2 right-safe-offset-2 bottom-safe-offset-2' : ''}`}
+      className={`fixed z-[9999] flex flex-col rounded-lg bg-bg-elevated border border-border shadow-lg overflow-hidden max-h-[calc(100dvh-var(--safe-area-bottom)-env(safe-area-inset-top,0px)-16px)] ${touch ? 'left-safe-offset-2 right-safe-offset-2 bottom-safe-offset-2' : ''}`}
       style={pos ? { ...pos, width: size.width } : undefined}
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border">

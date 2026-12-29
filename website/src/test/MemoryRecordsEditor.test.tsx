@@ -3,6 +3,7 @@ import { useNavigate, Routes, Route } from 'react-router-dom'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import MemoryRecordsEditor from '../pages/overview/MemoryRecordsEditor'
+import { RecordHistory } from '../pages/overview/memoryRecordParts'
 import SidePanelLayout from '../components/SidePanelLayout'
 import type { MemoryRecord } from '../types/memoryEditing'
 import { ApiError } from '../api/apiError'
@@ -21,7 +22,7 @@ beforeEach(() => {
   records = Array.from({ length: 65 }, (_, index) => record(index))
   api.memoryRecords.mockImplementation((_store, query, offset = 0, limit = 50) => {
     const matches = records.filter(row => (query.kind === 'all' || row.kind === query.kind) && (!query.q || row.text.includes(query.q)))
-    return Promise.resolve({ entries: matches.slice(offset, offset + limit), total: matches.length, has_more: offset + limit < matches.length })
+    return Promise.resolve({ entries: matches.slice(offset, offset + limit), total: matches.length, removed: matches.filter(row => row.removed).length, has_more: offset + limit < matches.length })
   })
   api.memoryEditPreview.mockResolvedValue({ preview_id: 'signed-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 65, changed_count: 65, unchanged_count: 0, entries: Array.from({ length: 25 }, (_, index) => ({ before: record(index), after: record(index, { value_json: JSON.stringify(`Contact ${index}: new@example.com`) }) })), preview_offset: 0, preview_limit: 25, preview_has_more: true, warnings: [] })
   api.memoryEditApply.mockResolvedValue({ ok: true, changed_count: 65 })
@@ -82,8 +83,15 @@ describe('memory record editing in both lineages', () => {
       expect(screen.queryByText(records[0].key!)).toBeNull()
       expect(screen.queryByTitle(records[0].key!)).toBeNull()
     } else {
-      expect(screen.getByText(records[0].key!)).toBeVisible()
-      expect(screen.getByTitle(records[0].key!)).toBeVisible()
+      // The key is cut to one line; its whole text shows in the tip on
+      // keyboard focus, never in a native title.
+      const key = screen.getByText(records[0].key!)
+      expect(key).toBeVisible()
+      expect(key).toHaveAttribute('title', '')
+      expect(key).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(key)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(records[0].key!)
+      fireEvent.blur(key)
     }
     fireEvent.click(checkbox(0))
     expect(checkbox(0)).toBeChecked()
@@ -108,14 +116,12 @@ describe('memory record editing in both lineages', () => {
   ])('explains an empty $store with its actual ownership', async ({ store, privateMemory }) => {
     records = []
     renderWithProviders(<MemoryRecordsEditor store={store} privateMemory={privateMemory} />)
-    await screen.findByText(privateMemory ? 'A fresh start for this member' : 'No memories yet')
+    await screen.findByText('No memories yet')
     if (privateMemory) {
-      expect(screen.getByText('Member memory (V2) grows as you work. Copy selected memories here; the source stays unchanged.')).toBeVisible()
-      expect(screen.queryByText('No memories yet')).toBeNull()
+      expect(screen.getByText(i18nT('memoryV2.empty_body'))).toBeVisible()
     } else {
       expect(screen.getByText('Saved facts, lessons, and experiences appear here.')).toBeVisible()
-      expect(screen.queryByText('A fresh start for this member')).toBeNull()
-      expect(screen.queryByText(/Member memory grows/)).toBeNull()
+      expect(screen.queryByText(i18nT('memoryV2.empty_body'))).toBeNull()
       expect(screen.queryByText(/the source stays unchanged/)).toBeNull()
     }
     expect(screen.queryByRole('checkbox', { name: 'Select this page' })).toBeNull()
@@ -414,6 +420,22 @@ it.each([
   await waitFor(() => expect(within(detail).getByText(`Original reference: ${reference}`)).toBeVisible())
 })
 
+it('gives a selected card’s buttons a resting fill and a strong edge on its tint', async () => {
+  records = [record(0, { metadata: { pending_conflicts: 1 } }), record(1)]
+  mount()
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  const [view, otherView] = screen.getAllByRole('button', { name: 'View details' })
+  const [edit, otherEdit] = screen.getAllByRole('button', { name: 'Edit', exact: true })
+  for (const button of [screen.getByRole('button', { name: 'Review proposals (1)' }), view, edit]) {
+    expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(button).not.toHaveClass('bg-transparent')
+    expect(button).not.toHaveClass('border-border')
+  }
+  // An unselected card has no tint, so its buttons stay stock.
+  for (const button of [otherView, otherEdit]) expect(button).toHaveClass('bg-transparent', 'border-border')
+})
+
 
 it.each([
   { source: 'consolidation', metadata: JSON.stringify({ source_ref: 'conversation:proposed-contact' }), label: 'Conversation', reference: 'conversation:proposed-contact' },
@@ -462,8 +484,8 @@ it.each(['default', 'member-review'])('reviews a %s deletion proposal as a scope
   const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
   await waitFor(() => expect(within(proposal).getByText('This memory will be forgotten.')).toBeVisible())
   expect(within(proposal).getAllByText(current.text)).toHaveLength(1)
-  const accepted = within(detail).getByText('Recorded change').closest('details')!
-  fireEvent.click(within(accepted).getByText('Recorded change').closest('summary')!)
+  const accepted = within(detail).getByText('Edited').closest('details')!
+  fireEvent.click(within(accepted).getByText('Edited').closest('summary')!)
   expect(within(accepted).getByText('This memory will be forgotten.')).toBeVisible()
   expect(within(accepted).queryByRole('button', { name: 'Use proposed value' })).not.toBeInTheDocument()
   fireEvent.click(within(proposal).getByRole('button', { name: 'Use proposed value' }))
@@ -621,7 +643,7 @@ it.each(['custom_or_registered', 'unknown', 'reference_identity'])('shows select
   // or the search is still settling, and swallows clicks then. Wait for that
   // real gate to clear, which toBeEnabled never reflects.
   await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
-  const explanation = 'Context the member would receive for this task. Search results below are for browsing and editing.'
+  const explanation = 'Context the bot would receive for this task. Search results below are for browsing and editing.'
   expect(screen.queryByText(explanation)).not.toBeInTheDocument()
   expect(api.memoryRecall).not.toHaveBeenCalled()
   fireEvent.click(recall)
@@ -694,6 +716,7 @@ it.each(['set', 'forget'])('previews keeping the current value as an explicit %s
   fireEvent.click(await within(detail).findByRole('button', { name: 'Keep current value' }))
   const preview = screen.getByRole('dialog', { name: 'Edit memory' })
   await within(preview).findByText('Keep the current value. Applying records this decision and closes its pending proposals.')
+  expect(within(preview).queryByText(/^Closes pending proposals/)).toBeNull()
   expect(api.memoryEditPreview).toHaveBeenCalledWith('member-review', { items: [{ kind: 'fact', id: records[0].id, revision: records[0].revision }] }, { type: 'set', value: 'Contact 0: old@example.com' })
   expect(api.memoryEditApply).not.toHaveBeenCalled()
   expect(within(preview).getByRole('button', { name: 'Apply changes (1)' })).toBeEnabled()
@@ -777,11 +800,11 @@ it.each(['default', 'member-review'])('restores an earlier %s version through a 
   const detail = screen.getByRole('dialog', { name: 'Memory details' })
   const newest = (await within(detail).findByText('Restored version')).closest('details')!
   // The current version, and any older one holding the same value, has nothing to restore.
-  expect(within(newest).getByText('Current version')).toBeVisible()
+  expect(within(newest).getByText('Current')).toBeVisible()
   expect(within(newest).queryByRole('button', { name: /^Restore/ })).toBeNull()
   expect(within(detail).getAllByRole('button', { name: /^Restore “/, hidden: true }).map(button => button.textContent)).toEqual(['Restore “Boston”', 'Restore “Portland”'])
-  const older = within(detail).getAllByText('Recorded change')[1].closest('details')!
-  fireEvent.click(within(older).getByText('Recorded change').closest('summary')!)
+  const older = within(detail).getAllByText('Edited')[1].closest('details')!
+  fireEvent.click(within(older).getByText('Edited').closest('summary')!)
   fireEvent.click(within(older).getByRole('button', { name: 'Restore “Portland”' }))
   const dialog = screen.getByRole('dialog', { name: 'Restore an earlier version' })
   await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledWith(store, { items: [{ kind: 'fact', id: current.id, revision: current.revision }] }, { type: 'restore', revision_id: 2 }))
@@ -799,4 +822,355 @@ it.each(['default', 'member-review'])('restores an earlier %s version through a 
   expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeVisible()
   fireEvent.click(confirm)
   await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledWith(store, 'restore-preview'))
+})
+
+it('offers Recall on a named store with no owner when the caller allows it', async () => {
+  api.memoryRecall.mockResolvedValue({ retrieval: { facts: [], episodes: [] } })
+  renderWithProviders(<MemoryRecordsEditor store="legacy-team" canRecall />)
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search memory' }), { target: { value: 'checklist' } })
+  const recall = await screen.findByRole('button', { name: i18nT('memoryV2.recall') })
+  await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
+  fireEvent.click(recall)
+  await waitFor(() => expect(api.memoryRecall).toHaveBeenCalledWith('checklist', 'legacy-team'))
+})
+
+it('reviews a removed record’s pending proposal by restoring it, with its edits held back', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [
+    { id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed value'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' },
+    { id: 2, revision: 2, base_revision: 1, status: 'accepted', operation: 'correct', source: 'user_explicit', before_json: null, after_json: JSON.stringify({ value_json: JSON.stringify('An older value') }), metadata_json: '{}', created_at: '2026-09-01T12:00:00Z' },
+  ] })
+  api.memoryEditPreview.mockResolvedValue({ preview_id: 'restore-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: removed, after: record(0, { value_json: JSON.stringify('A proposed value'), text: 'A proposed value' }), operation: 'restore' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  api.memoryEditApply.mockResolvedValue({ ok: true, changed_count: 1 })
+  mount()
+  expect(await screen.findByText('Removed')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
+  // The dialog fades in: wait for it, as the detail test above does. Its own badge sits outside the proposal.
+  await waitFor(() => expect(within(detail).getAllByText('Removed', { selector: 'span' }).find(badge => !proposal.contains(badge))).toBeVisible())
+  expect(within(detail).getByRole('button', { name: 'Forget' })).toBeDisabled()
+  // Only its proposal brings it back: no older version is offered.
+  expect(within(detail).queryByRole('button', { name: /^Restore “/, hidden: true })).toBeNull()
+  // A fact comes back as its proposal's value, so the accept names that value, not a bring-back.
+  expect(within(proposal).queryByRole('button', { name: 'Bring back' })).toBeNull()
+  expect(within(proposal).queryByRole('button', { name: 'Keep current value' })).toBeNull()
+  expect(within(proposal).queryByRole('button', { name: 'Keep removed' })).toBeNull()
+  expect(within(detail).getAllByRole('button', { name: 'Keep removed' })).toHaveLength(1)
+  // Its Before is the forgotten text, tagged as removed.
+  const before = within(proposal).getByText('Before').closest('[data-testid="panel-section-header"]')!.parentElement!
+  expect(within(before).getByText('Removed')).toBeInTheDocument()
+  expect(within(before).getByText(removed.text)).toBeInTheDocument()
+  fireEvent.click(within(proposal).getByRole('button', { name: 'Use proposed value' }))
+  // A removed record takes its proposal as a restore: the server reads the proposal itself.
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledExactlyOnceWith('default', { items: [{ kind: 'fact', id: removed.id, revision: removed.revision }] }, { type: 'restore', revision_id: 5 }))
+  const restore = screen.getByRole('dialog', { name: 'Bring back this memory' })
+  await waitFor(() => expect(within(restore).getByText('Restoring saves this value as a new version. Earlier versions stay in the history.')).toBeVisible())
+  // Now is the forgotten text, tagged as removed; After restoring is the proposal's value.
+  const now = (await within(restore).findByText('Now')).closest('[data-testid="panel-section-header"]')!.parentElement!
+  expect(within(now).getByText('Removed')).toBeInTheDocument()
+  expect(within(now).getByText(removed.text)).toBeInTheDocument()
+  const after = within(restore).getByText('After restoring').closest('[data-testid="panel-section-header"]')!.parentElement!
+  expect(within(after).getByText('A proposed value')).toBeInTheDocument()
+  expect(within(restore).getByText('Closes pending proposals: 1')).toBeVisible()
+  // Its confirm reads as the accept did, not a restore of a value cut to fit.
+  const confirm = within(restore).getByRole('button', { name: 'Use proposed value' })
+  expect(within(restore).queryByRole('button', { name: /^Restore “/ })).toBeNull()
+  fireEvent.click(confirm)
+  await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledWith('default', 'restore-preview'))
+})
+
+it('keeps a removed record removed by closing its pending proposal, with no edit to adjust', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [{ id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed value'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' }] })
+  api.memoryEditPreview.mockResolvedValue({ preview_id: 'resolve-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: removed, after: removed, operation: 'resolve' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  api.memoryEditApply.mockResolvedValue({ ok: true, changed_count: 1 })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('Proposed change')
+  fireEvent.click(within(detail).getByRole('button', { name: 'Keep removed' }))
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledExactlyOnceWith('default', { items: [{ kind: 'fact', id: removed.id, revision: removed.revision }] }, { type: 'set', value: 'Contact 0: old@example.com' }))
+  const preview = screen.getByRole('dialog', { name: 'Keep this memory removed' })
+  await within(preview).findByText('Keep the current value. Applying records this decision and closes its pending proposals.')
+  expect(within(preview).queryByText(/Will change/)).toBeNull()
+  expect(within(preview).queryByText(/Preview expires/)).toBeNull()
+  expect(within(preview).queryByRole('button', { name: 'Adjust edit' })).toBeNull()
+  expect(within(preview).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  expect(within(preview).getByText('Closes pending proposals: 1')).toBeInTheDocument()
+  // Nothing changes, so the value shows once, tagged as removed, with no Before and After to compare.
+  expect(within(preview).queryByText('Before')).toBeNull()
+  expect(within(preview).queryByText('After')).toBeNull()
+  const value = within(preview).getByText(removed.text)
+  expect(within(value.parentElement!).getByText('Removed')).toBeInTheDocument()
+  expect(within(preview).getAllByText('Removed')).toHaveLength(1)
+  expect(api.memoryEditApply).not.toHaveBeenCalled()
+  const confirm = within(preview).getByRole('button', { name: 'Keep removed' })
+  expect(confirm).toBeEnabled()
+  fireEvent.click(confirm)
+  await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledWith('default', 'resolve-preview'))
+})
+
+it.each([
+  ['Keep removed', 'Keep this memory removed', 'resolve', 'Keep removed'],
+  ['Use proposed value', 'Bring back this memory', 'restore', 'Use proposed value'],
+] as const)('offers no confirm for %s on a removed record whose preview closes a proposal its row did not list', async (action, title, operation, confirm) => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  // An automated write filed a second proposal after the list read the record.
+  const filed = record(0, { removed: true, metadata: { pending_conflicts: 2, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [{ id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed value'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' }] })
+  api.memoryEditPreview.mockResolvedValue({ preview_id: 'bound-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: filed, after: operation === 'resolve' ? filed : record(0, { metadata: filed.metadata }), operation }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
+  fireEvent.click(within(action === 'Keep removed' ? detail : proposal).getByRole('button', { name: action }))
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledTimes(1))
+  const review = screen.getByRole('dialog', { name: title })
+  await waitFor(() => expect(within(review).getByRole('button', { name: 'Refresh selected records' })).toBeEnabled())
+  expect(within(review).queryByRole('button', { name: confirm })).toBeNull()
+  // Preview changes would only read the same stale preview again.
+  expect(within(review).queryByRole('button', { name: 'Preview changes' })).toBeNull()
+  records[0] = filed
+  fireEvent.click(within(review).getByRole('button', { name: 'Refresh selected records' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: title })).toBeNull())
+  expect(api.memoryRecordsRefresh).toHaveBeenCalledWith('default', [{ kind: 'fact', id: removed.id }])
+  expect(api.memoryEditApply).not.toHaveBeenCalled()
+})
+
+it('brings back a removed lesson through its proposal, with a confirm that reads the same', async () => {
+  const removed = record(0, { kind: 'directive', id: 'rule:0', key: undefined, value_json: JSON.stringify('Rule zero'), text: 'Rule zero', removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [{ id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed rule'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' }] })
+  // A lesson comes back exactly as stored, not as its proposal.
+  api.memoryEditPreview.mockResolvedValue({ preview_id: 'restore-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: removed, after: { ...removed, removed: undefined }, operation: 'restore' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  api.memoryEditApply.mockResolvedValue({ ok: true, changed_count: 1 })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
+  const before = within(proposal).getByText('Before').closest('[data-testid="panel-section-header"]')!.parentElement!
+  expect(within(before).getByText('Rule zero')).toBeInTheDocument()
+  expect(within(before).getByText('Removed')).toBeInTheDocument()
+  expect(within(proposal).queryByRole('button', { name: 'Use proposed value' })).toBeNull()
+  expect(within(proposal).queryByRole('button', { name: 'Keep removed' })).toBeNull()
+  expect(within(detail).getAllByRole('button', { name: 'Keep removed' })).toHaveLength(1)
+  fireEvent.click(within(proposal).getByRole('button', { name: 'Bring back' }))
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledExactlyOnceWith('default', { items: [{ kind: 'directive', id: removed.id, revision: removed.revision }] }, { type: 'restore', revision_id: 5 }))
+  const restore = screen.getByRole('dialog', { name: 'Bring back this memory' })
+  const confirm = await within(restore).findByRole('button', { name: 'Bring back' })
+  expect(within(restore).queryByRole('button', { name: 'Use proposed value' })).toBeNull()
+  expect(within(restore).queryByRole('button', { name: /^Restore “/ })).toBeNull()
+  expect(confirm).toBeEnabled()
+  fireEvent.click(confirm)
+  await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledWith('default', 'restore-preview'))
+})
+
+const pendingProposal = (id: number, row: MemoryRecord, value: string) => ({ id, revision: id, base_revision: row.metadata!.revision!, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: row.value_json, ...(row.removed ? { is_deleted: 1 } : {}) }), after_json: JSON.stringify({ value_json: JSON.stringify(value), ...(row.removed ? { is_deleted: 0 } : {}) }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' })
+
+it('offers a removed record’s proposal actions only once its history shows every proposal they close', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 26, revision: 3 } })
+  records = [removed]
+  const proposals = Array.from({ length: 26 }, (_, index) => pendingProposal(100 - index, removed, `Proposed value ${index}`))
+  // Keyed on the offset, so a re-read of the first page answers it again.
+  api.memoryRecordHistory.mockImplementation((_store, _row, _limit, offset = 0) => Promise.resolve(offset ? { current_revision: 3, has_more: false, entries: proposals.slice(25) } : { current_revision: 3, has_more: true, entries: proposals.slice(0, 25) }))
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (26)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('Proposed value 24')
+  // Either confirm closes all 26: the 26th is not shown yet, so neither is offered.
+  expect(within(detail).queryByRole('button', { name: 'Use proposed value' })).toBeNull()
+  expect(within(detail).queryByRole('button', { name: 'Keep removed' })).toBeNull()
+  fireEvent.click(within(detail).getByRole('button', { name: 'Show all proposals (26)' }))
+  await within(detail).findByText('Proposed value 25')
+  expect(api.memoryRecordHistory).toHaveBeenCalledWith('default', removed, 25, 25)
+  expect(within(detail).getAllByRole('button', { name: 'Use proposed value' })).toHaveLength(26)
+  expect(within(detail).getAllByRole('button', { name: 'Keep removed' })).toHaveLength(1)
+  expect(within(detail).getByText('Closes pending proposals: 26')).toBeInTheDocument()
+  expect(within(detail).queryByRole('button', { name: /^Show all proposals/ })).toBeNull()
+})
+
+it('reads every history page a removed record’s Show all proposals needs, in one click', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 51, revision: 3 } })
+  records = [removed]
+  const proposals = Array.from({ length: 51 }, (_, index) => pendingProposal(100 - index, removed, `Proposed value ${index}`))
+  api.memoryRecordHistory.mockImplementation((_store, _row, _limit, offset = 0) => Promise.resolve({ current_revision: 3, has_more: offset + 25 < proposals.length, entries: proposals.slice(offset, offset + 25) }))
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (51)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('Proposed value 24')
+  fireEvent.click(within(detail).getByRole('button', { name: 'Show all proposals (51)' }))
+  // The click chains two history reads (offsets 25 and 50), each a React Query page fetch, before the 51st shows.
+  await within(detail).findByText('Proposed value 50', {}, { timeout: 5000 })
+  expect(api.memoryRecordHistory).toHaveBeenCalledWith('default', removed, 25, 25)
+  expect(api.memoryRecordHistory).toHaveBeenCalledWith('default', removed, 25, 50)
+  expect(within(detail).getAllByRole('button', { name: 'Use proposed value' })).toHaveLength(51)
+  expect(within(detail).getAllByRole('button', { name: 'Keep removed' })).toHaveLength(1)
+  expect(within(detail).getByText('Closes pending proposals: 51')).toBeInTheDocument()
+  expect(within(detail).queryByRole('button', { name: /^Show all proposals/ })).toBeNull()
+})
+
+it('stops a removed record’s Show all proposals when the history moves to another revision', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 51, revision: 3 } })
+  records = [removed]
+  const proposals = Array.from({ length: 51 }, (_, index) => pendingProposal(100 - index, removed, `Proposed value ${index}`))
+  // The record moves on after the first page: every later page answers at revision 4.
+  api.memoryRecordHistory.mockImplementation((_store, _row, _limit, offset = 0) => Promise.resolve({ current_revision: offset ? 4 : 3, has_more: offset + 25 < proposals.length, entries: proposals.slice(offset, offset + 25) }))
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (51)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('Proposed value 24')
+  fireEvent.click(within(detail).getByRole('button', { name: 'Show all proposals (51)' }))
+  // The click's history read (offset 25) is a React Query page fetch; the bottom Show more is enabled once it settles.
+  await within(detail).findByText('Proposed value 49', {}, { timeout: 5000 })
+  await waitFor(() => expect(within(detail).getByRole('button', { name: 'Show more' })).not.toHaveAttribute('aria-disabled'), { timeout: 5000 })
+  expect(api.memoryRecordHistory).not.toHaveBeenCalledWith('default', removed, 25, 50)
+  expect(within(detail).queryByRole('button', { name: 'Keep removed' })).toBeNull()
+  expect(within(detail).queryByRole('button', { name: 'Use proposed value' })).toBeNull()
+})
+
+it('stops a removed record’s Show all proposals when the panel switches to another record', async () => {
+  const first = record(0, { removed: true, metadata: { pending_conflicts: 51, revision: 3 } })
+  const second = record(1, { removed: true, metadata: { pending_conflicts: 51, revision: 3 } })
+  let releaseFirst: (page: unknown) => void = () => {}
+  // The first record's next page waits for releaseFirst; the second's first page holds more entries than the first's.
+  api.memoryRecordHistory.mockImplementation((_store, row, _limit, offset = 0) => row.id !== first.id
+    ? Promise.resolve({ current_revision: 3, has_more: true, entries: Array.from({ length: 25 }, (_, index) => pendingProposal(200 - offset - index, second, `Second proposal ${offset + index}`)) })
+    : offset ? new Promise(resolve => { releaseFirst = resolve }) : Promise.resolve({ current_revision: 3, has_more: true, entries: [pendingProposal(100, first, 'First proposal')] }))
+  const handlers = { onProposal: vi.fn(), onKeepCurrent: vi.fn(), onRestore: vi.fn() }
+  const { rerender, queryClient } = renderWithProviders(<RecordHistory store="default" row={first} {...handlers} />)
+  // The first record's history read (offset 0) is a React Query fetch; the button shows once it settles.
+  fireEvent.click(await screen.findByRole('button', { name: 'Show all proposals (51)' }, { timeout: 5000 }))
+  // The click's next-page read (offset 1) is a React Query page fetch on the first record's query.
+  await waitFor(() => expect(api.memoryRecordHistory).toHaveBeenCalledWith('default', first, 25, 1), { timeout: 5000 })
+  rerender(<RecordHistory store="default" row={second} {...handlers} />)
+  // The second record's history read (offset 0) is a React Query fetch under its own key.
+  await screen.findByText('Second proposal 24', {}, { timeout: 5000 })
+  await act(async () => { releaseFirst({ current_revision: 3, has_more: true, entries: [] }) })
+  // The released page settles into the first record's query, and only then does the click's loop decide whether to read on.
+  await waitFor(() => expect(queryClient.getQueryData<{ pages: unknown[] }>(['memory-records', 'default', 'history', 'fact', first.id])?.pages).toHaveLength(2), { timeout: 5000 })
+  expect(api.memoryRecordHistory).not.toHaveBeenCalledWith('default', second, 25, 25)
+})
+
+it('offers no proposal action on a removed record whose history is at another revision than its row', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  // The record moved on after the list read it; a next page exists, so only the revision keeps Show all proposals away.
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 4, has_more: true, entries: [pendingProposal(6, record(0, { removed: true, metadata: { revision: 4 } }), 'A newer proposal')] })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('A newer proposal')
+  expect(within(detail).queryByRole('button', { name: 'Use proposed value' })).toBeNull()
+  expect(within(detail).queryByRole('button', { name: 'Bring back' })).toBeNull()
+  expect(within(detail).queryByRole('button', { name: 'Keep removed' })).toBeNull()
+  expect(within(detail).queryByRole('button', { name: /^Show all proposals/ })).toBeNull()
+})
+
+it('offers a live record’s proposal actions on the first history page', async () => {
+  records = [record(0, { metadata: { pending_conflicts: 26, revision: 3 } })]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: true, entries: Array.from({ length: 25 }, (_, index) => pendingProposal(100 - index, records[0], `Proposed value ${index}`)) })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (26)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  await within(detail).findByText('Proposed value 24')
+  expect(within(detail).getByRole('button', { name: 'Show more' })).toBeInTheDocument()
+  expect(within(detail).getAllByRole('button', { name: 'Use proposed value' })).toHaveLength(25)
+  expect(within(detail).getAllByRole('button', { name: 'Keep current value' })).toHaveLength(25)
+  expect(within(detail).queryByRole('button', { name: /^Show all proposals/ })).toBeNull()
+})
+
+it('offers select-all over a 10,000-row search whose extra match is a removed record', async () => {
+  api.memoryRecords.mockImplementation((_store, _query, offset = 0, limit = 50) => Promise.resolve({ entries: records.slice(offset, offset + limit), total: 10001, removed: 1, has_more: true }))
+  mount(); await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  expect(screen.getByRole('button', { name: 'Select all 10,000 matching memories' })).toBeEnabled()
+  expect(screen.queryByText('Narrow your search to 10,000 records or fewer for one batch.')).toBeNull()
+})
+
+it('leaves a removed record out of a page pick and of the select-all count', async () => {
+  records[0] = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  mount(); await screen.findByText('Contact 1: old@example.com')
+  expect(checkbox(0)).toBeDisabled()
+  const page = screen.getByRole('checkbox', { name: 'Select this page' })
+  fireEvent.click(page)
+  expect(page).toBeChecked()
+  expect(checkbox(0)).not.toBeChecked()
+  expect(screen.getByText('Selected: 49')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Select all 64 matching memories' }))
+  expect(screen.getByText('Selected: 64')).toBeVisible()
+  expect(checkbox(0)).not.toBeChecked()
+})
+
+it('offers no page pick and no selection hint on a page whose only rows are removed', async () => {
+  records = [0, 1].map(index => record(index, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } }))
+  mount(); await screen.findByText('Contact 1: old@example.com')
+  expect(checkbox(0)).toBeDisabled()
+  expect(screen.queryByRole('checkbox', { name: 'Select this page' })).toBeNull()
+  expect(screen.queryByText('Select memories to replace text or forget. Preview before saving.')).toBeNull()
+})
+
+it('offers no select-all when every match beyond the page is a removed record', async () => {
+  records = Array.from({ length: 51 }, (_, index) => record(index, index === 50 ? { removed: true, metadata: { pending_conflicts: 1, revision: 3 } } : {}))
+  mount(); await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  expect(screen.getByText('Selected: 1')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /^Select all/ })).toBeNull()
+})
+
+it.each([
+  ['Keep removed', 'Keep this memory removed', { preview_id: 'resolve-preview', operation: 'resolve' }],
+  ['Use proposed value', 'Bring back this memory', { preview_id: 'restore-preview', operation: 'restore' }],
+] as const)('closes a %s review when a refresh finds the removed record brought back', async (action, title, { preview_id, operation }) => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [{ id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed value'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' }] })
+  api.memoryEditPreview.mockResolvedValue({ preview_id, expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: removed, after: operation === 'resolve' ? removed : record(0), operation }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  api.memoryEditApply.mockRejectedValueOnce(Object.assign(new Error('Preview is stale'), { status: 409 }))
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
+  fireEvent.click(within(action === 'Keep removed' ? detail : proposal).getByRole('button', { name: action }))
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledTimes(1))
+  const review = screen.getByRole('dialog', { name: title })
+  const confirm = { name: operation === 'resolve' ? 'Keep removed' : 'Use proposed value' }
+  await waitFor(() => expect(within(review).getByRole('button', confirm)).toBeEnabled())
+  fireEvent.click(within(review).getByRole('button', confirm))
+  await within(review).findByText('Preview is stale')
+  expect(api.memoryEditApply).toHaveBeenCalledExactlyOnceWith('default', preview_id)
+  // Another tab brought the record back with another value.
+  records[0] = record(0, { value_json: JSON.stringify('Brought back elsewhere'), text: 'Brought back elsewhere', revision: 'f'.repeat(64) })
+  fireEvent.click(within(review).getByRole('button', { name: 'Refresh selected records' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: title })).toBeNull())
+  expect(api.memoryRecordsRefresh).toHaveBeenCalledWith('default', [{ kind: 'fact', id: removed.id }])
+  // The review does not turn into the live record's edit or restore with the removed value or proposal.
+  expect(screen.queryByRole('dialog', { name: 'Edit memory' })).toBeNull()
+  expect(screen.queryByRole('dialog', { name: 'Restore an earlier version' })).toBeNull()
+  expect(screen.queryByDisplayValue(removed.text)).toBeNull()
+  expect(api.memoryEditPreview).toHaveBeenCalledTimes(1)
+})
+
+it('closes an Edit review when a refresh finds the live record removed', async () => {
+  records = [record(0)]
+  api.memoryEditApply.mockRejectedValueOnce(Object.assign(new Error('Preview is stale'), { status: 409 }))
+  mount(); await screen.findByText(records[0].text)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit', exact: true }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit memory' })
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Memory text' }), { target: { value: 'My new correction' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes' })); await within(dialog).findByText('Will change: 65')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Apply changes (65)' })); await within(dialog).findByText('Preview is stale')
+  // Another tab forgot it, and an automated write then filed a proposal on it.
+  records[0] = { ...records[0], removed: true, metadata: { ...records[0].metadata, pending_conflicts: 1 }, revision: 'f'.repeat(64) }
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh selected records' }))
+  await waitFor(() => expect(api.memoryRecordsRefresh).toHaveBeenCalledWith('default', [{ kind: 'fact', id: record(0).id }]))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit memory' })).toBeNull())
+  // The edit does not carry on against the removed record, as an edit or as Keep removed.
+  expect(screen.queryByRole('dialog', { name: 'Keep this memory removed' })).toBeNull()
+  expect(screen.queryByDisplayValue('My new correction')).toBeNull()
 })

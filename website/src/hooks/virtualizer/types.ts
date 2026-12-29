@@ -38,6 +38,17 @@ export interface UseVirtualChatOptions<T> {
   /** Height to use when no measurement is cached. Default: 80. */
   estimatedHeight?: number
   /**
+   * Prices an unmeasured row from its content instead of the running mean:
+   * `features` describes a row as a fixed-length vector (null when it cannot),
+   * and `prior` is the px weight per feature before any row is measured. The
+   * virtualizer refits the weights to the measured rows (HeightIndex.fitModel).
+   * Read when the height scope is created; `prior` must not change length.
+   */
+  rowHeightModel?: {
+    features: (item: T, index: number) => readonly number[] | null
+    prior: readonly number[]
+  }
+  /**
    * Identity for the HEIGHT CACHE only (defaults to sessionId). Callers whose
    * row heights depend on layout width append a width bucket, so heights
    * measured at one width are never served at another (desktop cache on a
@@ -170,6 +181,9 @@ export interface VirtualItem<T> {
   key: string
   /** True when the item should render as a full React component. */
   mounted: boolean
+  /** Set on an `isSticky` item outside the window. The spacers already hold its
+   *  height, so the host draws it with none and does not measure it. */
+  offWindow?: true
   /** Measured (or estimated) height — placeholder size when !mounted. */
   height: number
 }
@@ -192,6 +206,12 @@ export interface UseVirtualChatReturn<T> {
   /** True when the row is currently mounted in the live window (the
    *  ResizeObserver owns its height; the farm must skip it). */
   farmRowMounted: (index: number) => boolean
+  /** True when the row is near enough to the mounted window for the farm to
+   *  measure it now. Rows out of reach wait until the reader comes near. */
+  farmInReach: (index: number) => boolean
+  /** The height cache the farm's answers come from: the height scope, which
+   *  moves with the session and the settled width bucket. */
+  farmScope: string
   /**
    * Background write-back from the off-screen measure farm. Identity-checked:
    * the write is dropped (returns false) when the key no longer matches the

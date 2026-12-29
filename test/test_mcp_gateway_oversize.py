@@ -6,20 +6,24 @@ Covers:
 (e) Spill failure (unwritable dir) -> original forwarded unmodified
 (f) Non-tool-result frames over threshold pass through untouched
 (g) Config/env overrides for both limits
-(h) Startup cleanup removes >24h spill files, keeps fresh
+(h) Startup and hourly cleanup remove >24h spill files, keep fresh
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
 from unittest.mock import patch
 
 import pytest
+from local_asyncio_helpers import asyncio_with_sleep
 
 from conftest import make_dir_link
 from kiro_crew import platform_compat as pc
+from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.daemon import sweepers
 from kiro_crew.mcp_gateway.spill import (
     cleanup_old_spill_files,
     maybe_spill_response,
@@ -77,7 +81,7 @@ class TestSpillToFile:
 
         # Text should be truncated with marker
         text = result_msg["result"]["content"][0]["text"]
-        assert "[KiroCrew: response truncated" in text
+        assert "[Kiro Crew: response truncated" in text
         assert "mcp_spill" in text
         assert len(text.encode("utf-8")) < len(line)
 
@@ -86,8 +90,30 @@ class TestSpillToFile:
         assert spill_dir.exists()
         spill_files = list(spill_dir.iterdir())
         assert len(spill_files) == 1
-        spill_content = json.loads(spill_files[0].read_bytes())
-        assert spill_content["result"]["content"][0]["text"] == big_text
+        assert spill_files[0].suffix == ".txt"
+        assert spill_files[0].read_text(encoding="utf-8") == big_text
+
+    def test_spill_file_is_paged_with_the_read_tool_not_a_shell(self, tmp_path):
+        """The sidecar is the text itself, line for line, and the marker sends
+        the agent to its file read tool. The JSON-RPC line it held was one
+        line that only a shell could slice, and every such shell read asked
+        for approval on Windows until the chat timed out."""
+        big_text = "\n".join(f"row {i}" for i in range(60_000))
+        msg = {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "result": {"content": [{"type": "text", "text": big_text}]},
+        }
+        line = json.dumps(msg, separators=(",", ":")).encode("utf-8") + b"\n"
+
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            result = maybe_spill_response(line, "big", 100_000)
+
+        text = json.loads(result)["result"]["content"][0]["text"]
+        assert "bash" not in text
+        assert "file read tool" in text
+        (spilled,) = (tmp_path / "mcp_spill").iterdir()
+        assert spilled.read_text(encoding="utf-8").splitlines()[59_999] == "row 59999"
 
     def test_spill_preserves_id(self, tmp_path):
         """Spilled response preserves the original JSON-RPC id."""
@@ -223,6 +249,18 @@ class TestNonToolResultPassthrough:
             result = maybe_spill_response(line, "server", 100_000)
 
         assert result == line
+
+    def test_an_image_beside_short_text_passes_through_and_leaves_no_copy(self, tmp_path):
+        """Nothing would be cut, so no sidecar copy of the image is written."""
+        content = [{"type": "text", "text": "saved"}, {"type": "image", "data": "x" * 300_000}]
+        msg = {"jsonrpc": "2.0", "id": "req-1", "result": {"content": content}}
+        line = json.dumps(msg, separators=(",", ":")).encode("utf-8") + b"\n"
+
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            result = maybe_spill_response(line, "server", 100_000)
+
+        assert result == line
+        assert not (tmp_path / "mcp_spill").exists()
 
     def test_notification_passes_through(self, tmp_path):
         """Notifications (no id, has method) pass through."""
@@ -440,6 +478,46 @@ class TestSpillCleanup:
 
         assert deleted == 0
         assert fresh_file.exists()
+
+    def test_the_hourly_sweep_removes_old_results_while_the_daemon_runs(
+        self, tmp_path, monkeypatch
+    ):
+        """Old files and copied folders go within the hour. A cleanup that fails
+        does not stop the other one, and the next hour tries it again."""
+        spill_dir = tmp_path / "mcp_spill"
+        spill_dir.mkdir(mode=0o700)
+        old_time = time.time() - (25 * 3600)
+        for age in ("old", "fresh"):
+            (spill_dir / f"{age}.txt").write_text(age)
+            (spill_dir / f"srv-copy-{age}-doc").mkdir()
+        for name in ("old.txt", "srv-copy-old-doc"):
+            os.utime(spill_dir / name, (old_time, old_time))
+
+        file_cleanups = []
+
+        def fails_once():
+            file_cleanups.append(None)
+            if len(file_cleanups) == 1:
+                raise OSError("disk error")
+            return cleanup_old_spill_files()
+
+        seen = []
+
+        async def next_hour(secs):
+            assert secs == 3600
+            seen.append({p.name for p in spill_dir.iterdir()})
+            if len(seen) == 3:
+                raise asyncio.CancelledError
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        monkeypatch.setattr(gw, "sweep_all_backend_tmp", lambda: 0)
+        monkeypatch.setattr(gw, "cleanup_old_spill_files", fails_once)
+        monkeypatch.setattr(sweepers, "asyncio", asyncio_with_sleep(next_hour))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(sweepers._backend_tmp_sweeper())
+
+        fresh = {"fresh.txt", "srv-copy-fresh-doc"}
+        assert seen == [fresh | {"old.txt", "srv-copy-old-doc"}, fresh | {"old.txt"}, fresh]
 
     def test_cleanup_refuses_a_junction_at_the_spill_dir(self, tmp_path):
         """A directory JUNCTION at the spill dir name must not be swept THROUGH.

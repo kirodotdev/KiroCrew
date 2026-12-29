@@ -14,17 +14,20 @@ on-disk template would hand session control to every session of the agent.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import member_mount_checks
 import pytest
+import test_member_mount_deepseek as _deepseek
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.kas_agents import to_client_custom_agent
+from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV, relayed_command
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -36,17 +39,23 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKENDS_MEMBER_DISPATCH,
+    ACP_BACKENDS_MEMBER_PANEL,
     ACP_BACKENDS_SESSION_MCP_ARRAY,
 )
+from kiro_crew.acp_backends import ACP_BACKENDS_ACP_RUNTIME
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ACP_CLIENT_SPAWNABLE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.members import (
     MEMBER_DISPATCH_SERVER,
+    MEMBER_PANEL_SERVER,
     is_member_session_key,
     member_dispatch_session_server,
 )
 from kiro_crew.providers.acp import AcpProvider
 
 MEMBER_KEY = "dashboard_member-autofix"
+#: The deepseek tests' spec-on-disk fixture, shared rather than copied.
+agents_dir = _deepseek.agents_dir
 
 
 @pytest.fixture
@@ -324,10 +333,12 @@ class TestKasMemberProjection:
     def test_member_grants_join_allowed_tools(self):
         """The member grant set (conductor's verbs plus the created_by-bounded
         write verbs), merged BEFORE the ceiling filter so it crosses the same
-        governance gate as every other grant."""
+        governance gate as every other grant. Picked by the member DM's key."""
         from kiro_crew.agent import _MEMBER_DASHBOARD_GRANTS
 
-        out = to_client_custom_agent("a", dict(self.SPEC), "p", member_dispatch=True)
+        out = to_client_custom_agent(
+            "a", dict(self.SPEC), "p", member_dispatch=True, session_key=MEMBER_KEY
+        )
         rendered = str(out.get("permissions") or {})
         for grant in _MEMBER_DASHBOARD_GRANTS:
             verb = grant.rsplit("/", 1)[-1]
@@ -713,12 +724,22 @@ class TestOpencodeSessionArray:
         assert "kirocrew-core" in names, names
 
 
+def _declare_whole_server(monkeypatch, backend: str) -> None:
+    """*backend* as a harness with no per-tool channel at all, which no shipped one is."""
+    from kiro_crew.providers import mirrors
+
+    declared = replace(
+        mirrors.projection_for(backend), per_tool_deny=mirrors.PerToolDeny.WHOLE_SERVER
+    )
+    monkeypatch.setattr(mirrors, "projection_for", lambda _backend: declared)
+
+
 class TestRestrictedServerIsNotReAdded:
     """The append may not un-withhold a narrowed server -- but only where that would
     actually widen anything.
 
-    Read from ``registry.PerToolDeny``: withholding is the only enforcement on opencode,
-    while codex (``denied_tools``) and claude (``permissions.deny``) refuse the call.
+    Read from ``registry.PerToolDeny``: withholding is the only enforcement for a harness
+    that declares ``WHOLE_SERVER``. The shipped ones hide or refuse the one tool.
     """
 
     @staticmethod
@@ -728,12 +749,14 @@ class TestRestrictedServerIsNotReAdded:
         stub._claude_settings_authored = True  # so claude reaches the second check
         return AcpClient._append_member_dispatch_server(stub, _base_servers(), restricted)
 
-    def test_a_whole_server_deny_backend_withholds(self):
+    def test_a_whole_server_deny_backend_withholds(self, monkeypatch):
+        _declare_whole_server(monkeypatch, ACP_BACKEND_GOOSE)
         out = self._run(ACP_BACKEND_GOOSE, frozenset({MEMBER_DISPATCH_SERVER}))
         assert out == _base_servers()
 
-    def test_a_per_tool_deny_backend_keeps_its_mount(self):
-        out = self._run(ACP_BACKEND_OPENCODE, frozenset({MEMBER_DISPATCH_SERVER}))
+    @pytest.mark.parametrize("backend", [ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE])
+    def test_a_per_tool_deny_backend_keeps_its_mount(self, backend):
+        out = self._run(backend, frozenset({MEMBER_DISPATCH_SERVER}))
         assert [e["name"] for e in out][-1] == MEMBER_DISPATCH_SERVER
 
     @pytest.mark.parametrize(
@@ -766,7 +789,7 @@ class TestRestrictedServerIsNotReAdded:
         from kiro_crew.providers.mirrors import PerToolDeny, projection_for
 
         assert projection_for(ACP_BACKEND_OPENCODE).per_tool_deny is PerToolDeny.SETTINGS_FILE
-        assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.WHOLE_SERVER
+        assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.RELAY
         assert projection_for(ACP_BACKEND_CODEX).per_tool_deny is PerToolDeny.PER_CALL
         assert projection_for(ACP_BACKEND_CLAUDE).per_tool_deny is PerToolDeny.SETTINGS_FILE
 
@@ -823,6 +846,46 @@ class TestDisabledServerIsNeverMounted:
         assert session_mcp_disabled_servers(None, "not a dict") == frozenset()
 
 
+#: The backends whose member mounts ``AcpClient`` composes, read as the goal-tool
+#: wording reads them (``member_mate_tools._chat_mounts_mate_tools``).
+_CLIENT_COMPOSED = sorted(ACP_BACKENDS_MEMBER_PANEL & ACP_BACKENDS_ACP_CLIENT_SPAWNABLE)
+
+
+class TestAZeroToolSpecTakesNoMemberMount:
+    """A spec that declares ``"tools": []`` gets no tools, session control included."""
+
+    def test_every_member_backend_has_one_composer(self):
+        """The client composes these and ``AcpRuntime`` the rest, so a backend that
+        joins a member set lands on one side of the withhold and of its wording."""
+        members = ACP_BACKENDS_MEMBER_DISPATCH | ACP_BACKENDS_MEMBER_PANEL
+        assert _CLIENT_COMPOSED
+        assert members - set(_CLIENT_COMPOSED) <= ACP_BACKENDS_ACP_RUNTIME
+
+    @pytest.mark.parametrize("backend", _CLIENT_COMPOSED)
+    def test_the_append_withholds_on_every_client_composed_backend(self, backend):
+        stub = _ClientStub()
+        stub.backend = backend
+        stub._spec_zero_tools = True
+        assert AcpClient._append_member_dispatch_server(stub, _base_servers()) == _base_servers()
+        assert stub._member_dispatch_mounted is False
+
+    @pytest.mark.parametrize("backend", sorted(set(_CLIENT_COMPOSED) - {ACP_BACKEND_CLAUDE}))
+    def test_the_resolver_mounts_nothing_for_a_bot_chat(self, agents_dir, tmp_path, backend):
+        """claude's resolver, with its seeded surface and the sent ``session/new``, is
+        pinned in ``test_claude_zero_tools.py``."""
+        (agents_dir / "chat-only.json").write_text(
+            json.dumps({"name": "chat-only", "tools": [], "mcpServers": {}}), encoding="utf-8"
+        )
+        client = _deepseek._client(tmp_path, MEMBER_KEY, backend)
+        client._agent = "chat-only"
+        assert client._resolve_session_mcp_servers() == []
+        assert client.member_dispatch_mounted is False
+        client._agent = "kirocrew"
+        names = {e["name"] for e in client._resolve_session_mcp_servers()}
+        assert {MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER} <= names
+        assert client.member_dispatch_mounted is True
+
+
 class TestRuntimeMemberThreading:
     """The member flag must reach the KAS projection through the runtime."""
 
@@ -842,7 +905,9 @@ class TestRuntimeMemberThreading:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -863,6 +928,9 @@ class TestRuntimeMemberThreading:
             forward_ssh_auth_sock=False,
             governance_app=None,
             scope_muted=None,
+            prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(member_dispatch)
             return [{"id": agent}]
@@ -925,7 +993,9 @@ class TestMemberServerJoinsSubtraction:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -947,6 +1017,9 @@ class TestMemberServerJoinsSubtraction:
             forward_ssh_auth_sock=False,
             governance_app=None,
             scope_muted=None,
+            prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(frozenset(stub_server_names))
             return [{"id": agent}]
@@ -970,7 +1043,9 @@ class TestMemberServerJoinsSubtraction:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -992,6 +1067,9 @@ class TestMemberServerJoinsSubtraction:
             forward_ssh_auth_sock=False,
             governance_app=None,
             scope_muted=None,
+            prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(frozenset(stub_server_names))
             return [{"id": agent}]
@@ -1017,10 +1095,11 @@ class TestSelectProviderBackend:
 
         assert select_provider_backend("dashboard_abc", "kas", "") == ""
 
-    def test_denied_member_backend_degrades_to_kiro(self):
+    def test_denied_member_backend_degrades_to_the_kas_floor(self):
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.members import select_provider_backend
 
-        assert select_provider_backend(MEMBER_KEY, "no-such-backend", "") == ""
+        assert select_provider_backend(MEMBER_KEY, "no-such-backend", "") == ACP_BACKEND_KAS
 
 
 class TestSessionHistoryWriteProtected:
@@ -1128,12 +1207,11 @@ class TestGooseSessionArray:
         assert MEMBER_DISPATCH_SERVER not in names, names
         assert "kirocrew-core" in names, names
 
-    def test_a_switched_off_dashboard_tool_withholds_the_whole_mount(
+    def test_a_switched_off_dashboard_tool_is_hidden_from_the_mount(
         self, goose_agents_dir, tmp_path
     ):
-        """goose's declared per-tool deny is ``WHOLE_SERVER``, so withholding the
-        narrowed server IS the enforcement; re-adding it for a member would put a tool
-        the operator switched off back within reach."""
+        """The mount the client adds itself starts through the relay like a spec server,
+        so the one tool the operator switched off stays out of reach."""
         (tmp_path / "settings-mcp.json").write_text(
             json.dumps(
                 {"mcpServers": {MEMBER_DISPATCH_SERVER: {"disabledTools": ["session_stop"]}}}
@@ -1141,9 +1219,13 @@ class TestGooseSessionArray:
             encoding="utf-8",
         )
         client = _goose_client(tmp_path, MEMBER_KEY)
-        names = [e["name"] for e in client._resolve_session_mcp_servers()]
-        assert MEMBER_DISPATCH_SERVER not in names, names
-        assert "kirocrew-core" in names, names
+        out = {e["name"]: e for e in client._resolve_session_mcp_servers()}
+        assert "kirocrew-core" in out
+        assert relayed_command(out["kirocrew-core"]) == ""
+        mount = out[MEMBER_DISPATCH_SERVER]
+        assert relayed_command(mount)
+        env = {pair["name"]: pair["value"] for pair in mount["env"]}
+        assert json.loads(env[RELAY_OPTIONS_ENV])["hide"] == ["session_stop"]
 
 
 class TestGooseIdentityDrift:

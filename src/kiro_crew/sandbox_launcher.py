@@ -25,6 +25,7 @@ program cannot be read or assembled leaves none, so every Linux spawn refuses.
 from __future__ import annotations
 
 import json
+import zlib
 from importlib import resources
 from typing import TYPE_CHECKING
 
@@ -38,7 +39,7 @@ PLAN_PLACEHOLDER = "_PLAN = None  # the renderer substitutes the plan here\n"
 _PLAN_LINE = "_PLAN = {}\n"
 
 #: The program's parts, in the order their text runs in it, under ``sandbox_launcher_parts/``.
-_PARTS = ("pinned_mounts.py", "mask_stages.py", "exec_lockdown.py")
+_PARTS = ("pinned_mounts.py", "mask_stages.py", "sealed_roots.py", "exec_lockdown.py")
 #: The facade line a part's text replaces, spelled for each part in :data:`_PARTS`.
 _PART_MARKER = "# -- the launcher program continues in sandbox_launcher_parts/{}.py --\n"
 #: What every part marker starts with, so a marker naming no known part is caught too.
@@ -105,8 +106,16 @@ def _read_program_source() -> str | None:
     return _assemble(facade, parts)
 
 
-#: The launcher program's source, read when this module is imported (see above).
-_PROGRAM_SOURCE = _read_program_source()
+def _compressed(source: str | None) -> bytes | None:
+    """*source* as UTF-8 deflated with :mod:`zlib`, or ``None`` for no program."""
+    return None if source is None else zlib.compress(source.encode("utf-8"))
+
+
+#: The launcher program's source, read when this module is imported (see above) and
+#: held deflated: every process that plans a sandbox holds it for its whole life, and
+#: the text is over 200 K characters while a render is rare. A render inflates it
+#: (about a millisecond), so the text a launch runs is still the one read at import.
+_PROGRAM_SOURCE_ZLIB = _compressed(_read_program_source())
 
 
 def launcher_program_source() -> str:
@@ -116,11 +125,12 @@ def launcher_program_source() -> str:
     program that lost its placeholder, refuses every Linux spawn instead of making
     ``import kiro_crew.sandbox`` raise on every host.
     """
-    if _PROGRAM_SOURCE is None:
+    if _PROGRAM_SOURCE_ZLIB is None:
         raise RuntimeError("the launcher program could not be read when its renderer loaded")
-    if _PROGRAM_SOURCE.count(PLAN_PLACEHOLDER) != 1:
+    source = zlib.decompress(_PROGRAM_SOURCE_ZLIB).decode("utf-8")
+    if source.count(PLAN_PLACEHOLDER) != 1:
         raise RuntimeError("the launcher program must carry exactly one plan placeholder")
-    return _PROGRAM_SOURCE
+    return source
 
 
 def render_namespace_launcher(plan: ConfinementPlan) -> str:

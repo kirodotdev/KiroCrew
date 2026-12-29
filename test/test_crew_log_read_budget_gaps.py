@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -95,19 +96,18 @@ def test_a_page_of_a_long_unit_is_read_from_its_end_and_not_reported(caplog):
     assert _warnings(caplog) == [], "a page seeks to its window (test_crew_log_seek_reads.py)"
 
 
-def test_a_get_near_the_end_seeks_and_a_get_on_two_segments_is_reported(caplog):
+def test_a_get_near_the_end_seeks_on_one_segment_and_on_two_and_is_not_reported(caplog):
     _unit("acp-get", BIG)
     read_budget.mark_gateway_process()
     handle = _open("acp-get")
     with caplog.at_level(logging.WARNING, logger=read_budget.__name__):
         assert handle.get(BIG - 1).seq == BIG - 1
         assert handle.get(3).seq == 3
-        assert _warnings(caplog) == []
         _split_into_segments(lg.KIND_SESSION, "acp-get", BIG // 2)
         assert handle.get(BIG - 1).seq == BIG - 1
+        assert handle.get(3).seq == 3
     handle.release_ownership()
-    (line,) = _warnings(caplog)
-    assert "fold=get unit=acp-get" in line and f"records={BIG - 1}" in line and "delta=1" in line
+    assert _warnings(caplog) == []
 
 
 def test_a_digest_witness_walks_the_prefix_and_is_reported_and_a_cut_witness_is_not(caplog):
@@ -191,6 +191,23 @@ def test_a_walk_from_the_top_of_a_member_log_is_cold_and_a_short_one_is_not(capl
     assert read_budget.snapshot()["cold_over_budget"] == 2
 
 
+def test_a_deep_citation_is_reported(caplog):
+    """A span cited deep in a unit walks every record below it, so it is reported."""
+    _unit("acp-deep-cite", BIG)
+    read_budget.mark_gateway_process()
+    handle = _open("acp-deep-cite")
+    with caplog.at_level(logging.WARNING, logger=read_budget.__name__):
+        outcome = handle.resolve(
+            Ref(unit=lg.KIND_SESSION, id="acp-deep-cite", from_seq=BIG - 10, to_seq=BIG - 5)
+        )
+    handle.release_ownership()
+    assert [entry.seq for entry in outcome.entries] == list(range(BIG - 10, BIG - 4))
+    counts = read_budget.snapshot()
+    assert counts["over_budget"] == 1
+    (line,) = _warnings(caplog)
+    assert "unit=acp-deep-cite" in line
+
+
 def test_resolve_reads_only_up_to_the_cited_span(monkeypatch):
     _unit("acp-cited", BIG)
     read_budget.mark_gateway_process()
@@ -244,9 +261,7 @@ def test_child_process_reads_of_every_kind_are_not_counted():
     assert read_budget.snapshot()["over_budget"] == 0
 
 
-# --------------------------------------------------------------------------- #
 # Ratchet: callers of the whole-unit read primitives. The count may only go down.
-# --------------------------------------------------------------------------- #
 
 #: Today's callers, per file. Lower a number when a caller moves to a bounded read;
 #: never raise one or add a file.
@@ -287,7 +302,10 @@ def _whole_unit_callers() -> "Counter[str]":
             if rel == "crew_log/store_handle.py" or "/_vendor/" in f"/{rel}":
                 continue
             source = path.read_text(encoding="utf-8")
-            if not any(name in source for name in ("page(", "iter_from", ".get(")):
+            # The ``.get(`` shape also needs an argument whose name ends in ``seq``.
+            # Python NFKC-folds identifiers, so the text is folded the same way.
+            text = unicodedata.normalize("NFKC", source)
+            if not ("page(" in text or "iter_from" in text or (".get(" in text and "seq" in text)):
                 continue
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call) and _whole_unit_read(node):
@@ -295,6 +313,7 @@ def _whole_unit_callers() -> "Counter[str]":
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_crew_log_read_budget_gaps")
 def test_callers_of_the_whole_unit_reads_only_go_down():
     found = _whole_unit_callers()
     grown = {rel: n for rel, n in found.items() if n > PINNED_WHOLE_UNIT_CALLERS.get(rel, 0)}

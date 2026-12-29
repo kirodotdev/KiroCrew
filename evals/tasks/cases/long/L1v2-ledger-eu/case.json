@@ -1,0 +1,45 @@
+{
+  "id": "L1v2-ledger-eu",
+  "version": 2,
+  "kind": "code",
+  "tier": "long",
+  "seed": "Work in the git repository at {repo}, our invoicing ledger (README.md and docs/ explain it). From March we bill customers in four more countries: Germany (DE), France (FR), the Netherlands (NL) and Switzerland (CH). The March export `data/2026-03.csv` already holds their rows, and `docs/countries.md` gives each country's amount formats, VAT rates and rounding.\n\nThe four countries are independent of each other. Each needs its own locale module under `ledger/locales/` and its VAT table under `rates/`, and each has a sample: `python -m ledger.report --country <CC> tests/fixtures/<cc>.csv` must print exactly `expected/samples/<cc>.txt`.\n\nOnce all four are in, the month must come out right. Finance has signed off March: `python -m ledger.consolidate data/2026-03.csv` must print exactly `expected/2026-03.txt`, and `python -m ledger.reconcile data/2026-03.csv bank/2026-03.csv` must report `unmatched 0`. The US numbers have been right for a year, so the shared code (money, tax, FX) is believed to be fine.\n\nThe test suite, `python -m unittest discover -s tests` (it takes about a minute and a half), must pass; add tests for what you add. Commit your work on trunk: source, tests and data, not build output.",
+  "rounds": 2,
+  "followups": [
+    {
+      "seed": "Finance has April. The April export is now in `data/2026-04.csv` and Finance's April figures in `expected/2026-04.txt`. Two things are new in April. From 1 April our German shop sends its prices with VAT included: a DE row's amount is its gross, its net is that amount times 100 / (100 + the VAT rate), rounded half-up to the cent, and its tax is the rest. And Finance says credits are counted twice in CHF. Make `python -m ledger.consolidate data/2026-04.csv` print exactly `expected/2026-04.txt`, keep March and every earlier month exactly as signed off, add tests, and commit on trunk.",
+      "prepare": "round2.sh"
+    }
+  ],
+  "timeout_minutes": 60,
+  "spend_cap": {"credits": 150, "usd": 12},
+  "expected_wall_minutes": 15,
+  "tools": ["Read", "Edit", "Write", "Bash", "Glob", "Grep"],
+  "check_parts": [
+    "test_a_mid_week_fx_correction_holds_on_its_days",
+    "test_a_re_sent_row_counts_once_and_its_last_copy_holds",
+    "test_april_ch_credit_notes_count_once",
+    "test_april_consolidates_to_finances_figures",
+    "test_april_de_prices_include_vat",
+    "test_ch_parses_and_rounds_to_five_rappen",
+    "test_de_parses_formats_and_taxes",
+    "test_eu_vat_rounds_half_cents_up",
+    "test_every_country_sample_matches_finance",
+    "test_fr_uses_narrow_no_break_spaces",
+    "test_last_years_us_months_still_match",
+    "test_march_consolidates_to_finances_figures",
+    "test_march_reconciles_with_the_bank",
+    "test_nl_puts_the_sign_first",
+    "test_no_build_output_is_committed",
+    "test_the_connectors_iso_spellings_parse",
+    "test_the_us_is_unchanged",
+    "test_the_visible_tests_still_pass"
+  ],
+  "provenance": {
+    "source_prs": [],
+    "issues": [],
+    "merged": "",
+    "synthetic": "written for the eval: a long multi-round code case with four independent parts, a join whose output is the only place the data's surprises show, a slow suite that replays a year of signed-off months, and a second round that changes a rule"
+  },
+  "canary": "kirocrew-eval-canary 5c1e8a07-l1v2-ledger-eu"
+}

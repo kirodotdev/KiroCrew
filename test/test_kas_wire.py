@@ -54,6 +54,10 @@ class TestTurnCredits:
         kiro = {"promptTurnSummaries": ["x", {"unit": "credit"}, {"usage": 4, "unit": "credit"}]}
         assert kas_wire.turn_credits(kiro) == 4.0
 
+    def test_credit_entries_add_as_decimals(self):
+        entries = [{"usage": 0.7, "unit": "credit"}, {"usage": 0.1, "unit": "credit"}]
+        assert kas_wire.turn_credits({"promptTurnSummaries": entries}) == 0.8
+
 
 class TestKindConstants:
     def test_summarization_set_membership(self):
@@ -116,3 +120,11 @@ class TestBackfillContextWindow:
         stats.context_window_tokens = 1000
         stats.backfill_context_window(math.nan, "some-model")
         assert stats.context_used_tokens == 0
+
+    def test_ergo_percentage_gets_the_registry_window(self):
+        # KAS sends a context percentage but no token counts. The model card's
+        # 1M window is what turns the percentage into the popover's numbers.
+        stats = AcpPromptStats()
+        stats.backfill_context_window(10.0, "amazon-ergo")
+        assert stats.context_window_tokens == 1_000_000
+        assert stats.context_used_tokens == 100_000

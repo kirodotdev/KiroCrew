@@ -98,7 +98,39 @@ describe('WidgetFrame toolbar actions', () => {
     fireEvent.click(
       screen.getByRole('button', { name: i18nT('components.widgetFrame.open_in_new_tab') }),
     )
-    expect(open).toHaveBeenCalledWith('blob:zzq-widget', '_blank')
+    await waitFor(() => expect(open).toHaveBeenCalledWith('blob:zzq-widget', '_blank'))
+  })
+
+  it('says so when the new tab is refused, and clears the notice once one opens', async () => {
+    const blocked = i18nT('components.widgetFrame.popout_blocked')
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { container } = wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const popout = screen.getByRole('button', { name: i18nT('components.widgetFrame.open_in_new_tab') })
+    expect(screen.queryByText(blocked)).toBeNull()
+
+    fireEvent.click(popout)
+    expect(await screen.findByText(blocked)).toBeInTheDocument()
+
+    // A tab that opens; its frame loader says it is ready once it has loaded.
+    const tab = { closed: false, postMessage: vi.fn(), close: () => {} }
+    open.mockImplementation(() => {
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { source: tab as unknown as Window, data: { type: 'kirocrew-popout:ready' } })))
+      return tab as unknown as Window
+    })
+    fireEvent.click(popout)
+    await waitFor(() => expect(screen.queryByText(blocked)).toBeNull())
+  })
+
+  it('leaves the toolbar buttons without a native title, so each shows its label tip', async () => {
+    const { container } = wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" messageTs="1700000000.002" />)
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    for (const key of ['star_as_artifact', 'download_as_html', 'open_in_new_tab', 'expand'] as const) {
+      const button = screen.getByRole('button', { name: i18nT(`components.widgetFrame.${key}`) })
+      expect(button).not.toHaveAttribute('title')
+    }
+    act(() => { screen.getByRole('button', { name: i18nT('components.widgetFrame.expand') }).focus() })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(i18nT('components.widgetFrame.expand'))
   })
 
   it('expands, then collapses again from the backdrop', async () => {
@@ -179,11 +211,16 @@ describe('WidgetFrame toolbar actions', () => {
     vi.useFakeTimers()
     try {
       vi.spyOn(window, 'open').mockReturnValue(null)
+      // A real anchor click navigates happy-dom's window to the blob: URL, and
+      // every later test in the file would then run on a blob: page.
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
       wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" />)
       await settleMint()
       fireEvent.click(
         screen.getByRole('button', { name: i18nT('components.widgetFrame.open_in_new_tab') }),
       )
+      // The pop-out mints its own document before it opens.
+      await act(async () => {})
       fireEvent.click(
         screen.getByRole('button', { name: i18nT('components.widgetFrame.download_as_html') }),
       )
@@ -449,7 +486,7 @@ describe('WidgetFrame artifact star', () => {
       origin_session_key: 'zzq-slot',
     }))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session-artifacts', 'zzq-slot'] })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session-artifact-records', 'zzq-slot'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifacts'] })
   })
 
   it('falls back to the generic name when the widget carries the default title', async () => {

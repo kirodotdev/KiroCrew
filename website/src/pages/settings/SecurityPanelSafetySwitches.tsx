@@ -20,6 +20,8 @@ import { api, type SafetySwitchKey, type SafetySwitchesState } from '../../api/c
 import { apiErrorCode, FILE_PENDING_REVIEW_CODE, filePendingReviewMessage } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
 
 const PROTECT: SafetySwitchKey = 'mcp.protect_kiro_permission_rules'
@@ -80,6 +82,7 @@ function SafetySwitchesCard() {
     if (typeof h === 'boolean') rows.set(HONOUR, { checked: !h, saved: !h })
   }
   const readOnly = !view
+  const held = useOwnerOnlyAction('security_policy.write')
   const busy = set.isPending
   const failedKey = set.isError ? set.variables?.key : undefined
   const failedMessage = apiErrorCode(set.error) === FILE_PENDING_REVIEW_CODE
@@ -88,7 +91,7 @@ function SafetySwitchesCard() {
 
   // What every row shows under its toggle. The toggles themselves are written
   // out per row, so the settings registry reads their literal labels.
-  const rowExtras = (key: SafetySwitchKey, shown: Shown, restartNote: ReactNode = null) => (
+  const rowExtras = (key: SafetySwitchKey, shown: Shown, note: ReactNode = null) => (
     <>
       {readOnly && (
         // A disabled row is dimmed; this line, outside it, keeps on and off apart.
@@ -109,7 +112,7 @@ function SafetySwitchesCard() {
           </span>
         </div>
       )}
-      {restartNote}
+      {note}
       {failedKey === key && (
         <ErrorNotice
           variant="inline"
@@ -131,16 +134,14 @@ function SafetySwitchesCard() {
 
   return (
     <SettingsCard>
-      <p className="m-0 mb-2 text-[12px] text-muted leading-relaxed">
-        {i18nT('pages.settings.securityPanel.safetySwitches.intro')}
-      </p>
+      {view && held && <OwnerOnlyNotice askAgent />}
       {isLoading ? (
         <div data-testid="safety-switches-loading" aria-busy="true">
           <SkeletonToggleRow />
           <SkeletonToggleRow />
         </div>
       ) : view || ownerGateRefused ? (
-        <div data-testid="safety-switches-rows" className="flex flex-col gap-1.5">
+        <div data-testid="safety-switches-rows" className={`flex flex-col ${view && held ? '-mb-3' : '-my-3'} divide-y divide-border [&>*]:py-3`}>
           {ownerGateRefused && (
             // A permission lock, not a failure: a neutral line with nothing to retry.
             <div data-testid="safety-switches-owner-only" className="flex items-start gap-2 text-[12px] text-muted leading-relaxed">
@@ -162,26 +163,33 @@ function SafetySwitchesCard() {
             />
           )}
           {protect && (
-            <div data-testid="safety-switch-protect" className="flex flex-col gap-1 border border-border rounded-md px-3 py-2">
+            <div data-testid="safety-switch-protect" className="flex flex-col gap-1">
               <SettingsToggle
                 label={i18nT('pages.settings.securityPanel.safetySwitches.protect_label')}
                 description={i18nT('pages.settings.securityPanel.safetySwitches.protect_desc')}
                 configKey="mcp.protect_kiro_permission_rules"
                 checked={protect.checked}
-                disabled={readOnly || busy}
+                disabled={readOnly || busy || held}
                 onChange={on => send(PROTECT, on)}
               />
-              {rowExtras(PROTECT, protect)}
+              {rowExtras(PROTECT, protect, (
+                // Commands outside Kiro Crew's sandbox can still write the rule
+                // files, so that caveat gets a line of its own.
+                <div data-testid="safety-switch-terminal-note" className="flex items-start gap-2 text-[11px] text-muted leading-relaxed">
+                  <Info size={12} className="shrink-0 mt-px" />
+                  <span>{i18nT('pages.settings.securityPanel.safetySwitches.protect_terminal_note')}</span>
+                </div>
+              ))}
             </div>
           )}
           {honour && (
-            <div data-testid="safety-switch-honour" className="flex flex-col gap-1 border border-border rounded-md px-3 py-2">
+            <div data-testid="safety-switch-honour" className="flex flex-col gap-1">
               <SettingsToggle
                 label={i18nT('pages.settings.securityPanel.safetySwitches.ask_label')}
                 description={i18nT('pages.settings.securityPanel.safetySwitches.ask_desc')}
                 configKey="mcp.honour_auto_approve"
                 checked={honour.checked}
-                disabled={readOnly || busy}
+                disabled={readOnly || busy || held}
                 onChange={on => send(HONOUR, on)}
               />
               {rowExtras(HONOUR, honour, (

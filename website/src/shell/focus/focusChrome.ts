@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
-import { useFocusMode, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
+import { useFocusMode, useFocusModeOffered, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { computeTitleBandDragGaps, observeDocumentLayout, observeHeaderLayout, type DragGap } from '../../lib/dragGaps'
 import { isEmbeddedPane } from '../../lib/embedded'
-import { isMacElectron, isWinElectron, WIN_CAPTION_OVERLAY_WIDTH } from '../../lib/electron'
+import { isLinuxFramelessElectron, isMacElectron, isWinElectron, LINUX_CAPTION_CONTROLS_WIDTH, winDragReservePx } from '../../lib/electron'
 import { setNativeFocusChrome, subscribeNativeFocusModeToggle } from '../platform/electronBridge'
 
 /**
@@ -47,9 +47,13 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // Focus mode: the top bar and nav rail leave the shell grid and become
   // edge-triggered hover overlays, so the active surface fills the window.
   // Desktop only — on mobile the top bar carries the ONLY route back to
-  // navigation (the hamburger), so hiding it there strands the user.
+  // navigation (the hamburger), so hiding it there strands the user. A touch
+  // screen at desktop width (a tablet in landscape) strands them the same way:
+  // the peeks answer hover. `useFocusModeOffered` holds both rules, and
+  // `focusModeOffered` also gates the top-bar toggle.
   const { enabled: focusMode, toggle: toggleFocusMode } = useFocusMode()
-  const focusActive = focusMode && !isMobile
+  const focusModeOffered = useFocusModeOffered(isMobile)
+  const focusActive = focusMode && focusModeOffered
   // Peek overlays. Edge strips are deliberate targets (the pointer has to reach
   // the very edge), so the open delay is much shorter than the hover-card
   // default — a 320ms wait on an intentional gesture reads as lag.
@@ -207,7 +211,7 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
     }
   }, [focusActive, topChromeShown])
   const focusChromeVisible = useFocusChromeVisible()
-  // Control-free spans of the LOCAL header's band, for the macOS and Windows drag strips
+  // Control-free spans of the LOCAL header's band, for the macOS, Windows and frameless Linux drag strips
   // `App.tsx` renders — the same geometry a remote pane relays via mc-drag-gaps, computed
   // directly since the local header lives in this document. Kept whenever the
   // header is on screen: docked, and peeked in focus mode (the slide is a
@@ -226,18 +230,20 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   const headerOnScreen = !focusActive || topChromeShown
   const [localHeaderDragGaps, setLocalHeaderDragGaps] = useState<DragGap[]>([])
   useEffect(() => {
-    if (!((isMacElectron || isWinElectron) && headerOnScreen)) { setLocalHeaderDragGaps([]); return }
+    if (!((isMacElectron || isWinElectron || isLinuxFramelessElectron) && headerOnScreen)) { setLocalHeaderDragGaps([]); return }
     const header = topPeekSurface.current
     if (!header) return
     let last = ''
     const measure = () => {
       // Peeked in focus mode the opaque header overlays the content column, so
       // controls under it cannot be clicked and must not cut its strips.
-      // On Windows the band stops short of the caption buttons. Their width is
-      // fixed in DIP, so the main process pushes it in CSS px for the current
-      // zoom; a fixed 138 would reach over Minimize below 100% zoom.
-      const reserve = parseFloat(document.documentElement.style.getPropertyValue('--mc-win-drag-reserve')) || WIN_CAPTION_OVERLAY_WIDTH
-      const bandWidth = isWinElectron ? window.innerWidth - reserve : window.innerWidth
+      // On Windows the band stops short of the zoom-aware caption reserve, and
+      // on frameless Linux short of the shell's injected caption buttons.
+      const bandWidth = isWinElectron
+        ? window.innerWidth - winDragReservePx()
+        : isLinuxFramelessElectron
+          ? Math.max(0, window.innerWidth - LINUX_CAPTION_CONTROLS_WIDTH)
+          : window.innerWidth
       const gaps = computeTitleBandDragGaps(header, bandWidth, document, focusActive)
       const json = JSON.stringify(gaps)
       if (json === last) return
@@ -305,7 +311,7 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // the top bar, and its own toggle, are hidden.
   useEffect(() => subscribeNativeFocusModeToggle(() => setFocusModeEnabled(!focusModeEnabled())), [])
   return {
-    focusMode, toggleFocusMode, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
+    focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   }
 }

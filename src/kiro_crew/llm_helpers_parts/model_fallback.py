@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any
 
+from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
-from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, advertised_model_ids
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     engine_served_model,
@@ -29,7 +30,11 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     walk_outcome,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.llm_helpers_parts.backend_errors import TRANSIENT_RETRIES
+from kiro_crew.credential_cut import cut_head
+from kiro_crew.llm_helpers_parts.backend_errors import (
+    TRANSIENT_RETRIES,
+    acp_error_is_capacity_or_throttle,
+)
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -52,6 +57,27 @@ def first_advertised_fallback(advertised: Any, rejected: str | None) -> str | No
             continue
         return m
     return None
+
+
+def reactive_model_candidate(exc: BaseException, rejected: str | None) -> str | None:
+    """The model a turn retries on after *exc* rejected *rejected*, or ``None``.
+
+    The first advertised model (:func:`first_advertised_fallback`) when the
+    harness advertised a list. A harness that advertises none (KAS) still
+    names an entitlement refusal with its own token, which ``_raise_acp_error``
+    keeps as ``exc.unentitled``; the backend's routing choice ``"auto"`` is then
+    the candidate, since every Kiro account is served it and a retry on the
+    refused id would answer the same refusal.
+    """
+    advertised = getattr(exc, "advertised", None) or []
+    candidate = first_advertised_fallback(advertised, rejected)
+    if candidate is not None or advertised:
+        return candidate
+    if getattr(exc, "unentitled", False) is not True:
+        return None
+    if (rejected or "").strip().lower() == "auto":
+        return None
+    return "auto"
 
 
 # Throttle-exhaustion fallback chain (agent.fallback_model).
@@ -144,14 +170,14 @@ def append_fallback_story(text: str, exc: BaseException, *, budget: int | None =
         budget = 0
     story = fallback_story_of(exc)
     if not story:
-        return text if budget is None else text[:budget]
+        return text if budget is None else cut_head(text, budget)
     if budget is not None:
         # Reserve " [" + story + "]" out of the budget, but never trim the
         # error text below half the budget; the final cap then truncates the
         # story tail instead.
-        text = text[: max(budget // 2, budget - len(story) - 3)]
+        text = cut_head(text, max(budget // 2, budget - len(story) - 3))
     out = f"{text} [{story}]" if text else story
-    return out if budget is None else out[:budget]
+    return out if budget is None else cut_head(out, budget)
 
 
 def annotate_model_fallback(text: str, provider: Any, *, stop_reason: str | None = None) -> str:
@@ -278,16 +304,24 @@ def next_fallback_candidate(
     advertised: Sequence[str] | None,
     *,
     backend: str = "",
+    own_model: str | None = None,
 ) -> str | None:
     """First usable fallback candidate from *chain*, or ``None``.
 
     Skips empties, the currently-active (failing) model, and, when an
-    advertised list is known, any id the backend did not advertise.
+    advertised list is known, any id the backend did not advertise. Once a
+    named entry is skipped as the failing model and it is also the chat's own
+    model (*own_model*, by default *active_model*), ``"auto"`` is skipped too:
+    a fallback set to the chat's own model means that model only.
     ``"auto"`` is a real candidate (the backend's availability-aware routing)
     and passes the same check, so a partition without it skips it instead of
     sending a no-op swap. An EMPTY advertised list fails OPEN: entitlement
     unknown is not entitlement denied (as in ``model_is_unusable``), and the
-    substitute ``set_model`` re-validates against the live list anyway.
+    substitute ``set_model`` re-validates against the live list anyway. The
+    exception is an exact Claude Code family alias (``CLAUDE_CODE_PASSTHROUGH_ALIASES``),
+    tried only where the advertised list holds it: KAS lists no models and would
+    take the bare alias unjudged. The kiro id that follows it in
+    :func:`configured_fallback_chain` is judged like any other entry.
 
     A persisted entry can carry a stale ``<namespace>::<bare-id>`` qualifier
     while the session advertises the bare id, so membership and the
@@ -297,12 +331,27 @@ def next_fallback_candidate(
     wire-facing callers re-fold it via :func:`_fallback_wire_spelling`.
     """
     adv = [a for a in (advertised or []) if isinstance(a, str) and a.strip()]
+    listed = {a.strip().lower() for a in adv}
     act = (active_model or "").strip().lower()
+    own = act if own_model is None else own_model.strip().lower()
+    # A named fallback that is the failing model and the chat's own asks for
+    # that model only, so "auto" is skipped once such an entry is.
+    named_active = False
+    alias_id = ""
     for cand in chain:
         if not isinstance(cand, str):
             continue
         low = cand.strip().lower()
-        if not low or low == act:
+        if not low or (low == "auto" and named_active):
+            continue
+        if low == act or (named_active and low == alias_id):
+            if low != "auto" and (low == own or low == alias_id):
+                named_active = True
+                if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+                    # The kiro id that follows the alias in the chain is that same model.
+                    alias_id = (model_registry.to_provider_id(cand.strip(), "acp") or "").lower()
+            continue
+        if cand.strip() in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES and low not in listed:
             continue
         if adv:
             served = resolve_pin_spelling_on(cand, adv, backend=backend)
@@ -312,6 +361,7 @@ def next_fallback_candidate(
             if served.strip().lower() == act:
                 # Post-fold active skip: a qualified entry that resolves to
                 # the currently-failing model cannot help.
+                named_active = named_active or act == own
                 continue
         return cand
     return None
@@ -353,13 +403,18 @@ class FallbackState:
     attempts: int = 0
     primary: str = ""
     walked: list[str] = dataclass_field(default_factory=list)
+    #: The chat's own model when the walk's primary is not it (a content-filter
+    #: replay runs on another model); ``""`` means the primary is.
+    own: str = ""
 
     def next_candidate(
         self, active_model: str, advertised: Sequence[str] | None, *, backend: str = ""
     ) -> str | None:
         """Advance to and return the next usable candidate, or ``None``."""
         remaining = self.chain[self.pos :]
-        cand = next_fallback_candidate(remaining, active_model, advertised, backend=backend)
+        cand = next_fallback_candidate(
+            remaining, active_model, advertised, backend=backend, own_model=self.own or None
+        )
         if cand is None:
             self.pos = len(self.chain)
             return None
@@ -411,7 +466,8 @@ async def advance_fallback_candidate(
     remembers the true primary of a session already on a fallback), else the
     active model; skips the primary, unadvertised ids and the failing
     candidate; applies the first candidate whose ``set_model`` lands; publishes
-    :data:`TURN_FALLBACK_ATTR`; and logs the swap warning. The candidate is
+    :data:`TURN_FALLBACK_ATTR`, also when a cancel interrupts a swap that had
+    already landed; and logs the swap warning. The candidate is
     applied and recorded under its advertised spelling
     (:func:`_fallback_wire_spelling`) so it matches what the restore probe
     later compares. Returns that spelling, or ``None`` when the chain is spent
@@ -450,6 +506,12 @@ async def advance_fallback_candidate(
         _raw_before = provider_raw_model(provider)
         try:
             await set_model_fn(wire)
+        except asyncio.CancelledError:
+            if swap_landed_before_cancel(provider, _raw_before):
+                _record_landed_candidate(
+                    provider, fb_state, wire, backend, surface=surface, log_suffix=log_suffix
+                )
+            raise
         except Exception:
             logger.debug(
                 "model fallback: set_model(%r) failed; skipping candidate",
@@ -475,31 +537,104 @@ async def advance_fallback_candidate(
                 _raw_after,
             )
             continue
-        # ``auto`` names no model. A harness that takes its model at launch
-        # (Strands) launches its settings' model for it, and the restore probe
-        # compares the marker against what the session runs, so the record is the
-        # served model there. Every other harness keeps ``auto`` (H13).
-        applied = wire
-        # The wrapper (``AcpProvider``) carries no backend; its client does. Read
-        # here only, so the spelling fold above keeps its own backend reading.
-        launch_backend = backend or provider_backend(pick_epoch_host(provider))
-        if wire.strip().lower() == "auto" and launch_backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
-            applied = provider_active_model(provider) or wire
-        fb_state.active = applied
-        fb_state.attempts = 1
-        fb_state.walked.append(applied)
-        try:
-            setattr(provider, TURN_FALLBACK_ATTR, (fb_state.primary, applied))
-        except Exception:
-            logger.debug("publishing fallback marker failed", exc_info=True)
-        logger.warning(
-            "model fallback: %s -> %s (reason=throttle-exhaustion, surface=%s%s)",
-            fb_state.primary or "?",
-            applied,
-            surface,
-            log_suffix,
+        return _record_landed_candidate(
+            provider, fb_state, wire, backend, surface=surface, log_suffix=log_suffix
         )
-        return applied
+
+
+def swap_landed_before_cancel(provider: Any, raw_before: str) -> bool:
+    """Whether a ``set_model`` that a cancel interrupted had already moved the session.
+
+    A provider records the new model before its own follow-up awaits (the effort
+    re-apply, the settings re-seed), so a cancel there leaves the session on the
+    target, and the swap needs its restore record like a returned one. A cancel
+    carries no success signal, so only a changed model string counts: an
+    unreadable one records nothing.
+    """
+    raw_after = provider_raw_model(provider)
+    return bool(raw_after) and raw_after.strip().lower() != (raw_before or "").strip().lower()
+
+
+def _record_landed_candidate(
+    provider: Any,
+    fb_state: FallbackState,
+    wire: str,
+    backend: str,
+    *,
+    surface: str,
+    log_suffix: str,
+) -> str:
+    """Record a candidate whose swap landed: walk state, :data:`TURN_FALLBACK_ATTR`, log."""
+    # ``auto`` names no model. A harness that takes its model at launch
+    # (Strands) launches its settings' model for it, and the restore probe
+    # compares the marker against what the session runs, so the record is the
+    # served model there. Every other harness keeps ``auto`` (H13).
+    applied = wire
+    # The wrapper (``AcpProvider``) carries no backend; its client does. Read
+    # here only, so the walk's spelling fold keeps its own backend reading.
+    launch_backend = backend or provider_backend(pick_epoch_host(provider))
+    if wire.strip().lower() == "auto" and launch_backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
+        applied = provider_active_model(provider) or wire
+    fb_state.active = applied
+    fb_state.attempts = 1
+    fb_state.walked.append(applied)
+    try:
+        setattr(provider, TURN_FALLBACK_ATTR, (fb_state.primary, applied))
+    except Exception:
+        logger.debug("publishing fallback marker failed", exc_info=True)
+    logger.warning(
+        "model fallback: %s -> %s (reason=throttle-exhaustion, surface=%s%s)",
+        fb_state.primary or "?",
+        applied,
+        surface,
+        log_suffix,
+    )
+    return applied
+
+
+def attach_fallback_story(
+    exc: BaseException, fb_state: FallbackState, *, log_suffix: str = ""
+) -> None:
+    """Attach a spent walk's story to *exc* (``FALLBACK_STORY_ATTR``) and log it.
+
+    Nothing happens when no candidate was tried: the error surfaces unchanged.
+    """
+    story = fb_state.exhaustion_story()
+    if not story:
+        return
+    logger.warning(
+        "model fallback: chain exhausted (%s)%s; surfacing original error", story, log_suffix
+    )
+    try:
+        setattr(exc, FALLBACK_STORY_ATTR, story)
+    except Exception:
+        # An exception type that refuses attributes cannot carry the story.
+        pass
+
+
+async def advance_fallback_after_activity(
+    provider: Any,
+    fb_state: FallbackState,
+    exc: BaseException,
+    *,
+    surface: str,
+    log_suffix: str = "",
+) -> str | None:
+    """Move a turn that failed AFTER activity, its one continue spent, to the next candidate.
+
+    Only a capacity or throttle error (:func:`acp_error_is_capacity_or_throttle`) walks
+    the chain: another model may serve it, so the caller continues the turn on the same
+    live session there. Any other error, an empty chain, or a spent chain returns
+    ``None``; a spent walk's story is attached to *exc* first.
+    """
+    if not fb_state.chain or not acp_error_is_capacity_or_throttle(exc):
+        return None
+    candidate = await advance_fallback_candidate(
+        provider, fb_state, surface=surface, log_suffix=log_suffix
+    )
+    if candidate is None:
+        attach_fallback_story(exc, fb_state, log_suffix=log_suffix)
+    return candidate
 
 
 def pick_epoch_host(provider: Any) -> Any:
@@ -646,6 +781,41 @@ def resolve_substitute_set_model(provider: Any) -> Callable[[str], Awaitable[Non
         if callable(fn):
             return fn
     return None
+
+
+async def swap_refused_model(provider: Any, exc: Any, session_key: str) -> str | None:
+    """Move the session off the model *exc* refused; the new model, or ``None`` when it stays."""
+    rejected = exc.rejected_model
+    refused = model_is_unusable(rejected, exc.advertised) or exc.unentitled is True
+    candidate = reactive_model_candidate(exc, rejected) if refused else None
+    # The ids a KAS session judges ``auto`` by, empty when its account's list is not known.
+    listed = getattr(provider, "kas_auto_judged_ids", None)
+    if refused and isinstance(listed, list) and listed:
+        # ``auto`` is no way out when the account is not served it or it is what was refused.
+        if candidate is None or (candidate == "auto" and "auto" not in listed):
+            candidate = first_advertised_fallback(listed, rejected)
+    set_model = resolve_substitute_set_model(provider)
+    if candidate is None or set_model is None:
+        return None
+    async with slot_switch_session_lock(session_key):
+        before = provider_raw_model(provider)
+        try:
+            await set_model(candidate)
+        except Exception:
+            logger.debug("model access retry: set_model(%r) failed", candidate, exc_info=True)
+            return None
+        after = provider_raw_model(provider)
+    # A ``set_model`` that does not raise can still leave the session where it was.
+    if before and after == before and after.lower() != candidate.lower():
+        return None
+    logger.warning("model access retry: %r -> %r for %s", rejected, candidate, session_key)
+    return candidate
+
+
+def refused_model_notice(rejected: str, candidate: str) -> str:
+    """The line a chat shows when *candidate* answered for the *rejected* model."""
+    notice = f"⚠️ Your account cannot use model '{rejected}' — running on '{candidate}' instead."
+    return redact_credentials(redact_exfiltration_urls(notice)[0])[0]
 
 
 def provider_advertised_ids(provider: Any) -> list[str]:
@@ -932,17 +1102,30 @@ def configured_fallback_chain() -> tuple[str, ...]:
     ``""`` disables the feature (``()``, so Case 2.75 stays inert); ``"auto"``
     (the default) yields ``("auto",)``, the backend's availability-aware
     routing; a concrete id yields ``(id, "auto")``, the pin first and
-    ``"auto"`` as the final fallthrough.
+    ``"auto"`` as the final fallthrough, except for a chat whose own model
+    (the walk's primary) is that id, which :func:`next_fallback_candidate`
+    keeps on it. A chat already moved to the id from another model can still
+    reach ``"auto"``. A Claude Code family
+    alias, which ``coerce_fallback_model`` keeps as written, is followed by its
+    kiro id, which the walk then judges like any other entry.
 
-    ``KiroCrewConfig.load()`` is fingerprint-cached, so the steady-state cost
-    is two stats, safe to run on the event loop every turn.
+    The field is read through ``load_memo``, so with the config files unchanged
+    the steady-state cost is the files' stat fingerprint and no section
+    dataclass is rebuilt: safe to run on the event loop every turn.
     """
     try:
-        fm = KiroCrewConfig.load().agent.fallback_model
+        from kiro_crew.config import load_memo
+
+        fm = load_memo.memoized(
+            "agent.fallback_model", KiroCrewConfig.load, lambda c: c.agent.fallback_model
+        )
     except Exception:
         return ()
     if not fm:
         return ()
     if fm == "auto":
         return ("auto",)
+    if fm in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        kiro_id = model_registry.to_provider_id(fm, "acp")
+        return (fm, kiro_id, "auto") if kiro_id else (fm, "auto")
     return (fm, "auto")

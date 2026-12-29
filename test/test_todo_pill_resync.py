@@ -1122,42 +1122,6 @@ async def test_a_cold_start_recovery_dropped_before_delivery_is_re_sent_next_tur
     assert slot.todo_recovery_pending is False
 
 
-@pytest.mark.asyncio
-async def test_a_slash_command_does_not_settle_an_undelivered_recovery(
-    tmp_path, monkeypatch
-) -> None:
-    """The debt is paid by the turn that carries the block. A slash command
-    never carries it (the block is not prepended to a command), so its provider
-    events must not clear it; the next plain turn still re-sends the block."""
-    from chat_test_helpers import pin_kiro_cli_harness
-
-    pin_kiro_cli_harness()
-    from unittest.mock import AsyncMock
-
-    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
-
-    state, sent = _runner_state(tmp_path, monkeypatch, is_new=False, resumed=True)
-    slot = state.get_or_create_slot("pill-chat")
-    _seed_pill(slot)
-    slot.mark_todo_recovery_pending()  # a prior turn built the block and died
-    provider = (await state.sessions.get_or_create())[0]
-
-    async def stream(message, *args, **kwargs):
-        sent.append(message)
-        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="ok")
-        yield LLMEvent(kind=EVENT_COMPLETE)
-
-    provider.stream = stream
-    provider.stream_command = stream
-    state.sessions.get_or_create = AsyncMock(return_value=(provider, False, True))
-    await _runner_turn(state, slot, message="/help")
-    assert "[Task checklist" not in sent[-1]
-    assert slot.todo_recovery_pending is True
-    await _runner_turn(state, slot)
-    assert "[Task checklist" in sent[-1]
-    assert slot.todo_recovery_pending is False
-
-
 class TestTodoRecoveryPending:
     def test_mark_and_clear(self) -> None:
         slot = _slot(tasks=[("a", True)])

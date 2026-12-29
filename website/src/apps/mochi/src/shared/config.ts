@@ -110,7 +110,7 @@ export interface AppConfig {
      * instance and never synced — one pet is a per-machine resource, so the
      * pointer is a property of this machine. Kept OPAQUE (not validated against
      * the live list) so a saved choice survives an instance that is temporarily
-     * away; resolution falls back to 'self'. See builtins/mochi/settings.py.
+     * away; resolution falls back to 'self'. See the app's settings.py.
      */
     petInstance: string
   }
@@ -181,7 +181,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     silentSubagents: false,
     autoCompactEnabled: true,
     autoCompactThresholdPct: 60,
-    // SELF_INSTANCE in builtins/mochi/settings.py — the local gateway.
+    // SELF_INSTANCE in the app's settings.py — the local gateway.
     petInstance: 'self',
   },
 }

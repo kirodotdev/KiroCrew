@@ -2,16 +2,13 @@
   {
     "agent_capabilities": {
       "loadSession": true,
-      "mcpCapabilities": {
-        "http": true,
-        "sse": true
-      },
+      "mcpCapabilities": {},
       "promptCapabilities": {
         "embeddedContext": true,
         "image": true
       }
     },
-    "agent_version": "0.0.1",
+    "agent_version": "0.7.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -87,13 +84,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "The count"
+        "text": "Now"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "The count",
+      "text": "Now",
       "thinking": false
     }
   },
@@ -102,13 +99,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " of"
+        "text": " I'll create the file with the count"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " of",
+      "text": " I'll create the file with the count",
       "thinking": false
     }
   },
@@ -117,13 +114,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " 'a' in 'banana"
+        "text": " \""
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " 'a' in 'banana",
+      "text": " \"",
       "thinking": false
     }
   },
@@ -132,88 +129,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "' is **"
+        "text": "3\":"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "' is **",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "3**"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "3**",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": ". Now I"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": ". Now I",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "'ll use `"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "'ll use `",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "file_editor` to create the file"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "file_editor` to create the file",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " with that count."
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " with that count.",
+      "text": "3\":",
       "thinking": false
     }
   },
@@ -284,13 +206,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "The `"
+        "text": "The"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "The `",
+      "text": "The",
       "thinking": false
     }
   },
@@ -299,13 +221,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "file_editor` call"
+        "text": " file"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "file_editor` call",
+      "text": " file",
       "thinking": false
     }
   },
@@ -314,13 +236,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " was denied —"
+        "text": " creation"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " was denied —",
+      "text": " creation",
       "thinking": false
     }
   },
@@ -329,13 +251,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " ret"
+        "text": " was"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " ret",
+      "text": " was",
       "thinking": false
     }
   },
@@ -344,13 +266,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "rying it"
+        "text": " denied."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "rying it",
+      "text": " denied.",
       "thinking": false
     }
   },
@@ -359,13 +281,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " exactly once as"
+        "text": " Let"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " exactly once as",
+      "text": " Let",
       "thinking": false
     }
   },
@@ -374,13 +296,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " instruct"
+        "text": " me retry it"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " instruct",
+      "text": " me retry it",
       "thinking": false
     }
   },
@@ -389,13 +311,43 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ed."
+        "text": " once"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ed.",
+      "text": " once",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " as"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " as",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " requested:"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " requested:",
       "thinking": false
     }
   },
@@ -411,7 +363,7 @@
         },
         "title": "file_editor",
         "tool_call_id": "tooluse_strands03",
-        "tool_input": "{\n  \"command\": \"create\",\n  \"path\": \"/work/strands-probe/user-proj.txt\",\n  \"file_text\": \"3\"\n}",
+        "tool_input": "{\n  \"command\": \"create\",\n  \"file_text\": \"3\",\n  \"path\": \"/work/strands-probe/user-proj.txt\"\n}",
         "tool_kind": "edit",
         "wire_title": "file_editor"
       }

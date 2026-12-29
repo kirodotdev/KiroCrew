@@ -11,14 +11,17 @@ Everything here is behind the ``work_ledger.remote_dispatch`` preview switch,
 read on every request. Off (the default), the route answers 404 and the create
 handler sees ``(None, None)``: no gate, no new reply field.
 
-The snapshot carries numbers and status words only. Every field is rebuilt from
-a typed reading here, never copied from a probe's text, so no path, user name or
-credential can reach it. ``tags`` are the operator's own
+Apart from the names below, the snapshot carries numbers and status words
+only. Every field is rebuilt from a typed reading here, never copied from a
+probe's text, so no path, user name or credential can reach it. ``tags`` are the operator's own
 ``work_ledger.remote_dispatch_tags`` words, and ``logins`` (on the GET route
 only) maps a tool to one word from the git proxy's readiness probe:
 ``valid``, ``expired`` (which also covers a ``gh`` that is not installed or
 timed out, as ``login_status`` reports it), or ``unknown`` while a first check
-runs; anything else is absent (RFC §4).
+runs; anything else is absent (RFC §4). A ``crew_list`` read adds the names of
+the user's own skills and MCP servers, and on request each server's state word
+(:func:`setup_names`): names only, never a server's command, URL or settings,
+and a name the redactors would change is dropped.
 """
 
 from __future__ import annotations
@@ -35,7 +38,14 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.remote_dispatch import LOGIN_EXPIRED, LOGIN_UNKNOWN, LOGIN_VALID
+from kiro_crew.remote_dispatch import (
+    LOGIN_EXPIRED,
+    LOGIN_UNKNOWN,
+    LOGIN_VALID,
+    MCP_CONNECTED,
+    MCP_FAILED,
+    MCP_UNKNOWN,
+)
 from kiro_crew.work_vocab import coerce_dispatch_tags
 
 logger = logging.getLogger(__name__)
@@ -112,9 +122,11 @@ def _reading(value: object) -> float | None:
     compares this, so a reading just under an estimate stays under it."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < 0:
+    try:
+        number = float(value)
+    except OverflowError:  # an integer past float range, from a peer's payload
         return None
-    return float(value)
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _shown(value: float | None) -> float | None:
@@ -205,8 +217,59 @@ def bind_if_room(
         return headroom, short
 
 
+def busy_detail(short: str, headroom: object) -> str:
+    """What a ``crew_busy`` refusal measured, for its message and the peer's log.
+
+    The gate refuses ``memory`` or ``disk`` when the free reading minus one estimate
+    per open hub worker leaves no room for one more, so a host with ample memory is
+    refused as soon as enough workers are open; "short on memory" alone sends the
+    operator to look at the wrong thing. Reads only the snapshot's typed readings
+    (``mem_free_gb``, ``disk_free_gb``, ``load_per_cpu``, ``open_workers``), so a
+    peer's payload puts nothing but numbers into the hub's message; a field that is
+    missing or not a reading is left out, and with none readable the detail is "".
+    """
+    if not isinstance(headroom, dict):
+        return ""
+    parts: list[str] = []
+    if short == SHORT_MEMORY:
+        mem = _reading(headroom.get("mem_free_gb"))
+        if mem is not None:
+            parts.append(f"{mem:.1f} GB available")
+    elif short == SHORT_DISK:
+        disk = _reading(headroom.get("disk_free_gb"))
+        if disk is not None:
+            parts.append(f"{disk:.1f} GB free")
+    elif short == SHORT_CPU:
+        # A load under the threshold did not cause the refusal (the execution cap
+        # did, and the snapshot does not carry it), so naming it would mislead.
+        load = _reading(headroom.get("load_per_cpu"))
+        if load is not None and load >= CPU_LOAD_THRESHOLD:
+            parts.append(f"load {load:.2f} per cpu")
+    raw = headroom.get("open_workers")
+    counted = _reading(raw) if isinstance(raw, int) else None
+    if counted is not None:
+        open_workers = int(counted)
+        line = f"{open_workers} open hub {'worker' if open_workers == 1 else 'workers'}"
+        if open_workers and short in (SHORT_MEMORY, SHORT_DISK):
+            line += " each holding one estimate" if open_workers > 1 else " holding one estimate"
+        parts.append(line)
+    return ", ".join(parts)
+
+
 def crew_busy_response(short: str, headroom: dict[str, Any]) -> web.Response:
-    """The typed ``crew_busy`` refusal naming the short resource."""
+    """The typed ``crew_busy`` refusal naming the short resource.
+
+    Logged here too: the refusal otherwise leaves only an audit event, and the
+    operator reading the peer's gateway log for "why was my crew refused" finds
+    nothing. The snapshot holds numbers and status words only, so the line can
+    carry it.
+    """
+    detail = busy_detail(short, headroom)
+    logger.info(
+        "remote dispatch: work-item create refused crew_busy, short on %s%s",
+        short,
+        f" ({detail})" if detail else "",
+    )
     return web.json_response(
         {"error": "crew_busy", "code": "crew_busy", "short": short, "headroom": headroom},
         status=503,
@@ -368,6 +431,106 @@ async def peer_logins() -> dict[str, str]:
     return out
 
 
+#: Most seconds a read asking for MCP states waits on the check it starts; past
+#: it each server reads as its last check left it.
+MCP_WAIT_S = 3.0
+
+#: ``McpServerInfo.status`` -> the headroom word; any other status is ``unknown``.
+_MCP_WORDS = {"ok": MCP_CONNECTED, "error": MCP_FAILED, "needs_auth": MCP_FAILED}
+
+
+def _shareable_names(names: Any) -> list[str]:
+    """*names* sorted, once each, less any the redactors (``redact``) would change."""
+    from kiro_crew.security import redact
+
+    return sorted({n for n in names if isinstance(n, str) and n and redact(n) == n})
+
+
+def _user_skills(state: Any) -> list[str] | None:
+    """Keys of the skills this crew's user added, or ``None`` when they cannot be told.
+
+    The set ``skill_search`` serves with no project, less what
+    ``SkillsLoader._is_user_authored`` calls shipped (a built-in, an app's or an
+    edition's skill). ``None`` while the catalog is still building, where a
+    partial list would read a skill the crew has as missing. Blocking.
+    """
+    from kiro_crew.dashboard.handlers._shared import _get_skills
+
+    try:
+        skills = _get_skills(state)
+        rows = skills.scoped_skills()
+        if skills.catalog_status() == "building":
+            return None
+        return _shareable_names(r["key"] for r in rows if skills._is_user_authored(r))
+    except Exception:
+        logger.warning("remote dispatch: skill catalog unreadable", exc_info=True)
+        return None
+
+
+def _user_mcp(*, mcp: bool = False) -> dict[str, Any]:
+    """``mcp_servers``, and with *mcp* their ``mcp`` words; ``{}`` when unreadable.
+
+    The switched-on servers that are neither Kiro Crew's own
+    (``crew_owned_mcp_servers``, a granted opt-in one included) nor an app's, and
+    each one's word from its last probe, as the MCP Servers page reads it. Blocking.
+    """
+    from kiro_crew.agent import crew_owned_mcp_servers
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_discovery import list_servers
+
+    try:
+        shipped = crew_owned_mcp_servers() | set(mcp_handlers._app_owned_mcp_servers())
+        servers = [s for s in list_servers() if not s.disabled and s.name not in shipped]
+    except Exception:
+        logger.warning("remote dispatch: MCP servers unreadable", exc_info=True)
+        return {}
+    out: dict[str, Any] = {"mcp_servers": _shareable_names(s.name for s in servers)}
+    if mcp:
+        shown = set(out["mcp_servers"])
+        out["mcp"] = {
+            s.name: _MCP_WORDS.get(s.status, MCP_UNKNOWN) for s in servers if s.name in shown
+        }
+    return out
+
+
+def _names(skills: list[str] | None, servers: dict[str, Any]) -> dict[str, Any]:
+    return {**({"skills": skills} if skills is not None else {}), **servers}
+
+
+def setup_names(state: Any, *, mcp: bool = False) -> dict[str, Any]:
+    """``skills`` and ``mcp_servers``: the user's own, by name; with *mcp*, ``mcp`` too.
+
+    A list that cannot be read is absent, never empty. Blocking.
+    """
+    return _names(_user_skills(state), _user_mcp(mcp=mcp))
+
+
+async def peer_setup(state: Any, *, mcp: bool = False) -> dict[str, Any]:
+    """:func:`setup_names` off the loop. Never raises.
+
+    With *mcp*, a probe older than the MCP Servers page's own freshness
+    (``_MCP_PROBE_CACHE_SECS``) starts that page's check first
+    (``_bg_mcp_probe``, single-flight), waited on for at most :data:`MCP_WAIT_S`.
+    The skills are read during that wait, so the whole read stays near the
+    wait, inside the hub's probe bound.
+    """
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    try:
+        skills = asyncio.ensure_future(asyncio.to_thread(_user_skills, state))
+        if mcp and time.time() - mcp_handlers._mcp_probe_ts > mcp_handlers._MCP_PROBE_CACHE_SECS:
+            try:
+                # The probe is shielded, so the timeout ends this wait, not the check.
+                await asyncio.wait_for(mcp_handlers._bg_mcp_probe(state), MCP_WAIT_S)
+            except asyncio.TimeoutError:
+                pass
+        servers = await asyncio.to_thread(_user_mcp, mcp=mcp)
+        return _names(await skills, servers)
+    except Exception:  # noqa: BLE001 - a name reading must not fail the headroom read
+        logger.warning("remote dispatch: skill and MCP names unavailable", exc_info=True)
+        return {}
+
+
 #: ``GET api/chat/headroom`` queries: a hub sends :data:`WITH_LOGINS_QUERY` for
 #: an item whose ``requires.logins`` is set and :data:`NO_LOGINS_QUERY` for any
 #: other read. Only ``NO_LOGINS_QUERY`` skips the login checks, so a hub that
@@ -375,19 +538,37 @@ async def peer_logins() -> dict[str, str]:
 WITH_LOGINS_QUERY = {"logins": "1"}
 NO_LOGINS_QUERY = {"logins": "0"}
 
+#: Added by a ``crew_list`` read only, so placement never reads the names:
+#: :data:`SETUP_QUERY` for :func:`setup_names`, :data:`MCP_QUERY` beside it for
+#: the MCP states.
+SETUP_QUERY = {"setup": "1"}
+MCP_QUERY = {"mcp": "1"}
+
 
 async def snapshot(
-    settings: RemoteDispatchSettings, *, logins: bool = False
+    settings: RemoteDispatchSettings,
+    *,
+    logins: bool = False,
+    setup_state: Any = None,
+    mcp: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """:func:`measure` off the loop, with ``logins`` added when asked. Never raises.
 
     For ``GET api/chat/headroom`` only, the read placement ranks from: a create
     reply carries :func:`measure`'s snapshot alone, so no create waits on a
     login check, and a headroom read with :data:`NO_LOGINS_QUERY` waits on none.
+    *setup_state*, the dashboard state, adds :func:`peer_setup`'s names, read
+    alongside the logins so the two waits overlap.
     """
     headroom, short = await asyncio.to_thread(measure, settings)
+    found, names = await asyncio.gather(
+        peer_logins() if logins else asyncio.sleep(0),
+        peer_setup(setup_state, mcp=mcp) if setup_state is not None else asyncio.sleep(0),
+    )
     if logins:
-        headroom["logins"] = await peer_logins()
+        headroom["logins"] = found
+    if names:
+        headroom.update(names)
     return headroom, short
 
 
@@ -429,5 +610,11 @@ async def api_chat_headroom(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     wants_logins = request.query.get("logins") != NO_LOGINS_QUERY["logins"]
-    headroom, _ = await snapshot(settings, logins=wants_logins)
+    wants_setup = request.query.get("setup") == SETUP_QUERY["setup"]
+    headroom, _ = await snapshot(
+        settings,
+        logins=wants_logins,
+        setup_state=request.app["state"] if wants_setup else None,
+        mcp=request.query.get("mcp") == MCP_QUERY["mcp"],
+    )
     return web.json_response(headroom)

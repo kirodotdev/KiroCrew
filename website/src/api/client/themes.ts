@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { asFirstScreenRead } from '../readGate'
 import type { TranslucentPanelsStored } from '../../utils/liquidGlass'
 
 export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
@@ -45,7 +46,20 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
     deleteTheme: (slug: string) => del('/api/themes/' + encodeURIComponent(slug)).then(j),
     themeDetail: (slug: string) => fetch('/api/themes/' + encodeURIComponent(slug)).then(j),
     // Workspace theme config (server-authoritative)
-    themeBoot: () => fetch('/api/theme/boot').then(j),
+    // A fresh browser asked already, from index.html's head; that answer is taken
+    // once. One that failed or was not ok there is asked again here, through the
+    // app's own request path.
+    themeBoot: () => {
+      const w = window as { __mcThemeBoot?: Promise<Response> }
+      const early = w.__mcThemeBoot
+      // The page's look is part of its first screen.
+      const ask = () => asFirstScreenRead(() => fetch('/api/theme/boot'))
+      if (!early) return ask().then(j)
+      w.__mcThemeBoot = undefined
+      return early
+        .then(r => (r.ok ? r : ask()), ask)
+        .then(j)
+    },
     updateThemeConfig: (body: {
       mode?: string
       color?: string
@@ -53,14 +67,11 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
       language?: string
       /** The Translucent panels switch; '' means never chosen on this workspace. */
       translucent_panels?: TranslucentPanelsStored
+      /** Scheduled mode's switch times, 24-hour `HH:MM`; '' means never saved. */
+      schedule_light?: string
+      schedule_dark?: string
       onboarded?: boolean
       import_onboarded?: boolean
-      /** Gates the gateway's first heartbeat; see `beacon.telemetry_permitted`. */
-      privacy_acked?: boolean
-      /** Which Privacy chapter notice text the user acknowledged. */
-      privacy_ack_version?: number
-      /** That notice version, when the text shown named the Kiro telemetry destination. */
-      kiro_telemetry_ack_version?: number
     }) =>
       put('/api/config/theme', body).then(j),
   }

@@ -31,8 +31,10 @@ def _make_app() -> web.Application:
 
 @pytest.fixture
 def mock_sel():
-    with patch("kiro_crew.sel.sel") as m, \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False):
+    with (
+        patch("kiro_crew.sel.sel") as m,
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+    ):
         instance = MagicMock()
         m.return_value = instance
         yield instance
@@ -68,7 +70,7 @@ async def test_returns_cell_grid_with_sheet_names(tmp_path, mock_sel):
     f.write_bytes(_workbook_bytes(populate))
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.json()
     assert [s["name"] for s in body["sheets"]] == ["DCF", "Assumptions"]
@@ -89,6 +91,22 @@ def test_formula_without_cached_value_falls_back_to_formula_text():
 
     grid = _parse_workbook_grid(_workbook_bytes(populate))
     assert grid["sheets"][0]["rows"] == [[5, "=A1*2"]]
+    assert grid["sheets"][0]["formula_cells"] == [[0, 1]]
+
+
+def test_a_text_cell_starting_with_equals_is_not_listed_as_a_formula():
+    # A label such as "=Cs/(Cs + Ce)" is a string cell, not a formula. The
+    # client's "no stored value" note reads formula_cells, never a leading "=".
+    def populate(wb):
+        ws = wb.active
+        ws["A1"] = "=Cs/(Cs + Ce)"
+        ws["A1"].data_type = "s"
+        ws["B1"] = "="
+        ws["B1"].data_type = "s"
+
+    grid = _parse_workbook_grid(_workbook_bytes(populate))
+    assert grid["sheets"][0]["rows"] == [["=Cs/(Cs + Ce)", "="]]
+    assert grid["sheets"][0]["formula_cells"] == []
 
 
 def test_trailing_empty_rows_and_columns_are_trimmed():
@@ -348,7 +366,7 @@ async def test_rejects_non_zip_magic(tmp_path, mock_sel):
     f.write_bytes(b"not a zip at all")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 415
 
 
@@ -363,7 +381,7 @@ async def test_zip_that_is_not_a_workbook_answers_422(tmp_path, mock_sel):
     f.write_bytes(buf.getvalue())
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 422
             assert "cannot parse" in (await resp.json())["error"]
 
@@ -380,11 +398,13 @@ async def test_rejects_invalid_path(mock_sel):
 async def test_rejects_sensitive_path(tmp_path):
     f = tmp_path / "creds.xlsx"
     f.write_bytes(b"PK\x03\x04junk")
-    with patch("kiro_crew.sel.sel", return_value=MagicMock()), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+    with (
+        patch("kiro_crew.sel.sel", return_value=MagicMock()),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+    ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 403
 
 
@@ -393,7 +413,7 @@ async def test_missing_file_answers_404(tmp_path, mock_sel):
     ghost = tmp_path / "ghost.xlsx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(ghost)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={ghost}")
+            resp = await client.get("/api/file-sheet", params={"path": str(ghost)})
             assert resp.status == 404
 
 
@@ -401,10 +421,12 @@ async def test_missing_file_answers_404(tmp_path, mock_sel):
 async def test_oversized_file_answers_413(tmp_path, mock_sel):
     f = tmp_path / "big.xlsx"
     f.write_bytes(b"PK\x03\x04" + b"\x00" * 16)
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-         patch("kiro_crew.dashboard.handlers.files._MAX_UPLOAD_BYTES", 8):
+    with (
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch("kiro_crew.dashboard.handlers.files._MAX_UPLOAD_BYTES", 8),
+    ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 413
 
 
@@ -421,22 +443,21 @@ async def test_cancellation_during_parse_still_audits(tmp_path, mock_sel):
     """
     f = tmp_path / "model.xlsx"
     f.write_bytes(_workbook_bytes(lambda wb: None))
-    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
-         patch(
-             # The parse is offloaded through the bounded probe pool, so that is
-             # the seam a cancellation arrives through.
-             "kiro_crew.dashboard.handlers.files._run_path_probe",
-             side_effect=asyncio.CancelledError,
-         ):
+    with (
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch(
+            # The parse is offloaded through the bounded probe pool, so that is
+            # the seam a cancellation arrives through.
+            "kiro_crew.dashboard.handlers.files._run_path_probe",
+            side_effect=asyncio.CancelledError,
+        ),
+    ):
         request = owner_claims(MagicMock())
         request.app = {"state": NoConfiguredOwner()}
         request.query = {"path": str(f)}
         with pytest.raises(asyncio.CancelledError):
             await api_file_sheet(request)
-    outcomes = [
-        call.kwargs.get("outcome")
-        for call in mock_sel.log_tool_invocation.call_args_list
-    ]
+    outcomes = [call.kwargs.get("outcome") for call in mock_sel.log_tool_invocation.call_args_list]
     assert "cancelled" in outcomes
 
 

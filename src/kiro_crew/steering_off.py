@@ -19,9 +19,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 from kiro_crew.atomic_write import rewrite_in_place
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,20 @@ def _read_all() -> dict[str, list[str]]:
     }
 
 
+def honoured_for(provider_type: str | None) -> bool:
+    """Whether a chat on the provider label *provider_type* may switch files off.
+
+    Read from the backend's capability record
+    (``SessionCapabilities.honors_chat_steering_off``); a label that names no
+    known backend, ``None`` and ``""`` answer False.
+    """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+
+    backend = backend_of_provider_label(provider_type)
+    return backend is not None and capabilities_for(backend).honors_chat_steering_off
+
+
 def steering_off_for(session_key: str | None) -> frozenset[str]:
     """The resolved paths *session_key* switched off; empty for none.
 
@@ -103,10 +119,19 @@ def steering_off_for(session_key: str | None) -> frozenset[str]:
             # file a crash tore, or one it may not read) has nothing to keep off, so
             # it reads as nothing switched off, the turn main sends; the next switch
             # answers 409 store_unreadable, which makes it visible.
-            return frozenset(_LAST_GOOD.get(where, {}).get(session_key, ()))
+            return _plain(_LAST_GOOD.get(where, {}).get(session_key, ()))
         _LAST_GOOD[where] = store
         _WARNED_UNREADABLE.discard(where)
-        return frozenset(store.get(session_key, ()))
+        return _plain(store.get(session_key, ()))
+
+
+def _plain(paths: Iterable[str]) -> frozenset[str]:
+    r"""*paths* without Windows' ``\\?\`` prefix, the spelling every compare uses.
+
+    Folded on the way out as well as in, so a record written before the fold, or
+    by hand, still matches the plain identity the load and the plan carry.
+    """
+    return frozenset(strip_extended_length_prefix(p) for p in paths)
 
 
 def set_steering_off(session_key: str, path: str, off: bool) -> frozenset[str]:
@@ -115,7 +140,8 @@ def set_steering_off(session_key: str, path: str, off: bool) -> frozenset[str]:
         target = _store_path()
         store = _read_all()
         _LAST_GOOD[str(target)] = {key: list(paths) for key, paths in store.items()}
-        current = set(store.get(session_key, ()))
+        current = set(_plain(store.get(session_key, ())))
+        path = strip_extended_length_prefix(path)
         if off:
             current.add(path)
         else:

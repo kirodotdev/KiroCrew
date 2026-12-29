@@ -218,8 +218,8 @@ export default function TeamView({
       const key = confirmedKey.get(m.row.name) ?? ''
       return {
         queryKey: chatTailQueryKey(key),
-        queryFn: async () => {
-          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT)) as { messages?: ChatMessage[] }
+        queryFn: async ({ signal }: { signal: AbortSignal }) => {
+          const d = (await api.chatSlotDetail(key, CHAT_TAIL_LIMIT, undefined, signal)) as { messages?: ChatMessage[] }
           return unansweredQuestion(d.messages ?? [])
         },
         staleTime: CHAT_TAIL_STALE_MS,
@@ -282,6 +282,10 @@ export default function TeamView({
   }, [members, activityQueries, weekStart])
   const weekLoading = activityQueries.some((q) => q.data === undefined && !q.isError)
   const weekFailed = activityQueries.some((q) => q.isError)
+  // With no roster, nothing was read for this team: the header's counts and the
+  // two "empty" lines below would answer a question that was never asked. The
+  // roster's own notice says why.
+  const rosterGone = rosterFailed && members.length === 0
 
   const waitingNames = useMemo(() => {
     const names = new Set<string>()
@@ -300,7 +304,7 @@ export default function TeamView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="team-view" data-team={team.id}>
-      <header className="flex items-center gap-2.5 px-4 py-2 shrink-0" data-testid="team-header">
+      <header className="flex items-center gap-2.5 pl-rail-offset-4 pr-rail-offset-4 py-2 shrink-0" data-testid="team-header">
         <button
           type="button"
           onClick={onBack}
@@ -315,11 +319,13 @@ export default function TeamView({
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="m-0 text-[15px] font-semibold text-text-strong leading-tight truncate">{team.name}</h2>
-          <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
-            {t('pages.membersPage.team_crewmate_count', { count: members.length })}
-            {' \u00b7 '}
-            {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
-          </div>
+          {!rosterGone && (
+            <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
+              {t('pages.membersPage.team_crewmate_count', { count: members.length })}
+              {' \u00b7 '}
+              {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -369,7 +375,7 @@ export default function TeamView({
                 />
               )}
               {inboxLoading && inbox.length === 0 && !inboxFailed && <ContentSkeleton rows={2} />}
-              {!inboxLoading && !inboxFailed && inbox.length === 0 && (
+              {!inboxLoading && !inboxFailed && !rosterGone && inbox.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-inbox-empty">
                   {t('pages.membersPage.team_nothing_waiting')}
                 </p>
@@ -493,7 +499,7 @@ export default function TeamView({
                 />
               )}
               {weekLoading && week.length === 0 && !weekFailed && <ContentSkeleton rows={3} />}
-              {!weekLoading && !weekFailed && week.length === 0 && (
+              {!weekLoading && !weekFailed && !rosterGone && week.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-week-empty">
                   {t('pages.membersPage.team_week_empty')}
                 </p>

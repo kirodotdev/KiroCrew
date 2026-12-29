@@ -77,8 +77,8 @@ def bundled_python() -> str | None:
 
     The ACP parent's ``KIROCREW_RUNTIME_PYTHON`` wins over that lookup: it is
     the interpreter already running Kiro Crew, and an agent's ``kirocrew`` on
-    Windows is a ``kirocrew.cmd`` forwarder in the crew home, which ``realpath``
-    cannot follow to the venv.
+    Windows is a ``kirocrew.exe`` launcher or ``kirocrew.cmd`` forwarder in the
+    crew home, which ``realpath`` cannot follow to the venv.
     """
     injected = os.environ.get("KIROCREW_RUNTIME_PYTHON", "").strip()
     if injected and os.path.isfile(injected):

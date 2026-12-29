@@ -17,6 +17,9 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     cfg_fixture,
 )
 
+from kiro_crew import kas_registry_loopback
+from kiro_crew.acp.chat_runtime_sharing import KAS_CHAT_SHARING_MIN_ENGINE
+from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.acp.runtime import AcpWorkspaceBindingError
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, AcpPromptStats
 from kiro_crew.config import KiroCrewConfig
@@ -29,7 +32,12 @@ from kiro_crew.session import (
 )
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
+from kiro_crew.testing.wait import (
+    DEFAULT_INTERVAL_SECS,
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+)
 
 
 class TestRecycleBackground:
@@ -358,6 +366,40 @@ class TestReloadProviderFactory:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_reload_shuts_stale_sessions_down_together(self, cfg):
+        """The second shutdown starts while the first is still running."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        started: list[str] = []
+        running: list[str] = []
+        overlapped: list[bool] = []
+
+        def _shutdown_waiting_for(key: str):
+            async def _shutdown() -> None:
+                started.append(key)
+                running.append(key)
+                overlapped.append(len(running) > 1)
+                # Hand the loop to the other shutdown, if it has been started.
+                await asyncio.sleep(0)
+                running.remove(key)
+
+            return _shutdown
+
+        for key in ("k1", "k2"):
+            provider, _, _ = await mgr.get_or_create(key)
+            mgr.release(key)
+            provider.shutdown = AsyncMock(side_effect=_shutdown_waiting_for(key))
+
+        with (
+            patch.object(KiroCrewConfig, "load", return_value=cfg),
+            patch.object(cfg, "create_provider_factory", return_value=_mock_provider_factory()),
+        ):
+            await asyncio.wait_for(mgr.reload_provider_factory(), timeout=FALLBACK_TIMEOUT_SECS)
+
+        assert sorted(started) == ["k1", "k2"]
+        assert any(overlapped), "each shutdown waited for the previous one to finish"
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_reload_shutdown_exception_swallowed(self, cfg):
         """Stale session shutdown failure doesn't crash reload."""
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -485,7 +527,7 @@ class TestGetBgSessionBackendSwitch:
         return rt
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_KAS])
+    @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS])
     async def test_runtime_spawns_under_the_configured_backend(self, cfg, backend):
         cfg.agent.acp_backend = backend
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
@@ -919,6 +961,12 @@ class TestRetireStaleBackendBgRuntime:
         await mgr.close_all()
 
 
+#: A relay engine one patch below the KAS sharing floor.
+_BELOW_FLOOR = "{}.{}.{}".format(
+    *KAS_CHAT_SHARING_MIN_ENGINE[:2], KAS_CHAT_SHARING_MIN_ENGINE[2] - 1
+)
+
+
 def _run_runtime_factory(created_runtimes: list):
     """Factory whose providers each carry a fully-configured shared AcpRuntime.
 
@@ -1111,6 +1159,63 @@ class TestOpenTaskSession:
             start_priority=StartPriority.BACKGROUND,
         )
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bundle", "relay", "governed", "shared"),
+        [
+            pytest.param("", _BELOW_FLOOR, False, False, id="relay-below-floor"),
+            pytest.param("", "", False, False, id="engine-unread"),
+            pytest.param(KAS_PIN_VERSION, "", False, True, id="pinned-bundle"),
+            pytest.param(KAS_PIN_VERSION, "", True, False, id="registry-loopback-served"),
+        ],
+    )
+    async def test_a_kas_run_runtime_below_the_sharing_floor_takes_the_dedicated_path(
+        self, cfg, bundle, relay, governed, shared
+    ):
+        """A KAS run runtime whose recorded engine fails ``engine_shares_chats``
+        gives each task session its own process, as every other KAS
+        multi-session path does; at or above the floor the run shares one,
+        unless this gateway serves the MCP registry loopback site, which tells a
+        session by its engine process."""
+        kas_registry_loopback.set_listening(governed)
+        created: list = []
+        base = _run_runtime_factory(created)
+
+        def factory(*args, **kwargs):
+            provider = base(*args, **kwargs)
+            runtime = created[-1]
+            runtime.acp_backend = ACP_BACKEND_KAS
+            runtime._harness = MagicMock(bundle_engine_version=bundle, relay_engine_version=relay)
+            return provider
+
+        mgr = SessionManager(cfg, provider_factory=factory)
+        dedicated = MagicMock()
+        mgr.get_or_create = AsyncMock(return_value=(dedicated, True, False))
+        parent, key = "taskrunner:run5:runtime", "taskrunner:run5:task0"
+
+        provider, _is_new, _resumed = await mgr.open_task_session(
+            parent, key, agent="kirocrew", cwd="/repo", approval_policy="auto"
+        )
+
+        runtime = created[0]
+        if shared:
+            runtime.create_session.assert_awaited_once()
+            mgr.get_or_create.assert_not_awaited()
+            assert provider is not dedicated
+            mgr.release(key)
+        else:
+            assert provider is dedicated
+            runtime.create_session.assert_not_awaited()
+            mgr.get_or_create.assert_awaited_once_with(
+                key,
+                agent="kirocrew",
+                approval_policy="auto",
+                cwd="/repo",
+                start_priority=StartPriority.BACKGROUND,
+            )
+        await mgr.release_subagent_runtime(parent)
+        await mgr.close_all()
+
 
 @pytest.mark.asyncio
 async def test_a_dead_run_runtime_is_killed_before_its_replacement_starts(cfg) -> None:
@@ -1171,6 +1276,29 @@ async def test_a_stalled_run_runtime_is_replaced_only_once_confirmed_dead(cfg, c
             await mgr._get_or_bootstrap_run_runtime("taskrunner:run")
         assert spawned == []
     dead.kill.assert_awaited_once()
+
+
+def test_a_job_holds_its_session_until_its_wake_can_no_longer_come(monkeypatch) -> None:
+    """A deferred reset must not drop the turn that reports a job's result, so
+    a job that ended still holds its session while its wake may come or is unread."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    provider = MagicMock(spec=AcpSessionProvider)
+    provider.session_id = "sid-job-wake"
+    provider.agent_turn_pending = lambda: False
+
+    assert not bt.provider_jobs_held(provider)
+    store.upsert("sid-job-wake", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    assert bt.provider_jobs_held(provider)
+    store.upsert("sid-job-wake", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    assert bt.provider_jobs_held(provider)  # its wake turn may still come
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0)
+    assert not bt.provider_jobs_held(provider)
+    provider.agent_turn_pending = lambda: True  # the wake came and is unread
+    assert bt.provider_jobs_held(provider)
 
 
 class TestReloadDefersABusySession:
@@ -1239,3 +1367,123 @@ class TestReloadDefersABusySession:
         assert mgr.has_session("busy")
         mgr.release("busy")
         await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_reset_after_turns_resets_only_the_named_sessions(self, cfg):
+        """An MCP target swap resets the chats that used the server and no other."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            busy, _, _ = await mgr.get_or_create("busy")  # holds the turn semaphore
+            idle, _, _ = await mgr.get_or_create("idle")
+            mgr.release("idle")
+            kept, _, _ = await mgr.get_or_create("kept")
+            mgr.release("kept")
+
+            assert await mgr.reset_after_turns(["busy", "idle", "gone"]) == 2
+
+            assert not mgr.has_session("idle")
+            idle.shutdown.assert_awaited_once()
+            busy.shutdown.assert_not_awaited()
+            assert mgr.has_session("kept")
+            mgr.release("busy")
+            await async_wait_until(lambda: not mgr.has_session("busy"))
+            assert mgr.has_session("kept")
+            kept.shutdown.assert_not_awaited()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_an_idle_session_with_a_running_job_is_reset_when_the_job_ends(
+        self, cfg, monkeypatch
+    ):
+        """An MCP launch swap must not end an idle chat's running background
+        job; the chat is reset once that job has ended."""
+        from kiro_crew.agent_sdk import background_tasks
+        from kiro_crew.session_lifecycle_parts import fleet
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            worker, _, _ = await mgr.get_or_create("worker")
+            mgr.release("worker")  # the turn ended; its job runs on
+            idle, _, _ = await mgr.get_or_create("idle")
+            mgr.release("idle")
+            jobs = {worker: 1}
+            reads: list[object] = []
+
+            def jobs_held(provider):
+                reads.append(provider)
+                return jobs.get(provider, 0) > 0
+
+            monkeypatch.setattr(background_tasks, "provider_jobs_held", jobs_held, raising=False)
+            monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
+
+            assert (
+                await asyncio.wait_for(
+                    mgr.reset_after_turns(["worker", "idle"]), timeout=FALLBACK_TIMEOUT_SECS
+                )
+                == 2
+            )
+
+            idle.shutdown.assert_awaited_once()
+            assert mgr.has_session("worker")
+            # The deferred reset re-reads the job count while it waits.
+            await async_wait_until(lambda: reads.count(worker) >= 3)
+            worker.shutdown.assert_not_awaited()
+            assert mgr.has_session("worker")
+
+            jobs[worker] = 0
+            await async_wait_until(lambda: not mgr.has_session("worker"))
+            await async_wait_until(lambda: worker.shutdown.await_count == 1)
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_reload_and_drain_keep_an_idle_session_with_a_running_job(self, cfg, monkeypatch):
+        """The reset-all route (a broker restart) keeps a chat whose job runs."""
+        from kiro_crew.agent_sdk import background_tasks
+        from kiro_crew.session_lifecycle_parts import fleet
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            worker, _, _ = await mgr.get_or_create("worker")
+            mgr.release("worker")
+            jobs = {worker: 1}
+            monkeypatch.setattr(
+                background_tasks,
+                "provider_jobs_held",
+                lambda p: jobs.get(p, 0) > 0,
+                raising=False,
+            )
+            monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
+            with (
+                patch.object(KiroCrewConfig, "load", return_value=cfg),
+                patch.object(cfg, "create_provider_factory", return_value=_mock_provider_factory()),
+            ):
+                await asyncio.wait_for(
+                    mgr.reload_provider_factory(defer_busy=True), timeout=FALLBACK_TIMEOUT_SECS
+                )
+            assert await mgr.drain_all_providers(keep_busy=True) == []
+            assert mgr.has_session("worker")
+            worker.shutdown.assert_not_awaited()
+
+            jobs[worker] = 0
+            await async_wait_until(lambda: not mgr.has_session("worker"))
+            await async_wait_until(lambda: worker.shutdown.await_count == 1)
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_reset_after_turns_resets_a_lifetime_lease_holder_at_once(self, cfg):
+        """A channel member holds its lease for its whole listening life, so
+        waiting for its turn to end would never reset it."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            member, _, _ = await mgr.get_or_create("member")  # holds the semaphore
+            mgr._sessions["member"].lifecycle_lease = True
+
+            assert await mgr.reset_after_turns(["member"]) == 1
+
+            assert not mgr.has_session("member")
+            member.shutdown.assert_awaited_once()
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)

@@ -1,4 +1,4 @@
-"""Agent Plugins (agent-plugins.org 1.0.0) client: discovery and validation.
+"""Agent Plugins (agent-plugins.org 1.0.0 and 1.1.0) client: discovery and validation.
 
 Kiro Crew reads plugins from the folder Kiro IDE, kiro-cli and KAS install into
 and validates each one against the spec. This package only reads; turning a

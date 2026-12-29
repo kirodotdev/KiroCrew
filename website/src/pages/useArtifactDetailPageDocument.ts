@@ -34,7 +34,7 @@ import { useGuideSelection } from '../guide/guidePredicates'
 export function useArtifactDetailPageState() {
   const { slug = '' } = useParams<{ slug: string }>()
   const navigate = useNavigate()
-  const { confirm, confirmDialog, confirmOpen } = useConfirm()
+  const { confirm, cancel: cancelConfirm, confirmDialog, confirmOpen } = useConfirm()
   // Claimed once from the library's "New Artifact" action, which creates the
   // document empty and hands it over here. Two behaviours hang off it: the editor
   // opens focused (so the user starts typing rather than hunting for an Edit
@@ -173,7 +173,7 @@ export function useArtifactDetailPageState() {
   const ime = useImeGuard()
 
   return {
-    slug, navigate, confirm, confirmDialog, confirmOpen, blankClaim, justCreatedBlank, renaming, setRenaming,
+    slug, navigate, confirm, cancelConfirm, confirmDialog, confirmOpen, blankClaim, justCreatedBlank, renaming, setRenaming,
     nameDraft, setNameDraft, queryClient, dispatch, theme, colorTheme, themeVersion, selectedVersion,
     setSelectedVersion, compareWith, setCompareWith, editing, setEditing, previewDuringEdit, setPreviewDuringEdit, readingWidth,
     toggleReadingWidth, mdPreviewStyle, editedContent, setEditedContent, saving, setSaving, saveError,
@@ -195,15 +195,19 @@ export function useArtifactDetailPageDocument({
 }) {
   const {
     slug, setRenaming, setNameDraft, theme, colorTheme, themeVersion, selectedVersion, setSelectedVersion, compareWith, setCompareWith,
-    editing, setEditing, setPreviewDuringEdit, mdPreviewStyle, editedContent, setEditedContent, setSaveError,
+    editing, setEditing, setPreviewDuringEdit, mdPreviewStyle, editedContent, setEditedContent, setSaveError, setSaving,
     editGenerationRef, editBaseTokenRef, overwriteTokenRef, setSaveConflict, setContextError,
-    setContextErrorIsRefresh, setAddingTag, setNewTag,
+    setContextErrorIsRefresh, setAddingTag, setNewTag, cancelConfirm,
   } = stateRead
   // Bidirectional anchor↔comment linking: flash a sidebar row when
   // its in-iframe highlight is clicked; scroll the iframe highlight when a
   // sidebar comment is clicked. Nonce forces a re-trigger on repeat clicks.
   const [iframeScrollTarget, setIframeScrollTarget] = useState<{ id: string; nonce: number } | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  /** The page's scroll wrapper and the preview's own scroll box inside it: the
+   *  reader's place is at the lower of their top edges. */
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const previewScrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const iframeBodyRef = useRef<HTMLDivElement>(null)
 
@@ -214,6 +218,10 @@ export function useArtifactDetailPageDocument({
   // exist), and stale edit state would leak into the new artifact.
   useEffect(() => {
     editGenerationRef.current += 1
+    // Withdraw a question raised for the artifact being left.
+    cancelConfirm()
+    // A revert still on the wire skips its own reset once the generation moves.
+    setSaving(false)
     setSelectedVersion(null)
     setCompareWith(COMPARE_NONE)
     setEditing(false)
@@ -238,7 +246,7 @@ export function useArtifactDetailPageDocument({
     // No reset of the touched flag here -- it is keyed by slug, so a different
     // artifact already gets a fresh verdict, and clearing it at this point would
     // race the departing document's cleanup.
-  }, [slug, editBaseTokenRef, editGenerationRef, overwriteTokenRef, setAddingTag, setContextError, setContextErrorIsRefresh, setEditedContent, setEditing, setNameDraft, setNewTag, setPreviewDuringEdit, setRenaming, setSaveConflict, setSaveError, setSelectedVersion, setCompareWith])
+  }, [slug, cancelConfirm, editBaseTokenRef, editGenerationRef, overwriteTokenRef, setAddingTag, setContextError, setContextErrorIsRefresh, setEditedContent, setEditing, setNameDraft, setNewTag, setPreviewDuringEdit, setRenaming, setSaveConflict, setSaveError, setSaving, setSelectedVersion, setCompareWith])
 
   const detailQuery = useQuery<Artifact>({
     queryKey: ['artifact', slug],
@@ -299,7 +307,17 @@ export function useArtifactDetailPageDocument({
     ? undefined
     : compareSnapshotNo === null ? detailQuery.data : compareVersionQuery.data
   const shownKey = stateKey(selectedVersion)
-  const editable = !!artifact && isEditableKind(artifact.kind) && isCurrent
+  // The type control sends only the kind, so a masked read keeps it.
+  const kindChangeable = !!artifact && isEditableKind(artifact.kind) && isCurrent
+  // A read that had text masked is not editable: a save writes the whole document, so
+  // the placeholders would replace the text they hide (the canvas editor does the same).
+  const editable = !!artifact && kindChangeable && !artifact.content_redacted
+  // The same holds for every other write that sends back what the read showed: a
+  // rename sends the whole name, a tag change the whole list, a revert the past
+  // version's whole text.
+  const renamable = !!artifact && !artifact.name_redacted
+  const tagsEditable = !!artifact && !artifact.tags_redacted
+  const revertable = !!artifact && !isCurrent && !artifact.content_redacted
   const dirty = editing && !!artifact && editedContent !== (artifact.content ?? '')
 
   // ── Export helpers (Open-in-new-tab + Download) ───────────────────────────
@@ -319,8 +337,9 @@ export function useArtifactDetailPageDocument({
   )
 
   return {
-    iframeScrollTarget, setIframeScrollTarget, previewRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
-    eventsQuery, versions, effectiveVersion, isCurrent, versionQuery, artifact, editable, dirty, usesIframe,
+    iframeScrollTarget, setIframeScrollTarget, previewRef, scrollRef, previewScrollRef, bodyRef, iframeBodyRef, detailQuery, versionsQuery,
+    eventsQuery, versions, effectiveVersion, isCurrent, versionQuery, artifact, kindChangeable, editable, renamable,
+    tagsEditable, revertable, dirty, usesIframe,
     compareKey, compareArtifact, compareVersionQuery, shownKey,
     contentWidthStyle, exportSrcdoc,
   }

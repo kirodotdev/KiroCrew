@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import agent_panel, dashboard_frame
+from kiro_crew import agent_panel, dashboard_frame, member_goals, member_goals_bounds
 
 
 def _page_of(size: int) -> str:
@@ -86,6 +86,11 @@ class TestThePageContract:
     def test_the_cap_holds_a_page_that_inlines_a_library(self) -> None:
         """3 MiB: a client-side library and the page's own scene code, inlined."""
         assert dashboard_frame.MAX_PAGE_BYTES == 3 * 1024 * 1024
+
+    def test_a_goal_report_page_has_the_page_cap(self) -> None:
+        """The report bound is spelled in a leaf that loads no ``dashboard_frame``."""
+        assert member_goals_bounds.REPORT_HTML_MAX_BYTES == dashboard_frame.MAX_PAGE_BYTES
+        assert member_goals.REPORT_HTML_MAX_BYTES == dashboard_frame.MAX_PAGE_BYTES
 
     def test_a_page_exactly_at_the_cap_is_accepted(self) -> None:
         page = _page_of(dashboard_frame.MAX_PAGE_BYTES)
@@ -205,6 +210,32 @@ class TestTheComposedDocument:
         """The template owns the body. Rewriting it would be the host quietly editing
         a page it then presents as the template's."""
         assert self.page() in self.doc()
+
+    def test_the_body_carries_the_tabs_scheme_marker_and_no_class(self) -> None:
+        """The tab's frame marks its scheme on the body as an attribute, so an offline
+        run must meet the same body: a page whose own ``.light`` rule once styled a body
+        classed ``light`` was squashed on the tab while the save's check and the snapshot,
+        composed over a bare ``<body>``, drew it whole. A class would put the host in the
+        page's class namespace; an attribute keeps every class name the page's own."""
+        doc = self.doc()
+        assert f'<body {dashboard_frame.MODE_ATTRIBUTE}="{dashboard_frame.OFFLINE_MODE}">' in doc
+        assert re.search(r"<body[^>]*\sclass=", doc) is None
+
+    def test_the_scheme_marker_is_the_browser_wrappers(self) -> None:
+        """One attribute on both sides, read out of the wrapper rather than restated, and the
+        wrapper's Tailwind ``dark:`` variant reads that attribute and no class."""
+        from pathlib import Path
+
+        from kiro_crew import dashboard_snapshot_look
+
+        wrapper = (
+            Path(__file__).resolve().parents[1] / "website" / "src" / "lib" / "widgetSrcdoc.ts"
+        ).read_text(encoding="utf-8")
+        attribute = re.search(r"export const FRAME_MODE_ATTRIBUTE = '([^']+)'", wrapper)
+        assert attribute is not None and attribute.group(1) == dashboard_frame.MODE_ATTRIBUTE
+        directives = dashboard_snapshot_look.TAILWIND_DIRECTIVES
+        assert f"[{dashboard_frame.MODE_ATTRIBUTE}=dark]" in directives
+        assert ".dark" not in directives
 
     def test_the_data_island_precedes_the_page(self) -> None:
         """A page's own inline script runs during parse, so a bootstrap placed after

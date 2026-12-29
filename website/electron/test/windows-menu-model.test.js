@@ -7,6 +7,7 @@ const {
   LOCAL_ONLY_ROLES,
   LOCAL_ONLY_MENU_IDS,
   LOCAL_ONLY_ITEM_IDS,
+  CONSENT_DIALOG_ITEM_IDS,
 } = require("../windows-menu-model");
 const { buildMenuTemplate } = require("../app-menu");
 const { WINDOWS_TITLEBAR_MENU_IDS } = require("../window-lifecycle");
@@ -364,6 +365,31 @@ test("executeMenuItem should reject items under connection-menu when sender is r
   assert.strictEqual(calls.length, 0);
 });
 
+// Connected computers (issue 29949): sharing runs only in a window on a Remote
+// Crew, so on a frameless Linux titlebar every sender is remote. The three
+// items only open native dialogs; they pass for a remote sender from the
+// focused window and stay fenced from any other window.
+test("the sharing items under connection-menu open for a remote sender only from the focused window", () => {
+  const calls = [];
+  const items = ["cc-share", "cc-status", "cc-off", "set-remote-host"].map((id) => ({
+    id, label: id, visible: true, enabled: true, click: () => calls.push(id),
+  }));
+  const topLevelItem = { id: "connection-menu", submenu: { items } };
+  for (let i = 0; i < 3; i += 1) {
+    assert.strictEqual(executeMenuItem(topLevelItem, i, {}, {}, false, /*senderFocused*/ false), false);
+  }
+  assert.deepStrictEqual(calls, []);
+  for (let i = 0; i < 3; i += 1) {
+    assert.strictEqual(executeMenuItem(topLevelItem, i, {}, {}, false, /*senderFocused*/ true), true);
+  }
+  assert.strictEqual(executeMenuItem(topLevelItem, 3, {}, {}, false, true), false);
+  assert.deepStrictEqual(calls, ["cc-share", "cc-status", "cc-off"]);
+  const rows = serializeMenuItems(topLevelItem, false, true);
+  assert.deepStrictEqual(rows.map((r) => r.enabled), [true, true, true, false]);
+  assert.deepStrictEqual(serializeMenuItems(topLevelItem, false, false).map((r) => r.enabled), [false, false, false, false]);
+  assert.deepStrictEqual([...CONSENT_DIALOG_ITEM_IDS].sort(), ["cc-off", "cc-share", "cc-status"]);
+});
+
 // Keep on Top is a per-item outlier: its parent (view-menu) is mostly safe
 // (reload, zoom, DevTools all belong to the sender's own page), so a menu-id
 // fence would be too wide. It's the ONLY item under view-menu that mutates
@@ -401,10 +427,14 @@ test("LOCAL_ONLY sets pin the exact membership", () => {
     "quit", "togglefullscreen", "zoom",
   ]);
   assert.deepStrictEqual([...LOCAL_ONLY_MENU_IDS].sort(), ["connection-menu"]);
+  // The four `font-size-*` ids fence the content text size tiers. Each one's
+  // click reaches every open dashboard window, all of which are the LOCAL
+  // user's, so the set grows rather than loosens here.
   assert.deepStrictEqual([...LOCAL_ONLY_ITEM_IDS].sort(), [
-    "about", "devtools-toggle", "focus-mode-toggle", "force-reload",
-    "keep-on-top", "reload", "settings", "window-zoom", "zoom-actual",
-    "zoom-in", "zoom-out",
+    "about", "devtools-toggle", "focus-mode-toggle", "font-size-large",
+    "font-size-medium", "font-size-small",
+    "force-reload", "keep-on-top", "reload", "settings", "window-zoom",
+    "zoom-actual", "zoom-in", "zoom-out",
   ]);
 });
 

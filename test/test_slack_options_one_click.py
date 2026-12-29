@@ -1,9 +1,9 @@
 """The Slack OPTIONS card: one-click buttons, a "Choose several..." modal, answered once.
 
 Each choice is a plain button whose click sends that choice, more than five wrap into
-further rows, and the last row's ⋯ menu opens a modal for picking several. After any
-answer the card is edited in place to "✅ <who> chose <choice> · <time>"; a second or
-stale click gets a private "Already answered" and sends nothing.
+further rows, and the last row's "Choose several..." button opens a modal for picking
+several. After any answer the card is edited in place to "✅ <who> chose <choice> ·
+<time>"; a second or stale click gets a private "Already answered" and sends nothing.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ class TestTheCard:
     def test_every_choice_is_a_plain_button_with_no_checkboxes(self):
         blocks = build_options_blocks(["Yes", "No"])
         elements = [el for b in blocks for el in b["elements"]]
-        assert [el["type"] for el in elements] == ["button", "button", "overflow"]
+        assert [el["type"] for el in elements] == ["button", "button", "button"]
         assert all("style" not in el for el in elements if el["type"] == "button")
         assert not any(el["type"] == "checkboxes" for el in elements)
 
@@ -147,7 +147,7 @@ class TestTheCard:
         assert len(button["text"]["text"]) == 75 and button["text"]["text"].endswith("…")
         assert button["value"] == _LONG
 
-    def test_a_single_choice_has_no_choose_several_menu(self):
+    def test_a_single_choice_has_no_choose_several_button(self):
         blocks = build_options_blocks(["Only"])
         assert [el["type"] for el in blocks[0]["elements"]] == ["button"]
 
@@ -166,6 +166,32 @@ class TestOneClick:
         assert _answers(audit) == [("success", "Beta")]
         # The card is recorded as answered, and settled since its buttons are gone.
         assert outbound._ANSWERED == {("C1", "m1"): True}
+
+    @pytest.mark.asyncio
+    async def test_a_shared_users_command_option_leaves_the_card_answerable(
+        self, world, monkeypatch
+    ):
+        # slack.shared_access: the harness would read "/tools trust-all" as its own
+        # command, so a shared user may not send it, and the card is not spent.
+        orch, sent = world
+        monkeypatch.setattr(interactions, "is_shared_user", lambda uid: uid == "U2")
+        from kiro_crew.slack import handler
+
+        monkeypatch.setattr(handler, "is_shared_listed", lambda uid: uid == "U2")
+        payload = _click(["/tools trust-all", "Beta"], 0)
+        payload["user"] = {"id": "U2"}
+        await interactions.dispatch(payload)
+        await _settle()
+        sent.assert_not_called()
+        assert outbound._ANSWERED == {}
+        orch.slack.update_message.assert_not_called()
+        assert (
+            orch.slack.post_ephemeral.call_args.args[2]
+            == "Blocked: Only the bot owner can do that."
+        )
+        await interactions.dispatch(_click(["/tools trust-all", "Beta"], 1))
+        await _settle()
+        assert sent.call_args.args[3] == "Beta"
 
     @pytest.mark.asyncio
     async def test_the_card_is_edited_in_place_to_who_chose_what(self, world, monkeypatch):
@@ -276,6 +302,37 @@ class TestReviewEdges:
         assert "<!date^1760000000^{time}|" in text and text.endswith(" UTC>")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "choice", [_LONG, "Approve" + " " * 80 + "and also delete production DB"]
+    )
+    async def test_the_answered_card_shows_the_whole_choice_that_was_sent(self, world, choice):
+        orch, sent = world
+        await interactions.dispatch(_click([choice, "Other"], 0))
+        await _settle()
+        assert sent.call_args.args[3] == choice
+        line = orch.slack.update_message.call_args.kwargs["blocks"][-1]["elements"][0]["text"]
+        assert f"chose *{choice}* · " in line
+
+    @pytest.mark.parametrize(
+        "chosen",
+        [
+            ["a" * 1500, "b" * 1500],
+            # Fits as written, but not once each "&" is escaped to "&amp;".
+            ["&" * 600],
+        ],
+    )
+    def test_choices_too_long_for_the_line_show_as_their_buttons_did(self, chosen):
+        from kiro_crew.slack.format import (
+            build_options_answered_blocks,
+            escape_mrkdwn,
+            options_button_label,
+        )
+
+        text = build_options_answered_blocks("U1", chosen, 1_760_000_000)[0]["elements"][0]["text"]
+        names = ", ".join(f"*{escape_mrkdwn(options_button_label(c))}*" for c in chosen)
+        assert text.startswith(f"✅ <@U1> chose {names} · <!date^")
+
+    @pytest.mark.asyncio
     async def test_cancelling_the_modal_frees_the_held_card(self, world):
         orch, _ = world
         await interactions.dispatch(_open(["A", "B"], msg_ts="m-cancel"))
@@ -298,8 +355,7 @@ class TestReviewEdges:
 def _open(choices: list[str], **kw) -> dict:
     payload = _card_payload(choices, **kw)
     rows = [b for b in payload["message"]["blocks"] if b["type"] == "actions"]
-    menu = rows[-1]["elements"][-1]
-    payload["actions"] = [{**menu, "selected_option": menu["options"][0]}]
+    payload["actions"] = [dict(rows[-1]["elements"][-1])]
     return payload
 
 
@@ -325,7 +381,7 @@ def _submission(view: dict, picks: list[int], *, user: str = "U1") -> dict:
 
 class TestChooseSeveral:
     @pytest.mark.asyncio
-    async def test_the_menu_opens_a_checkbox_modal(self, world):
+    async def test_choose_several_opens_a_checkbox_modal(self, world):
         orch, sent = world
         await interactions.dispatch(_open(["A", "B", "C"]))
         orch.slack.views_open.assert_called_once()
@@ -333,6 +389,27 @@ class TestChooseSeveral:
         assert view["callback_id"] == OPTIONS_SEVERAL_CALLBACK
         element = view["blocks"][0]["element"]
         assert element["type"] == "checkboxes" and len(element["options"]) == 3
+        sent.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_card_posted_with_the_old_menu_still_opens_the_modal(self, world):
+        orch, sent = world
+        payload = _card_payload(["A", "B", "C"])
+        menu = {
+            "type": "overflow",
+            "action_id": OPTIONS_SEVERAL_ACTION,
+            "options": [
+                {
+                    "text": {"type": "plain_text", "text": "Choose several…"},
+                    "value": "choose_several",
+                }
+            ],
+        }
+        payload["message"]["blocks"][-1]["elements"][-1] = menu
+        payload["actions"] = [{**menu, "selected_option": menu["options"][0]}]
+        await interactions.dispatch(payload)
+        element = orch.slack.views_open.call_args.args[1]["blocks"][0]["element"]
+        assert len(element["options"]) == 3
         sent.assert_not_called()
 
     @pytest.mark.asyncio

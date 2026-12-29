@@ -10,6 +10,8 @@ from __future__ import annotations
 import errno
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -18,6 +20,7 @@ import pytest
 
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.governance import resolve
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -364,12 +367,16 @@ def test_unreadable_runtime_reload_fails_closed_bind_preserving(profiles_dir, mo
     assert resolve(None, prof3, "tools", "read").permitted
 
 
-def test_unreadable_reload_commits_fingerprint_no_reread_storm(profiles_dir, monkeypatch):
+def test_unreadable_reload_commits_fingerprint_no_reread_storm(
+    profiles_dir, monkeypatch, manual_clock
+):
     # A PERSISTENTLY unreadable profile must NOT force a
     # re-read (iterdir + read_text) on EVERY synchronous resolve — that runs on the
     # event loop (hooks.on_tool_call) and can wedge the gateway on a slow FS. After
     # the first unrecoverable reload, the fingerprint is committed, so subsequent
-    # resolves with unchanged file metadata do NOT re-enter _reload.
+    # resolves with unchanged file metadata do NOT re-enter _reload. The file still
+    # opens here, so the clock is frozen: the store's re-open never comes due.
+    manual_clock.install(monkeypatch, gp)
     import os
     from pathlib import Path
 
@@ -570,7 +577,11 @@ def test_missing_profiles_dir_is_absent_no_warning(profiles_dir, monkeypatch, ca
     gp.reset_store()
     with caplog.at_level(logging.WARNING, logger="kiro_crew.platform.governance_profiles"):
         assert gp.resolve_active_scope("cli_chat") is None
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING], caplog.records
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.platform.governance_profiles" and r.levelno == logging.WARNING
+    ], caplog.records
 
 
 def test_cold_start_dir_error_governed_boot_aborts(profiles_dir, monkeypatch):
@@ -985,7 +996,7 @@ class _ChmodStat:
         return getattr(self._real, name)
 
 
-def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
+def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch, manual_clock):
     # A chmod that FIXES perms on an unreadable profile changes ctime but NOT
     # mtime/size — so the fingerprint must include ctime, else the unreadable
     # fallback (deny-all) stays cached forever and the profile never recovers its
@@ -997,7 +1008,9 @@ def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
     # the kernel stamps ctime from a coarse clock, so a chmod issued within the
     # same tick as the preceding ``utime`` leaves ``st_ctime_ns`` unchanged, and a
     # test that waited for the filesystem to move it was measuring timestamp
-    # granularity (and skipping most runs), not the store.
+    # granularity (and skipping most runs), not the store. The read is refused at
+    # ``read_text`` only, so the frozen clock keeps the store's re-open from seeing it.
+    manual_clock.install(monkeypatch, gp)
     path = profiles_dir / "cron.json"
     path.write_text(
         json.dumps(
@@ -1059,6 +1072,128 @@ def test_unreadable_profile_recovers_on_ctime_change(profiles_dir, monkeypatch):
     assert reads["ok"] >= 1, "a ctime-only change must force a re-read"
     assert prof is not None and prof.name == "cron"
     assert resolve(None, prof, "tools", "read").permitted
+
+
+_CRON_READ = {
+    "name": "cron",
+    "bind": {"type": "surface", "id": "cron"},
+    "tools": {"mode": "allow", "allow": ["read"]},
+}
+
+
+def test_unreadable_profile_recovers_when_it_opens_again_with_no_metadata_change(
+    profiles_dir, monkeypatch
+):
+    # On Windows ``st_ctime_ns`` is the creation time, so removing a deny ACE moves
+    # nothing the fingerprint reads. The refusal is made at ``Path.open`` (the
+    # call a deny ACE fails, and the one ``read_text`` makes), so lifting it moves
+    # no stat field: only the store re-opening the file can see the fix.
+    path = profiles_dir / "cron.json"
+    _write(profiles_dir, "cron", _CRON_READ)
+    gp.reset_store()
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+
+    real_open = Path.open
+    state = {"denied": True}
+    target = str(path)
+
+    def _open(self, *a, **k):
+        if str(self) == target and state["denied"]:
+            raise PermissionError(errno.EACCES, "Access is denied", target)
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", _open)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    denied = gp.resolve_active_scope("cron:j:r")
+    assert denied is not None and not resolve(None, denied, "tools", "read").permitted
+    store = gp._STORE
+    assert "cron" in store.snapshot().fallback_profiles
+
+    # ``raising=False`` so a build without the re-open fails on the recovery
+    # assertion below, the behaviour under test, rather than on this patch.
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0, raising=False)
+    reloads = {"n": 0}
+    real_reload = store._reload
+
+    def _counting_reload(directory):
+        reloads["n"] += 1
+        return real_reload(directory)
+
+    monkeypatch.setattr(store, "_reload", _counting_reload)
+    # Still denied: each due re-open fails, and a failed one reloads nothing.
+    for _ in range(3):
+        held = gp.resolve_active_scope("cron:j:r")
+        assert held is not None and not resolve(None, held, "tools", "read").permitted
+    assert reloads["n"] == 0, "a file that still fails to open must not reload the profiles"
+
+    state["denied"] = False
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert reloads["n"] == 1
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+    assert "cron" not in store.snapshot().fallback_profiles
+
+
+def test_warm_path_opens_no_profile_without_one_that_failed_to_open(profiles_dir, monkeypatch):
+    # A folder with no unreadable profile pays nothing, and a profile that fails
+    # only on its encoding opens fine, so it is not re-opened either.
+    _write(profiles_dir, "cron", _CRON_READ)
+    (profiles_dir / "bad.json").write_bytes(b'{"name": "bad", "x": "\xff"}')
+    gp.reset_store()
+    gp.resolve_active_scope("cron:j:r")
+    assert gp._STORE.snapshot().fallback_profiles == {"bad"}
+
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0)
+    real_open = Path.open
+    opened: list = []
+
+    def _open(self, *a, **k):
+        if self.parent == profiles_dir:
+            opened.append(self.name)
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", _open)
+    for _ in range(3):
+        gp.resolve_active_scope("cron:j:r")
+    assert opened == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows ACLs (icacls)")
+def test_unreadable_profile_recovers_after_a_real_windows_acl_fix(profiles_dir, monkeypatch):
+    path = profiles_dir / "cron.json"
+    _write(profiles_dir, "cron", _CRON_READ)
+    gp.reset_store()
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+
+    everyone = "*S-1-1-0"
+
+    def _icacls(*args: str) -> None:
+        subprocess.run(
+            ["icacls", str(path), *args],
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+
+    _icacls("/deny", f"{everyone}:(RD)")
+    try:
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        denied = gp.resolve_active_scope("cron:j:r")
+        assert denied is not None and not resolve(None, denied, "tools", "read").permitted
+        assert "cron" in gp._STORE.snapshot().fallback_profiles
+        fingerprint = gp._dir_fingerprint(profiles_dir)
+    finally:
+        _icacls("/remove:d", everyone)
+    if gp._dir_fingerprint(profiles_dir) != fingerprint:
+        pytest.skip("this Python's st_ctime_ns moved with the ACL change")
+
+    monkeypatch.setattr(gp, "_UNREADABLE_PROBE_S", 0, raising=False)
+    prof = gp.resolve_active_scope("cron:j:r")
+    assert prof is not None and resolve(None, prof, "tools", "read").permitted
+    assert "cron" not in gp._STORE.snapshot().fallback_profiles
 
 
 def test_index_published_atomically_as_one_snapshot(profiles_dir):
@@ -1590,9 +1725,7 @@ def test_resolution_is_checked_before_bind_lookups(profiles_dir, monkeypatch):
     assert not looked_up, "resolution must be checked BEFORE any bind lookup"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # fallback_profile_names — visibility into which profiles are deny-all fallbacks
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def test_fallback_profile_names_empty_on_valid_profiles(profiles_dir):

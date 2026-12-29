@@ -1,0 +1,17 @@
++180
+On Windows the rm floor reads PowerShell Remove-Item and its aliases (rm only when
+-Recurse and -Force both bind) with
+-Recurse, binding its parameters the way PowerShell does (-WhatIf and -Recurse:$false
+refuse nothing, an -Exclude value is not a target, a quoted ~ is home, a word that binds
+no parameter but holds a comma is a path array), and cmd rd/rmdir/del/erase with /s
+against a drive root, as recursive deletes, and reads a drive root (C:/, C:\, C:\*; a
+bare C: or C:* is drive-relative) as the root target. In the rm reading an f is force for
+a drive root only in a word GNU rm reads as its own options (-rf, not -WhatIf, -filter or
+-fo), and every other target keeps its plain reading.
+The PowerShell reading matches $HOME / ${HOME} in any case, as PowerShell does. A view with the \ after a drive letter or ~/$HOME read as / lets C:\ or ~\ followed
+by a parameter stay its own word. Linux and macOS verdicts are unchanged; the views only
+add refusals. A PowerShell backtick-newline (LF or CRLF) continuation is also read joined,
+so a delete whose target is on the next line is one command. A -WhatIf exempts only when bare or glued to $true / 1, and the view keeps
+a backslash-newline continuation. No -Include, -Exclude or -Filter exempts a root or
+home target, and a word after a trailing comma is read as another path, never a switch,
+so a -WhatIf there is no preview.

@@ -76,9 +76,7 @@ def _delta(revision: int, base: int, value: Any = None, ops: Any = None) -> bus.
     )
 
 
-# --------------------------------------------------------------------------- #
 # 1. the shared fixtures
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
@@ -99,9 +97,7 @@ def test_chained_relabels_only_a_delta_off_the_held_base():
     assert fold_delta.chained(plain, 0) is plain
 
 
-# --------------------------------------------------------------------------- #
 # 2. the bus: baseline label, live chain, replay of held events
-# --------------------------------------------------------------------------- #
 
 
 def test_a_baseline_is_labelled_with_the_published_revision_and_the_next_delta_applies():
@@ -170,9 +166,7 @@ def test_held_events_replay_on_the_baseline_by_the_base_rule():
     ], "4 is below the baseline, 6 and 7 chain on it, 9's base 8 was never delivered"
 
 
-# --------------------------------------------------------------------------- #
 # 3. conductor_wake
-# --------------------------------------------------------------------------- #
 
 
 def _real_events() -> "list[tuple[bus.FoldAdvanced, dict[str, Any]]]":
@@ -242,9 +236,7 @@ def test_conductor_wake_reports_the_same_items_from_deltas_as_from_whole_values(
     assert "it_a" in reported and "it_b" in reported
 
 
-# --------------------------------------------------------------------------- #
 # 4. DashboardFeed
-# --------------------------------------------------------------------------- #
 
 
 def _feed() -> "Any":
@@ -351,9 +343,7 @@ def test_metrics_subscribes_to_session_folds_only_so_never_sees_a_work_delta():
     assert "scope=crew_log_bus.SCOPE_SESSION" in source
 
 
-# --------------------------------------------------------------------------- #
 # 6. the hub: who gets which frame
-# --------------------------------------------------------------------------- #
 
 
 def test_the_hub_sends_slot_fold_only_to_watching_sockets_that_apply_deltas(tmp_path):
@@ -397,9 +387,7 @@ def test_the_hub_sends_slot_fold_only_to_watching_sockets_that_apply_deltas(tmp_
     assert legacy.frames(hub.SLOT_FOLD_FRAME) == [legacy_data]
 
 
-# --------------------------------------------------------------------------- #
 # 7. the delta base is held only for boards a delta-applying tab watches
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unwatched_board_holds_no_base_and_publishes_the_plain_value():
@@ -481,9 +469,7 @@ def test_the_exporter_narrows_delta_boards_to_what_applying_tabs_watch(tmp_path,
     asyncio.run(_run())
 
 
-# --------------------------------------------------------------------------- #
 # 8. a snapshot taken while a publish is in flight
-# --------------------------------------------------------------------------- #
 
 
 def _late_publish_interleaving() -> "tuple[list[bus.FoldAdvanced], Any]":

@@ -90,12 +90,13 @@ rather than on every save.
 
 A library the page loads
 ------------------------
-Because nothing is fetched, a page that draws with Chart.js or D3 runs here without the
-library, and its script stops at the library's name (``ReferenceError: Chart is not
-defined``) with the rest of that script unrun. That is the run's doing and not the
-page's, so it does not make the page ``failed``: when it is the only error the result is
-``skipped`` and says so, and when the page has other errors those are reported and the
-name is listed in a note (see :func:`_split_missing_library`).
+Because nothing is fetched, a page that loads Chart.js or D3 from a CDN runs here without
+the library. An uncaught error at the library's name (``ReferenceError: Chart is not
+defined``) stops that script with the rest unrun; a page can also catch and log the error
+and render a fallback. The Dashboard tab loads no script from any origin either (see
+:mod:`kiro_crew.dashboard_frame`), so either reported error is the page's own and the result
+is ``failed``, with a note that the library has to ship as inline script (see
+:func:`_missing_library`).
 
 Which browser
 -------------
@@ -113,16 +114,19 @@ With ``capture=True`` the run also takes a PNG of the first paint once the page 
 settled (:mod:`kiro_crew.dashboard_page_image`), in the same browser and under the same
 limit, and :attr:`Verification.image` holds it or the reason there is none. Only a run
 that loaded the page and was judged ``passed`` or ``failed`` carries a picture: a skipped,
-timed-out or crashed run drew nothing worth showing, and a page whose script stopped at a
-library the run could not fetch would be shown without that library. The picture is of
-whatever the run was handed: the record for a snapshot of the page in force.
+timed-out or crashed run drew nothing worth showing. A page that loads a CDN library is
+pictured without it, which is how the tab shows it too. The picture is of
+whatever the run was handed: the record for a snapshot of the page in force. Right after
+the picture the run reads the whole page's rendered text with the frame's own marks
+(:func:`kiro_crew.dashboard_page_image.read_text`) into :attr:`Verification.text`, on
+every run that loaded the page and did not crash.
 
 Result
 ------
 :class:`Verification` has a status of ``passed``, ``failed``, ``timed_out`` or
 ``skipped``. A skip is not a failure and says why in ``reason``: no browser, an
-unsupported platform, a check already running, a machine short of memory, a browser that
-would not start, or a page whose script stopped at a library the run could not fetch.
+unsupported platform, a check already running, a machine short of memory, or a browser
+that would not start.
 Nothing in here raises: the caller is a save that must not fail because a check could not
 run.
 """
@@ -154,6 +158,7 @@ from kiro_crew import (
     platform_compat,
 )
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB
+from kiro_crew.platform.context import redact_via_context
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +244,16 @@ MAX_MESSAGE_CHARS: Final[int] = 300
 _MAX_URL_CHARS: Final[int] = 300
 _MAX_BLOCKED_URLS: Final[int] = 20
 
+#: How much of one page message, and of one refused URL, is scrubbed and redacted. The
+#: page chooses their length (a message up to :data:`_MAX_MESSAGE_BYTES`, a URL up to the
+#: browser's own limit) and only the first few hundred characters are shown, so the work
+#: per event stays small. A longer one shows none of itself: a cut anywhere can split a
+#: secret, or drop the context a redaction rule needs to know one, so no part of it is
+#: safe to show without redacting all of it.
+_SCAN_MESSAGE_CHARS: Final[int] = 64 * 1024
+_SCAN_URL_CHARS: Final[int] = 4 * 1024
+
+
 #: Largest single DevTools message kept. A page can make the browser send an arbitrarily
 #: large one (a huge ``console.error`` argument); the rest of such a message is read and
 #: thrown away, so the gateway holds at most this plus one read of it. A message dropped
@@ -274,6 +289,19 @@ _NO_EGRESS_JS: Final[str] = (
     "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {"
     " try { Object.defineProperty(window, name, { value: undefined, configurable: false }); }"
     " catch (err) {} }"
+)
+
+#: Run before any page script too. The bootstrap catches a ``subscribe`` callback's throw
+#: so the page's other callbacks still run, which leaves the browser nothing to report; the
+#: hook it hands such a throw to reports it as an uncaught error (a thrown ``Error`` with
+#: the stack it was thrown with), so a page that draws from a callback and throws on its
+#: data fails here as a top-level throw does. ``reportError`` is the one read before the
+#: page, so a page that replaces it or defines the hook itself does not silence the report.
+_REPORT_CALLBACK_THROW_JS: Final[str] = (
+    "(function (report) {"
+    f" window[{dashboard_frame.CALLBACK_THREW_HOOK!r}] = function (err) {{"
+    " if (typeof report === 'function') report(err); };"
+    " })(window.reportError);"
 )
 
 #: Switches shared by every browser build. ``--no-sandbox`` is never among them.
@@ -375,6 +403,8 @@ class Verification:
     #: The picture a ``capture=True`` run took, or why it has none; ``None`` when no
     #: picture was asked for or the run never got as far as one. Never on the wire.
     image: dashboard_page_image.PageImage | None = None
+    #: The page's rendered text a ``capture=True`` run read, or ``None``. Never on the wire.
+    text: dashboard_page_image.PageText | None = None
 
     def wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -472,7 +502,6 @@ class _Document:
     html: str
     #: Zero-based line of the composed document on which the page's first line sits.
     first_line: int
-    #: Lines the page occupies.
     page_lines: int
 
     def locate(self, line: int | None, column: int | None) -> tuple[int | None, int | None]:
@@ -708,28 +737,35 @@ class _Raw:
 
 
 def _clip(text: str) -> str:
-    text = " ".join(text.split())
+    """*text* on one line, redacted whole and then cut: a cut first can keep the start of
+    a secret too short for the redactor to know."""
+    text = redact_via_context(" ".join(text.split()))
     return text if len(text) <= MAX_MESSAGE_CHARS else text[: MAX_MESSAGE_CHARS - 1] + "\u2026"
+
+
+#: A URL and its query or fragment, which :func:`_without_queries` cuts off.
+_URL_AND_QUERY: Final[re.Pattern[str]] = re.compile(r"(https?://[^\s'\"?#]+)(?:[?#][^\s'\"]*)?")
 
 
 def _without_queries(text: str) -> str:
     """*text* with the query and fragment cut off every URL in it. A page that builds a
     URL out of its data would otherwise have that data echoed back in an error.
 
-    Quadratic in the length of *text* when it holds many ``http://`` and no query, so a
-    caller hands it a bounded text."""
-    return re.sub(r"(https?://[^\s'\"?#]+)[?#][^\s'\"]*", r"\1", text)
-
-
-#: How much of a page's message is scrubbed for URL queries. The page chooses the message
-#: and its length, and what the agent is shown is clipped to :data:`MAX_MESSAGE_CHARS`
-#: anyway, so the scrub looks at a bounded stretch and the work stays small.
-_SCRUB_CHARS: Final[int] = 2048
+    Callers run it before redacting, since a redaction placeholder ends a URL early.
+    Linear: a URL with no query also matches, so the search never restarts inside it."""
+    return _URL_AND_QUERY.sub(r"\1", text)
 
 
 def _message(text: str) -> str:
-    """Page-controlled *text* as the agent reads it: no URL query, one line, clipped."""
-    return _clip(_without_queries(" ".join(text.split())[:_SCRUB_CHARS]))
+    """Page-controlled *text* as the agent reads it: no URL query, one line, redacted,
+    clipped; or, past :data:`_SCAN_MESSAGE_CHARS`, a note that it was too long to show,
+    after the label :meth:`_Collector._console` put in front of it, if any."""
+    if len(text) > _SCAN_MESSAGE_CHARS:
+        label = next(
+            (p for p in ("console.error: ", "console.assert failed: ") if text.startswith(p)), ""
+        )
+        return f"{label}(message of {len(text)} characters, too long to show)"
+    return _clip(_without_queries(text))
 
 
 def _first_frame(stack: Any) -> tuple[int | None, int | None, str]:
@@ -779,14 +815,19 @@ def _defined_by(name: str, url: str) -> bool:
     Read from the URL alone, because nothing was fetched: ``Chart`` for ``.../chart.js@4``,
     ``d3`` for ``.../d3/7.8.5/d3.min.js``, ``ReactDOM`` for ``.../react-dom``. A name the
     URL does not suggest is the page's own, so a typo on a page that loads a library is
-    still reported.
+    still reported. ``js`` is filler on its own but joins a neighbouring library word, so
+    ``jsyaml`` for ``.../js-yaml`` and ``videojs`` for ``.../video.js@8``.
     """
-    words = [
-        word
-        for word in re.sub(r"[^a-z0-9]+", " ", urlsplit(url).path.lower()).split()
-        if word not in _URL_FILLER
-    ]
+    try:
+        path = urlsplit(url).path
+    except ValueError:  # a redacted userinfo leaves brackets in the host
+        return False
+    every = re.sub(r"[^a-z0-9]+", " ", path.lower()).split()
+    words = [word for word in every if word not in _URL_FILLER]
     words += [a + b for a, b in zip(words, words[1:])]
+    words += [
+        a + b for a, b in zip(every, every[1:]) if "js" in (a, b) and not {a, b} <= _URL_FILLER
+    ]
     return any(
         word == wanted or (len(wanted) >= 4 and word.startswith(wanted))
         for wanted in _LIBRARY_ALIASES.get(name) or (name.lower(),)
@@ -816,12 +857,31 @@ class _Collector:
         self.crashed = False
         #: The picture of the settled page, when one was asked for and the page loaded.
         self.image: dashboard_page_image.PageImage | None = None
+        self.text: dashboard_page_image.PageText | None = None
         self._seen: set[tuple[str, str, int | None]] = set()
 
     def refuse(self, url: str, resource_type: str) -> None:
         """Note a request that was refused. The page chooses the URL, so how many are kept
-        and how long each is are bounded here."""
-        kept = url[:_MAX_URL_CHARS]
+        and how long each is are bounded here: one of up to :data:`_SCAN_URL_CHARS` has its
+        query cut and is redacted and then cut to :data:`_MAX_URL_CHARS`. A longer http(s)
+        one whose query or fragment starts inside that bound keeps the same: its part
+        before the query, redacted whole, which is the text the redactor reads for a
+        shorter URL with that start. Any other is listed as an ellipsis, after the frame's
+        own origin it was sent to, if any: a host the page names can itself hold a secret
+        the dropped path would have exposed."""
+        if len(url) <= _SCAN_URL_CHARS:
+            kept = redact_via_context(_without_queries(url))[:_MAX_URL_CHARS]
+        elif (head := _URL_AND_QUERY.match(url[:_SCAN_URL_CHARS])) and head[0] != head[1]:
+            kept = redact_via_context(head[1])[:_MAX_URL_CHARS]
+        else:
+            kept = next(
+                (
+                    o + "/\u2026"
+                    for o in dashboard_frame.RESOURCE_ORIGINS
+                    if url.startswith(o + "/")
+                ),
+                "\u2026",
+            )
         if kept not in self.blocked:
             if len(self.blocked) < _MAX_BLOCKED_URLS:
                 self.blocked.append(kept)
@@ -912,7 +972,7 @@ class _Collector:
 
 
 def _short_url(url: str) -> str:
-    url = _without_queries(url)
+    """A refused URL as :meth:`_Collector.refuse` stored it (query cut, redacted), cut."""
     return url if len(url) <= 120 else url[:119] + "\u2026"
 
 
@@ -1113,6 +1173,7 @@ class _Run:
             ("Log.enable", {}),
             ("Emulation.setDeviceMetricsOverride", _VIEWPORT),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
+            ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
             ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
         ):
             pipe.call(method, params, session=self._session, deadline=deadline)
@@ -1140,6 +1201,7 @@ class _Run:
             # After the oversize count above, so the picture's own large reply is never
             # mistaken for a message the page made the browser send.
             collector.image = self._picture()
+            collector.text = self._read_text()
         return collector
 
     def _picture(self) -> dashboard_page_image.PageImage:
@@ -1163,6 +1225,17 @@ class _Run:
         finally:
             pipe.max_message_bytes = _MAX_MESSAGE_BYTES
         return dashboard_page_image.PageImage(reason=reason)
+
+    def _read_text(self) -> dashboard_page_image.PageText | None:
+        """The settled page's text, or ``None``: a failed read leaves the verdict alone."""
+        try:
+            return dashboard_page_image.read_text(
+                lambda params: self._pipe.call(
+                    "Runtime.evaluate", params, session=self._session, deadline=self._deadline
+                )
+            )
+        except (_TimedOut, _BrowserGone, _CdpError):
+            return None
 
 
 def _drive(
@@ -1232,36 +1305,33 @@ def _notes(collector: _Collector) -> tuple[str, ...]:
     note = f"This check runs offline, so these requests were refused: {listed}."
     if collector.library_refused:
         note += (
-            " One was a script from a CDN origin, so code that depends on it did not "
-            "run and was not checked."
+            " One was a script from a CDN origin. The Dashboard tab loads no script from any "
+            "origin either, so code that depends on it does not run there: ship the library "
+            "in view.html as inline script."
         )
     return (note,)
 
 
-def _split_missing_library(collector: _Collector) -> tuple[list[_Raw], list[str]]:
-    """The errors the page raised, and the names an unfetched library left undefined.
+def _missing_library(collector: _Collector) -> list[str]:
+    """The names an unfetched CDN library left undefined, each once, in order.
 
-    A page that draws with Chart.js or D3 loads it from a CDN origin the frame allows, and
-    this run fetches nothing. The script that uses the library stops at its name, and the
-    rest of that script does not run. That error is the run's doing, not the page's, so it
-    is taken out of the page's errors. The test is narrow on purpose: a script request to
-    one of those origins was refused, the error is an undefined name raised as the first
-    thing in an uncaught error or a ``console.error``, and a refused URL suggests that
-    name (:func:`_defined_by`). A typo beside a library is still reported, and so is any
-    other error the missing library causes. With errors omitted there are too many
-    distinct ones to attribute any of them.
+    A page that loads Chart.js or D3 from a CDN origin can report an undefined library
+    name, here and on the Dashboard tab alike, since neither loads a script from any
+    origin. The error stays the page's own; the names only let the note say why it was
+    raised, not whether the page caught it and continued. The test is narrow on purpose:
+    a script request to one of those origins was refused, the
+    error is an undefined name raised as the first thing in an uncaught error or a
+    ``console.error``, and a refused URL suggests that name (:func:`_defined_by`). With
+    errors omitted there are too many distinct ones to attribute any of them.
     """
     if not collector.library_urls or collector.omitted:
-        return list(collector.errors), []
-    kept: list[_Raw] = []
+        return []
     missing: list[str] = []
     for raw in collector.errors:
         found = _UNDEFINED_NAME.match(raw.message)
         if found and any(_defined_by(found.group(1), url) for url in collector.library_urls):
             missing.append(found.group(1))
-        else:
-            kept.append(raw)
-    return kept, list(dict.fromkeys(missing))
+    return list(dict.fromkeys(missing))
 
 
 def _undefined(names: list[str]) -> str:
@@ -1284,9 +1354,11 @@ _BUSY: Final[str] = (
 def _verdict(
     collector: _Collector, document: _Document, started: float, data: str = DATA_SYNTHETIC
 ) -> Verification:
-    raws, missing = _split_missing_library(collector)
+    missing = _missing_library(collector)
+    text = None if collector.crashed else collector.text
     errors = [
-        PageError(raw.kind, raw.message, *document.locate(raw.line, raw.column)) for raw in raws
+        PageError(raw.kind, raw.message, *document.locate(raw.line, raw.column))
+        for raw in collector.errors
     ]
     notes = _notes(collector)
     if collector.crashed:
@@ -1313,23 +1385,9 @@ def _verdict(
             data=data,
         )
     if missing:
-        if not errors:
-            # Everything the page raised came from a library this run cannot fetch, so
-            # what follows that call in the same script was never run. That is not a pass,
-            # and the page is not at fault, so it is not a failure either.
-            return Verification(
-                STATUS_SKIPPED,
-                reason=(
-                    "a script the page loads from a CDN origin was not fetched by this "
-                    f"offline check, and the page's own script then stopped at {_undefined(missing)}"
-                ),
-                notes=notes,
-                elapsed_ms=_ms_since(started),
-                data=data,
-            )
         notes += (
-            f"Not listed above: {_undefined(missing)}, most likely because a script the page "
-            "loads from a CDN origin was not fetched by this offline check.",
+            f"The page reported {_undefined(missing)}, most likely because that CDN "
+            "script did not load.",
         )
     status = STATUS_FAILED if errors else STATUS_PASSED
     if errors and data == DATA_SYNTHETIC:
@@ -1341,34 +1399,9 @@ def _verdict(
         omitted=collector.omitted,
         elapsed_ms=_ms_since(started),
         data=data,
-        image=_image_to_keep(collector, missing),
+        image=None if collector.crashed else collector.image,
+        text=text,
     )
-
-
-def _image_to_keep(
-    collector: _Collector, missing: list[str]
-) -> dashboard_page_image.PageImage | None:
-    """The picture the run may hand back: none for a crashed page, and none for a page
-    that loads a library the run could not fetch, which says so instead.
-
-    Any refused library script counts, not only one whose name an error then named: a page
-    that guards its drawing with ``if (window.Chart)`` raises nothing and still draws
-    without it, which is not the page the tab shows."""
-    if collector.crashed or collector.image is None:
-        return None
-    if missing or collector.library_refused:
-        which = (
-            _undefined(missing)
-            if missing
-            else ", ".join(_short_url(url) for url in collector.library_urls[:3])
-        )
-        return dashboard_page_image.PageImage(
-            reason=(
-                "the page loads a library from a CDN origin that this offline run does not "
-                f"fetch ({which}), so a picture would leave that part out"
-            )
-        )
-    return collector.image
 
 
 def _limit_reason() -> str:
@@ -1546,14 +1579,18 @@ def verify_page(
         if browser is None:
             return _skipped(
                 "no system-installed Chromium or Chrome was found on this machine (the gateway "
-                "runs only a browser that this account cannot modify)",
+                "runs only a browser that this account cannot modify, at one of: "
+                f"{', '.join(_SYSTEM_BROWSERS)}). To fix it, install Google Chrome or the "
+                "distribution's Chromium package system-wide, not as a snap",
                 started,
             )
         python = find_launcher_python()
         if python is None:
             return _skipped(
                 "no system-installed Python was found to start the browser (the gateway runs "
-                "only a Python that this account cannot modify)",
+                "only a Python that this account cannot modify, at one of: "
+                f"{', '.join(_SYSTEM_PYTHONS)}). To fix it, install the distribution's python3 "
+                "package system-wide",
                 started,
             )
         if not _SLOT.acquire(blocking=False):

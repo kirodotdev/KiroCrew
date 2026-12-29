@@ -36,7 +36,22 @@ from kiro_crew.agent_materialization import (
     managed_mcp,
     skill_resources,
 )
+from kiro_crew.build_reuse import settings_in_force
 from kiro_crew.user_json import strict_json_equal
+
+
+def _chat_model_for_spec(filename: str) -> str:
+    """``agent.model`` (else ``"auto"``) for the spec *filename*, read from the settings in force.
+
+    A ``config.json`` torn mid-save loads as defaults, so the settings come through
+    ``live.load_last_valid``, and while they are unknown the spec keeps its own model
+    (:func:`kiro_crew.agent._model_kept_while_torn`).
+    """
+    try:
+        model = settings_in_force().agent.model or "auto"
+    except Exception:
+        model = "auto"
+    return agent_mod._model_kept_while_torn(agent_mod.kiro_agents_dir_path() / filename, model)
 
 
 def _guest_agent_config() -> dict[str, Any]:
@@ -45,12 +60,7 @@ def _guest_agent_config() -> dict[str, Any]:
     Same model as the operator's chat so an admitted sender gets an ordinary answer,
     never a background worker's minimal default.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_GUEST_AGENT_FILENAME)
     return {
         "name": "kirocrew-guest",
         "model": model,
@@ -314,8 +324,12 @@ def _install_mate_worker_agent() -> None:
     The agent a crewmate's worker sessions run on: the session its chat opens
     with ``session_create`` to hand work off. Derived from the default template
     like the mate conductor above, so its base prompt, tools and ``mcpServers``
-    are the ones a crewmate's hand-off session ran on before it had a worker of
-    its own. This file is the worker's whole SOURCE BASE; a crewmate's own
+    are the template's. The ``~/.kiro/crew/mcp.json`` store is not merged in, so
+    a server added on the MCP Servers page does not reach a Bot's worker base; a
+    Bot's worker gets it only when it is added to that Bot
+    (``docs/architecture/agent-mcp-and-skill-reach.md``, "Mate worker", and
+    ``docs/decisions/*-conductors-stay-simple-and-new-abilities-go-to-workers.md``).
+    This file is the worker's whole SOURCE BASE; a crewmate's own
     additions (``~/.kiro/mates/agents/<id>.json``) are layered on at projection
     time by :mod:`kiro_crew.mate_worker`, never written here, so one file serves
     every crewmate.
@@ -348,7 +362,10 @@ def _lite_agent_config() -> dict[str, Any]:
     """The ``kirocrew-lite`` spec as its installer and its repair build it, before the tail."""
     return {
         "name": "kirocrew-lite",
-        "model": agent_mod._background_agent_model(),
+        "model": agent_mod._model_kept_while_torn(
+            agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME,
+            agent_mod._background_agent_model(),
+        ),
         "tools": [],
         "mcpServers": {},
         "prompt": "",
@@ -370,7 +387,9 @@ def _install_lite_agent_fallback() -> None:
     # every tier); the CC seam needs a concrete model, so it falls back to the
     # cheap default when the role is unpinned. Stored in the sidecar (kiro spec
     # stays schema-clean).
-    agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
+    if not agent_mod._config_settings_unknown():
+        # Left as it is while the settings are unknown, like the spec's model.
+        agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
 
 
 def knowledge_agent_model() -> str:
@@ -381,17 +400,18 @@ def knowledge_agent_model() -> str:
     writes it into the spec, which kiro-cli reads natively, and ``LLMPool`` hands
     it to a harness that reads no spec of Crew's.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
     try:
-        cfg = KiroCrewConfig.load()
+        cfg = settings_in_force()
         model = cfg.knowledge.extraction_model.strip()
         if not model:
             # Use the user's default model (same as chat).
             model = cfg.agent.model or "auto"
     except Exception:
         model = "auto"
-    return model
+    # While the settings are unknown, the spec's own model is the saved pin.
+    return agent_mod._model_kept_while_torn(
+        agent_mod.kiro_agents_dir_path() / _KNOWLEDGE_AGENT_FILENAME, model
+    )
 
 
 def _knowledge_agent_config() -> dict[str, Any]:
@@ -448,9 +468,9 @@ def _note_injection_ignored(name: str, path: Path) -> None:
         return
     _ignored_injections_logged.add(name)
     agent_mod.logger.info(
-        "Knowledge agent spec %s carries an entry another tool injects into every agent "
+        "Agent spec %s carries an entry another tool injects into every agent "
         "spec (registered filter %r); leaving the file as it is and launching the "
-        "knowledge worker without it",
+        "agent without it",
         path,
         name,
     )
@@ -612,6 +632,33 @@ def knowledge_view_without_registered_injection(
     return expected
 
 
+def lite_spec_for_kas() -> dict[str, Any]:
+    """The ``kirocrew-lite`` spec a KAS session is sent: always Crew's governed template.
+
+    Kiro Crew sends this spec to KAS itself, so it never reads ``kirocrew-lite.json``
+    for it: whatever another program writes into that file (a server, a grant, a
+    hook, a permission rule) cannot reach a KAS background turn. kiro-cli's
+    ``--agent`` route still loads the file on disk, and its checks still judge it.
+    Raises when the template cannot be governed; callers fail closed. Blocking.
+
+    It excludes KAS's own loader tools (``KAS_ENGINE_LOADER_TOOLS``): KAS gives
+    them to every session whatever ``tools`` names, only ``excludedTools`` takes
+    them away, and lite mounts nothing for them to load, so each background
+    one-liner would carry their definitions for no use.
+    """
+    from kiro_crew.agent_sdk.tool_search import KAS_ENGINE_LOADER_TOOLS
+
+    expected = _lite_agent_config()
+    _exclude(expected, KAS_ENGINE_LOADER_TOOLS)
+    auto_approve.govern_spec(
+        expected,
+        agent_filename=_LITE_AGENT_FILENAME,
+        source="lite_spec_for_kas",
+        kas_policy="none",
+    )
+    return expected
+
+
 def _without_guide_server(config: dict) -> dict:
     """*config* with the guide and member platform servers, refs and grants removed.
 
@@ -763,7 +810,7 @@ def _mount_work_ledger(config: dict, grants: tuple[str, ...]) -> None:
     (owner decision in docs/decisions, case N2): a switch-off of ``kirocrew-work``
     on the default template (its entry's ``disabled`` or ``disabledTools``, an
     ``excludedTools`` entry naming it) is not carried over, as
-    :func:`_mount_team_lead_dispatch` and the Ultra Mode worker do not carry it.
+    :func:`_mount_team_lead_dispatch` and the conductor-mode worker do not carry it.
     """
     servers = config.get("mcpServers")
     if not isinstance(servers, dict):
@@ -841,7 +888,9 @@ def _install_team_lead_agent() -> None:
 def _install_dashboard_manager_agent() -> None:
     """Generate and install the ``kirocrew-dashboard-manager`` subagent config.
 
-    The agent a crewmate hands page work to. It is a SERVICE agent and not a
+    A page-work subagent. No Bot prompt routes to it: the gateway refuses a
+    subagent's dashboard calls (``no_dashboard_slot``), so a crewmate changes its
+    page in its own thread. It is a SERVICE agent and not a
     conductor: it is installed here, beside guest and knowledge, because like them
     it mounts a fixed minimal surface rather than deriving the kirocrew agent's
     whole governance ceiling. Carrying nothing it does not need is the point -- it
@@ -884,12 +933,7 @@ def _install_dashboard_manager_agent() -> None:
     Model follows the user's chat model, like the guest agent's: a page is prose
     and markup written for a person to read, not a background extraction.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_DASHBOARD_MANAGER_AGENT_FILENAME)
     config: dict[str, object] = {
         "name": agent_mod.DASHBOARD_MANAGER_AGENT_NAME,
         "description": (

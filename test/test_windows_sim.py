@@ -12,6 +12,7 @@ import stat
 
 import pytest
 from windows_sim import (
+    atomic_write_retries_as_on_windows,
     builtin_open_sharing_violation,
     colliding_clock,
     increasing_clock,
@@ -137,6 +138,28 @@ class TestReplaceSharingViolation:
         with replace_sharing_violation(match="dst"):
             os.replace(src, dst)  # dest name != "dst" — not faulted
         assert dst.read_bytes() == b"v2"
+
+
+class TestAtomicWriteRetriesAsOnWindows:
+    def test_atomic_write_retries_a_violation_only_inside_the_block(self, tmp_path):
+        import kiro_crew.atomic_write as atomic_write_mod
+        from kiro_crew import platform_compat
+
+        src, dst = tmp_path / "a.tmp", tmp_path / "a.json"
+        src.write_text("x")
+        with atomic_write_retries_as_on_windows():
+            assert atomic_write_mod.platform_compat.IS_WINDOWS is True
+            assert (
+                atomic_write_mod.platform_compat.restrict_to_owner
+                is platform_compat.restrict_to_owner
+            )
+            with replace_sharing_violation(match="a.json", times=2) as replaced:
+                atomic_write_mod.replace_with_retry(src, dst)
+            with read_sharing_violation(match="a.json", times=2) as read:
+                assert atomic_write_mod.read_bytes_with_retry(dst) == b"x"
+        assert (replaced["n"], read["n"]) == (3, 3)
+        assert atomic_write_mod.platform_compat is platform_compat
+        assert platform_compat.IS_WINDOWS is (os.name == "nt")
 
 
 class TestOpenSharingViolation:

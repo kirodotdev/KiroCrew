@@ -3,10 +3,10 @@ title: Sandboxed callers reach the gateway through a connection-bound capability
 status: draft
 author: bolichen97
 created: 2026-11-05
-last-audited: 2026-11-05
-audited-at: ccf5db72ff
-doc-pr:
-implementation-prs: []
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
+doc-pr: 30788
+implementation-prs: [31016]
 tracking-issues: [9175, 11988, 13862]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,9 @@ superseded-by: []
 
 # RFC: Sandboxed callers reach the gateway through a connection-bound capability
 
-- Status: draft. Phase 1 is in flight before acceptance, on the repository
-  owner's request (section 10); nothing else is built. It proposes how to take the
+- Status: draft (no acceptance recorded). Phase 1 (section 10) is on main from
+  [#31016](https://github.com/kirodotdev/KiroCrew/pull/31016), built before acceptance on the repository
+  owner's request: `dashboard/agent_ipc.py` and `acp/ipc_pickup.py`; nothing else is built. It proposes how to take the
   gateway's privileged local IPC out of the agent sandbox's reach without
   breaking the Kiro Crew MCP servers that run inside that sandbox and call the
   gateway on every tool call. Claims about main were checked at `ccf5db72ff`.
@@ -37,7 +38,7 @@ do that it needs two things the shell can also reach today.
 The one credential is two authorities. `X-Internal-Secret` admits the internal
 routes (`internal_path_matches` in `dashboard/token_auth.py`), and
 `X-Local-Secret` on `/api/token/local` mints an owner dashboard token
-(`dashboard/handlers/core_local_token.py`). Both compare against the same
+(`dashboard/local_secret_routes.py`). Both compare against the same
 `app["local_secret"]`. Issue #9175 records the consequence: a sandboxed shell
 that reads either file can mint an owner token.
 
@@ -128,7 +129,7 @@ Into `ipc/` go:
 - the internal secret's file, once phase 4 lands (section 3.6).
 
 `run/` itself cannot be masked: it holds the namespace launcher
-(`namespace_launcher_script_dir` in `sandbox_argv.py`), which the sandboxed
+(`namespace_launcher_script_dir` in `sandbox_run_dir.py`), which the sandboxed
 child must exec. That is why this is a new leaf rather than a mask on `run/`.
 
 ### 3.3 The agent socket and its capability

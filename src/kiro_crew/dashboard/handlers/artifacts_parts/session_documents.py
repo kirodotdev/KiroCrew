@@ -7,8 +7,10 @@ slug collision with an existing record.
 
 from __future__ import annotations
 
+import asyncio
 import os
-from datetime import datetime
+from collections.abc import Iterator, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from aiohttp import web
@@ -20,7 +22,10 @@ from kiro_crew.artifacts import (
     get_default_store,
     is_document_path,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _serialize
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _artifact_source_for_request,
@@ -34,23 +39,31 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_with_identity, stat_identity
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 
 
 def _collect_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
     *,
     indexed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Scan ALL sessions for non-code document file-changes (blocking).
+    """Scan sessions for non-code document file-changes (blocking).
+
+    With *session_key*, only that session's file is read, however many sessions
+    there are. Without it every session is scanned, which the authorization scan
+    (:func:`_recorded_doc_identities`) relies on.
 
     Returns one entry per distinct document path (latest session wins), each
     ``{path, name, updated_at, session_key, session_title, message_ts, saved,
     slug}`` — with the **TRUE on-disk path** (never redacted). ``saved`` is True
     when the path already backs a real (materialized) artifact. Sorted
-    newest-first. Runs OFF the event loop — reads every session's jsonl.
+    newest-first. Runs OFF the event loop.
 
     *indexed* reads each session's file changes at the identity the listing
     index holds (``listing_identities``), so an unchanged session costs no
@@ -68,26 +81,64 @@ def _collect_session_docs(
     allowlist so a legitimate document could not be saved.
     """
     best: dict[str, dict[str, Any]] = {}
+    # A dashboard slot's transcript is keyed ``dashboard_{slot}`` (see state.py), and a
+    # caller may name either form.
+    names = (session_key, f"dashboard_{session_key}") if session_key else ()
     try:
-        sessions = conversation_log.list_sessions_indexed()
+        if names:
+            sessions = conversation_log.list_sessions(keys=names)
+        else:
+            sessions = conversation_log.list_sessions_indexed()
     except Exception as exc:  # noqa: BLE001 — a corrupt history dir must not 500 the page
         logger.warning("session-docs: list_sessions failed: %s", exc)
         return []
     identities = None
-    if indexed:
+    if indexed and not names:
         listing_identities = getattr(conversation_log, "listing_identities", None)
         identities = listing_identities() if callable(listing_identities) else None
         if not isinstance(identities, dict):
             identities = None
+
+    def record(msgs: Any, key: str, title: str, modified: float, *, archived: bool) -> None:
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue  # malformed message — skip
+            meta = m.get("meta")
+            if not isinstance(meta, dict):
+                continue  # meta absent or wrong shape — nothing to scan
+            file_changes = meta.get("file_changes")
+            if not isinstance(file_changes, list):
+                continue  # file_changes absent or wrong shape
+            for fc in file_changes:
+                if not isinstance(fc, dict):
+                    continue  # malformed file-change entry — skip
+                raw_p = fc.get("path")
+                p = (raw_p if isinstance(raw_p, str) else "").strip()
+                if not p or not is_document_path(p):
+                    continue
+                prev = best.get(p)
+                # An archived row comes after the live ones here and is older than them.
+                if prev is None or (
+                    modified > prev["_mtime"] if archived else modified >= prev["_mtime"]
+                ):
+                    best[p] = {
+                        "path": p,
+                        "name": os.path.basename(p) or p,
+                        "session_key": key,
+                        "session_title": title,
+                        "message_ts": m.get("ts") or "",
+                        "_mtime": modified,
+                    }
+
+    scanned: list[tuple[str, str, float]] = []
     for sess in sessions:
         if not isinstance(sess, dict):
             continue  # malformed session entry — skip, never crash the scan
         key = sess.get("key")
         if not key:
             continue
-        # When scoping to one session, dashboard slots map to the history key
-        # ``dashboard_{slot}`` (see state.py) — accept either form.
-        if session_key and key not in (session_key, f"dashboard_{session_key}"):
+        # A name that reached a file under another spelling is not the session asked for.
+        if names and key not in names:
             continue
         # Untrusted history: coerce the timestamp defensively — a non-numeric or
         # non-finite ``modified`` must not crash the whole scan (it only orders
@@ -109,38 +160,34 @@ def _collect_session_docs(
                 msgs = file_change_reader(key)
         except Exception:  # noqa: BLE001 — skip an unreadable session, keep scanning
             continue
-        for m in msgs:
-            if not isinstance(m, dict):
-                continue  # malformed message — skip
-            meta = m.get("meta")
-            if not isinstance(meta, dict):
-                continue  # meta absent or wrong shape — nothing to scan
-            file_changes = meta.get("file_changes")
-            if not isinstance(file_changes, list):
-                continue  # file_changes absent or wrong shape
-            for fc in file_changes:
-                if not isinstance(fc, dict):
-                    continue  # malformed file-change entry — skip
-                raw_p = fc.get("path")
-                p = (raw_p if isinstance(raw_p, str) else "").strip()
-                if not p or not is_document_path(p):
-                    continue
-                prev = best.get(p)
-                if prev is None or modified >= prev["_mtime"]:
-                    best[p] = {
-                        "path": p,
-                        "name": os.path.basename(p) or p,
-                        "session_key": key,
-                        "session_title": session_title,
-                        "message_ts": m.get("ts") or "",
-                        "_mtime": modified,
-                    }
+        record(msgs, key, session_title, modified, archived=False)
+        scanned.append((key, session_title, modified))
+
+    # A document whose only file-change row size rotation archived is still the chat's.
+    # The archive is listed once, after every live read: a rotation during the scan has
+    # its segment in that listing, so no row it moved is missing from both.
+    make_archived_reader = getattr(conversation_log, "archived_file_change_reader", None)
+    if callable(make_archived_reader):
+        try:
+            archived_reader = make_archived_reader()
+        except Exception:  # noqa: BLE001 — no archive reader keeps the live rows
+            logger.debug("session docs: no archive reader", exc_info=True)
+            scanned = []
+        for key, session_title, modified in scanned:
+            try:
+                msgs = archived_reader(key)[::-1]
+            except Exception:  # noqa: BLE001 — an unreadable archive keeps the live rows
+                logger.debug("session docs: archive of %s unreadable", key, exc_info=True)
+                continue
+            record(msgs, key, session_title, modified, archived=True)
 
     out: list[dict[str, Any]] = []
     for e in sorted(best.values(), key=lambda d: d["_mtime"], reverse=True):
         mt = e.pop("_mtime")
         raw_path = e["path"]
-        e["updated_at"] = datetime.fromtimestamp(mt).isoformat() if mt else ""
+        # UTC with its offset, as every artifact time is: the page parses the
+        # string in the browser's zone, which need not be the gateway's.
+        e["updated_at"] = datetime.fromtimestamp(mt, tz=timezone.utc).isoformat() if mt else ""
         # saved/slug are keyed by the real source_path.
         e["saved"] = raw_path in saved_map
         e["slug"] = saved_map.get(raw_path, "")
@@ -150,7 +197,7 @@ def _collect_session_docs(
 
 def _scan_session_docs(
     conversation_log: Any,
-    saved_map: dict[str, str],
+    saved_map: Mapping[str, str],
     session_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Display-safe session-doc scan for the ``/session-docs`` API.
@@ -191,8 +238,9 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
     the authorized target and the read target are guaranteed identical.
 
     Identities are resolved through ``hooks.stat_identity`` — the centralized
-    sensitive-path gate — so a recorded path that resolves into ``~/.aws`` etc.
-    is refused rather than ``stat``'d directly. Only absolute recorded paths are
+    sensitive-path gate, in its canonical form on the artifact worker — so a
+    recorded path that resolves into ``~/.aws`` etc. is refused rather than
+    ``stat``'d directly. Only absolute recorded paths are
     trustworthy; a relative path would resolve against the gateway CWD (not the
     session's project) and could match an unrelated same-named file, so relative
     entries are skipped.
@@ -207,7 +255,7 @@ def _recorded_doc_identities(conversation_log: Any) -> set[tuple[int, int]]:
         expanded = os.path.expanduser(e["path"])
         if not os.path.isabs(expanded):
             continue
-        ident = stat_identity(expanded)
+        ident = stat_identity(expanded, canonical_gate=True)
         if ident is not None:
             out.add(ident)
     return out
@@ -223,6 +271,13 @@ def _collision_report(art: Any) -> str:
     its slug, carries an empty field and cannot report a phantom collision.
     """
     return str(getattr(art, "slug_collided_with", "") or "")
+
+
+def _is_own_strict_realpath(path: str) -> bool:
+    try:
+        return os.path.realpath(path, strict=True) == path
+    except OSError:
+        return False
 
 
 def _materialize_and_pin(
@@ -265,8 +320,16 @@ def _materialize_and_pin(
     if not is_document_path(canonical):
         raise ArtifactValidationError("only document files can be saved this way")
     # Defense in depth: a resolved target under a sensitive dir is never a chat
-    # document — refuse before opening.
-    if is_sensitive_path(canonical):
+    # document — refuse before opening. This runs on the artifact worker, where the
+    # canonical gate answers inline, so a resolver stall cannot refuse a healthy file.
+    # Its verdict stands only for a path that is its own strict realpath: a spelling the
+    # gate expands names another path, and a strict resolution that did not complete can
+    # leave a link in the result, which only the bounded gate's own resolution follows.
+    if _is_own_strict_realpath(canonical) and not gate_expands_spelling(canonical):
+        refused = is_sensitive_canonical_path(canonical)
+    else:
+        refused = is_sensitive_path(canonical)
+    if refused:
         raise ArtifactValidationError("path is not a document from your chat history")
     # Authorize AND read through the centralized hooks chokepoint: the helper
     # opens the file ONCE with O_NOFOLLOW and only returns bytes if the opened
@@ -274,7 +337,7 @@ def _materialize_and_pin(
     # swap between realpath() and open() cannot substitute an unauthorized file.
     try:
         data = safe_read_file_bytes_with_identity(
-            canonical, _recorded_doc_identities(conversation_log)
+            canonical, _recorded_doc_identities(conversation_log), canonical_gate=True
         )
     except PermissionError as exc:
         raise ArtifactValidationError("path is not a document from your chat history") from exc
@@ -301,10 +364,44 @@ def _materialize_and_pin(
     return store.set_pinned(art.slug, True), _collision_report(art)
 
 
+class _PinnedSourcePaths(Mapping[str, str]):
+    """Pinned artifacts by backing file path → slug, read on the first lookup.
+
+    Each session doc reports saved-status and a slug to unsave against from
+    this map. Building it reads every artifact's ``meta.json``, and a scan that
+    finds no document never looks a path up, so it never pays for that read.
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._map: dict[str, str] | None = None
+
+    def _loaded(self) -> dict[str, str]:
+        if self._map is None:
+            self._map = {
+                a.source_path: a.slug
+                for a in self._store.list()
+                if getattr(a, "source_path", "") and getattr(a, "pinned", False)
+            }
+        return self._map
+
+    def __getitem__(self, key: str) -> str:
+        return self._loaded()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._loaded())
+
+    def __len__(self) -> int:
+        return len(self._loaded())
+
+
 async def api_artifact_session_docs(request: web.Request) -> web.Response:
     """GET /api/artifacts/session-docs — virtual list of non-code documents
     produced across all chat sessions (the "All" firehose). Read-only; creates
     no artifact records."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_session_docs")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         _audit(
@@ -327,14 +424,7 @@ async def api_artifact_session_docs(request: web.Request) -> web.Response:
     session = request.query.get("session") or None
 
     def work() -> list[dict[str, Any]]:
-        # Map pinned artifacts by their backing file path → slug, so each
-        # session doc can report saved-status and a slug to unsave against.
-        saved_map = {
-            a.source_path: a.slug
-            for a in store.list()
-            if getattr(a, "source_path", "") and getattr(a, "pinned", False)
-        }
-        return _scan_session_docs(clog, saved_map, session)
+        return _scan_session_docs(clog, _PinnedSourcePaths(store), session)
 
     try:
         docs = await _run_off_loop(work)
@@ -442,6 +532,6 @@ async def api_artifact_materialize(request: web.Request) -> web.Response:
     # the older text. This response only: the value describes this call, so the
     # artifact record would carry it empty on every GET and LIST, and would keep
     # naming a collision after the artifact that caused it is deleted.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = collided_with
     return _json_response(payload)

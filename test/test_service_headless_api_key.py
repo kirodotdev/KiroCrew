@@ -16,6 +16,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _clear_sudo_user,
     _no_host_env_file,
     _no_host_unit_files,
+    _posix_installer_path,
     _restart_settle_without_waiting,
 )
 
@@ -202,6 +203,10 @@ class TestHeadlessApiKeyWarning:
             {self.API_KEY: self.SECRET, "KIROCREW_HOME": "/srv/crew"}
         )
         assert "KIROCREW_HOME" in with_home
+        # service_environment() bakes the home, so the caveat must not claim it
+        # is dropped; it stays because an override file can still replace it.
+        assert "not inherited" not in with_home
+        assert "override file" in with_home
 
     def test_a_sudo_install_checks_and_names_the_service_accounts_dotenv(
         self, monkeypatch, tmp_path
@@ -337,6 +342,7 @@ class TestHeadlessApiKeyWarning:
         with (
             patch.object(controller, "current_platform", return_value=plat),
             patch.object(getattr(controller, module), "install", installer),
+            patch.object(controller.linux, "enable_service_account_linger", return_value=None),
             patch.object(controller, "headless_auth_warning", return_value="Note: dropped key"),
         ):
             assert controller.install_service() == 0

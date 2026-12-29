@@ -4,7 +4,8 @@
  * `POST /api/chat/slots/{slot}/stop[?force=true]`, which the embed's existing
  * `/api/chat` grant already covers. The embed has no store, so it cannot use
  * ChatPane's Redux `requestStop` thunk; this maps the scoped API's reply onto
- * the protocol's outcomes instead.
+ * the protocol's outcomes instead. A remote crew's chat window sends through
+ * it too, over its crew proxy, to the same route on the peer.
  */
 import type { AppApi } from './scopedApi'
 import { ApiError, apiErrorCode } from '../api/apiError'

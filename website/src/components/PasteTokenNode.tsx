@@ -8,6 +8,7 @@ import {
   $createNodeSelection,
   $createTextNode,
   $getNodeByKey,
+  $getRoot,
   $getSelection,
   $isNodeSelection,
   $isTextNode,
@@ -25,7 +26,7 @@ import type { JSX } from 'react'
 import PastePreviewTooltip from './PastePreviewTooltip'
 import { usePreviewScrollDismiss } from './usePreviewScrollDismiss'
 import { PREVIEW_MAX_HEIGHT, PREVIEW_OPEN_DELAY_MS } from './pastePreviewConstants'
-import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { blockExpansion, formatToken, type PasteBlock } from '../utils/pasteTokens'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import Clickable from './Clickable'
@@ -47,14 +48,34 @@ export function appendPlainText(text: string, append: (node: TextNode | LineBrea
   })
 }
 
-/** Replace the paste-token node `nodeKey` with its block's content as plain
- *  text (one TextNode per line, LineBreakNodes between them) and put the caret
- *  right after the inserted text. A no-op when the key is not a paste token. */
+/** The offset of `node` in the root's text content. */
+export function $nodeStartOffset(node: LexicalNode): number {
+  let offset = 0
+  let current: LexicalNode | null = node
+  while (current) {
+    let sibling = current.getPreviousSibling()
+    while (sibling) {
+      offset += sibling.getTextContentSize()
+      sibling = sibling.getPreviousSibling()
+    }
+    current = current.getParent()
+  }
+  return offset
+}
+
+/** Replace the paste-token node `nodeKey` with the text the draft would send
+ *  for it (`blockExpansion`, as the textarea composer's expansion does) as
+ *  plain text (one TextNode per line, LineBreakNodes between them) and put the
+ *  caret right after the inserted text. A no-op when the key is not a paste
+ *  token. */
 export function $expandPasteTokenNode(nodeKey: NodeKey): void {
   const node = $getNodeByKey(nodeKey)
   if (!$isPasteTokenNode(node)) return
+  const draft = $getRoot().getTextContent()
+  const start = $nodeStartOffset(node)
+  const text = blockExpansion(draft, start, start + node.getTextContentSize(), node.getBlock())
   const parts: LexicalNode[] = []
-  appendPlainText(node.getBlock().content, part => parts.push(part))
+  appendPlainText(text, part => parts.push(part))
   const [first, ...rest] = parts
   if (!first) {
     node.selectNext(0, 0)

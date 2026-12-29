@@ -15,18 +15,21 @@ from __future__ import annotations
 import logging
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any
 
 from kiro_crew.skill_providers import _http
-from kiro_crew.skill_providers.base import SkillProviderError, SkillSearchResult
+from kiro_crew.skill_providers.base import (
+    INSTALL_RECORD,
+    SkillProviderError,
+    SkillSearchResult,
+    digest_install_key,
+)
 
 logger = logging.getLogger(__name__)
 
 # skills.sh API base (no trailing slash)
 _API_BASE = "https://skills.sh/api"
-
-# Timeout for HTTP requests (seconds) — see ``_http.TIMEOUT_SECS``.
-_TIMEOUT = _http.TIMEOUT_SECS
 
 # User-Agent for our requests (good citizenship)
 _USER_AGENT = _http.USER_AGENT
@@ -41,9 +44,6 @@ _MAX_RESPONSE_BYTES = _http.MAX_RESPONSE_BYTES
 # of being cut short and reported as "not found or empty". Search and every
 # other fetch keep the 1 MiB default.
 _MAX_BUNDLE_RESPONSE_BYTES = 6 * 1024 * 1024
-
-# Per-chunk read size while draining a response body (64 KiB).
-_HTTP_READ_CHUNK_BYTES = _http.READ_CHUNK_BYTES
 
 
 def _s(v: Any) -> str:
@@ -93,6 +93,34 @@ class SkillsShProvider:
     @property
     def name(self) -> str:
         return "skillsh"
+
+    def install_slug(self, skill_id: str) -> str:
+        """The local key for *skill_id*: a readable label plus a digest of the id.
+
+        The handler's default ``_slugify(id)`` lowercases, folds ``/`` onto ``-``
+        and cuts at 64 characters, so distinct ids (``a/b-c/d`` and ``a-b/c/d``,
+        or two skills of one long ``owner/repo``) share a key and a Reinstall
+        replaces the other skill. The digest covers the whole id, so they cannot.
+        It is taken over the lowercased id, as the old key was: GitHub owner and
+        repository names ignore case, so ids that differ only in case name one skill.
+        """
+        ident = skill_id.strip().lower()
+        return digest_install_key(ident.rsplit("/", 1)[-1], ident) if ident else ""
+
+    def install_record(self, skill_id: str) -> dict[str, str]:
+        """The record the install handler writes into an install of *skill_id*.
+
+        skills.sh bundles carry no provenance, so the handler writes this one after
+        the bundle's own files. The id is normalised as ``install_slug`` keys it.
+        """
+        return {"provider": "skillsh", "id": skill_id.strip().lower()}
+
+    def is_install_of(self, record: dict[str, Any], skill_id: str) -> bool:
+        """Whether a folder's *record* is the one an install of *skill_id* writes.
+
+        Optional protocol surface (see ``base.py``).
+        """
+        return record == self.install_record(skill_id)
 
     @property
     def display_name(self) -> str:
@@ -173,8 +201,7 @@ class SkillsShProvider:
             return None
 
         # SKILL.md first, then AGENTS.md, then any .md. First match in bundle
-        # order wins at each tier, so a bundle carrying two SKILL.md entries
-        # resolves deterministically to the earlier one.
+        # order wins at each tier.
         for wanted in ("SKILL.md", "AGENTS.md"):
             named = next((f for f in bundle if f[0] == wanted), None)
             if named:
@@ -221,7 +248,7 @@ class SkillsShProvider:
         if not isinstance(files, list) or not files:
             return None
 
-        result: list[tuple[str, str]] = []
+        result: dict[str, str] = {}
         for f in files:
             # Each entry and its path/contents are attacker-controllable. A
             # non-dict entry crashes at f.get(); a truthy non-string contents
@@ -240,9 +267,19 @@ class SkillsShProvider:
             # Skip paths with traversal attempts
             if ".." in path or path.startswith("/"):
                 continue
-            result.append((path, contents))
+            # One entry per path (this platform's separators), the first: what the preview reads.
+            result.setdefault(PurePath(path).as_posix(), contents)
 
-        return result if result else None
+        # An install writes its record under this name, so a bundle with a file or
+        # folder there could not be installed as previewed. Refused by name, for preview
+        # and install alike, as the GitHub provider refuses a dot-prefixed path.
+        if any(path.split("/", 1)[0].lower() == INSTALL_RECORD for path in result):
+            raise SkillProviderError(
+                "refused",
+                f"This skill has a file or folder named {INSTALL_RECORD}, "
+                "the name an install uses.",
+            )
+        return list(result.items()) if result else None
 
 
 def _fetch_failure(exc: _http.FetchError, what: str) -> SkillProviderError:
@@ -270,8 +307,8 @@ async def _fetch_json(url: str, *, bundle: bool = False) -> Any | None:
 
     Calls the module-global ``_sync_fetch_json`` so a test may patch this
     provider's fetch without reaching into ``_http``. ``bundle`` selects the
-    larger install-bundle read ceiling and is forwarded only when set, so a
-    fetch that is not a bundle download calls ``_sync_fetch_json(url)`` as before.
+    larger install-bundle read ceiling and is forwarded only when set, so every
+    other fetch calls ``_sync_fetch_json(url)`` with the URL alone.
     """
     if bundle:
         return await _http.run_off_loop(lambda: _sync_fetch_json(url, bundle=True))
@@ -334,8 +371,3 @@ _ALLOWED_HOSTS = frozenset(
 def _is_allowed_host(url: str) -> bool:
     """True iff *url* is HTTPS on a host this provider may be redirected to."""
     return _http.is_allowed_host(url, _ALLOWED_HOSTS)
-
-
-def _read_bounded(resp, max_bytes: int) -> bytes | None:
-    """Read a response body up to *max_bytes*. None if exceeded."""
-    return _http.read_bounded(resp, max_bytes)

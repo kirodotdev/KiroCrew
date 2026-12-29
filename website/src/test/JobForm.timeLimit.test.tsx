@@ -11,7 +11,7 @@ import { screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { renderWithProviders } from './helpers'
-import JobForm, { buildBody, parseJobDefaults, DEFAULT_RUN_LIMIT_SECS } from '../components/JobForm'
+import JobForm, { buildBody, parseJobDefaults, unroundedRunLimit, DEFAULT_RUN_LIMIT_SECS } from '../components/JobForm'
 import type { CronJob } from '../types'
 import { api } from '../api/client'
 
@@ -45,25 +45,49 @@ describe('the run time limit in the job form', () => {
   })
 
   it('sends a changed limit in seconds', () => {
-    const f = { ...parseJobDefaults(makeJob()), timeLimitMin: 90 }
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBe(5400)
+    const opened = parseJobDefaults(makeJob())
+    expect(buildBody({ ...opened, timeLimitMin: 90 }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBe(5400)
   })
 
   it('sends nothing for an unchanged limit, on create and edit alike', () => {
     expect(buildBody({ ...parseJobDefaults(undefined), name: 'n', message: 'm' }, 'UTC', () => {})!.timeout_secs).toBeUndefined()
-    expect(buildBody(parseJobDefaults(makeJob({ timeout_secs: 7200 })), 'UTC', () => {}, true)!.timeout_secs).toBeUndefined()
+    const opened = parseJobDefaults(makeJob({ timeout_secs: 7200 }))
+    expect(buildBody({ ...opened, name: 'renamed' }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBeUndefined()
   })
 
   it('leaves a limit set in seconds alone when something else is edited', () => {
     // 1000 s shows as 17 minutes; saving a rename must not store 1020 s.
-    const f = { ...parseJobDefaults(makeJob({ timeout_secs: 1000 })), name: 'renamed' }
-    expect(f.timeLimitMin).toBe(17)
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBeUndefined()
+    const opened = parseJobDefaults(makeJob({ timeout_secs: 1000 }))
+    expect(opened.timeLimitMin).toBe(17)
+    expect(buildBody({ ...opened, name: 'renamed' }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBeUndefined()
+  })
+
+  it('names a stored limit that is not a whole number of minutes', () => {
+    expect(unroundedRunLimit(1)).toBe('1s')
+    expect(unroundedRunLimit(1000)).toBe('16m 40s')
+    expect(unroundedRunLimit(3600)).toBeNull()
+  })
+
+  it.each(['vertical', 'horizontal'] as const)('says beside the field when it shows the stored limit rounded, %s layout', async layout => {
+    renderWithProviders(<JobForm layout={layout} agents={[]} onSaved={() => {}} job={makeJob({ timeout_secs: 1 })} />)
+    const field = await screen.findByLabelText('Time limit in minutes')
+    expect(field).toHaveValue(1)
+    const note = 'The saved limit is 1s. This field shows it rounded to whole minutes, and saving keeps 1s unless you change the field.'
+    expect(field).toHaveAccessibleDescription(note)
+    // Once the user types a new limit, the stored one no longer applies.
+    fireEvent.change(field, { target: { value: '5' } })
+    expect(screen.queryByText(note)).toBeNull()
+  })
+
+  it('adds no note for a limit in whole minutes', async () => {
+    renderWithProviders(<JobForm layout="horizontal" agents={[]} onSaved={() => {}} job={makeJob({ timeout_secs: 3600 })} />)
+    const field = await screen.findByLabelText('Time limit in minutes')
+    expect(field).not.toHaveAttribute('aria-describedby')
   })
 
   it('offers the limit on a script job too: it bounds every kind of run', () => {
-    const f = { ...parseJobDefaults(makeJob({ script: '~/.kiro/crew/crons/f.py:run', message: '' })), timeLimitMin: 45 }
-    expect(buildBody(f, 'UTC', () => {}, true)!.timeout_secs).toBe(2700)
+    const opened = parseJobDefaults(makeJob({ script: '~/.kiro/crew/crons/f.py:run', message: '' }))
+    expect(buildBody({ ...opened, timeLimitMin: 45 }, 'UTC', () => {}, { ...opened, tz: null })!.timeout_secs).toBe(2700)
   })
 
   it.each(['vertical', 'horizontal'] as const)('edits the limit through the %s layout', async layout => {

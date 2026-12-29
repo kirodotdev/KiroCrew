@@ -39,9 +39,7 @@ def _types(res: RunResult) -> list[str]:
     return [e.type for e in res.events]
 
 
-# --------------------------------------------------------------------------- #
 # A7 — end-to-end event stream
-# --------------------------------------------------------------------------- #
 
 GOOD_SCRIPT = (
     'META = {"name": "demo", "description": "d"}\n'
@@ -192,9 +190,7 @@ async def test_a_script_editing_ctx_args_leaves_the_launch_args_alone() -> None:
     assert started.data["args"] == {"page": 1}
 
 
-# --------------------------------------------------------------------------- #
 # B5 — wall-clock timeout
-# --------------------------------------------------------------------------- #
 
 
 async def test_wall_clock_timeout_kills_runaway() -> None:
@@ -442,9 +438,7 @@ async def test_caller_cancellation_yields_run_cancelled() -> None:
     assert res.events[-1].type == "run_cancelled"
 
 
-# --------------------------------------------------------------------------- #
 # B5 — the run's one deadline covers in-run authoring
-# --------------------------------------------------------------------------- #
 
 _AUTHORED_HANG = (
     'META = {"name": "authored-hang"}\n'
@@ -574,9 +568,7 @@ async def test_wall_clock_timeout_still_ends_an_authored_script() -> None:
     assert res.events[-1].data["where"] == "ceiling"
 
 
-# --------------------------------------------------------------------------- #
 # A4 / B6 — ceilings enforced THROUGH the runner
-# --------------------------------------------------------------------------- #
 
 
 async def test_agent_count_cap_enforced() -> None:
@@ -672,9 +664,7 @@ async def test_a_non_string_prompt_reaches_the_agent_and_starts_a_labelled_call(
     assert finished.data["ok"] is True
 
 
-# --------------------------------------------------------------------------- #
 # parallel / pipeline wired through ctx
-# --------------------------------------------------------------------------- #
 
 
 async def test_parallel_and_pipeline_through_ctx() -> None:
@@ -691,9 +681,7 @@ async def test_parallel_and_pipeline_through_ctx() -> None:
     assert res.result["piped"] == [10, 20]
 
 
-# --------------------------------------------------------------------------- #
 # M6.7 — author-in-run: intent → "Authoring" phase → execution, no blocking
-# --------------------------------------------------------------------------- #
 
 
 async def test_author_in_run_emits_authoring_phase_then_executes() -> None:

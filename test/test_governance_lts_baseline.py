@@ -39,7 +39,11 @@ _ETC_GLOB = os.path.join(_ETC, "**")
 # policy does not name them. ``folders.*`` are aliases of ``filesystem.*``.
 _OPEN_SCOPES: dict[str, str] = {
     "mcp": "@other/tool",
+    # Every MCP server runs until a policy names the key.
+    "mcp_servers": "npm:any-server",
     "tools": "fs_write",
+    # With no ``ask`` rule, trust approves a KAS web call as before (``web_ask_rule``).
+    "unattended_web_tools": "web_fetch",
     "commands": "ls",
     "filesystem.read": _ETC_FILE,
     "filesystem.write": _WORKSPACE_FILE,
@@ -65,8 +69,10 @@ _BASELINE_TABLE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "channels": ((), ("slack",)),
     "approval_mode": (("interactive",), ()),
     "sandbox.min_level": (("strict",), ()),
+    "command_chains": (("each",), ()),
     "yolo_duration": ((), ("permanent", "until_shutdown", "1h")),
     "agent_backend": (("kas",), ("claude", "kiro")),
+    "memory.embedding_sources": (("bundled",), ("custom", "ollama")),
     "webhooks": ((), ("agent", "ops-mission-control")),
     "capabilities.publish": (
         (),
@@ -177,6 +183,7 @@ def test_lts_unnamed_open_scope_keeps_crews_default(
 _OPEN_DENIES: dict[str, dict[str, object]] = {
     "mcp": {"mcp": {"mode": "deny", "deny": ["@other"]}},
     "tools": {"tools": {"mode": "deny", "deny": ["fs_write"]}},
+    "unattended_web_tools": {"unattended_web_tools": {"mode": "deny", "deny": ["web_fetch"]}},
     "commands": {"commands": {"mode": "allow", "allow": []}},
     "filesystem.read": {"filesystem": {"read": {"mode": "deny", "deny": [_ETC_GLOB]}}},
     "filesystem.write": {"filesystem": {"write": {"mode": "allow", "allow": []}}},
@@ -189,6 +196,7 @@ _OPEN_DENIES: dict[str, dict[str, object]] = {
     "capabilities.theme_persona": {"capabilities": {"theme_persona": {"enabled": False}}},
     "capabilities.milestones": {"capabilities": {"milestones": {"enabled": False}}},
     "capabilities.decisions_local": {"capabilities": {"decisions_local": {"enabled": False}}},
+    "mcp_servers": {"mcp_servers": {"mode": "deny", "deny": ["npm:any-server"]}},
     "external_access.registry_hosts": {
         "external_access": {"registry_hosts": {"mode": "deny", "deny": ["skills.sh"]}}
     },
@@ -317,9 +325,7 @@ def test_oss_unnamed_scope_is_not_governed(scope: str) -> None:
         assert decision.layer == "default"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The tier fold: a local tier narrows the baseline, never widens it
-# ──────────────────────────────────────────────────────────────────────────
 def _tier(tier: str, **controls: object) -> governance.GovernanceCeiling:
     return dataclasses.replace(_ceiling(**controls), tier=tier)
 

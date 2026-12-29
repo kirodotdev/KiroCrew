@@ -105,7 +105,7 @@ def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
 ) -> None:
     import json
 
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     logged: list = []
 
@@ -113,7 +113,7 @@ def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
         def log(self, event) -> None:
             logged.append(event)
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
     monkeypatch.setattr(redaction_allow, "_DROPS_REPORTED", set())
     _store.parent.mkdir(parents=True)
     _store.write_text(json.dumps({"ws1": ["10.0.0.5", "api.localhost", 7, "git.example.com"]}))
@@ -130,7 +130,7 @@ def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
         {"workspace": "ws1", "host": "api.localhost", "reason": "loopback_name"},
         {"workspace": "ws1", "host": "int", "reason": "not_a_dns_name"},
     ]
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in caplog.records if r.name == redaction_allow.__name__] == [
         "allowed-hosts list: dropped 3 entries no longer allowed"
     ]
 
@@ -138,7 +138,7 @@ def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
 def test_rendering_an_allowed_link_live_is_audited_once_per_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     logged: list = []
 
@@ -146,7 +146,7 @@ def test_rendering_an_allowed_link_live_is_audited_once_per_host(
         def log(self, event) -> None:
             logged.append(event)
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
     url = "https://wiki.example.org/page?state=" + "a" * 260
     assert _urls(scoped_blocked_links(url)) == [url]
@@ -183,7 +183,7 @@ def test_a_render_whose_snapshot_predates_a_revoke_is_not_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A render in flight across a revoke must not hide the first use after a re-allow."""
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     logged: list = []
 
@@ -191,7 +191,7 @@ def test_a_render_whose_snapshot_predates_a_revoke_is_not_remembered(
         def log(self, event) -> None:
             logged.append(event)
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
     url = "https://wiki.example.org/page?state=" + "a" * 260
     assert redaction_allow.allow_host("ws1", "wiki.example.org")
@@ -218,7 +218,7 @@ def test_a_render_whose_snapshot_predates_a_revoke_is_not_remembered(
 
 
 def test_the_audit_memo_stops_growing_at_its_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     logged: list = []
 
@@ -226,7 +226,7 @@ def test_the_audit_memo_stops_growing_at_its_ceiling(monkeypatch: pytest.MonkeyP
         def log(self, event) -> None:
             logged.append(event)
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
     full = {("ws1", "a.example.org"), ("ws1", "b.example.org")}
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set(full))
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED_MAX", 2)
@@ -245,7 +245,7 @@ def test_a_render_audit_waits_for_a_revoke_holding_the_memo(
     """A revoke iterates the memo; a render adding to it mid-iteration would raise."""
     import threading
 
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     class _Quiet:
         def log(self, event) -> None:
@@ -265,7 +265,7 @@ def test_a_render_audit_waits_for_a_revoke_holding_the_memo(
             real.release()
 
     lost_run_ceiling = 10.0
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Quiet)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Quiet())
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDIT_LOCK", _Signalling())
     worker = threading.Thread(
@@ -285,23 +285,119 @@ def test_a_render_audit_waits_for_a_revoke_holding_the_memo(
 
 
 def test_a_failing_audit_does_not_change_the_decision(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     class _Broken:
         def log(self, event) -> None:
             raise OSError("disk full")
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Broken)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Broken())
     monkeypatch.setattr(blocked_links, "_ALLOWED_HOST_AUDITED", set())
     url = "https://wiki.example.org/page?state=" + "a" * 260
     with allowed_link_hosts(frozenset({"wiki.example.org"})):
         assert scoped_blocked_links(url) == []
 
 
-def test_a_corrupt_file_means_nothing_is_allowed(_store: Path) -> None:
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        pytest.param(b"{not json", "not valid JSON", id="invalid-json"),
+        pytest.param(b'\xef\xbb\xbf{"ws1": ["git.example.com"]}', "not valid JSON", id="bom"),
+        pytest.param(b'["git.example.com"]', "not an object", id="top-level-array"),
+        pytest.param(None, "unreadable", id="directory"),
+    ],
+)
+def test_a_corrupt_file_means_nothing_is_allowed(
+    _store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    content: bytes | None,
+    reason: str,
+) -> None:
+    from kiro_crew.security import exfil_oauth
+
+    logged: list = []
+
+    class _Log:
+        def log(self, event) -> None:
+            logged.append(event)
+
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
+    # raising=False keeps the assertions below reachable on a module without the memo.
+    monkeypatch.setattr(redaction_allow, "_UNLOADED_REPORTED", set(), raising=False)
     _store.parent.mkdir(parents=True)
-    _store.write_text("{not json")
+    if content is None:
+        _store.mkdir()
+    else:
+        _store.write_bytes(content)
+    with caplog.at_level("WARNING", logger=redaction_allow.__name__):
+        assert redaction_allow.list_allowed() == {}
+        # A second load of the same file for the same reason reports nothing new.
+        redaction_allow.preload()
+        assert redaction_allow.allowed_hosts_for("ws1") == frozenset()
+    messages = [
+        record.getMessage() for record in caplog.records if record.name == redaction_allow.__name__
+    ]
+    assert len(messages) == 1, messages
+    assert str(_store) in messages[0] and reason in messages[0]
+    assert len(logged) == 1, logged
+    event = logged[0]
+    assert event.event_type == "redaction.allowed_hosts.load_failed"
+    assert (event.resources, event.metadata) == (str(_store), {"reason": reason})
+
+
+def test_a_missing_file_is_not_reported(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger=redaction_allow.__name__):
+        assert redaction_allow.list_allowed() == {}
+    assert [r for r in caplog.records if r.name == redaction_allow.__name__] == []
+
+
+_TWO_HOSTS = '{"ws1": ["a.example.com", "b.example.com"]}'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"\xef\xbb\xbf" + _TWO_HOSTS.encode(), id="utf8-bom"),
+        pytest.param(_TWO_HOSTS.encode("utf-16"), id="utf16-bom"),
+        pytest.param(_TWO_HOSTS.encode()[:20], id="truncated"),
+        pytest.param(b'["a.example.com", "b.example.com"]', id="top-level-array"),
+    ],
+)
+def test_an_allow_leaves_a_file_that_does_not_load_as_it_is(_store: Path, content: bytes) -> None:
+    """An Allow built on the empty answer a failed read gives would replace
+    every host in the file with the one new host."""
+    _store.parent.mkdir(parents=True)
+    _store.write_bytes(content)
+    with pytest.raises(OSError):
+        redaction_allow.allow_host("ws1", "c.example.com")
+    assert not redaction_allow.revoke_host("ws1", "a.example.com")
+    assert _store.read_bytes() == content
+
+
+def test_an_allow_after_a_read_that_failed_for_a_moment_keeps_every_host(
+    _store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file another process held without sharing fails the first read; the
+    next Allow reads it again instead of building on that failed read."""
+    _store.parent.mkdir(parents=True)
+    _store.write_text(_TWO_HOSTS, encoding="utf-8")
+    real_read_text = Path.read_text
+    held = [True]
+
+    def _read_text(self: Path, *args, **kwargs) -> str:
+        if self == _store and held:
+            held.pop()
+            raise PermissionError(13, "held by another process", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _read_text)
+    redaction_allow.preload()
     assert redaction_allow.allowed_hosts_for("ws1") == frozenset()
+    assert redaction_allow.allow_host("ws1", "c.example.com")
+    assert redaction_allow.list_allowed() == {
+        "ws1": ["a.example.com", "b.example.com", "c.example.com"]
+    }
 
 
 def test_an_allowed_host_renders_its_long_query_link_live() -> None:

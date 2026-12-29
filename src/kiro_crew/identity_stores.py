@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import enum
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,10 +110,11 @@ class StoreRoot:
 
     ``env_var`` names the environment variable the CLI resolves this location's
     ROOT from (``XDG_DATA_HOME`` / ``LOCALAPPDATA`` / ``APPDATA``), or ``None``
-    when the location is a fixed home anchor (macOS). It is honoured only on the
-    SOURCE side of staging and state-db discovery -- never for the fenced /
-    trusted lists, which stay anchored so a redirected path cannot become a
-    forgeable trusted path.
+    when the location is a fixed home anchor (macOS). It is honoured on the
+    SOURCE side of staging and state-db discovery, and on a POSIX row (and on
+    Windows a Windows row) as an extra DENY anchor on the file-tool floor
+    (:func:`override_anchored_leaves`) -- never for the fenced / trusted lists,
+    which stay anchored so a redirected path cannot become a forgeable trusted path.
 
     ``trust`` is DERIVED, not stored: kiro-cli's own stores are TRUSTED, every
     other product's are OTHER. One bit lives in one place (``product``), so the
@@ -169,6 +171,23 @@ def fenced_home_dirs() -> tuple[str, ...]:
     """
 
     return tuple(root.home_relative_dir for root in IDENTITY_STORE_ROOTS)
+
+
+def override_anchored_leaves() -> tuple[tuple[str, tuple[str, ...], str], ...]:
+    """``(dir, (variable,), product dir)`` for each row with a root variable, as ``host_auth``
+    projects.
+
+    kiro-cli keeps its live store under ``$XDG_DATA_HOME`` when that is set, and on
+    Windows under ``%LOCALAPPDATA%`` / ``%APPDATA%``, which folder redirection or a
+    roaming profile can move off the home, so the floor re-anchors these directories
+    there as deny targets. The Windows rows only on Windows: elsewhere those variables,
+    which WSL can inherit, name no store. Nothing here is trusted.
+    """
+    return tuple(
+        (root.home_relative_dir, (root.env_var,), root.home_relative_dir.rsplit("/", 1)[-1])
+        for root in IDENTITY_STORE_ROOTS
+        if root.env_var and (root.platform is Platform.POSIX or sys.platform == "win32")
+    )
 
 
 def _rows_for_product(product: Product) -> tuple[StoreRoot, ...]:
@@ -294,6 +313,18 @@ class StoreMapping:
     product: Product
 
 
+def configured_store_root(env_var: str, environ: Mapping[str, str]) -> str | None:
+    """The folder a store row's root variable names, as staging opens it (and state-db
+    discovery, for every root but ``APPDATA``): the value as written, no ``~`` and no variable
+    expanded; ``None`` when unset or empty.
+
+    The file floor, the mask, Claude's and the Side Chats' credential lists and a spawned app
+    backend take a Windows profile folder's root from here, made complete
+    (``security.paths_resolver._qualified_env_root``).
+    """
+    return environ.get(env_var) or None
+
+
 def _source_root(root: StoreRoot, home: Path, environ: Mapping[str, str]) -> Path:
     """Resolve one row's SOURCE directory, honouring its env var if set.
 
@@ -307,7 +338,7 @@ def _source_root(root: StoreRoot, home: Path, environ: Mapping[str, str]) -> Pat
     tail = segments[-1]
     default_root = home.joinpath(*segments[:-1])
     if root.env_var:
-        override = environ.get(root.env_var)
+        override = configured_store_root(root.env_var, environ)
         if override:
             return Path(override) / tail
     return default_root / tail

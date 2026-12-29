@@ -22,6 +22,18 @@ describe('crewmateFollowUps', () => {
     expect(out.followUpSourceKey).toBeNull()
   })
 
+  it('keeps a note offer and its row when every content chip asks for a card', () => {
+    const d = deriveFollowUpOptions(
+      [said('x\n[OPTIONS: Ask for a card to let you install it]\n<!-- option-action:note=Wait for CI -->')],
+      false,
+    )
+    const out = crewmateFollowUps(d)
+    expect(out.followUpOptions).toEqual([])
+    expect(out.followUpNotes).toEqual(['Wait for CI'])
+    expect(out.followUpSourceKey).toBe(d.followUpSourceKey)
+    expect(out.followUpSourceKey).not.toBeNull()
+  })
+
   it('returns the same derivation when nothing is dropped', () => {
     const d = deriveFollowUpOptions([said('x\n[OPTIONS: Show me the install line | Show my credit cards]')], false)
     expect(crewmateFollowUps(d)).toBe(d)

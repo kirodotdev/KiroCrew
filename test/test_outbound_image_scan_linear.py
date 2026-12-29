@@ -81,7 +81,7 @@ def _oracle_destinations(text: str) -> list[tuple[int, str | None]]:
 _FRAGMENTS = [
     "![", "!", "[", "]", "](", "(", ")", "\\", "\\!", "\\[", "\\]", "\\(", "\\)",
     "\\\\", "`", "``", "\n", "\n\n", "\n```\n", "    ", "\t", " ", "a", "/tmp/x.png",
-    "<", ">", '"t"', "http://h/p.png", "\r", "\x01",
+    "<", ">", "](<", '"t"', "http://h/p.png", "\r", "\x01",
 ]  # fmt: skip
 
 
@@ -228,7 +228,10 @@ class _CountingText(str):
 #: opener: unclosed openers, escaped openers, a backslash run that hides every
 #: opener, many complete images on one line and on many lines, many unclosed
 #: destinations, openers in code spans, destinations that open more parentheses
-#: than they close, and images nested in each other's destinations.
+#: than they close, images nested in each other's destinations, angle wraps holding
+#: an unbalanced parenthesis, wraps that never close, wraps whose ``)`` closes the
+#: parenthesis that opened them, many such wraps closing at one ``)``, and openers
+#: inside one long wrap.
 _PUMPS = {
     "openers": lambda n: "![" * n,
     "escaped-openers": lambda n: "\\![" * n,
@@ -241,6 +244,11 @@ _PUMPS = {
     "nested-parens": lambda n: "![a](/tmp/(" * n,
     "nested-images": lambda n: "![a](" * n + ")" * n,
     "nested-images-with-titles": lambda n: "![a](x " * n + ")" * n,
+    "angle-destinations": lambda n: "![a](<p(x.png>) " * n,
+    "unclosed-angle-wraps": lambda n: "![a](<p(" * n,
+    "wraps-closing-a-parenthesis": lambda n: "![a](<)>" * n,
+    "wraps-closing-at-one-parenthesis": lambda n: "![a](<)>" * n + ")",
+    "openers-in-an-angle-destination": lambda n: "[l](<" + "![a](x)" * n + ">)",
 }
 
 _SCANS = {
@@ -267,7 +275,11 @@ def test_scan_work_is_linear(monkeypatch: pytest.MonkeyPatch, pump: str, scan: s
 
 
 def test_deep_destination_nesting_is_capped() -> None:
-    """Nesting past the cap leaves a destination unclosed, as cmark does at the same depth."""
+    """Nesting past the cap leaves a destination unclosed, as cmark does at the same depth.
+
+    A destination that opens with an angle wrap is counted from the wrap's ``>``,
+    whichever parenthesis is left open there.
+    """
     depth = of._MAX_DESTINATION_PAREN_DEPTH
     within = "/tmp/" + "(" * (depth - 1) + ")" * (depth - 1) + ".png)"
     past = "/tmp/" + "(" * depth + ")" * depth + ".png)"
@@ -276,6 +288,14 @@ def test_deep_destination_nesting_is_capped() -> None:
     for rest, expected in ((within, within[:-1]), (past, None)):
         text = "![a](" + rest
         assert [d for _m, d, _c in of.iter_image_destinations(text)] == [expected]
+    for wrap, inside in (("<p>", "p"), ("<)>", ")"), ("<p(>", "p(")):
+        within = wrap + "(" * (depth - 1) + ")" * (depth - 1) + ")"
+        past = wrap + "(" * depth + ")" * depth + ")"
+        assert of.md_destination(within) == inside
+        assert of.md_destination(past) is None
+        for rest, expected in ((within, inside), (past, None)):
+            text = "![a](" + rest
+            assert [d for _m, d, _c in of.iter_image_destinations(text)] == [expected]
 
 
 class _CountingCuts(list[tuple[int, int]]):

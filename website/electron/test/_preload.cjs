@@ -26,6 +26,36 @@
 // touching the network — see node_modules/electron/index.js. The directory
 // need not exist or contain a real binary: nothing under test actually spawns
 // this path, only requires the module for its exports.
+//
+// This folder locks its own dependencies, and `npm ci` in website/ does not
+// install them. Without that install every spec that loads a module needing
+// one fails on its own with MODULE_NOT_FOUND, dozens of stack traces that read
+// like test failures. Stop the run before any spec loads, and name the install.
+function refuseRunWithoutInstalledDependencies() {
+  const fs = require("fs");
+  const path = require("path");
+  const electronRoot = path.join(__dirname, "..");
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(electronRoot, "package.json"), "utf8")
+  );
+  const declared = Object.keys({
+    ...manifest.dependencies,
+    ...manifest.devDependencies,
+  });
+  const missing = declared.filter(
+    (name) =>
+      !fs.existsSync(path.join(electronRoot, "node_modules", name, "package.json"))
+  );
+  if (missing.length === 0) return;
+  process.stderr.write(
+    `website/electron dependencies are not installed (missing: ${missing.join(", ")}).\n` +
+      "Install them from website/electron/package-lock.json, from the repository root:\n" +
+      "  npm ci --prefix website/electron --no-audit --no-fund\n"
+  );
+  process.exit(2);
+}
+refuseRunWithoutInstalledDependencies();
+
 if (!process.env.ELECTRON_OVERRIDE_DIST_PATH) {
   const os = require("os");
   const path = require("path");

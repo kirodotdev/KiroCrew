@@ -3,9 +3,13 @@
  * usable by resolveSettingRef's `schemaIndex` parameter.
  *
  * The schema is essentially static (changes only on version upgrade), so
- * staleTime is Infinity — fetched once per page load.
+ * staleTime is Infinity — fetched once per page load. The one live part,
+ * `knowledge.extraction_backend`'s values, is re-read by the Knowledge Settings
+ * tab's own observer on this key when it mounts.
  */
 import { useQuery } from '@tanstack/react-query'
+import { asFrontRead, gatedRead } from '../../api/readGate'
+import { featurePreviewLockKnown } from '../../utils/editionLocks'
 import type { AllSettingsRecord, SchemaEntry } from './resolveSettingRef'
 
 interface RawSchemaEntry {
@@ -15,6 +19,7 @@ interface RawSchemaEntry {
   help?: string
   tags?: string[]
   enumValues?: string[]
+  defaultChoice?: string
   defaultValue?: unknown
   requiresRestart?: boolean
   /** The backend's reason string; present only on a path this build locks. */
@@ -22,8 +27,12 @@ interface RawSchemaEntry {
   allSettings?: AllSettingsRecord
 }
 
-async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
-  const res = await fetch('/api/config/schema')
+export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
+  const read = () => gatedRead('/api/config/schema', undefined, () => fetch('/api/config/schema'))
+  // Fronted while this browser has never heard the preview locks it carries: the first chat
+  // of a page waits for them (utils/editionLocks). Later nobody waits for this half megabyte,
+  // so it does not go ahead of the open chat's own reads.
+  const res = await (featurePreviewLockKnown() ? read() : asFrontRead(read))
   if (!res.ok) throw new Error(`Config schema fetch failed: ${res.status}`)
   const json = (await res.json()) as { entries: RawSchemaEntry[] }
   const map = new Map<string, SchemaEntry>()
@@ -35,6 +44,7 @@ async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
       help: entry.help,
       tags: entry.tags,
       enum: entry.enumValues ?? undefined,
+      defaultChoice: entry.defaultChoice ?? undefined,
       default: entry.defaultValue,
       // Carried through as-is: the backend omits the key for every hot field, so
       // `undefined` and `false` both mean "applies live".

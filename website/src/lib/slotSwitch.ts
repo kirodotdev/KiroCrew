@@ -57,6 +57,7 @@
  */
 
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** What the agent-switch response names, nothing more: the switch also
  *  re-resolves the workspace binding, so the two must ride one adjudicated
@@ -111,6 +112,9 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>()
+/** The ticket a new entry starts from: 0, until a test reset raises it past every
+ *  ticket handed out, so a late settle from an earlier test never matches a new one. */
+let ticketFloor = 0
 
 /** The newest request's eventual VERDICT per slot+field: resolves when the
  *  wire call lands, rejects with its error when the backend refused it.
@@ -152,7 +156,7 @@ function beginSlotSwitch(field: SlotSwitchField, slot: string, target: string): 
   const key = keyOf(field, slot)
   staged.delete(key)
   const entry = entries.get(key)
-    ?? { seq: 0, pending: '', newestOutcome: 'inflight' as const, bestWrittenSeq: 0, heldSuccess: null }
+    ?? { seq: ticketFloor, pending: '', newestOutcome: 'inflight' as const, bestWrittenSeq: ticketFloor, heldSuccess: null }
   entry.seq += 1
   entry.pending = target
   entry.newestOutcome = 'inflight'
@@ -255,6 +259,16 @@ function settleSlotSwitchFailure(
 }
 
 const chains = new Map<string, Promise<unknown>>()
+
+/** Test seam: no switch staged, in flight or chained, as at load. */
+export function __resetSlotSwitchForTests(): void {
+  for (const entry of entries.values()) ticketFloor = Math.max(ticketFloor, entry.seq)
+  entries.clear()
+  verdicts.clear()
+  staged.clear()
+  chains.clear()
+}
+registerModuleStateReset(__resetSlotSwitchForTests)
 
 /** How long a caller waits for its pick to confirm before being told it did
  *  not (measured from the pick, queue wait included). A switch POST to a

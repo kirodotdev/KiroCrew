@@ -178,8 +178,9 @@ class TestAgentNodes:
         assert _nodes(plan, "") == [{"kind": "agent", "label": "", "certain": True}]
 
     def test_an_empty_label_loses_to_the_prompt_as_it_does_in_the_run(self):
-        # The runner emits ``label or prompt[:40]``, so a falsy label is no label at all.
-        # Keeping "" draws a nameless box that acquires a name the moment it runs.
+        # The runner emits ``label or _fallback_label(str(prompt))``, so a falsy label is
+        # no label at all. Keeping "" draws a nameless box that acquires a name the moment
+        # it runs.
         plan = _plan('await ctx.agent("read the diff", label="")\n')
         assert _nodes(plan, "")[0]["label"] == "read the diff"
 
@@ -231,26 +232,19 @@ class TestUnpredictableRegions:
             {"kind": "agent", "label": "no", "certain": False},
         ]
 
-    def test_a_try_marks_its_handler_and_finally_bodies(self):
+    @pytest.mark.parametrize(
+        "handler",
+        [
+            pytest.param("except Exception:\n", id="plain_try_marks_handler_and_finally"),
+            # ``try`` / ``except*`` parses to ``ast.TryStar``, not ``ast.Try``; a handler
+            # body still runs only when its exception group matches.
+            pytest.param("except* ValueError:\n", id="except_star_like_a_plain_try"),
+        ],
+    )
+    def test_a_try_marks_its_handler_and_finally_bodies(self, handler):
         plan = _plan(
             "try:\n"
-            '    await ctx.agent("try")\n'
-            "except Exception:\n"
-            '    await ctx.agent("except")\n'
-            "finally:\n"
-            '    await ctx.agent("finally")\n'
-        )
-        assert [n["label"] for n in _nodes(plan, "")] == ["try", "try", "finally", "except"]
-        assert all(n["certain"] is False for n in _nodes(plan, ""))
-
-    def test_an_except_star_try_is_marked_like_a_plain_try(self):
-        # ``try`` / ``except*`` parses to ``ast.TryStar``, not ``ast.Try``; a handler
-        # body still runs only when its exception group matches.
-        plan = _plan(
-            "try:\n"
-            '    await ctx.agent("try")\n'
-            "except* ValueError:\n"
-            '    await ctx.agent("except")\n'
+            '    await ctx.agent("try")\n' + handler + '    await ctx.agent("except")\n'
             "finally:\n"
             '    await ctx.agent("finally")\n'
         )
@@ -357,24 +351,23 @@ class TestParallel:
 
 
 class TestContextNameIsTakenFromTheSignature:
-    def test_a_renamed_context_parameter_is_followed(self):
-        plan = plan_from_source(
-            'async def workflow(c):\n    with c.phase("Read"):\n        await c.agent("x")\n'
-        )
-        assert plan is not None
-        assert plan["phases"] == [
-            {
-                "title": "Read",
-                "certain": True,
-                "nodes": [{"kind": "agent", "label": "x", "certain": True}],
-            }
-        ]
-
-    def test_a_positional_only_context_parameter_is_followed(self):
-        # ``def workflow(ctx, /)`` validates, and keeps ``ctx`` in ``posonlyargs``.
-        plan = plan_from_source(
-            'async def workflow(ctx, /):\n    with ctx.phase("Read"):\n        await ctx.agent("x")\n'
-        )
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                'async def workflow(c):\n    with c.phase("Read"):\n        await c.agent("x")\n',
+                id="renamed",
+            ),
+            # ``def workflow(ctx, /)`` validates, and keeps ``ctx`` in ``posonlyargs``.
+            pytest.param(
+                'async def workflow(ctx, /):\n    with ctx.phase("Read"):\n'
+                '        await ctx.agent("x")\n',
+                id="positional_only",
+            ),
+        ],
+    )
+    def test_the_context_parameter_is_followed(self, source):
+        plan = plan_from_source(source)
         assert plan is not None
         assert plan["phases"] == [
             {

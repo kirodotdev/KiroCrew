@@ -33,13 +33,19 @@ describe('AcpAdapter.resolveModel — delegates to the backend resolver', () => 
     // input that can select a per-agent pin.
     agentResolvedModel.mockResolvedValue({ model: 'claude-opus-5' })
     await new AcpAdapter().resolveModel('oncall')
-    expect(agentResolvedModel).toHaveBeenCalledWith('oncall')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', undefined, undefined)
   })
 
   it('passes the owning app through, so its own model setting is part of the answer', async () => {
     agentResolvedModel.mockResolvedValue({ model: 'claude-haiku-5' })
     expect(await new AcpAdapter().resolveModel('oncall', 'demo-app')).toBe('claude-haiku-5')
-    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', 'demo-app')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', 'demo-app', undefined)
+  })
+
+  it('passes the stamped namespace through, so a template chat named like a Bot asks for the template', async () => {
+    agentResolvedModel.mockResolvedValue({ model: 'claude-sonnet-5' })
+    expect(await new AcpAdapter().resolveModel('oncall', undefined, 'template')).toBe('claude-sonnet-5')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', undefined, 'template')
   })
 
   it('does NOT re-derive the precedence client-side', async () => {
@@ -67,24 +73,5 @@ describe('AcpAdapter.resolveModel — delegates to the backend resolver', () => 
       throw new TypeError('api.agentResolvedModel is not a function')
     })
     expect(await new AcpAdapter().resolveModel('oncall')).toBe('')
-  })
-})
-
-describe('AcpAdapter.resolveDefaultEffort', () => {
-  beforeEach(() => vi.clearAllMocks())
-
-  it('returns the configured default effort', async () => {
-    kirocrewConfig.mockResolvedValue({ agent: { reasoning_effort: 'high' } })
-    expect(await new AcpAdapter().resolveDefaultEffort(() => kirocrewConfig())).toBe('high')
-  })
-
-  it('returns "" when unset, so callers keep the model-default semantics', async () => {
-    kirocrewConfig.mockResolvedValue({ agent: {} })
-    expect(await new AcpAdapter().resolveDefaultEffort(() => kirocrewConfig())).toBe('')
-  })
-
-  it('returns "" on a failed config read rather than throwing', async () => {
-    kirocrewConfig.mockRejectedValue(new Error('boom'))
-    expect(await new AcpAdapter().resolveDefaultEffort(() => kirocrewConfig())).toBe('')
   })
 })

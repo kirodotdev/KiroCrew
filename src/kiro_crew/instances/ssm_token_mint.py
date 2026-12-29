@@ -18,11 +18,14 @@ Security (standard practices, mirrors ``token_mint.py``):
   string :mod:`token_mint` builds (shared builders), so it inherits the same
   candidate-search / run-marker resolution and charset-validated
   ``remote_bin``.
-* SSM send-command output transits SSM's command-invocation history (accepted
-  trade-off, same as ``cloud/connect.py::mint_token`` — short TTL, loopback-only
-  usability, and the launcher's chokepoint denies ``ssm:ListCommandInvocations``
-  to a leaked/agent credential). This module does not change that posture; it
-  reuses the existing, reviewed ``cloud.ssm.run_command`` path.
+* AWS keeps every send-command's parameters and output in the account's
+  command-invocation history, so the token is not minted there:
+  :func:`mint_remote_token_ssm` goes through :mod:`kiro_crew.cloud.ssm_handout`,
+  which runs the token subcommand behind a hand-over on the host's loopback and
+  takes the token over a short SSM port forward. The history keeps the command,
+  the digest of a one-time secret and output with the token replaced. A target
+  with no Python for the hand-over fails the mint (``ssm_handout.NoPython``); the
+  token subcommand never runs there.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import asyncio
 import logging
 
 from kiro_crew.cloud import ssm as cloud_ssm
+from kiro_crew.cloud import ssm_handout
 from kiro_crew.instances.constants import DEFAULT_SSM_MINT_TIMEOUT_SECS
 
 # The subcommand builder, the ttl/port bounds AND the error-tail scrubber are
@@ -40,6 +44,7 @@ from kiro_crew.instances.constants import DEFAULT_SSM_MINT_TIMEOUT_SECS
 # into a weaker bound.
 from kiro_crew.instances.token_mint import (
     _OUTPUT_TAIL_CHARS,
+    NO_LAUNCHER_MARKER,
     TokenMintError,
     _mint_timeout_advice,
     _redacted_output_tail,
@@ -48,7 +53,7 @@ from kiro_crew.instances.token_mint import (
     _validate_ttl,
     _with_stdout_tail,
     build_remote_command,
-    parse_token_from_stdout,
+    custom_remote_bin,
 )
 from kiro_crew.instances.validation import (
     SsmValidationError,
@@ -66,6 +71,33 @@ logger = logging.getLogger(__name__)
 # default lives in instances.constants; an explicit user override of
 # ``instances.mint_timeout_secs`` wins for both transports.
 _DEFAULT_MINT_TIMEOUT_SECS = DEFAULT_SSM_MINT_TIMEOUT_SECS
+
+# The causes a failed mint's own output names, worded with the crew setting that
+# fixes each. Diagnose's SSM ladder words the same causes from these strings, so
+# Connect and Diagnose give one answer.
+USER_UNKNOWN_REASON = (
+    "User {user} doesn't exist on this instance. Ubuntu images use ubuntu. "
+    "Set Remote user in Edit settings."
+)
+NOT_INSTALLED_REASON = (
+    "Kiro Crew isn't installed for user {user} on this instance. Open a shell on it "
+    "({shell}), switch to that user "
+    "(sudo -iu {user}), then run the one-line install: "
+    "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh, then kirocrew service install. "
+    "Or set Remote kirocrew path in Edit settings. EC2 guide (Way 2, AWS SSM Session "
+    "Manager): https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/"
+    "remote-crew-on-ec2.md"
+)
+
+
+def not_installed_reason(user: str, target: str, profile: str = "", region: str = "") -> str:
+    """:data:`NOT_INSTALLED_REASON` for *user*, its shell command with the crew's profile and Region."""
+    shell = f"aws ssm start-session --target {target}"
+    if profile:
+        shell += f" --profile {profile}"
+    if region:
+        shell += f" --region {region}"
+    return NOT_INSTALLED_REASON.format(user=user, shell=shell)
 
 
 def _redacted_tail(text: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
@@ -94,6 +126,23 @@ def _redacted_tail(text: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     The carried tail is ``_OUTPUT_TAIL_CHARS``, shared for the same reason.
     """
     return _redacted_output_tail(text, limit)
+
+
+def _mint_failure_cause(
+    result: cloud_ssm.CommandResult, run_as: str, target: str, profile: str, region: str
+) -> str:
+    """The sentence naming a failed mint's cause and its setting, or ``""`` when unsure.
+
+    sudo refuses an unknown *run_as* before any remote command runs. Not installed
+    is only the candidate search's own no-launcher line: a launcher that ran, or a
+    custom ``remote_bin``, can exit 127 for reasons of its own.
+    """
+    stderr = result.stderr or ""
+    if "sudo: unknown user" in stderr:
+        return USER_UNKNOWN_REASON.format(user=run_as)
+    if NO_LAUNCHER_MARKER in stderr:
+        return not_installed_reason(run_as, target, profile, region)
+    return ""
 
 
 async def _send_over_ssm(
@@ -141,6 +190,51 @@ async def _send_over_ssm(
     )
 
 
+async def _handout_over_ssm(
+    target: str,
+    remote_command: str,
+    profile: str,
+    region: str,
+    run_as: str,
+    timeout_secs: float,
+    launchers: tuple[str, ...],
+    marker_port: int | None,
+) -> ssm_handout.Handout:
+    """Run *remote_command* behind the hand-over (:func:`ssm_handout.mint`).
+
+    The same pair of budgets as :func:`_send_over_ssm`: the hand-over's whole run,
+    the wait for the forward included, fits in *timeout_secs*, so a chained mint's
+    budget (``DEFAULT_CHAINED_MINT_TIMEOUT_SECS``) still outlasts this one.
+    """
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            ssm_handout.mint,
+            target,
+            remote_command,
+            profile,
+            region,
+            run_as=run_as,
+            total_wait=int(timeout_secs),
+            launchers=launchers,
+            marker_port=marker_port,
+        ),
+        timeout=timeout_secs + 15,
+    )
+
+
+def _launchers(remote_bin: str, port: int | None) -> tuple[tuple[str, ...], int | None]:
+    """Where the hand-over looks for the target's ``kirocrew``, as the mint's command does.
+
+    A custom *remote_bin* is the launcher, and its run marker is never read
+    (:func:`build_remote_command`); otherwise the run marker of *port*, then the
+    default candidates.
+    """
+    expanded = custom_remote_bin(remote_bin)
+    if expanded:
+        return (expanded,), None
+    return ssm_handout.default_launchers(), port
+
+
 async def mint_remote_token_ssm(
     ssm_target: str,
     *,
@@ -157,9 +251,10 @@ async def mint_remote_token_ssm(
 
     Mirrors :func:`kiro_crew.instances.token_mint.mint_remote_token`'s contract
     (same subcommand shape, same ``TokenMintError`` on failure) but dispatches
-    over ``aws ssm send-command`` instead of ``ssh``. Runs in a worker thread
-    (``asyncio.to_thread``) since :func:`cloud.ssm.run_command` blocks
-    synchronously while polling ``get-command-invocation``.
+    over ``aws ssm send-command`` instead of ``ssh``, through the hand-over
+    (:func:`_handout_over_ssm`), so the token is not in the command's output. Runs
+    in a worker thread (``asyncio.to_thread``) since :func:`cloud.ssm.run_command`
+    blocks synchronously while polling ``get-command-invocation``.
     """
     ttl = _validate_ttl(ttl)
     target = validate_ssm_target(ssm_target)
@@ -181,7 +276,10 @@ async def mint_remote_token_ssm(
     # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
     logger.info("Minting token on %s over SSM (ttl=%s)", target, ttl)
     try:
-        result = await _send_over_ssm(target, remote_command, profile, region, run_as, timeout_secs)
+        launchers, marker_port = _launchers(remote_bin, port)
+        got = await _handout_over_ssm(
+            target, remote_command, profile, region, run_as, timeout_secs, launchers, marker_port
+        )
     except asyncio.TimeoutError as e:
         raise TokenMintError(
             f"timed out minting token on {target} over SSM (polling budget {timeout_secs}s); "
@@ -191,24 +289,27 @@ async def mint_remote_token_ssm(
         ) from e
     except SsmValidationError as e:
         raise TokenMintError(f"invalid SSM settings for {target}: {e}") from e
+    except ssm_handout.NoPython as e:
+        raise TokenMintError(f"{e} ({target})") from e
     except Exception as e:  # AWSError etc. from the aws chokepoint
         raise TokenMintError(f"SSM send-command failed for {target}: {e}") from e
 
+    result = got.result
     if not result.ok:
+        cause = _mint_failure_cause(result, run_as, target, profile, region)
         raise TokenMintError(
-            f"remote token mint on {target} over SSM exited "
+            (f"{cause} " if cause else "") + f"remote token mint on {target} over SSM exited "
             f"status={result.status} code={result.exit_code}: "
             f"stderr: {_redacted_tail(result.stderr) or '<none>'} | "
             f"stdout tail: {_redacted_tail(result.stdout)}"
         )
+    if got.token:
+        return got.token
 
-    token = parse_token_from_stdout(result.stdout)
-    if not token:
-        raise TokenMintError(
-            f"could not parse a token from {target} output over SSM "
-            f"(stderr: {_redacted_tail(result.stderr) or '<none>'})"
-        )
-    return token
+    raise TokenMintError(
+        f"could not parse a token from {target} output over SSM "
+        f"(stderr: {_redacted_tail(result.stderr) or '<none>'})"
+    )
 
 
 async def run_remote_kirocrew_ssm(

@@ -152,7 +152,7 @@ describe('#11139 slotMessages retention bound', () => {
     // Paging back fetches exactly the rows above the kept head.
     const before = chat(store).slotPaneNextBefore?.[BG] ?? 0
     await store.dispatch(loadOlderSlotMessages(BG) as never)
-    expect(api.chatSlotDetail).toHaveBeenLastCalledWith(BG, expect.any(Number), before)
+    expect(api.chatSlotDetail).toHaveBeenLastCalledWith(BG, expect.any(Number), before, expect.any(AbortSignal))
     expectContiguousFromCursor(chat(store))
   })
 

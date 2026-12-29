@@ -42,7 +42,7 @@ def test_send_body_cannot_forge_a_second_provenance_envelope(tmp_path, monkeypat
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["prompt"] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -108,7 +108,7 @@ def test_send_to_an_idle_target_starts_a_turn_with_provenance(tmp_path, monkeypa
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["slot"] = slot.key
         ran["prompt"] = prompt
 
@@ -151,7 +151,7 @@ def test_the_sent_body_passes_through_the_outbound_guard(tmp_path, monkeypatch):
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["prompt"] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -260,12 +260,12 @@ async def test_steer_cuts_into_the_running_turn_instead_of_queueing(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_steer_the_client_cannot_take_falls_back_to_the_queue(tmp_path):
+async def test_a_steer_the_client_cannot_take_is_held_not_queued(tmp_path):
     """Steering is best-effort; the message is not.
 
     With no steer-capable client on the slot the helper answers UNAVAILABLE, and
-    the message must land on the queue rather than be dropped — the caller is told
-    it queued, so it never reads a silent loss as a delivery.
+    the message is held as a pending steer for the next tool boundary (see
+    ``test_pending_steer``) rather than queued behind the whole turn or dropped.
     """
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
@@ -281,7 +281,9 @@ async def test_a_steer_the_client_cannot_take_falls_back_to_the_queue(tmp_path):
 
     assert out["steered"] is False
     assert out["started"] is False
-    assert any("check the other branch first" in q.get("content", "") for q in target._queue)
+    assert out["pending_steer"] is True
+    assert not target._queue
+    assert len(target._deferred_steers) == 1
 
 
 @pytest.mark.asyncio
@@ -836,19 +838,20 @@ async def test_the_reply_leg_consults_the_fence_before_publishing(tmp_path):
     # to retarget between them.
     assert "slot=slot" in deliver_calls[0], deliver_calls[0]
     # EVERY other cross-surface publication asks: Slack is an audience too, and it
-    # resolves its thread owner live. Three sites -- the Slack reply, the mid-turn
-    # tool stream, and the teardown's final task append, which would otherwise
-    # publish a title whose in-progress append was withheld.
+    # resolves its thread owner live. Four sites -- the Slack reply, the mid-turn
+    # tool stream, the rename a refined tool title sends to the open step, and the
+    # teardown's final task append, which would otherwise publish a title whose
+    # in-progress append was withheld.
     asks = src.count("cross_surface_withheld(state, slot)")
-    assert asks == 3, f"expected three fenced Slack publication sites, found {asks}"
+    assert asks == 4, f"expected four fenced Slack publication sites, found {asks}"
     # Each Slack site publishes to the thread it cached at turn start, not to the
     # live binding, so each ALSO judges that destination as the room it is
     # (`slack_publication_withheld`): a thread unlinked mid-turn is in neither side
     # of the live comparison, yet the cached destination still receives the reply.
     destination_asks = src.count("not slack_publication_withheld(")
     assert (
-        destination_asks == 3
-    ), f"expected three destination-judged Slack sites, found {destination_asks}"
+        destination_asks == 4
+    ), f"expected four destination-judged Slack sites, found {destination_asks}"
 
 
 @pytest.mark.asyncio
@@ -922,7 +925,7 @@ def test_send_to_a_remote_bound_target_is_refused_not_run_locally(tmp_path, monk
 
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran["slot"] = slot.key
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -981,8 +984,8 @@ def test_send_refuses_an_empty_or_oversized_message(tmp_path):
 async def test_a_send_names_its_peer_origin_to_the_session_entry_point(tmp_path, monkeypatch):
     """The peer path hands its text to `session_deliver.deliver` with a `peer` origin.
 
-    A steer that the client cannot take asks for a steer first, then falls back
-    to the queue arm with `steer=False` and the sender's address on the entry.
+    A steer that the client cannot take asks for a steer first and is then held
+    for the next tool boundary, with nothing written to the queue.
     """
     from kiro_crew.dashboard import session_deliver
 
@@ -1007,8 +1010,147 @@ async def test_a_send_names_its_peer_origin_to_the_session_entry_point(tmp_path,
     )
 
     assert out["steered"] is False and out["started"] is False
-    assert calls == [("peer", True, False), ("peer", False, True)]
-    assert any("route me" in q.get("content", "") for q in target._queue)
+    assert out["pending_steer"] is True
+    assert calls == [("peer", True, False)]
+    assert not target._queue
+
+
+# ── A sender whose own turn takes no chat mode ──
+
+
+async def _held_steer_outlived(state, caller, target) -> None:
+    """The steer is held, then its turn ends and the hand-off queues it."""
+    from kiro_crew.dashboard import deferred_steer
+
+    out = await _send_text(state, caller, steer=True)
+    assert out["pending_steer"] is True
+    # What the sender does next answers for nothing it sent before.
+    caller.task = None
+    await deferred_steer.requeue_all(state, target)
+
+
+async def _held_steer_injected(state, caller, target) -> None:
+    from kiro_crew.dashboard import deferred_steer
+
+    out = await _send_text(state, caller, steer=True)
+    assert out["pending_steer"] is True
+    caller.task = None
+    target._acp_client = _steerable(accepted=True)
+    await deferred_steer.flush_at_boundary(state, target)
+
+
+async def _steered_now(state, caller, target) -> None:
+    target._acp_client = _steerable(accepted=True)
+    assert (await _send_text(state, caller, steer=True))["steered"] is True
+
+
+async def _queued_behind_the_turn(state, caller, target) -> None:
+    assert (await _send_text(state, caller))["started"] is False
+
+
+async def _broadcast_to_it(state, caller, target) -> None:
+    out = await sc.broadcast_to_targets(
+        state,
+        caller_session_key=_key(caller),
+        message="please chmod it",
+        mode="queue",
+        targets=["chat-2"],
+    )
+    assert out["results"][0]["ok"] is True
+
+
+async def _send_text(state, caller, *, steer: bool = False) -> dict:
+    return await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-2",
+        message="please chmod it",
+        steer=steer,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outside", [True, False], ids=["another_persons", "the_owners"])
+@pytest.mark.parametrize(
+    "arm",
+    [
+        _queued_behind_the_turn,
+        _steered_now,
+        _held_steer_injected,
+        _held_steer_outlived,
+        _broadcast_to_it,
+    ],
+    ids=lambda arm: arm.__name__.strip("_"),
+)
+async def test_text_from_a_turn_with_no_mode_takes_none_in_the_target(
+    tmp_path, monkeypatch, arm, outside
+):
+    """Every arm hands the target the answer the sending turn had when it sent."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.deny_override import (
+        note_turn_opener,
+        opener_is_outside,
+        turn_follows_chat_mode,
+    )
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    note_turn_opener(caller, "user", not outside, outside_text=outside)
+    target = _busy(_peer_target(state, "chat-2", caller))
+    note_turn_opener(target, "user", False)
+
+    await arm(state, caller, target)
+
+    if target._queue:
+        (entry,) = target._queue
+        assert opener_is_outside(SimpleNamespace(_queued_entries=(entry,))) is outside
+    else:
+        assert turn_follows_chat_mode(target) is not outside
+        rows = [m for m in target.messages if "please chmod it" in m.get("content", "")]
+        assert [(m.get("meta") or {}).get("outsideText", False) for m in rows] == [outside]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("via", "said", "outside"),
+    [
+        ("session_send", None, True),
+        ("session_create", None, True),
+        ("workflow_send", None, False),
+        ("workflow_send", True, True),
+    ],
+)
+async def test_an_idle_target_starts_the_turn_with_the_senders_answer(
+    tmp_path, monkeypatch, via, said, outside
+):
+    """A workflow script's send is its run's: the turn its chat is in now does not answer."""
+    from kiro_crew.dashboard.deny_override import note_turn_opener
+    from kiro_crew.testing.wait import finished
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    ran: list[dict] = []
+
+    async def _fake_run_chat(_state, _slot, _prompt, **kwargs):
+        ran.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    state = _make_state(tmp_path)
+    caller = _busy(_slot(state, "chat-1"))
+    note_turn_opener(caller, "app", False, outside_text=True)
+    target = _peer_target(state, "chat-2", caller)
+
+    await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-2",
+        message="please chmod it",
+        via=via,
+        outside_text=said,
+    )
+    await finished(target.task, "the target's turn")
+    assert [marks["_outside_text"] for marks in ran] == [outside]
 
 
 # ── The gateway-set structured sender (meta.relay) on the delivered row ──
@@ -1055,6 +1197,54 @@ def test_idle_delivery_stamps_meta_relay_on_the_user_row(tmp_path, monkeypatch):
     ((start, end),) = relay["envelope"]
     assert start == 0
     assert rows[0]["content"][end:] == "do the thing"
+
+
+@pytest.mark.asyncio
+async def test_idle_and_steered_relays_keep_the_same_request_author(tmp_path, monkeypatch):
+    """A relay names its server-derived author on every delivery path."""
+    from kiro_crew.shared_crew import attribution
+    from kiro_crew.shared_crew.contracts import ActorContext, Principal, Transport
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    idle = _peer_target(state, "chat-2", caller)
+    running = _busy(_peer_target(state, "chat-3", caller))
+    queued = _busy(_peer_target(state, "chat-4", caller))
+    running._acp_client = _steerable(accepted=True)
+
+    async def _fake_run_chat(_state, _slot, _prompt, **_kwargs):
+        return None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
+    actor = ActorContext(
+        principal=Principal.system("internal"), request_id="r", transport=Transport.INTERNAL
+    )
+    attribution.bind_request_author(actor)
+
+    idle_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-2", message="idle relay"
+    )
+    steered_out = await sc.send_to_target(
+        state,
+        caller_session_key=_key(caller),
+        target="chat-3",
+        message="steered relay",
+        steer=True,
+    )
+    queued_out = await sc.send_to_target(
+        state, caller_session_key=_key(caller), target="chat-4", message="queued relay"
+    )
+    await idle.task
+
+    assert idle_out["started"] is True and steered_out["steered"] is True
+    assert queued_out["started"] is False
+    idle_row = next(m for m in idle.messages if "idle relay" in m.get("content", ""))
+    steered_row = next(m for m in running.messages if "steered relay" in m.get("content", ""))
+    queued_entry = next(q for q in queued._queue if "queued relay" in q.get("content", ""))
+    expected = attribution.author_meta(actor)
+    assert idle_row["meta"].get("author") == expected
+    assert steered_row["meta"].get("author") == expected
+    assert queued_entry["meta"].get("author") == expected
 
 
 def test_busy_target_carries_meta_relay_on_the_queue_entry(tmp_path):

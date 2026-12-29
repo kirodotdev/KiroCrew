@@ -3,6 +3,12 @@
 A dashboard page is half of a template. This document is the other half, and the reason
 the two are shipped together.
 
+This covers the typed card templates registered in
+`src/kiro_crew/dashboard_templates/registry.py`. The page templates under
+`src/kiro_crew/dashboard_templates/builtin/<id>/` (a `manifest.json` and a scripted
+`template.html`, loaded by `catalog.py`) are a separate format, owned by
+[dashboard-instances.md](dashboard-instances.md).
+
 The host renders a card as `{html, data}`. The `html` is inert layout it sanitizes; the
 `data` is a flat map of text it binds into that layout by `data-dashboard-field`, setting
 each matching element's text. The host is two files, and both are worth reading before
@@ -30,8 +36,8 @@ of them belongs in the same pull request as the others:
 
 Shared pieces live in `src/kiro_crew/dashboard_templates/__init__.py` (the `Unsaid`
 sentinel, the fold readers, the single exit to a card) and
-`src/kiro_crew/dashboard_templates/parity.py` (the page reader and the two structural
-rules). The authoring procedure is the `dashboard-template` skill, and its
+`src/kiro_crew/dashboard_templates/parity.py` (the page reader and the structural
+rules: `control_tags_used`, `outbound_references`, `dropped_text_attributes`). The authoring procedure is the `dashboard-template` skill, and its
 `scaffold.py` emits all four artifacts from one field list so they cannot disagree about
 what the fields are.
 
@@ -113,9 +119,32 @@ each rule is also asserted against a deliberately broken input in the same run.
    is no plain `str` kind — every declared field is read out of the fold, and a fold
    value can always be absent, so a text field is `str | Unsaid` or the provider cannot
    satisfy the contract; `contract_version` and `captured_at` are plain `str` only
-   because the scaffold supplies them and the provider writes them. At most 24 fields —
-   the host refuses an over-cap card whole, so a page one field too large stops appearing
-   rather than degrading.
+   because the scaffold supplies them and the provider writes them. At most 24 fields --
+   the provider's card data is capped by the host (`MAX_CARD_FIELDS`), which refuses an
+   over-cap card whole, so a page one field too large stops appearing rather than
+   degrading. This card-data cap is separate from the manifest's own field ceiling,
+   `manifest.MAX_FIELDS` (64, the package's `MAX_MODEL_FIELDS`): a manifest that declares
+   more than 64 still loads, with its first 64 fields in manifest order kept. The rest
+   are counted exactly in `TemplateManifest.left_out_count`, and only the first 20
+   (`manifest.LEFT_OUT_SAMPLE`) are named in `TemplateManifest.left_out`, so a manifest
+   with thousands of extra fields cannot grow the reply or the log. The full list is read
+   only once, in `manifest.parse_checked`, so the page may bind any left-out field.
+   Every load goes through that function. An unfiltered `dashboard_fields` reply
+   gives the count, the sample and "and N more"; a `names`-filtered reply lists only the
+   requested left-out names that are in the sample. A requested name past the sample is
+   reported as not loaded, and the reply says it may be one of the left-out fields. A
+   parity refusal names at most five fields in each direction and counts the rest. The
+   gateway logs the count and the sample once. Every value a refusal quotes from a
+   manifest, a page or a stored record goes through `dashboard_templates/shown.py`:
+   cut to 80 characters with the cut marked, at most five items per list, and at most
+   20 problem lines per `ManifestError`, so a 300,000-character binding or tag still
+   gives a short refusal in the catalog, the log and the Bot's reply. Nothing from a
+   left-out field leaves the server except its name: `manifest.wire_manifest` gives the
+   dashboard read (live and preview) only the loaded fields plus the `left_out` sample and
+   `left_out_count`. The loader refuses NaN or an infinity anywhere in the loaded part,
+   because Python's `json` writes them back out and the read would no longer be JSON;
+   `wire_manifest` also replaces any it finds with `null`, since a stored record that no
+   longer parses is still served.
 4. Run the skill's `scaffold.py` with that list. Edit the provider where the fold spells a
    value differently; lay the page out properly.
 5. Add the registration line, run `mypy` and the scoped tests, open the pull request
@@ -132,7 +161,7 @@ to a cold refold.
 The catalogue is **generated from the code** by `scripts/fold_catalogue.py`, which walks
 the fold registry and emits two committed artifacts beside the authoring skill: a markdown
 section the skill points a reader at, and a JSON document the scaffold reads to validate
-`--fold`. For each fold it records the name, whether it is keyed by session or by slot,
+`--fold`. For each fold it records the name, whether it is keyed by session, by slot or by tree,
 the entry types that move it, one sentence saying what it answers, and every field of its
 rendered value with that field's Python type.
 
@@ -180,10 +209,11 @@ web tools (every input is on disk or behind `gh`), and no cron, artifact, deploy
 reads its diff before it lands.
 
 The spec is registered in `OWNED_KIRO_AGENT_FILES` as `kirocrew-dashboard-author.json`,
-so the runtime installs and rebuilds it: `rebuild_agent_config` calls
-`_install_dashboard_author_agent`, which writes the spec from the skill's
-`agent-spec.md` at every gateway start and re-filters its auto-approve grants through
-the governance ceiling (dropping `fs_read`).
+so the runtime installs and rebuilds it: `rebuild_agent_config` reaches
+`_install_dashboard_author_agent` through `_install_sibling_specs`, which writes the spec
+from the skill's `agent-spec.md` at every gateway start and re-filters its auto-approve
+grants through the governance ceiling (dropping `fs_read`). A file at that name whose
+bytes do not match the installer's recorded ownership digest is left untouched.
 
 ## What a page may not contain
 
@@ -195,9 +225,11 @@ its own ground: a dashboard states facts rather than offering a choice. No `form
 `meta`, `base`, `template`, `noscript`. That list is `CONTROL_TAGS` in `parity.py`, the
 one authoritative copy; the skill body and the Bot's spec restate it, and a test in
 `test_dashboard_templates.py` holds all three to the set so an addition cannot drift.
-Separately, and read by its own function `outbound_references`: no `src`, so no images;
+Separately, and read by its own function `outbound_references`: no `src` or `srcset`, so no images;
 no `href` that is not a same-document fragment, matched on the attribute's local name so
-an SVG `xlink:href` counts. `style`, `details`/`summary`, inline SVG and CSS are the
+an SVG `xlink:href` counts. And, read by `dropped_text_attributes`: no `alt`, `title`,
+`start` or `value` carrying text, because the host deletes those attributes and a fact in
+one never reaches the reader. `style`, `details`/`summary`, inline SVG and CSS are the
 template's own, with one limit on the SVG: a binding may not sit inside it. Whether SVG
 paints a string depends on the whole ancestor chain and not on the element carrying the
 value -- `text` paints, the same `text` under `defs` or `clipPath` paints nothing -- so

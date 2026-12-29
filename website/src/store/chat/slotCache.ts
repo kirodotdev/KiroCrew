@@ -6,7 +6,7 @@ import type { ChatMessage } from '../../types'
 import type { ChatState } from './state'
 import { isUnsafeKey, safeKey } from './wire'
 import { OLDER_PAGE_LIMIT } from './paging'
-import { isDurableRow } from './transcript'
+import { isDurableRow, serverRowCount, unconfirmedSendOf } from './transcript'
 import { type ParkedThinking, isTurnBoundaryUser, mergePreservedThinking } from './thinking'
 
 /**
@@ -138,8 +138,10 @@ const endsAnchorScan = (m: ChatMessage): boolean => {
  *     when the marker says the array held the whole history), so the new head
  *     starts that many DURABLE rows later. The marker goes `true`, and
  *     `loadOlderSlotMessages` re-fetches exactly the dropped rows. Client-only
- *     rows (`thinking`, `permission`, `queued`, `streaming`) never reach disk,
- *     so they do not count toward the offset.
+ *     rows (`thinking`, `permission`, `queued`, `streaming`, an unconfirmed
+ *     send's bubble and notice) never reach disk, so they do not count toward
+ *     the offset. Those bubbles and notices are not dropped at all: they stay
+ *     ahead of the kept rows, and a trim that would drop only them is a no-op.
  *
  *  A dropped `thinking` row is client-only, so dropping it would lose its
  *  reasoning for good. Where it goes depends on where its anchor went:
@@ -164,6 +166,10 @@ export function boundSlotWindow(state: ChatState, slot: string): void {
   if (!msgs || msgs.length <= SLOT_RETAIN_LIMIT) return
   const dropped = msgs.slice(0, msgs.length - SLOT_RETAIN_LIMIT)
   const kept = msgs.slice(msgs.length - SLOT_RETAIN_LIMIT)
+  // An unconfirmed send's bubble and its notice exist only here, so they stay (see above).
+  const unsentIds = new Set(dropped.filter(m => m.role === 'user').map(unconfirmedSendOf).filter(Boolean))
+  const unsent = dropped.filter(m => unsentIds.has(unconfirmedSendOf(m)))
+  if (unsent.length === dropped.length) return
 
   // A dropped block whose anchor survived has no possible anchor and no
   // scan-ending row between it and the cut, so the dropped blocks after the
@@ -209,7 +215,7 @@ export function boundSlotWindow(state: ChatState, slot: string): void {
     const merged = [...(parked[k] ?? []), ...orphanSink]
     parked[k] = merged.length > SLOT_RETAIN_LIMIT ? merged.slice(merged.length - SLOT_RETAIN_LIMIT) : merged
   }
-  const head = [...unparked, ...inline]
+  const head = [...unparked, ...unsent, ...inline]
   const retained = head.length ? [...head, ...kept] : kept
 
   const described = state.slotPaneHasMore?.[k]
@@ -219,7 +225,7 @@ export function boundSlotWindow(state: ChatState, slot: string): void {
   }
   // `false` means the head was row 0. A `true` marker with no cursor names no
   // position, so the trim keeps it cursorless and the walk stays refused.
-  const droppedDurable = dropped.filter(isDurableRow).length
+  const droppedDurable = serverRowCount(dropped)
   const shift = (hasMore: boolean, prior: number | undefined): number | undefined => {
     const priorBefore = hasMore ? prior : 0
     return priorBefore === undefined || (hasMore && priorBefore <= 0) ? undefined : priorBefore + droppedDurable
@@ -258,8 +264,13 @@ export function parkActiveTranscript(state: ChatState): void {
   if (!slot || isUnsafeKey(slot) || state.messages.length === 0) return
   const viewIsProvisional = state.slotSwitchRequestId !== null && state.slotSwitchTarget === slot
   const k = safeKey(slot)
+  // Rows a failed open kept on screen are described only by a cursor that open
+  // installed from the cache's marker. With none keyed to them, no page ever
+  // described their head, so the park leaves it undescribed instead of taking
+  // the flag the previous chat's page left behind.
+  const keptUndescribed = state.slotOpenFailed === slot && state.slotCursorKey !== slot
   writeSlotPage(state, slot, state.messages,
-    viewIsProvisional ? undefined : state.slotHasMore,
+    viewIsProvisional || keptUndescribed ? undefined : state.slotHasMore,
     viewIsProvisional ? state.slotPaneBounded?.[k] : undefined,
     // The active cursor travels with the view it addresses, so the parked
     // pane can keep paging from where the full page left off.

@@ -28,6 +28,7 @@ from kiro_crew.crew_log.emit_state import (
     _MAX_OPEN_CREW_LOGS,
     _SRC_ACP,
     _SRC_GATEWAY,
+    _child_closers_owed,
     _child_origin,
     _creation_failed,
     _crew_log,
@@ -393,11 +394,13 @@ def reset_caches(*, limits: "WriterLimits | None" = None) -> None:
         _last_config.clear()
         _last_class.clear()
         _child_origin.clear()
+        _child_closers_owed.clear()
         _creation_failed.clear()
         # Imported here: the writer modules stay off the gateway boot path.
-        from kiro_crew.crew_log import writer_groups
+        from kiro_crew.crew_log import late_writes, writer_groups
 
         writer_groups.clear()
+        late_writes.clear()
         _repair_walked.clear()
         _lost_child_origins = 0
         _lost_origin_reported = False
@@ -605,9 +608,10 @@ def _drain_writer_and_relay(writer: "CrewLogWriter", started: float, timeout: fl
     feed = _relay_feed()
     stats = writer.stats()
     logger.warning(
-        "crew log shutdown drain ran out with work left: %d append(s) buffered, %d relay "
-        "decision(s) pending",
+        "crew log shutdown drain ran out with work left: %d append(s) buffered, %d entry(ies) "
+        "claimed, %d relay decision(s) pending",
         stats.buffered,
+        stats.claimed,
         feed.pending() if feed is not None else 0,
     )
     return False
@@ -926,6 +930,26 @@ def _queue_tail_repair(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
     )
 
 
+def _queue_predecessor_walk(repaired_sid: str, slot: str) -> None:
+    """Queue the walk on from *repaired_sid*, whose scan succeeded in this process.
+
+    For a re-attach recovery whose predecessor has a True value in
+    :data:`_repair_walked`. Its tail was closed here or found already closed, so its
+    repair would rescan the whole file to close nothing; the walk on from it is what
+    can still find work, a hop further back that was lost, and it runs exactly as the
+    repair's own walk would. Queued in *repaired_sid*'s bucket, like it.
+    """
+    from kiro_crew.crew_log.writer import WriteJob
+
+    _hand_over(
+        repaired_sid,
+        WriteJob.follow_on(
+            lambda: _walk_to_predecessor(repaired_sid, slot, (), scanned=True),
+            "walking on from a superseded crew log this process repaired",
+        ),
+    )
+
+
 def _terminal_dropped(session_id: str) -> "Callable[[], None]":
     """The hook a terminal carries so its DROP re-queues a repair that stood down.
 
@@ -978,7 +1002,8 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
     predecessor (:func:`_walk_to_predecessor`), so a tail a crash left open further
     back in the chain is closed by the next cold start rather than never. *walked*
     is that walk's state, the logs it already repaired, and only the walk passes it.
-    A repair that stands down or refuses below ends the walk with it.
+    A repair that stands down ends before the scan. A scan that refuses still walks
+    on, but records its scan as unsuccessful so a later resumed re-attach retries it.
 
     **The deferral is the queue, not a decision.** This job is submitted into
     ``previous_sid``'s OWN bucket, and the writer runs a session's jobs in
@@ -1105,7 +1130,7 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
             "y" if closed == 1 else "ies",
             previous_sid,
         )
-    _walk_to_predecessor(previous_sid, slot, walked)
+    _walk_to_predecessor(previous_sid, slot, walked, scanned=closed is not None)
 
 
 #: How many crew logs ONE predecessor walk repairs, counting the one it starts on.
@@ -1118,12 +1143,20 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
 #: reaches the bound says so and names the log it stopped before.
 _REPAIR_WALK_HOPS: Final[int] = 32
 
-#: How many repaired crew logs :data:`_repair_walked` remembers.
+#: How many walked crew logs :data:`_repair_walked` remembers.
 _MAX_REPAIR_WALKED: Final[int] = 4096
 
 
-def _walk_to_predecessor(repaired_sid: str, slot: str, walked: "tuple[str, ...]") -> None:
+def _walk_to_predecessor(
+    repaired_sid: str,
+    slot: str,
+    walked: "tuple[str, ...]",
+    *,
+    scanned: bool,
+) -> None:
     """Queue the repair of *repaired_sid*'s own predecessor. WRITER THREAD.
+
+    Record whether this log's own tail scan succeeded, then walk on either way.
 
     The whole durable chain, not one hop. In A -> B -> C, a crash after B's
     opening entry named A but before A's repair ran loses only the repair: the edge is
@@ -1158,7 +1191,7 @@ def _walk_to_predecessor(repaired_sid: str, slot: str, walked: "tuple[str, ...]"
     """
     walked = (*walked, repaired_sid)
     with _lock:
-        _repair_walked[repaired_sid] = None
+        _repair_walked[repaired_sid] = scanned
         _repair_walked.move_to_end(repaired_sid)
         while len(_repair_walked) > _MAX_REPAIR_WALKED:
             _repair_walked.popitem(last=False)
@@ -1506,6 +1539,46 @@ def dispatch_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def child_pinned_to(session_id: str) -> bool:
+    """Whether a child this process dispatched from *session_id* can still write there.
+
+    Opened or not: a pending pin opens later and then writes into that unit. The pin
+    covers a child until its closer is handed to the writer, which is when the closer path
+    releases it; from then until the closer lands or is dropped, the closer still owed
+    covers it (:func:`owe_child_closer`). A pin cleared or evicted means its closer is
+    dropped, not written.
+    """
+    if not session_id:
+        return False
+    with _lock:
+        if session_id in _child_closers_owed:
+            return True
+        return any(found[0] == session_id for found in _child_origin.values())
+
+
+def owe_child_closer(session_id: str) -> Callable[[], None]:
+    """Count one child closer for *session_id* as handed over; return what settles it.
+
+    Taken just before the closer's :func:`_write`, whose ``after`` is the returned
+    release: ``after`` runs once whether the closer lands, is dropped past its retry
+    budget, is rejected at the writer's ceiling or is never asked for (the crew log off).
+    So :func:`child_pinned_to` stays True from the hand-over, after which the closer path
+    releases the child's pin, until the closer resolves.
+    """
+    with _lock:
+        _child_closers_owed[session_id] = _child_closers_owed.get(session_id, 0) + 1
+
+    def _release() -> None:
+        with _lock:
+            left = _child_closers_owed.get(session_id, 0) - 1
+            if left > 0:
+                _child_closers_owed[session_id] = left
+            else:
+                _child_closers_owed.pop(session_id, None)
+
+    return _release
+
+
 def forget_child_origin(agent_id: str) -> "tuple[str, int]":
     """Release *agent_id*'s origin and return it, or ``("", 0)``.
 
@@ -1527,11 +1600,82 @@ def forget_child_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def _release_landed_handle(session_id: str, landed: bool) -> None:
+    """Let go of *session_id*'s cached handle, and its write lease, once an entry LANDED.
+
+    An ``on_settled`` hook for an entry after which no session of this process serves
+    the unit: ``session/closed`` and ``session/unrestored``. Nothing happens when the
+    entry did not land, or while a turn of the session is live; ``on_session_closed``
+    says why for both. A later write to the unit opens a handle and takes the lease
+    again (:func:`_handle`).
+    """
+    if not landed:
+        return
+    tracker = _tracker_instance
+    dropped: "Any" = None
+    with _lock:
+        if tracker is not None:
+            dropped = tracker.pop_unless_live(_open, session_id)
+        else:
+            dropped = _open.pop(session_id, None)
+    if dropped is not None:
+        dropped.release_ownership()
+
+
+def _forget_session(session_id: str) -> None:
+    tracker = _tracker_instance
+    with _lock:
+        # Only when no turn of this session is still running. A forced reset
+        # tears a session down MID-TURN, and that turn goes on writing through
+        # this handle -- which also carries the unit's write ownership, so
+        # dropping it here releases the log to whichever process asks next
+        # while the turn is still producing entries, and a successor's repair
+        # then closes a turn that completes for real a moment later. A handle
+        # left behind is not a leak: it belongs to a live turn, and the
+        # capacity rule reclaims it once that turn is gone. With no tracker
+        # installed, no turn of this process is live.
+        if tracker is not None:
+            tracker.pop_unless_live(_open, session_id)
+        else:
+            _open.pop(session_id, None)
+        # A later session reusing this id must write its own configuration
+        # rather than inheriting a closed session's as "unchanged".
+        _last_config.pop(session_id, None)
+        # The creation-failure flag is per SESSION, so it dies with the
+        # session rather than living until the next ``reset_caches``: the
+        # flag makes every later entry for this id a counted loss, and a
+        # successor reusing the id creates its own crew log and must not
+        # inherit that verdict. Cleared here rather than on the write path
+        # because this runs as terminal cleanup, so it also runs when the
+        # closing entry itself was dropped -- which is the case for exactly
+        # the sessions the flag is set on.
+        _creation_failed.discard(session_id)
+    # The writer's overflow tally is per SESSION and is only ever read while that
+    # session is writing, so it dies with the session. Left behind, a gateway that
+    # runs for weeks keeps one entry per session that ever overflowed; and a
+    # successor reusing the id would inherit a count it did not earn.
+    writer = _writer_instance
+    if writer is not None:
+        writer.forget(session_id)
+    # Its hold key too: a closed session writes nothing more that needs one, and the
+    # map is bounded. Imported here, like the writer, to keep it off the boot path.
+    from kiro_crew.crew_log import writer_groups
+
+    writer_groups.forget(session_id)
+    # The attempt counts go with the session (a resume reseeds them from the file),
+    # and so do the open calls and settled markers of turns already gone. A live
+    # turn's are its own: dropping its open calls here would leave them open for the
+    # life of the file, and a mid-teardown turn still suppresses its own duplicates.
+    if tracker is not None:
+        tracker.forget_session(session_id)
+
+
 def on_session_closed(
     session_id: str,
     reason: str,
     *,
     on_settled: "Callable[[bool], None] | None" = None,
+    by_self: bool = False,
 ) -> None:
     """Record a session teardown and drop its cached state.
 
@@ -1571,54 +1715,12 @@ def on_session_closed(
     see :func:`awaiting_commit`. The deliberate-close path uses it so the ``removed``
     edge lands before the conductor is woken; every other caller omits it and keeps
     the fire-and-forget behaviour.
+
+    ``by_self`` adds ``"by": "self"`` when the session closed its own tab
+    (``close_target`` with the caller as the target), so a reader can tell the
+    turn that close cancelled from work another caller cut off. Unset, the entry
+    is exactly what it always was.
     """
-
-    def _forget() -> None:
-        tracker = _tracker_instance
-        with _lock:
-            # Only when no turn of this session is still running. A forced reset
-            # tears a session down MID-TURN, and that turn goes on writing through
-            # this handle -- which also carries the unit's write ownership, so
-            # dropping it here releases the log to whichever process asks next
-            # while the turn is still producing entries, and a successor's repair
-            # then closes a turn that completes for real a moment later. A handle
-            # left behind is not a leak: it belongs to a live turn, and the
-            # capacity rule reclaims it once that turn is gone. With no tracker
-            # installed, no turn of this process is live.
-            if tracker is not None:
-                tracker.pop_unless_live(_open, session_id)
-            else:
-                _open.pop(session_id, None)
-            # A later session reusing this id must write its own configuration
-            # rather than inheriting a closed session's as "unchanged".
-            _last_config.pop(session_id, None)
-            # The creation-failure flag is per SESSION, so it dies with the
-            # session rather than living until the next ``reset_caches``: the
-            # flag makes every later entry for this id a counted loss, and a
-            # successor reusing the id creates its own crew log and must not
-            # inherit that verdict. Cleared here rather than on the write path
-            # because this runs as terminal cleanup, so it also runs when the
-            # closing entry itself was dropped -- which is the case for exactly
-            # the sessions the flag is set on.
-            _creation_failed.discard(session_id)
-        # The writer's overflow tally is per SESSION and is only ever read while that
-        # session is writing, so it dies with the session. Left behind, a gateway that
-        # runs for weeks keeps one entry per session that ever overflowed; and a
-        # successor reusing the id would inherit a count it did not earn.
-        writer = _writer_instance
-        if writer is not None:
-            writer.forget(session_id)
-        # Its hold key too: a closed session writes nothing more that needs one, and the
-        # map is bounded. Imported here, like the writer, to keep it off the boot path.
-        from kiro_crew.crew_log import writer_groups
-
-        writer_groups.forget(session_id)
-        # The attempt counts go with the session (a resume reseeds them from the file),
-        # and so do the open calls and settled markers of turns already gone. A live
-        # turn's are its own: dropping its open calls here would leave them open for the
-        # life of the file, and a mid-teardown turn still suppresses its own duplicates.
-        if tracker is not None:
-            tracker.forget_session(session_id)
 
     # on_settled fires BEFORE after (via _after: settle.after() then after()), and
     # fires with True only when the session/closed entry LANDED (the writer's _job
@@ -1635,35 +1737,25 @@ def on_session_closed(
     # collects it, remove_unit keeps returning REMOVE_OWNED, and the write completes.
     #
     # writer.close() discards jobs silently without calling any hook, so path C
-    # (reset_caches retiring the writer) never reaches _forget or _on_settled.
+    # (reset_caches retiring the writer) never reaches _forget_session or _on_settled.
     # The handle stays in _open until reset_caches clears it, as before.
     #
     # Because on_settled runs before after, the handle is still in _open here and
     # can be popped and released in one step under the lock. The subsequent pop in
-    # _forget finds nothing and is a no-op.
+    # _forget_session finds nothing and is a no-op.
     def _on_settled_with_release(
         landed: bool, _existing: "Callable[[bool], None] | None" = on_settled
     ) -> None:
         if _existing is not None:
             _existing(landed)
-        if not landed:
-            return
-        tracker = _tracker_instance
-        dropped: "Any" = None
-        with _lock:
-            if tracker is not None:
-                dropped = tracker.pop_unless_live(_open, session_id)
-            else:
-                dropped = _open.pop(session_id, None)
-        if dropped is not None:
-            dropped.release_ownership()
+        _release_landed_handle(session_id, landed)
 
     _write(
         session_id,
         "session/closed",
-        {"reason": reason},
+        {"reason": reason, "by": "self"} if by_self else {"reason": reason},
         src=_SRC_GATEWAY,
-        after=_forget,
+        after=functools.partial(_forget_session, session_id),
         on_settled=_on_settled_with_release,
     )
 

@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from kiro_crew import link_unfurl
+from kiro_crew.http_proxy import ProxyUnavailable, proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,9 @@ WECOM_MAX_PLAINTEXT_BYTES = 20 * 1024 * 1024
 #: the plaintext ceiling PLUS the padding.
 MAX_MEDIA_BYTES = WECOM_MAX_PLAINTEXT_BYTES + _PAD_BITS // 8
 
-_DOWNLOAD_TIMEOUT_SECS = 60
+#: A silent peer is cut at the idle bound; the total fits ``MAX_MEDIA_BYTES`` at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600
+_DOWNLOAD_IDLE_SECS = 60
 
 
 class WeComMediaError(Exception):
@@ -238,11 +241,19 @@ async def download_media(
     pinned to the address the vet approved, so a second DNS answer cannot move the
     socket to an internal address. ``session`` is still the transport for the
     proxied case, so the signature and every caller stay unchanged.
+
+    A host the operator lists in ``NO_PROXY`` is fetched directly, on the pinned
+    session, as the client's own reply and WebSocket requests are.
     """
     if not url:
         raise WeComMediaError("media item carries no url")
     # Off the loop: the vet performs one `getaddrinfo`, which blocks.
     vetted = await asyncio.to_thread(_vet_media_url, url)
+    try:
+        proxy = proxy_for_url(proxy, vetted.url)
+    except ProxyUnavailable as exc:
+        # Reported in this function's own error type, like a transport failure below.
+        raise WeComMediaError(f"media download failed: {type(exc).__name__}") from exc
     key = decode_aes_key(aeskey)
 
     async def _read(resp: Any) -> bytes:
@@ -267,7 +278,11 @@ async def download_media(
     # the answer is per-hop re-vetting (`teams/client.py::_stream_attachment` is
     # the shape), not re-enabling blind following.
     get_kwargs: dict[str, Any] = {
-        "timeout": aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+        "timeout": aiohttp.ClientTimeout(
+            total=_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_DOWNLOAD_IDLE_SECS,
+            sock_read=_DOWNLOAD_IDLE_SECS,
+        ),
         "allow_redirects": False,
     }
     try:

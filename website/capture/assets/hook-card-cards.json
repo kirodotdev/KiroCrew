@@ -1,0 +1,362 @@
+{
+ "bot": {
+  "id": "cc_SA0WedWWqcu8cT2Q",
+  "slot_key": "chat-capture",
+  "kind": "hook.create",
+  "revision": 1,
+  "status": "pending",
+  "reason": "I ran git fetch in the live checkout twice today.",
+  "editable": [
+   "scope_bot",
+   "scope_folder"
+  ],
+  "params": {
+   "name": "No git writes in the live checkout",
+   "matcher": "execute_bash|shell",
+   "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+   "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
+   "offer_bot": "m-1",
+   "offer_folder": "/work/projects/app",
+   "scope_bot": "m-1",
+   "scope_folder": ""
+  },
+  "created_at": 1796400998.2866757,
+  "expires_at": 1796487398.2866757,
+  "error": null,
+  "result": null,
+  "progress": null,
+  "title": "Add hook \u201cNo git writes in the live checkout\u201d \u00b7 runs in Release Helper and its tasks",
+  "risk": "code_exec",
+  "widen": false,
+  "changes": [
+   {
+    "field": "hook_matcher",
+    "label": "Runs before",
+    "after": "execute_bash|shell"
+   },
+   {
+    "field": "hook_does",
+    "label": "Does",
+    "after": "Stops the agent from switching, resetting or pulling branches in this checkout"
+   },
+   {
+    "field": "hook_effect",
+    "label": "When it matches",
+    "after": "can_stop"
+   },
+   {
+    "field": "hook_command",
+    "label": "Command",
+    "after": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY"
+   },
+   {
+    "field": "hook_scope_offer",
+    "label": "Runs in",
+    "bot": "m-1",
+    "bot_name": "Release Helper",
+    "folder": "/work/projects/app",
+    "after": {
+     "bot": "m-1",
+     "folder": ""
+    }
+   }
+  ],
+  "scope": null,
+  "undo_label": "undo",
+  "next_run_at": null,
+  "timezone": null,
+  "once": false,
+  "run_at_local": null,
+  "plan": {
+   "apply": [
+    {
+     "method": "POST",
+     "path": "/api/hooks",
+     "body": {
+      "name": "No git writes in the live checkout",
+      "event": "PreToolUse",
+      "matcher": "execute_bash|shell",
+      "matcher_mode": "glob",
+      "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+      "timeout": 30,
+      "enabled": true,
+      "scope_bot": "m-1",
+      "scope_folder": ""
+     }
+    }
+   ],
+   "undo": null
+  },
+  "undo_unavailable_reason": null
+ },
+ "all": {
+  "id": "cc_QWbqhy65eyV3vZXp",
+  "slot_key": "chat-capture",
+  "kind": "hook.create",
+  "revision": 1,
+  "status": "pending",
+  "reason": "I ran git fetch in the live checkout twice today.",
+  "editable": [
+   "scope_bot",
+   "scope_folder"
+  ],
+  "params": {
+   "name": "No git writes in the live checkout",
+   "matcher": "execute_bash|shell",
+   "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+   "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
+   "offer_bot": "m-1",
+   "offer_folder": "/work/projects/app",
+   "scope_bot": "",
+   "scope_folder": ""
+  },
+  "created_at": 1796400998.287012,
+  "expires_at": 1796487398.287012,
+  "error": null,
+  "result": null,
+  "progress": null,
+  "title": "Add hook \u201cNo git writes in the live checkout\u201d \u00b7 runs in all chats",
+  "risk": "code_exec",
+  "widen": false,
+  "changes": [
+   {
+    "field": "hook_matcher",
+    "label": "Runs before",
+    "after": "execute_bash|shell"
+   },
+   {
+    "field": "hook_does",
+    "label": "Does",
+    "after": "Stops the agent from switching, resetting or pulling branches in this checkout"
+   },
+   {
+    "field": "hook_effect",
+    "label": "When it matches",
+    "after": "can_stop"
+   },
+   {
+    "field": "hook_command",
+    "label": "Command",
+    "after": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY"
+   },
+   {
+    "field": "hook_scope_offer",
+    "label": "Runs in",
+    "bot": "m-1",
+    "bot_name": "Release Helper",
+    "folder": "/work/projects/app",
+    "after": {
+     "bot": "",
+     "folder": ""
+    }
+   }
+  ],
+  "scope": null,
+  "undo_label": "undo",
+  "next_run_at": null,
+  "timezone": null,
+  "once": false,
+  "run_at_local": null,
+  "plan": {
+   "apply": [
+    {
+     "method": "POST",
+     "path": "/api/hooks",
+     "body": {
+      "name": "No git writes in the live checkout",
+      "event": "PreToolUse",
+      "matcher": "execute_bash|shell",
+      "matcher_mode": "glob",
+      "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+      "timeout": 30,
+      "enabled": true,
+      "scope_bot": "",
+      "scope_folder": ""
+     }
+    }
+   ],
+   "undo": null
+  },
+  "undo_unavailable_reason": null
+ },
+ "long": {
+  "id": "cc_ZBHmuXiMvaJhb1FZ",
+  "slot_key": "chat-capture",
+  "kind": "hook.create",
+  "revision": 1,
+  "status": "pending",
+  "reason": "I edited config/production/app.yaml directly instead of opening a pull request.",
+  "editable": [
+   "scope_bot",
+   "scope_folder"
+  ],
+  "params": {
+   "name": "No edits to production config",
+   "matcher": "fs_write",
+   "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
+   "does": "Stops edits to files under config/production and secrets in /work/projects/app",
+   "offer_bot": "m-1",
+   "offer_folder": "/work/projects/app",
+   "scope_bot": "m-1",
+   "scope_folder": ""
+  },
+  "created_at": 1796400998.287331,
+  "expires_at": 1796487398.287331,
+  "error": null,
+  "result": null,
+  "progress": null,
+  "title": "Add hook \u201cNo edits to production config\u201d \u00b7 runs in Release Helper and its tasks",
+  "risk": "code_exec",
+  "widen": false,
+  "changes": [
+   {
+    "field": "hook_matcher",
+    "label": "Runs before",
+    "after": "fs_write"
+   },
+   {
+    "field": "hook_does",
+    "label": "Does",
+    "after": "Stops edits to files under config/production and secrets in /work/projects/app"
+   },
+   {
+    "field": "hook_effect",
+    "label": "When it matches",
+    "after": "can_stop"
+   },
+   {
+    "field": "hook_command",
+    "label": "Command",
+    "after": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'"
+   },
+   {
+    "field": "hook_scope_offer",
+    "label": "Runs in",
+    "bot": "m-1",
+    "bot_name": "Release Helper",
+    "folder": "/work/projects/app",
+    "after": {
+     "bot": "m-1",
+     "folder": ""
+    }
+   }
+  ],
+  "scope": null,
+  "undo_label": "undo",
+  "next_run_at": null,
+  "timezone": null,
+  "once": false,
+  "run_at_local": null,
+  "plan": {
+   "apply": [
+    {
+     "method": "POST",
+     "path": "/api/hooks",
+     "body": {
+      "name": "No edits to production config",
+      "event": "PreToolUse",
+      "matcher": "fs_write",
+      "matcher_mode": "glob",
+      "command": "python3 -c 'import json, os, sys; call = json.load(sys.stdin); args = call.get(\"tool_input\") or {}; path = os.path.realpath(os.path.expanduser(str(args.get(\"path\") or args.get(\"file_path\") or \"\"))); blocked = [p for p in (\"/work/projects/app/config/production\", \"/work/projects/app/secrets\") if path.startswith(p)]; print(\"Edit files under \" + blocked[0] + \" through a pull request.\", file=sys.stderr) if blocked else None; sys.exit(2 if blocked else 0)'",
+      "timeout": 30,
+      "enabled": true,
+      "scope_bot": "m-1",
+      "scope_folder": ""
+     }
+    }
+   ],
+   "undo": null
+  },
+  "undo_unavailable_reason": null
+ },
+ "chat": {
+  "id": "cc_cwXY3TtZ9qIW5q7a",
+  "slot_key": "chat-capture",
+  "kind": "hook.create",
+  "revision": 1,
+  "status": "pending",
+  "reason": "I ran git fetch in the live checkout twice today.",
+  "editable": [
+   "scope_bot",
+   "scope_folder"
+  ],
+  "params": {
+   "name": "No git writes in the live checkout",
+   "matcher": "execute_bash|shell",
+   "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+   "does": "Stops the agent from switching, resetting or pulling branches in this checkout",
+   "offer_bot": "",
+   "offer_folder": "/work/projects/app",
+   "scope_bot": "",
+   "scope_folder": "/work/projects/app"
+  },
+  "created_at": 1796400998.2876115,
+  "expires_at": 1796487398.2876115,
+  "error": null,
+  "result": null,
+  "progress": null,
+  "title": "Add hook \u201cNo git writes in the live checkout\u201d \u00b7 runs in chats working in /work/projects/app",
+  "risk": "code_exec",
+  "widen": false,
+  "changes": [
+   {
+    "field": "hook_matcher",
+    "label": "Runs before",
+    "after": "execute_bash|shell"
+   },
+   {
+    "field": "hook_does",
+    "label": "Does",
+    "after": "Stops the agent from switching, resetting or pulling branches in this checkout"
+   },
+   {
+    "field": "hook_effect",
+    "label": "When it matches",
+    "after": "can_stop"
+   },
+   {
+    "field": "hook_command",
+    "label": "Command",
+    "after": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY"
+   },
+   {
+    "field": "hook_scope_offer",
+    "label": "Runs in",
+    "bot": "",
+    "bot_name": "",
+    "folder": "/work/projects/app",
+    "after": {
+     "bot": "",
+     "folder": "/work/projects/app"
+    }
+   }
+  ],
+  "scope": null,
+  "undo_label": "undo",
+  "next_run_at": null,
+  "timezone": null,
+  "once": false,
+  "run_at_local": null,
+  "plan": {
+   "apply": [
+    {
+     "method": "POST",
+     "path": "/api/hooks",
+     "body": {
+      "name": "No git writes in the live checkout",
+      "event": "PreToolUse",
+      "matcher": "execute_bash|shell",
+      "matcher_mode": "glob",
+      "command": "python3 - <<'PY'\nimport json, re, sys\ncall = json.load(sys.stdin)\ncmd = (call.get(\"tool_input\") or {}).get(\"command\", \"\")\nif re.search(r\"\\bgit\\b.*\\b(checkout|switch|reset|stash|pull|fetch)\\b\", cmd):\n    print(\"This checkout runs the live gateway. Work in a worktree instead.\", file=sys.stderr)\n    sys.exit(2)\nsys.exit(0)\nPY",
+      "timeout": 30,
+      "enabled": true,
+      "scope_bot": "",
+      "scope_folder": "/work/projects/app"
+     }
+    }
+   ],
+   "undo": null
+  },
+  "undo_unavailable_reason": null
+ }
+}

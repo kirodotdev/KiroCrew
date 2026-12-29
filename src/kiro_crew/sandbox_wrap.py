@@ -8,12 +8,15 @@ name here stays readable and patchable as ``kiro_crew.sandbox.<name>``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 import logging
 import os
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from kiro_crew.constants import (
     KIROCREW_SANDBOX_TOOL_ENV,
@@ -40,17 +43,18 @@ from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
     REMEDY_MOUNT_DENIED,
+    REMEDY_USERNS_CAP_ZERO,
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
-    _macos_sandbox_state,
     _probe_sandbox_exec,
     _probe_unshare_once,
+    enclosing_sandbox_tier,
     is_docker_container,
+    sandbox_exec_failure_reason,
 )
 from kiro_crew.sandbox_seals import _warn_aliased_strict_leaves
 from kiro_crew.sandbox_tiers import (
-    _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
     _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
@@ -61,15 +65,19 @@ from kiro_crew.sandbox_tiers import (
     warn_readonly_layer_unenforced,
 )
 from kiro_crew.sandbox_unavailable import (
+    CONFIG_MISSING,
+    CONFIG_UNREADABLE,
     UNSANDBOXED_BY_OPERATOR,
     UNSANDBOXED_BY_PLATFORM,
     SandboxUnavailableError,
     _allow_no_isolation,
     _allow_unsandboxed_exec,
     _classify_unavailable,
+    _config_not_read,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
+    _platform_allows_unsandboxed,
     _unsandboxed_exec_key_declared,
     _unsandboxed_grant_source,
     _warn_mode_off_unconfined,
@@ -183,6 +191,28 @@ def remedy_guidance(remedy: str) -> str:
     for a mechanism instead of maintaining a drifting copy.
     """
     return _linux_remedy_guidance(remedy)
+
+
+def remedy_recovery(remedy: str, transient: bool) -> str:
+    """Public: what happens once the operator fixes the host, for a ``REMEDY_*`` token.
+
+    ``""`` for every token but :data:`REMEDY_USERNS_CAP_ZERO`, whose recovery turns
+    on the cache policy alone: an ENOSPC verdict (``transient``) is never cached, so
+    the next spawn sees a raised cap without a restart, while an EUSERS verdict is
+    cached until the gateway restarts. Shared by the refusal text and doctor so the
+    two state the same rule for the same verdict.
+    """
+    if remedy != REMEDY_USERNS_CAP_ZERO:
+        return ""
+    if transient:
+        return (
+            "This result is not cached: the next spawn checks the host again, so no "
+            "restart is needed once the value is raised. "
+        )
+    return (
+        "This result is cached for the life of the gateway, so restart the gateway "
+        "after raising the value. "
+    )
 
 
 # ── Background warm thread (never-block-on-loop policy) ──
@@ -319,6 +349,9 @@ def _probe_unshare() -> bool:
     a sandbox backend.
     """
     global _last_unshare_failure
+    if sys.platform == "win32":
+        _record_probe_failure(False, "Kiro Crew has no OS sandbox backend on Windows")
+        return False
     if sys.platform != "linux":
         _record_probe_failure(False, "not Linux")
         return False
@@ -392,6 +425,118 @@ def userns_available() -> bool:
 
 _backend: str | None = None  # "namespace", "sandbox-exec", "none"
 
+#: Whether a child started outside Kiro Crew's seal (``off``, delegation, no backend).
+_unsealed_spawn = False
+#: When this process's seal began, held only in its memory; ``None`` from the first
+#: unsealed writer it sees, as only a restart can start a new seal.
+_seal_began: "float | None" = time.time()
+
+
+def _seal_record():
+    """The sticky unsealed-spawn marker, in the tree sealed agents cannot change."""
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    return kiro_agents_dir() / ".sandbox-unsealed"
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from typing import Any
+
+#: Inside :func:`held_unsealed_note`: whether the argv being prepared starts unsealed.
+_UNSEALED_HELD: "contextvars.ContextVar[list[bool] | None]" = contextvars.ContextVar(
+    "unsealed_held", default=None
+)
+
+
+class UnsealedLaunch:
+    """One launch's held note (:func:`held_unsealed_note`): whether the argv it prepared
+    starts unsealed. ``sandbox_rlimit.popen_limited`` hands :meth:`marker` to its trusted
+    launcher, which writes it once it has started and before it runs the job; with no
+    launcher it calls :meth:`record` just before the spawn. :meth:`started` follows a
+    spawn that started."""
+
+    def __init__(self, held: "list[bool]") -> None:
+        self._held = held
+
+    def marker(self) -> "str | None":
+        """The marker the launcher writes, or ``None`` when it starts sealed or on Windows."""
+        return str(_seal_record()) if self._held and sys.platform != "win32" else None
+
+    def record(self) -> bool:
+        if self._held:
+            _record_unsealed_spawn()
+        return bool(self._held)
+
+    def started(self) -> None:
+        global _unsealed_spawn
+        if self._held:
+            _unsealed_spawn = True
+
+    def finished(self) -> None:
+        """After the launch's child is done: the launcher reports a marker it could not
+        write only on the job's stderr, so a marker still absent is logged here."""
+        marker = self.marker()
+        if marker is not None and not os.path.lexists(marker):
+            logger.warning("could not write %s; other processes may trust specs", marker)
+
+
+@contextlib.contextmanager
+def held_unsealed_note() -> "Iterator[UnsealedLaunch]":
+    """Around :func:`wrap_argv` for a launch that may still stop before its child runs:
+    an unsealed spawn it prepares is noted only through the :class:`UnsealedLaunch` this
+    yields, at the launch, so a launch stopped first leaves the seal as it was."""
+    held: list[bool] = []
+    token = _UNSEALED_HELD.set(held)
+    try:
+        yield UnsealedLaunch(held)
+    finally:
+        _UNSEALED_HELD.reset(token)
+
+
+def held_wrap(wrap: "Callable[..., Any]", *args: object) -> "tuple[Any, UnsealedLaunch]":
+    """``wrap(*args)``, an argv wrap, with its unsealed note held for the caller to
+    :meth:`~UnsealedLaunch.record` just before the spawn (:func:`held_unsealed_note`)."""
+    with held_unsealed_note() as launch:
+        return wrap(*args), launch
+
+
+def _note_unsealed_spawn() -> None:
+    """Unseal this process, and every other through the marker, now or, inside
+    :func:`held_unsealed_note`, at the launch."""
+    held = _UNSEALED_HELD.get()
+    if held is not None:
+        held.append(True)
+        return
+    _record_unsealed_spawn()
+
+
+def _record_unsealed_spawn() -> None:
+    """Unseal this process, and every other through the marker. Windows is never sealed."""
+    global _unsealed_spawn
+    _unsealed_spawn = True
+    if sys.platform == "win32":
+        return
+    record = _seal_record()
+    try:  # created, never opened through a link nor truncated
+        record.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(record, flags, 0o600))
+    except FileExistsError:
+        pass
+    except OSError:
+        logger.warning("could not write %s; other processes may trust specs", record)
+
+
+def sealed_since() -> "float | None":
+    """When the seal began, as the ``ctime`` a spec saved since must pass; ``None``
+    once a child started outside the seal, by this process or by any other (the
+    marker), may write. A spec saved before this process started is not trusted."""
+    global _seal_began
+    if _unsealed_spawn or os.path.lexists(_seal_record()):
+        _seal_began = None
+    return _seal_began
+
 
 def unavailable_kind() -> str:
     """Classify a backend-less host for callers that offer a PERSISTENT opt-in.
@@ -444,6 +589,9 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             granted_by or "config",
         )
         return
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     if granted_by == UNSANDBOXED_BY_PLATFORM:
         logger.warning(
             "SECURITY: this platform offers no OS-level sandbox backend for Kiro "
@@ -452,9 +600,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             "by it and only the bypassable app-level security.py checks remain. "
             "This is the documented default for such a host, not a failure: no "
             "backend can be installed here. To refuse these spawns instead, set "
-            "agent.sandbox_allow_unsandboxed_exec=false in ~/.kiro/crew/config.json "
+            "agent.sandbox_allow_unsandboxed_exec=false in %s "
             "(or pin a governance sandbox.min_level, which overrides it fleet-wide).",
             mode,
+            config_file,
         )
         return
     logger.warning(
@@ -463,9 +612,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
         "~/.aws, ~/.ssh and other secrets are readable by it and only the "
         "bypassable app-level security.py checks remain. Install a supported "
         "sandbox (Linux user namespaces, or macOS sandbox-exec), or set "
-        "agent.sandbox_allow_no_isolation=true in ~/.kiro/crew/config.json to "
+        "agent.sandbox_allow_no_isolation=true in %s to "
         "acknowledge the risk and silence this warning.",
         mode,
+        config_file,
     )
 
 
@@ -496,13 +646,29 @@ def detect_backend(config_mode: str = "auto") -> str:
     elif _probe_sandbox_exec():
         _backend = "sandbox-exec"
     else:
-        transient, reason, _remedy = _last_unshare_failure or (False, "none", "")
-        if transient:
-            logger.warning(
-                "Sandbox backend probe failed transiently (%s); result NOT cached — "
-                "the next spawn re-probes",
-                reason,
+        prior = _last_unshare_failure
+        if sys.platform == "darwin" and not (prior is not None and prior[0]):
+            # The namespace probe can only record "not Linux" here; the backend
+            # that failed on a Mac is sandbox-exec, so its reason is the detail.
+            # A transient verdict is never replaced: it must stay uncached.
+            _record_probe_failure(
+                False, sandbox_exec_failure_reason() or "sandbox-exec probe failed"
             )
+        transient, reason, remedy = _last_unshare_failure or (False, "none", "")
+        if transient:
+            if remedy == REMEDY_USERNS_CAP_ZERO:
+                logger.warning(
+                    "Sandbox backend unavailable: user namespaces are disabled on this "
+                    "host (user.max_user_namespaces=0; %s); result NOT cached — the next "
+                    "spawn checks again",
+                    reason,
+                )
+            else:
+                logger.warning(
+                    "Sandbox backend probe failed transiently (%s); result NOT cached — "
+                    "the next spawn re-probes",
+                    reason,
+                )
             return "none"
         _backend = "none"
     logger.info("Sandbox backend: %s (config_mode=%s)", _backend, config_mode)
@@ -530,9 +696,11 @@ def wrap_argv(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     exec_cwd: str = "",
+    project_folder: str = "",
     is_kiro_cli: bool | None = None,
     first_party_fixed_argv: bool = False,
 ) -> tuple[list[str], str | None]:
@@ -553,6 +721,12 @@ def wrap_argv(
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
             (its ``agent_scratch`` dir under the masked scratch root). Re-exposed
             read-write as a window; the parent's mask and every sibling stay hidden.
+        extra_readonly_windows: Directories inside an ``extra_hidden_dirs`` entry
+            re-exposed READ-ONLY as a live window: the real tree, so a file written
+            after the spawn is read too. Linux binds the directory and remounts the
+            bind ``MS_RDONLY``; Seatbelt carves it out of the mask's read deny and
+            leaves its write and hardlink denies in force. One under no caller mask
+            opens nothing.
         extra_expose_files: Absolute files to keep READABLE inside dirs that
             ``extra_hidden_dirs`` hides. Linux restores a read-only COPY via
             the launcher's ``expose_files`` primitive (cc mode's mechanism
@@ -571,6 +745,10 @@ def wrap_argv(
         exec_cwd: A directory the Linux namespace launcher enters after its seals
             and before it execs, failing closed unless it is read-only and empty
             (an app agent's launch copy). Ignored by every other backend.
+        project_folder: The folder the spawn works in. Its project MCP files are
+            sealed read-only (``project_mcp_files.project_mcp_targets``), so only a
+            ``request_server`` card changes them. Like ``extra_private_dirs`` it
+            never costs a delegation: a delegated sandbox applies no Crew seal.
         is_kiro_cli: Explicit executable classification for descriptor-backed
             Kiro snapshots whose launch path has no ``kiro-cli``
             basename. ``None`` retains basename detection for other callers.
@@ -687,11 +865,13 @@ def wrap_argv(
             unset_args = _sandbox_env_unset_args(
                 "standard", strip_python_env, forward_ssh_auth_sock
             )
+            _note_unsealed_spawn()
             if unset_args:
                 return [_pinned_env_bin(), *unset_args, *argv], None
             return list(argv), None
         # Fix #3: Make the degradation loud — both layers are inactive.
         _warn_mode_off_unconfined(argv, kiro_spawn_off)
+        _note_unsealed_spawn()
         return argv, None
 
     # Already inside a Kiro Crew sandbox (script cron, sandboxed agent child, app
@@ -708,7 +888,8 @@ def wrap_argv(
     # kernel "not sandboxed" therefore vetoes the marker. An *unanswerable* probe
     # does not: that says nothing, and must not invalidate a marker the Linux
     # path honours unconditionally.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    active_level = enclosing_sandbox_tier()
+    if active_level is not None:
         if not getattr(wrap_argv, "_nested_passthrough_logged", False):
             wrap_argv._nested_passthrough_logged = True  # type: ignore[attr-defined]
             logger.info(
@@ -725,9 +906,6 @@ def wrap_argv(
         # predates the level export (or the value is unrecognized); it has no
         # ordinal, so no downgrade can be proven against it.
         requested_level = _mode_to_level(mode)
-        active_level = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or "unknown"
-        if active_level not in _TIER_ORDINALS:
-            active_level = "unknown"
         tier_downgrade = (
             active_level in _TIER_ORDINALS
             and _TIER_ORDINALS[requested_level] > _TIER_ORDINALS[active_level]
@@ -869,6 +1047,14 @@ def wrap_argv(
     #
     # The passthrough tiers above return before this point, which is deliberate: with no
     # sandbox at all Crew claims no seal, so there is nothing here to be bypassed.
+    #
+    # The warning is this spawn's first read under the data home, so the bounded check the
+    # launchers make runs first: a data home or hooks folder on a share that stopped
+    # answering refuses the spawn here instead of holding it with no deadline.
+    from kiro_crew import sandbox_seals  # call time: the data home as the warning reads it
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(sandbox_seals.config_dir()))
     _warn_aliased_strict_leaves()
 
     # macOS sandbox mutual exclusion: kiro-cli >= 2.13's internal sandbox cannot
@@ -897,6 +1083,7 @@ def wrap_argv(
             extra_hidden_dirs
             or extra_hidden_dir_ids
             or extra_visible_dirs
+            or extra_readonly_windows
             or extra_writable_dirs
             or extra_expose_files
         ):
@@ -914,8 +1101,10 @@ def wrap_argv(
                     extra_visible_dirs=extra_visible_dirs,
                     extra_private_dirs=extra_private_dirs,
                     extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
                     extra_writable_dirs=extra_writable_dirs,
                     extra_expose_files=extra_expose_files,
+                    project_folder=project_folder,
                 )
         else:
             delegated = _delegate_to_kiro_internal_sandbox(
@@ -923,8 +1112,10 @@ def wrap_argv(
                 sandbox_level,
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
+                governance_floor=governance_floor,
             )
             if delegated is not None:
+                _note_unsealed_spawn()
                 return delegated
             if sys.platform == "darwin":
                 # Preserve macOS's audit-failure fallback: once delegation is
@@ -934,6 +1125,7 @@ def wrap_argv(
                     sandbox_level,
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
+                    project_folder=project_folder,
                 )
 
     backend = detect_backend(config_mode=mode)
@@ -952,41 +1144,51 @@ def wrap_argv(
         extra_visible_dirs = (*extra_visible_dirs, *cache_view)
 
     if backend == "namespace":
-        if (
-            extra_hidden_dirs
-            or extra_visible_dirs
-            or extra_private_dirs
-            or extra_writable_dirs
-            or extra_expose_files
-            or exec_cwd
-        ):
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-                extra_hidden_dirs=extra_hidden_dirs,
-                seal_hidden_dirs=seal_hidden_dirs,
-                extra_hidden_dir_ids=extra_hidden_dir_ids,
-                extra_alias_credential_ids=extra_alias_credential_ids,
-                extra_visible_dirs=extra_visible_dirs,
-                extra_private_dirs=extra_private_dirs,
-                extra_private_dir_ids=extra_private_dir_ids,
-                extra_writable_dirs=extra_writable_dirs,
-                extra_expose_files=extra_expose_files,
-                exec_cwd=exec_cwd,
-            )
-        else:
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-            )
-        # Caller deletes the generated launcher script. Its position is
-        # ``1 + len(flags)``, NOT a hardcoded 1: the interpreter flags sit between
-        # the executable and the script, so hardcoding leaks the tempfile (and
-        # hands the caller a flag to unlink) the moment that list changes.
+        # Every pre-spawn pass and the plan judge one reading of the apps' declarations,
+        # taken afresh for this spawn. Call-time import, so the facade's census of this
+        # module's names is unchanged.
+        from kiro_crew.apps.credential_masks import read_once_per_spawn
+
+        with read_once_per_spawn():
+            if (
+                extra_hidden_dirs
+                or extra_visible_dirs
+                or extra_private_dirs
+                or extra_readonly_windows
+                or extra_writable_dirs
+                or extra_expose_files
+                or exec_cwd
+                or project_folder
+            ):
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                    extra_hidden_dirs=extra_hidden_dirs,
+                    seal_hidden_dirs=seal_hidden_dirs,
+                    extra_hidden_dir_ids=extra_hidden_dir_ids,
+                    extra_alias_credential_ids=extra_alias_credential_ids,
+                    extra_visible_dirs=extra_visible_dirs,
+                    extra_private_dirs=extra_private_dirs,
+                    extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
+                    extra_writable_dirs=extra_writable_dirs,
+                    extra_expose_files=extra_expose_files,
+                    exec_cwd=exec_cwd,
+                    project_folder=project_folder,
+                )
+            else:
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                )
+        # Caller deletes the generated launcher script. It is the token after the
+        # interpreter flags, NOT a hardcoded index: the interpreter head can be a
+        # dynamic loader with its options, and the flags can change, so a fixed index
+        # leaks the tempfile and hands the caller a program or a flag to unlink.
         return wrapped, _launcher_script_of(wrapped)
     if backend == "sandbox-exec":
         if (
@@ -994,8 +1196,10 @@ def wrap_argv(
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_private_dirs
+            or extra_readonly_windows
             or extra_writable_dirs
             or extra_expose_files
+            or project_folder
         ):
             return sandbox_exec_argv(
                 argv,
@@ -1007,8 +1211,10 @@ def wrap_argv(
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,
                 extra_private_dir_ids=extra_private_dir_ids,
+                extra_readonly_windows=extra_readonly_windows,
                 extra_writable_dirs=extra_writable_dirs,
                 extra_expose_files=extra_expose_files,
+                project_folder=project_folder,
             )
         return sandbox_exec_argv(
             argv,
@@ -1078,19 +1284,31 @@ def wrap_argv(
                 and _classify_unavailable(transient) == "no_backend"
                 and not governance_floor
             ):
+                _note_unsealed_spawn()
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
-            if transient:
-                # The mechanism follows the retry advice rather than leading it: the
-                # cap case is permanently reported transient, so withholding it here
-                # would leave doctor and the logs unable to name the one sysctl that
-                # fixes the host, while leading with it would read as "reconfigure"
-                # to someone whose host is merely busy.
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
+            if transient and probe_remedy != REMEDY_USERNS_CAP_ZERO:
+                # The ambiguous cap token follows the retry advice rather than
+                # leading it: an ENOSPC whose cap did not read as 0 may be momentary
+                # pressure, so leading with the sysctl would read as "reconfigure" to
+                # someone whose host is merely busy, while withholding it would leave
+                # a host at its cap unable to learn which sysctl fixes it.
                 guidance = (
                     "This probe failure looks TRANSIENT (momentary resource "
                     "pressure) — it is not cached and the next spawn re-probes "
                     "automatically. Do NOT disable the sandbox for this; retry "
                     "instead. "
                 ) + _linux_remedy_guidance(probe_remedy)
+            elif probe_remedy == REMEDY_USERNS_CAP_ZERO:
+                # The cap read as 0, so the cause is certain for either cache policy:
+                # name the disabled cap and how this verdict recovers, ahead of the
+                # container and no-backend branches, whose opt-out text does not fit
+                # a host whose fix is one sysctl.
+                guidance = _linux_remedy_guidance(probe_remedy) + remedy_recovery(
+                    probe_remedy, transient
+                )
             elif _inside_macos_sandbox():
                 # Nesting under a FOREIGN sandbox — say so, and point at the
                 # config-level fix that hands isolation back to Kiro Crew's own
@@ -1139,7 +1357,7 @@ def wrap_argv(
                     "(the container is then the only isolation boundary):\n"
                     "        docker run -e KIROCREW_ALLOW_UNSANDBOXED=1 ...\n"
                     "  (c) Manually set agent.sandbox_allow_unsandboxed_exec=true "
-                    "in ~/.kiro/crew/config.json inside the container.\n"
+                    f"in {config_file} inside the container.\n"
                 )
                 if probe_remedy == REMEDY_MOUNT_DENIED:
                     guidance = (
@@ -1250,8 +1468,46 @@ def wrap_argv(
                     "platform's default) if you want these spawns to run unconfined. "
                 )
             else:
-                sel_reason = "No sandbox backend available and allow_unsandboxed_exec is not set"
-                refusal = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. "
+                # When no config file was read the gate keeps its fail-closed
+                # default even where the platform default allows, on purpose: a
+                # missing or broken config must never loosen the sandbox. Saying
+                # "is not set" there would send the reader to set a key that may
+                # already be set, or that the platform would already supply.
+                config_state = _config_not_read()
+                if config_state == CONFIG_UNREADABLE:
+                    sel_reason = (
+                        "No sandbox backend available and the config file holding "
+                        "allow_unsandboxed_exec could not be read"
+                    )
+                    refusal = (
+                        "Sandbox backend unavailable and Kiro Crew could not read "
+                        f"{config_file} (or config.local.json), so it refuses "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
+                        "the file readable, valid JSON (the gateway log says why after "
+                        "'Failed to load config' or 'Config is not a JSON object'). "
+                    )
+                    if sys.platform == "win32":
+                        # Windows guidance says to edit the key, which a file that
+                        # cannot be read cannot take; the sentence above is the remedy.
+                        guidance = ""
+                elif config_state == CONFIG_MISSING and _platform_allows_unsandboxed():
+                    sel_reason = (
+                        "No sandbox backend available and no config file exists to "
+                        "read allow_unsandboxed_exec from"
+                    )
+                    refusal = (
+                        "Sandbox backend unavailable and there is no "
+                        f"{config_file}, so Kiro Crew cannot tell whether "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) is "
+                        "allowed and refuses it. Restart the "
+                        "gateway (`kirocrew restart`), which writes a default "
+                        "config.json when none exists. "
+                    )
+                else:
+                    sel_reason = (
+                        "No sandbox backend available and allow_unsandboxed_exec is not set"
+                    )
+                    refusal = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. "
             # Emit SEL audit event for this security-relevant denial so it
             # appears in the tamper-evident audit log (security-review requirement).
             try:
@@ -1276,12 +1532,12 @@ def wrap_argv(
                 detail=probe_reason,
                 # A transient verdict is never cached, so the host is free to
                 # recover on the next call — but it can still name a mechanism.
-                # `user.max_user_namespaces` exhaustion surfaces as ENOSPC, which
-                # is indistinguishable from momentary fd/disk pressure, so a
-                # configured cap of 0 is permanently reported as transient. Withholding
-                # the remedy there leaves the one host this token exists for with
-                # no way out; the steps are framed as "if this keeps happening" so
-                # they never read as advice to reconfigure a merely busy host.
+                # A NEWUSER ENOSPC is the user-namespace cap or momentary fd/disk
+                # pressure; the probe reads user.max_user_namespaces to tell a cap
+                # of 0 apart (REMEDY_USERNS_CAP_ZERO, named as a disabled cap) and
+                # otherwise keeps the ambiguous token, whose steps are framed as
+                # "if this keeps happening" so they never read as advice to
+                # reconfigure a merely busy host.
                 remedy=probe_remedy,
             )
         # Permitted: audit, warn (or info), and return unmodified argv.
@@ -1329,4 +1585,5 @@ def wrap_argv(
                 exc_info=True,
             )
         _warn_no_isolation(mode, granted_by)
+        _note_unsealed_spawn()
     return argv, None

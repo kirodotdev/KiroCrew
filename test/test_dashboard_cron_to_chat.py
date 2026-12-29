@@ -79,7 +79,7 @@ def _make_state(history_messages=None):
             slot.messages = []
             slot.title = ""
 
-            def append(role, content, cls, broadcast=True, meta=None, mint_mid=True):
+            def append(role, content, cls, ts="", broadcast=True, meta=None, mint_mid=True):
                 # Mirror the real ``_ChatSlot.append`` contract: preserve a
                 # supplied ``meta.mid`` and mint only when the caller allows it.
                 # Disk replay passes ``mint_mid=False`` so a legacy row cannot

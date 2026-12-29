@@ -123,6 +123,15 @@ describe('glance reads nothing a field holds', () => {
     expect(g.invalid).toEqual(['x'])
   })
 
+  it('a secret name on the host of a field keeps the host out of the report', () => {
+    for (const [id, controls] of [['row', [`generic|Code ${CODE}`]], ['otp', []]] as const) {
+      render(`<x-code id="${id}" tabindex="0" aria-label="Code ${CODE}"></x-code>`)
+      const root = document.querySelector('x-code')!.attachShadow({ mode: 'open' })
+      root.append(document.createElement('input'))
+      expect(glance().controls).toEqual(controls)
+    }
+  })
+
   it('an alert inside an editable region reads as nothing', () => {
     render(`<div contenteditable="true"><div role="alert">${CODE}</div></div>`)
     expect(glance().alerts).toEqual([])
@@ -307,9 +316,9 @@ describe('the walker treats white space as a regular expression does', () => {
       .filter(Boolean)
       .join(' ')
 
-  it('the table holds the 25 characters a regular expression matches and none that it does not', () => {
-    expect(SPACE_CODES).toHaveLength(25)
-    for (const c of SPACE_CODES) expect(/\s/.test(String.fromCharCode(c)), hex(c)).toBe(true)
+  it('the table holds every BMP character a regular expression matches and none that it does not', () => {
+    const matched = Array.from({ length: 0x10000 }, (_, c) => c).filter((c) => /\s/.test(String.fromCharCode(c)))
+    expect([...SPACE_CODES].sort((a, b) => a - b).map(hex)).toEqual(matched.map(hex))
     for (const c of NOT_SPACE_CODES) expect(/\s/.test(String.fromCharCode(c)), hex(c)).toBe(false)
   })
 

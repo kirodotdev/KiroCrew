@@ -26,7 +26,7 @@ there the id is what a Hooks-page PreToolUse matcher and a spec's ``postToolUse`
 matcher meet; it is read by hook matching alone, and a hook can only refuse or
 observe a call.
 
-Most ids below are tools the live harness offered, measured on goose 1.50.1 (its
+Most ids below are tools the live harness offered, measured on goose 1.61.1 (its
 tool list as its request log sent it to the model) and on opencode 1.18.30 (as
 ``opencode debug agent build`` resolved it; the lane's pin is in
 ``test/real_adapters/package.json``). opencode also has writers and a lister it
@@ -61,6 +61,7 @@ import json
 import re
 from collections.abc import Iterable
 
+from kiro_crew.acp.claude_mcp_names import claude_mcp_server_rule
 from kiro_crew.acp.kas_permissions import KIRO_TOOL_ALIASES
 from kiro_crew.acp_backends import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -286,7 +287,7 @@ CLAUDE_READ_ONLY_BUILTINS: dict[str, str] = {
 #: The pair is the ownership proof. goose names an MCP or config extension's tool
 #: ``<extension>__<tool>``, so a server called ``developer`` that serves ``tree``
 #: arrives as ``("developer", "developer__tree")`` and matches nothing here (measured
-#: on goose 1.50.1). Only the builtin ``developer`` extension Crew loads with
+#: on goose 1.61.1). Only the builtin ``developer`` extension Crew loads with
 #: ``--with-builtin`` states a bare name. ``analyze`` is not listed: goose serves it
 #: from an extension named ``analyze``, which the identity-drift refusal turns down
 #: on every goose session. No tool that returns a file's text is listed, because
@@ -340,7 +341,8 @@ HARNESS_UNASKED_TOOL_IDS: dict[str, frozenset[str]] = {
     # ``ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL`` (``fs_read``, ``grep``, ``glob``) and
     # nothing that writes, fetches or starts a sub-agent. The tripwire is fail-closed:
     # any other call that completes unasked, a read whose name was never recorded
-    # included, stops the session after it ran.
+    # included, stops the session after it ran, except the ``edit_file`` step an
+    # allowed ``create_file`` ask vouches for (``acp.antigravity_new_file_ask``).
     ACP_BACKEND_ANTIGRAVITY: frozenset(
         {
             *ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL["fs_read"],
@@ -454,6 +456,63 @@ def opencode_fused_mcp_tool(title: str, kind: str, server: str) -> str:
         return ""
     head, _, tool = title.partition("_")
     return tool if head == spelled and tool and not _OPENCODE_UNSAFE_NAME_CHARS.search(tool) else ""
+
+
+#: The characters pi keeps in a server name it writes into ``mcp__<server>__<tool>``;
+#: any other is ``_`` (the gate extension's ``mcpToolPrefix``).
+_PI_UNSAFE_SERVER_CHARS = re.compile(r"[^A-Za-z0-9_]")
+
+#: A tool half that cannot hold a fused ``__`` join: words of ``[A-Za-z0-9-]``
+#: joined by single ``_``, so the ``__`` before it is the only join in the name.
+_FUSED_TOOL_HALF_RE = re.compile(r"[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*")
+
+
+def _fused_tool_half(name: str, prefix: str) -> str:
+    """The tool half of *name* after *prefix*, or "" (see :data:`_FUSED_TOOL_HALF_RE`)."""
+    if len(name) > MAX_HARNESS_TOOL_NAME_LEN or not name.startswith(prefix):
+        return ""
+    tool = name[len(prefix) :]
+    return tool if _FUSED_TOOL_HALF_RE.fullmatch(tool) else ""
+
+
+def pi_fused_mcp_tool(title: str, kind: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of pi's ``mcp__<server>__<tool>`` *title* for *server*, or "".
+
+    Read only off a ``tool_call`` frame's own ``title`` (``AcpEvent.wire_title``),
+    which pi writes as the tool's name; *kind* must be ``other``, the kind pi-acp
+    gives an MCP tool (its shell call, titled by its command, is ``execute``). pi
+    writes every server character outside ``[A-Za-z0-9_]`` as ``_``, so another
+    server can spell the same (``kirocrew_core`` for ``kirocrew-core``). *servers*
+    is every server this session handed pi: *server* must be one of them and no
+    other may spell as it does, else the title names nothing. The tool half holds
+    no ``__`` and starts and ends with no ``_``, so a longer server
+    (``kirocrew_core__x``, ``kirocrew_core_``) cannot fuse to a name read here.
+    """
+    if kind != "other":
+        return ""
+    names = [s for s in servers if isinstance(s, str)]
+    if server not in names:
+        return ""
+    spelled = _PI_UNSAFE_SERVER_CHARS.sub("_", server)
+    if any(s != server and _PI_UNSAFE_SERVER_CHARS.sub("_", s) == spelled for s in names):
+        return ""
+    return _fused_tool_half(title, f"mcp__{spelled}__")
+
+
+def claude_fused_mcp_tool(stamp: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of claude-agent-acp's ``mcp__<server>__<tool>`` *stamp*, or "".
+
+    *stamp* is the adapter's own ``_meta.claudeCode.toolName``
+    (``AcpEvent.claude_mcp_tool_name``), never the title, which claude builds from
+    the call's arguments. *server* must be one of *servers*, the ones Crew placed on
+    this session. Claude Code keeps ``-`` in a server name and writes other unsafe
+    characters as ``_`` (``claude_mcp_names``), so only *server* itself fuses to
+    its prefix (``kirocrew_core`` and ``kirocrew-core-x`` do not), and the tool
+    half's shape rules out a longer server (``kirocrew-core__x``, ``kirocrew-core_``).
+    """
+    if server not in [s for s in servers if isinstance(s, str)]:
+        return ""
+    return _fused_tool_half(stamp, claude_mcp_server_rule(server) + "__")
 
 
 def mimocode_rewrites_name(server: str) -> bool:
@@ -610,9 +669,10 @@ def harness_tool_match_names(tool_id: str) -> tuple[str, ...] | None:
 def _fused_server_spelling(backend: str, server: str) -> str:
     """*server* as *backend* writes it in a fused ``<server>_<tool>`` title.
 
-    The same spelling its ``_mcp_splits`` compares against, so the fused name a
-    matcher is handed is the one the harness stated: MiMo Code's writes a
-    character outside the BMP as ``__`` (:func:`mimocode_spelling`).
+    The same spelling ``_opencode_mcp_splits`` / ``_mimocode_mcp_splits`` compare
+    against, so the fused name a matcher is handed is the one the harness stated:
+    MiMo Code's writes a character outside the BMP as ``__``
+    (:func:`mimocode_spelling`).
     """
     if backend == ACP_BACKEND_MIMOCODE:
         return mimocode_spelling(server)
@@ -641,9 +701,14 @@ def _native_match_names(backend: str, name: str) -> tuple[str, ...]:
 # (``tool/apply_patch.ts``; the envelope and its parser are OpenCode's). Without
 # the alias a ``notebook_edit`` names no target the write-protected tier can read,
 # so every call is refused (captured live on xiaomi ``mimo-v2.6-flash``).
+#
+# claude-agent-acp names ``NotebookEdit``'s target ``notebook_path`` as well, and
+# states the call as kind ``other`` with no diff block, so without the alias the
+# ``spec-write-allowlist`` row has no target to judge.
 
 #: backend -> {the harness's argument name: the name the gates read}.
 HARNESS_PARAM_ALIASES: dict[str, dict[str, str]] = {
+    ACP_BACKEND_CLAUDE: {"notebook_path": "file_path"},
     ACP_BACKEND_MIMOCODE: {"notebook_path": "file_path", "patch_text": "patchText"},
 }
 

@@ -15,8 +15,10 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+import yarl
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from multidict import CIMultiDict
 
 from kiro_crew.apps import app_web_origin as awo
 from kiro_crew.apps.manifest import AppManifest
@@ -70,6 +72,14 @@ def test_dashboard_loopback_origins_are_the_dashboard_names_only() -> None:
     assert awo.dashboard_loopback_origins(_ALLOWED) == sorted(
         f"http://{host}:{_PORT}" for host in ("localhost", "127.0.0.1", "kirocrew.localhost")
     )
+
+
+def test_a_pods_own_link_host_counts_on_its_own_port_only() -> None:
+    """A pod dashboard opened from its link (``pod_link_origin``) may frame an app web
+    origin; the same name on another port, or another ``*.localhost``, may not."""
+    pod = f"http://kc-pod-{_PORT}.localhost:{_PORT}"
+    other = {f"http://kc-pod-{int(_PORT) + 1}.localhost:{_PORT}", f"http://box.localhost:{_PORT}"}
+    assert awo.dashboard_loopback_origins({pod, *other}) == [pod]
 
 
 def test_every_header_the_api_proxy_strips_is_dropped_here_too() -> None:
@@ -158,6 +168,136 @@ def test_manifest_opt_in_is_the_json_boolean_only(raw: object) -> None:
     )
     assert manifest.backend.webOrigin is False
     assert "webOrigin" not in manifest.to_dict().get("backend", {})
+
+
+# ── the outbound dial's proxy argument ───────────────────────────────────────
+
+_PROXY = "http://proxy.example:3128"
+_PROXY_ENV_VARS = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+
+
+def _clear_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _PROXY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    # The stdlib ignores HTTP_PROXY when this is set (a CGI guard); keep it unset.
+    monkeypatch.delenv("REQUEST_METHOD", raising=False)
+
+
+class _UpstreamContent:
+    async def iter_any(self) -> AsyncIterator[bytes]:
+        yield b"page"
+
+
+class _UpstreamResponse:
+    status = 200
+    reason = "OK"
+    content_type = "text/html"
+    headers = CIMultiDict({"Content-Type": "text/html"})
+    content = _UpstreamContent()
+
+
+class _UpstreamContext:
+    async def __aenter__(self) -> _UpstreamResponse:
+        return _UpstreamResponse()
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        return None
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.request_kwargs: dict[str, Any] = {}
+        self.websocket_kwargs: dict[str, Any] = {}
+
+    def request(self, *_args: Any, **kwargs: Any) -> _UpstreamContext:
+        self.request_kwargs = kwargs
+        return _UpstreamContext()
+
+    async def ws_connect(self, *_args: Any, **kwargs: Any) -> Any:
+        self.websocket_kwargs = kwargs
+        raise aiohttp.ClientError("recorded dial")
+
+
+@pytest.fixture
+def recording_session(monkeypatch: pytest.MonkeyPatch) -> _RecordingSession:
+    session = _RecordingSession()
+    monkeypatch.setattr(awo, "_client_session", lambda _request: (session, False))
+    return session
+
+
+async def _call_relay_http(target: str) -> web.StreamResponse:
+    request = make_mocked_request("GET", "/", app=web.Application())
+    return await awo._relay_http(
+        request,
+        yarl.URL(target),
+        CIMultiDict(),
+        "'self'",
+        html=lambda page: page,
+    )
+
+
+async def _call_relay_websocket(target: str) -> web.StreamResponse:
+    request = make_mocked_request("GET", "/live", app=web.Application())
+    return await awo._relay_websocket(request, yarl.URL(target), CIMultiDict())
+
+
+@pytest.mark.asyncio
+async def test_relay_http_passes_the_environment_proxy_to_a_remote_target(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    response = await _call_relay_http("https://relay.example/")
+    assert response.status == 200
+    assert recording_session.request_kwargs.get("proxy") == _PROXY
+
+
+@pytest.mark.asyncio
+async def test_relay_websocket_passes_the_environment_proxy_to_a_remote_target(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    response = await _call_relay_websocket("https://relay.example/live")
+    assert response.status == 502
+    assert recording_session.websocket_kwargs.get("proxy") == _PROXY
+
+
+@pytest.mark.asyncio
+async def test_loopback_targets_never_use_the_environment_proxy(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example:1080")
+    target = "http://127.0.0.1:9107/"
+    await _call_relay_http(target)
+    await _call_relay_websocket(target)
+    assert recording_session.request_kwargs.get("proxy", "<not passed>") is None
+    assert recording_session.websocket_kwargs.get("proxy", "<not passed>") is None
+
+
+@pytest.mark.asyncio
+async def test_no_proxy_excludes_the_relay_target_from_the_environment_proxy(
+    recording_session: _RecordingSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _PROXY)
+    monkeypatch.setenv("NO_PROXY", "relay.example")
+    await _call_relay_http("https://relay.example/")
+    await _call_relay_websocket("https://relay.example/live")
+    assert recording_session.request_kwargs.get("proxy", "<not passed>") is None
+    assert recording_session.websocket_kwargs.get("proxy", "<not passed>") is None
 
 
 # ── the router in front of a real backend ────────────────────────────────────
@@ -332,6 +472,25 @@ async def test_refusals(
     assert resp.status == status
     assert await resp.text() in ("not found", "misdirected request")
     assert backend.seen == []
+
+
+@pytest.mark.parametrize(("host_forward", "status"), [(True, 200), (False, 421)])
+@pytest.mark.asyncio
+async def test_a_container_host_forward_is_served_when_not_direct_local(
+    gateway: TestClient,
+    backend: _Backend,
+    monkeypatch: pytest.MonkeyPatch,
+    host_forward: bool,
+    status: int,
+) -> None:
+    """A forward from the container's host (link-local peer) is served; nothing else new is."""
+    from kiro_crew.dashboard import origin
+
+    monkeypatch.setattr(origin, "is_direct_local_request", lambda request: False)
+    monkeypatch.setattr(origin, "is_host_forwarded_request", lambda request: host_forward)
+    resp = await gateway.get("/", headers={"Host": _HOST})
+    assert resp.status == status
+    assert len(backend.seen) == (1 if host_forward else 0)
 
 
 @pytest.mark.asyncio
@@ -556,6 +715,63 @@ def test_ws_connect_timeouts_on_every_supported_aiohttp(monkeypatch: pytest.Monk
 def test_the_websocket_message_cap_is_above_the_library_default() -> None:
     """A live document sync can send one frame larger than aiohttp's 4 MiB default."""
     assert awo._MAX_WS_MESSAGE_BYTES > 4 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_is_refused_and_its_answer_closed() -> None:
+    """``ws_connect`` follows redirects; the trace hook stops the first one.
+
+    A followed redirect would carry ``Kiro-Relay-Authorization`` off the relayed
+    Crew, because aiohttp strips only ``Authorization`` and ``Cookie`` cross-origin.
+    """
+    closed: list[bool] = []
+
+    class _Response:
+        status = 302
+
+        def close(self) -> None:
+            closed.append(True)
+
+    params = type("_Params", (), {"response": _Response()})()
+    refuse = getattr(awo, "_refuse_redirect", None)
+    assert refuse is not None, "no redirect hook"
+    with pytest.raises(aiohttp.ClientError, match="302"):
+        await refuse(None, None, params)
+    assert closed == [True]
+
+
+def _redirect_hooks(session: aiohttp.ClientSession) -> list[Any]:
+    return [hook for config in session.trace_configs for hook in config.on_request_redirect]
+
+
+@pytest.mark.asyncio
+async def test_every_relay_session_refuses_redirects() -> None:
+    """The fallback session and the shared ``_proxy_session`` both carry the hook."""
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.apps.routes import register_app_routes
+
+    fallback, owns = awo._client_session(make_mocked_request("GET", "/", app=web.Application()))
+    try:
+        assert owns
+        hooks = _redirect_hooks(fallback)
+        assert hooks, "the fallback session follows redirects"
+        assert hooks == [awo._refuse_redirect]
+    finally:
+        await fallback.close()
+
+    app = web.Application()
+    register_app_routes(app)
+    for start in app.on_startup:
+        await start(app)
+    shared = app["_proxy_session"]
+    try:
+        hooks = _redirect_hooks(shared)
+        assert hooks, "the shared _proxy_session follows redirects"
+        assert hooks == [awo._refuse_redirect]
+        assert awo._client_session(make_mocked_request("GET", "/", app=app)) == (shared, False)
+    finally:
+        await shared.close()
 
 
 @pytest.mark.asyncio

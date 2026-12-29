@@ -1,6 +1,6 @@
 ---
 name: theme-pack-authoring
-description: Build, validate, and install Kiro Crew theme packs -- pack anatomy, the 60-variable palette, role-tagged fonts, the overrides.css allowlist (what installs vs what actually renders), and the install-verify cycle. Use when the user wants to create or edit a theme pack.
+description: "Use when the user wants to create or edit a theme pack: build, validate and install Kiro Crew theme packs (anatomy, 61-variable palette, role-tagged fonts, overrides.css allowlist, install-verify)."
 triggers: theme pack, custom theme, theme.json, variables.json, overrides.css, install theme, theme font, dashboard theme, build a theme
 ---
 
@@ -16,7 +16,7 @@ real debugging time.
 ```
 my-theme/
 ├── theme.json          # manifest: slug, name, emoji, level, formatVersion, fonts[]
-├── variables.json      # dark + light palettes (60 allowlisted CSS vars)
+├── variables.json      # dark + light palettes (61 allowlisted CSS vars)
 ├── readme.md           # optional; attribution and notes
 ├── styles/
 │   ├── overrides.css   # optional; scoped structural CSS (see allowlist below)
@@ -66,12 +66,20 @@ dashboard bundles (Shiki's bundled schemes such as `one-dark-pro`, `dracula`,
 `github-light`), since a pack cannot ship a scheme file. A mode left out, or a
 name it does not bundle, keeps the stock `pierre-dark` / `pierre-light` scheme.
 
+`settingsTiles` is optional, at any level. Set `"settingsTiles": "palette"` to
+make the Settings section icon tiles use your palette roles (variables, below).
+Leave it out, or set `"fixed"`, to keep the fixed system hues every theme uses.
+Install refuses any other value.
+
 ## Fonts — the role system (the ONLY supported route)
 
 - Each face carries `role: "sans"` or `"mono"`. Absent role = `sans`.
 - `sans` faces feed the **Sans** Font Family option; `mono` faces feed **Mono**
-  AND code surfaces (code blocks, inline code, diffs) under every option.
-- **System always stays the OS font** — a pack cannot reach it. Unfilled roles
+  AND code surfaces (code blocks, inline code, diffs) under every option except
+  the two built-in accessibility fonts, OpenDyslexic and Atkinson Hyperlegible,
+  which draw code in their own mono face.
+- **System always stays the OS font**, and OpenDyslexic and Atkinson
+  Hyperlegible always stay their bundled fonts — a pack cannot reach them. Unfilled roles
   fall back to Kiro Crew's own stacks.
 - Max **6 faces across both roles**; pick weights deliberately. The UI uses
   400/500/600/700; with 3 sans slots ship 400/500/600 (`font-bold` resolves to
@@ -93,7 +101,7 @@ name it does not bundle, keeps the stock `pierre-dark` / `pierre-light` scheme.
 
 ## variables.json — the palette
 
-Two blocks, `dark` and `light`, each holding up to **60 allowlisted variables**.
+Two blocks, `dark` and `light`, each holding up to **61 allowlisted variables**.
 Required minimum per block: `--bg`, `--text`, `--accent`. Unknown keys are
 REJECTED (install fails), so do not invent variables; the allowlist is
 `_THEME_CSS_VARS` in `kiro_crew/dashboard/theme_validate.py`.
@@ -114,11 +122,22 @@ REJECTED (install fails), so do not invent variables; the allowlist is
   `--term-cursor` and `--term-selection`; each falls back to `--bg`, `--text`,
   `--accent` and `--accent-subtle` respectively, so a pack that omits them keeps
   today's terminal colors.
+- `--glass-band-plain` is optional: it colours the lit top/bottom band and its
+  specular gradient on the Liquid Glass panes (composer dock, search fields, top
+  bar capsules) when Translucent panels is on. Omit it to keep the white (light)
+  / smoked (dark) band; set a value lighter than the pane, because one darker
+  than the pane turns the light into a shadow.
+- The Settings section icon tiles keep their fixed system hues unless your
+  `theme.json` sets `"settingsTiles": "palette"` (see above). With it, each tile
+  fills with `--muted`, `--info`, `--ok`, `--accent`, `--warn`, `--aim` or
+  `--danger`, and its glyph uses the matching `-fg` ink. There is no tile
+  variable to set. A `-fg` you omit is derived to read on its fill (below); one
+  you declare is used as written, so check it against that fill.
 
 ### Omitted tokens are derived from your palette
 
 You only have to declare the three required vars, so most packs omit most of the
-60. Those omissions are **derived from your own `--bg` / `--text` / `--accent`**
+61. Those omissions are **derived from your own `--bg` / `--text` / `--accent`**
 by `buildCustomThemeCss` (`website/src/hooks/themeCss.ts`) — they are not
 inherited from a built-in theme:
 
@@ -153,7 +172,8 @@ that deliberately ships a dark `light` block gets the dark sets in both.
 
 The remaining allowlisted tokens are not derived and do fall back to the
 stylesheet default: `--accent-hover` / `--accent-subtle` / `--accent-glow` /
-`--ring`, whose direction is polarity-dependent, and the two `--term-*` hues.
+`--ring`, whose direction is polarity-dependent, the two `--term-*` hues, and
+`--glass-band-plain`.
 Declare those yourself if they matter to you.
 
 ## overrides.css — what installs is NOT what renders
@@ -173,7 +193,7 @@ Two different filters run, and they disagree by design:
 
 Consequence: a rule can pass install and never render. The browser console
 lists any rules the runtime dropped from the active theme (`[theme]
-overrides.css: dropped …`), and Settings → Display shows the same list under the
+overrides.css: dropped …`), and Settings → Display → Appearance shows the same list under the
 theme selector whenever the active theme has any, with a link to the theming
 contract. That notice is condition-derived: it disappears on its own once you fix
 the pack and re-install, and that vanishing IS the confirmation. If a rule you
@@ -206,7 +226,7 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 ## Validate and install
 
-**Install IS the validator.** Install via Settings → Display → Install theme
+**Install IS the validator.** Install via Settings → Display → Appearance → Install Theme
 (local folder path or a `github.com` repo URL). A refusal message names exactly
 what to change; re-install overwrites, which is the update path. Iterate by
 editing the pack source and re-installing — do not hand-edit the installed copy

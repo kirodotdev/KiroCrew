@@ -31,6 +31,7 @@ from relay_client_helpers import (
     RecordingSleep,
     StaticHostTokenSource,
     TopRng,
+    drop_unanswered,
     fixture,
     make_client,
     ready_frame,
@@ -83,6 +84,7 @@ pytestmark = pytest.mark.asyncio
 
 CREDENTIAL = "lease-test-credential-7f3a"
 ROTATED = "lease-test-credential-rotated-91c2"
+KIRO_LEASE_URL = "https://management.us-east-1.kiro.dev"
 
 
 def answer(index: int, **overrides: Any) -> Dict[str, Any]:
@@ -172,6 +174,7 @@ class FakeLeaseService:
         self.requests: List[Dict[str, Any]] = []
         self.releases: List[Dict[str, Any]] = []
         self.on_refused_credential: Any = None
+        self.reachable = True  # False drops every call unanswered; the port stays held
         self._server: Optional[TestServer] = None
 
     @property
@@ -195,6 +198,8 @@ class FakeLeaseService:
             await self._server.close()
 
     async def _route(self, request: web.Request) -> web.Response:
+        if not self.reachable:
+            return drop_unanswered(request)
         if request.headers.get("X-Amz-Target") == RELEASE_TARGET:
             return await self._release(request)
         return await self._renew(request)
@@ -623,22 +628,22 @@ async def test_failed_calls_back_off_on_the_reconnect_steps_then_reset(
 
 async def test_a_service_it_cannot_reach_is_retried_later(tmp_path: Path, clock: StepClock) -> None:
     async with FakeLeaseService() as gone:
-        url = gone.url
-    source = LeaseHostTokenSource(
-        lease_url=url,
-        credential=str(credential_file(tmp_path)),
-        crew_version="0.9.1.0",
-        home=tmp_path,
-        rng=TopRng(),
-        sleep=clock.sleep,
-        monotonic=clock.monotonic,
-    )
-    try:
-        with pytest.raises(HostTokenRetryLater, match="could not be reached"):
-            await source.current()
-        assert await clock.next_sleep() == 2.0
-    finally:
-        await source.aclose()
+        gone.reachable = False  # kept up, so no other listener can take its port and answer
+        source = LeaseHostTokenSource(
+            lease_url=gone.url,
+            credential=str(credential_file(tmp_path)),
+            crew_version="0.9.1.0",
+            home=tmp_path,
+            rng=TopRng(),
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+        )
+        try:
+            with pytest.raises(HostTokenRetryLater, match="could not be reached"):
+                await source.current()
+            assert await clock.next_sleep() == 2.0
+        finally:
+            await source.aclose()
 
 
 @pytest.mark.parametrize(
@@ -1384,7 +1389,7 @@ async def test_lease_settings_the_client_must_not_use_are_refused_without_echo()
     def settings(**tunnel: Any) -> RelaySettings:
         return RelaySettings.from_config(_cfg(**tunnel))
 
-    settings(lease_url="https://lease.example.com", lease_credential="secret://x").validate()
+    settings(lease_url=KIRO_LEASE_URL, lease_credential="secret://x").validate()
     # No lease URL: the built-in one, which still needs the credential.
     settings(lease_credential="secret://x").validate()
     settings(lease_credential="kiro-sign-in").validate()
@@ -1403,7 +1408,7 @@ async def test_lease_settings_the_client_must_not_use_are_refused_without_echo()
     with pytest.raises(RelaySettingsError, match="relay_lease_url"):
         settings(lease_url="http://lease.example.com", lease_credential="secret://x").validate()
     with pytest.raises(RelaySettingsError) as refused:
-        settings(lease_url="https://lease.example.com", lease_credential=CREDENTIAL).validate()
+        settings(lease_url=KIRO_LEASE_URL, lease_credential=CREDENTIAL).validate()
     assert CREDENTIAL not in str(refused.value)
 
 
@@ -1497,10 +1502,8 @@ async def test_a_renewal_token_goes_down_the_live_host_connection(
         try:
             leg = await relay.next_leg()
             assert leg.token == first
+            # The ready itself brings the renewal that reports it, with its new token.
             await leg.handshake()
-            await async_wait_until(client.relay_connected)
-            await clock.next_sleep()
-            clock.elapse()
             frame = await leg.recv_type("token")
             assert frame["token"] == second
         finally:
@@ -1552,7 +1555,7 @@ async def test_a_real_lease_service_never_points_the_host_token_at_a_plaintext_p
     # The host token rides the dial as a Bearer header, so a lease service that is
     # not on loopback must never steer it to a plaintext loopback port.
     source = LeaseHostTokenSource(
-        lease_url="https://lease.example.com",
+        lease_url=KIRO_LEASE_URL,
         credential=str(credential_file(tmp_path)),
         crew_version="0.9.1.0",
         home=tmp_path,
@@ -1682,15 +1685,17 @@ def _count_lease_calls(source: LeaseHostTokenSource) -> List[int]:
 
 
 async def _connected_then_unreachable(lease: FakeLeaseService, relay: FakeRelay, client, clock):
-    """Connect on the lease's first token, then spend it and take the lease service away."""
+    """Connect on the lease's first token, renew on ready, then spend it and take the service away."""
     leg = await relay.next_leg()
+    lease.queue(200, answer(1, hostUrl=relay.url))
     await leg.handshake()
-    await async_wait_until(client.relay_connected)
+    await calls(lease, 2)
+    await clock.next_sleep()
     # The token's own lifetime passes, the relay stops taking it, and the lease
-    # service goes away.
+    # service drops every call while it keeps its port, so nothing else can answer.
     clock.now += 600
     relay.tokens.clear()
-    await lease.__aexit__()
+    lease.reachable = False
     return leg
 
 
@@ -1711,7 +1716,7 @@ async def test_a_spent_host_token_is_not_dialed_while_renewals_fail(
         await client.start()
         try:
             leg = await _connected_then_unreachable(lease, relay, client, clock)
-            assert len(calls) == 1
+            assert len(calls) == 2
             if end == "4403":
                 await leg.close(4403)
             else:
@@ -1720,17 +1725,17 @@ async def test_a_spent_host_token_is_not_dialed_while_renewals_fail(
             # service's hold runs on the source's: no dial, and one lease call.
             await async_wait_until(lambda: len(sleep.delays) >= 8)
             assert relay.dials == 1 and relay.refused == []
-            assert len(calls) == 2
+            assert len(calls) == 3
             snapshot = client.snapshot()
             assert snapshot["state"] == "reconnecting"
             assert "lease service could not be reached" in snapshot["error"]
 
             # Once the hold runs out, the next cycle asks once more, and only once.
             clock.now += 3600
-            await async_wait_until(lambda: len(calls) == 3)
+            await async_wait_until(lambda: len(calls) == 4)
             seen = len(sleep.delays)
             await async_wait_until(lambda: len(sleep.delays) >= seen + 8)
-            assert len(calls) == 3
+            assert len(calls) == 4
             assert relay.dials == 1 and relay.refused == []
         finally:
             await stop(client, ingress)
@@ -1754,14 +1759,14 @@ async def test_a_move_with_no_usable_host_token_keeps_the_old_connection(
             (conn,) = list(client._live)
             await leg.send(valid_message("frames/reconnect", 0))
             # No dial with the old connection's spent token: the old one serves on.
-            await async_wait_until(lambda: len(calls) == 2)
+            await async_wait_until(lambda: len(calls) == 3)
             await async_wait_until(lambda: not conn.move_requested.is_set())
             assert relay.dials == 1 and not leg.closed.is_set()
             # The relay's 1012 ends it; the loop then waits on the source, not a dial.
             await leg.close(1012)
             await async_wait_until(lambda: len(client.delays) >= 8)
             assert relay.dials == 1 and relay.refused == []
-            assert len(calls) == 2
+            assert len(calls) == 3
             assert "lease service could not be reached" in client.snapshot()["error"]
         finally:
             await stop(client, ingress)
@@ -1836,7 +1841,7 @@ async def test_an_unknown_token_type_setting_keeps_the_relay_from_starting() -> 
     # KIRO_MACHINE_TOKEN: the lease service refuses it with a crew key.
     for refused in ("KIRO_MACHINE_TOKEN", "SSO_OIDC", "api_key", "kiro_machine_token", CREDENTIAL):
         cfg = _cfg(
-            lease_url="https://lease.example.com",
+            lease_url=KIRO_LEASE_URL,
             lease_credential="secret://x",
             lease_token_type=refused,
         )
@@ -1904,7 +1909,7 @@ async def test_a_quota_or_throttling_refusal_names_its_cause_on_the_backoff_step
         assert str(later.value).startswith(
             f"the lease service refused the renewal ({body['__type']}): {why}"
         )
-        assert body["message"] not in str(later.value)
+        assert f'The service said: "{body["message"]}"' in str(later.value)
         assert CREDENTIAL not in str(later.value)
         assert len(lease.requests) == 1
         # Today's backoff path: the first reconnect step, then a normal renewal.
@@ -1943,7 +1948,7 @@ async def test_remote_access_turned_off_says_so_and_holds_15_minutes(
         assert "remote access is turned off for this Crew's account or organization" in str(
             later.value
         )
-        assert body["message"] not in str(later.value)
+        assert f'The service said: "{body["message"]}"' in str(later.value)
         assert CREDENTIAL not in str(later.value)
         # Today's access-refusal hold.
         assert len(lease.requests) == 1
@@ -1971,7 +1976,7 @@ async def test_a_refused_credential_stop_names_the_token_type_for_each_kind_of_c
     assert len(lease.requests) == 2
     for message in (str(stopped.value), reason):
         assert "credential is current" in message
-        assert "a team Crew on a crew API key needs API_KEY" in message
+        assert "a Shared Crew on a crew API key needs API_KEY" in message
         assert "a token from an outside identity provider needs EXTERNAL_IDP" in message
         assert "a Kiro sign-in leaves it empty" in message
         assert CREDENTIAL not in message

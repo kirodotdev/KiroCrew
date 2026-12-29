@@ -71,8 +71,8 @@ _SUBS = {
     "INSTALLER_KEY": "desktop/nightly/1.2.3/KiroCrew-Setup.exe",
     "INSTALLER_SHA512": "INSTALLERSHA512BASE64==",
     "INSTALLER_SIZE": "444",
-    # What scripts/feed_release_notes.py prints: one JSON string.
-    "RELEASE_NOTES": '"### Fixed\\n- version: 9.9.9"',
+    # What scripts/feed_release_notes.py prints: one ASCII YAML quoted string.
+    "RELEASE_NOTES": '"### Fixed\\n- version: 9.9.9 \\U0001f9f5"',
 }
 _CDN_BASE = "https://download.crew.kiro.dev"
 
@@ -117,9 +117,7 @@ def _rendered_feed(run_text: str) -> dict:
     return yaml.safe_load(doc)
 
 
-# ---------------------------------------------------------------------------
 # Key layout: exactly what electron-updater's generic provider parses.
-# ---------------------------------------------------------------------------
 
 
 def _assert_updater_layout(feed: dict, extra: frozenset[str] = frozenset()) -> None:
@@ -166,9 +164,7 @@ def test_linux_feed_layout_is_electron_updater_metadata() -> None:
     assert feed["sha512"] == _SUBS["ARTIFACT_SHA512"]
 
 
-# ---------------------------------------------------------------------------
 # sha512 encoding: base64 of the raw digest, never hex.
-# ---------------------------------------------------------------------------
 
 
 def test_feed_sha512_is_base64_not_hex() -> None:
@@ -184,9 +180,7 @@ def test_feed_sha512_is_base64_not_hex() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
 # Absolute byte-host urls inside a pointer-host feed.
-# ---------------------------------------------------------------------------
 
 
 def test_feed_urls_are_absolute_byte_host_urls() -> None:
@@ -438,9 +432,7 @@ def test_mac_lane_keeps_the_legacy_json_feed_as_a_transition_bridge() -> None:
     assert "latest-linux.json" not in LINUX_WORKFLOW.read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # Go-live ordering: bytes -> feed -> latest alias, on parsed step indices.
-# ---------------------------------------------------------------------------
 
 
 def test_mac_publish_order_bytes_then_feed_then_alias() -> None:
@@ -541,9 +533,7 @@ def test_feed_chain_steps_share_one_skip_gate() -> None:
             ), f"{path.name}: {name!r} must fail the job, never continue past a failure"
 
 
-# ---------------------------------------------------------------------------
 # Cache TTL discipline per key class.
-# ---------------------------------------------------------------------------
 
 
 def test_versioned_keys_are_immutable_and_conditionally_written() -> None:
@@ -649,9 +639,7 @@ def test_mac_feed_verifies_the_header_clients_receive() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # environment: prod on every publishing job (OIDC trust subject).
-# ---------------------------------------------------------------------------
 
 
 def test_publishing_jobs_declare_prod_environment() -> None:
@@ -662,9 +650,7 @@ def test_publishing_jobs_declare_prod_environment() -> None:
     assert _jobs(LINUX_WORKFLOW)["publish-linux"].get("environment") == "prod"
 
 
-# ---------------------------------------------------------------------------
 # Missing artifacts fail loudly (never a silent skip serving a stale feed).
-# ---------------------------------------------------------------------------
 
 
 def test_mac_gated_artifact_contents_fail_loudly_when_missing() -> None:
@@ -695,12 +681,10 @@ def test_mac_notarize_attaches_gated_artifact_fail_closed() -> None:
     ), "the gated artifact upload must error when empty -- it is the publish job's sole input"
 
 
-# ---------------------------------------------------------------------------
 # Single-arch macOS legs: same reusable workflow, called once per arch, every
 # shared name suffixed by the variant so three legs of one channel+version
 # never share a bucket key, an artifact name or a feed file -- and with the
 # variant empty, the universal leg's names are the literal strings they were.
-# ---------------------------------------------------------------------------
 
 NIGHTLY_WORKFLOW = WORKFLOWS / "nightly.yml"
 RELEASE_WORKFLOW = WORKFLOWS / "release.yml"
@@ -708,11 +692,14 @@ BUILD_DESKTOP_WORKFLOW = WORKFLOWS / "build-desktop.yml"
 _MAC_VARIANTS = ("arm64", "x64")
 
 
-def _mac_callers(path: Path) -> dict[str, dict]:
+def _mac_callers(path: Path, *, stage: str = "") -> dict[str, dict]:
+    """The sign-and-notarize.yml callers that SIGN (empty or ``prepare``
+    stage) by default; ``stage="publish"`` returns the publish halves."""
     return {
         name: job
         for name, job in _jobs(path).items()
         if str(job.get("uses", "")).endswith("/sign-and-notarize.yml")
+        and (job.get("with", {}).get("stage", "") == "publish") == (stage == "publish")
     }
 
 
@@ -757,20 +744,71 @@ def test_mac_single_arch_legs_are_separate_callers_with_disjoint_artifacts(workf
 
 
 def test_mac_single_arch_legs_carry_the_shipper_gates_and_permissions() -> None:
-    """A single-arch leg publishes, so it is gated like every other shipper and
-    grants exactly what the universal caller grants (a workflow_call callee
-    cannot exceed its caller's permissions; test_workflow_permissions.py pins
-    the universal block, this pins the variants to it)."""
+    """A single-arch leg publishes, so its publish half is gated like every
+    other shipper, and both halves grant exactly what the universal caller's
+    halves grant (a workflow_call callee cannot exceed its caller's
+    permissions; test_workflow_permissions.py pins the universal block, this
+    pins the variants to it)."""
     callers = _mac_callers(NIGHTLY_WORKFLOW)
     universal = callers.pop("sign-and-notarize")
     for name, job in callers.items():
         assert job["permissions"] == universal["permissions"], f"{name}: permissions drift"
         assert job["secrets"] == universal["secrets"], f"{name}: secrets drift"
-        for gate in ("dependency-vulnerability-gate", "platform-tests", "build-desktop", "version"):
+        for gate in ("build-desktop", "version"):
             assert gate in job["needs"], f"{name}: must `needs: {gate}` like the universal caller"
         assert (
             "build-wheel" not in job["needs"]
         ), f"{name}: a single-arch leg attests no wheel, so it must not wait on build-wheel"
+    publishers = _mac_callers(NIGHTLY_WORKFLOW, stage="publish")
+    universal_publish = publishers.pop("publish-macos")
+    for name, job in publishers.items():
+        assert job["permissions"] == universal_publish["permissions"], f"{name}: permissions drift"
+        assert job["secrets"] == universal_publish["secrets"], f"{name}: secrets drift"
+        for gate in ("dependency-vulnerability-gate", "platform-tests", "version"):
+            assert gate in job["needs"], f"{name}: must `needs: {gate}` like the universal caller"
+
+
+def test_nightly_mac_legs_sign_ungated_and_publish_behind_the_gates() -> None:
+    """nightly.yml splits each macOS leg into a ``prepare`` call (sign +
+    notarize, nothing public) and a ``publish`` call (bucket + feed). The
+    split is what lets the ~80 minutes of signing and Apple notarization run
+    beside the macOS test suite instead of after it, and it is safe only
+    while three things hold: every leg has exactly one publish half, that
+    half waits on its OWN prepare call and on both shipper gates, and no
+    prepare call can publish. release.yml keeps the single unsplit call."""
+    prepare = _mac_callers(NIGHTLY_WORKFLOW)
+    publish = _mac_callers(NIGHTLY_WORKFLOW, stage="publish")
+    assert {job["with"].get("stage") for job in prepare.values()} == {"prepare"}
+    by_variant = {job["with"].get("mac_variant", ""): name for name, job in prepare.items()}
+    assert sorted(by_variant) == sorted(["", *_MAC_VARIANTS])
+    assert len(publish) == len(prepare), "one publish half per signed leg"
+    for name, job in publish.items():
+        with_ = job["with"]
+        variant = with_.get("mac_variant", "")
+        signer = by_variant[variant]
+        needs = job["needs"]
+        assert signer in needs, f"{name}: must wait on its own prepare call {signer}"
+        for gate in ("dependency-vulnerability-gate", "platform-tests"):
+            assert gate in needs, f"{name}: a publish half must `needs: {gate}`"
+        assert with_["channel"] == prepare[signer]["with"]["channel"]
+        assert with_["version"] == prepare[signer]["with"]["version"]
+        assert with_["write_feed"] is True
+        # An unconfigured signer notarizes nothing; the publish half must then
+        # skip, as the single call's publish job does, not fail at a download.
+        assert job["if"] == f"needs.{signer}.outputs.notarized == 'true'", name
+        # The publish half never signs, so it gets the publish role alone.
+        assert set(job["secrets"]) == {"AWS_SIGNING_ROLE_ARN"}, name
+    for name in prepare:
+        assert "platform-tests" not in _jobs(NIGHTLY_WORKFLOW)[name]["needs"], name
+    # A prepare call publishes nothing and a publish call signs nothing.
+    jobs = _jobs(MAC_WORKFLOW)
+    assert "inputs.stage != 'prepare'" in jobs["publish"]["if"]
+    assert "inputs.stage != 'publish'" in jobs["sign"]["if"]
+    assert all(
+        "stage" not in job.get("with", {}) for job in _mac_callers(RELEASE_WORKFLOW).values()
+    )
+    triggers = yaml.safe_load(MAC_WORKFLOW.read_text(encoding="utf-8"))[True]["workflow_call"]
+    assert triggers["outputs"]["notarized"]["value"] == "${{ jobs.notarize.result == 'success' }}"
 
 
 def test_single_arch_build_soft_fails_on_nightly_only() -> None:
@@ -889,9 +927,7 @@ def test_release_single_arch_legs_share_the_universal_gate_and_promotion_switch(
         assert with_ == universal["with"], f"{name}: inputs drift from the universal caller"
 
 
-# ---------------------------------------------------------------------------
 # Installer <-> publisher channel-name agreement
-# ---------------------------------------------------------------------------
 
 CLI_INSTALLER = ROOT / "cli.sh"
 CLI_WORKFLOW = WORKFLOWS / "publish-cli.yml"
@@ -993,7 +1029,7 @@ def test_every_channel_file_carries_the_version_release_notes(path: Path, job: s
     """
     run = _feed_step(path, job)["run"]
     feed = _rendered_feed(run)
-    assert feed.get("releaseNotes") == "### Fixed\n- version: 9.9.9"
+    assert feed.get("releaseNotes") == "### Fixed\n- version: 9.9.9 \U0001f9f5"
     derive = 'RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")'
     assert derive in run, f"{path.name}: the notes must come from feed_release_notes.py"
     assert run.index(derive) < run.index(
@@ -1001,10 +1037,8 @@ def test_every_channel_file_carries_the_version_release_notes(path: Path, job: s
     ), "the notes must be read before the feed is written"
 
 
-# ---------------------------------------------------------------------------
 # The macOS differential-update blockmap: optional, credential-free, and only
 # ever paired with the bytes the CDN serves.
-# ---------------------------------------------------------------------------
 
 
 def test_mac_blockmap_job_holds_no_credentials_and_runs_when_publish_does() -> None:

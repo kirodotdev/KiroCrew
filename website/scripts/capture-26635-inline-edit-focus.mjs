@@ -1,8 +1,9 @@
 /**
  * Screenshot harness: closing an edit-in-place field with Enter or Escape
  * hands focus back to the control that opened it, on the five surfaces fixed
- * for #26635 -- the Files tab rename, the artifact title rename, the knowledge
- * item tag editor, the knowledge source rename, and Mochi's Save as Preset.
+ * for #26635 -- the artifact title rename, the knowledge item tag editor, the
+ * knowledge source rename, and Mochi's Save as Preset. The fifth, the Files tab
+ * rename, left with the Files app's page for its own repository.
  *
  * Real built SPA (website/dist or $DIST) behind the shared loopback static
  * server, every /api/** call answered from fixtures (gateway-free). Each scene
@@ -38,13 +39,6 @@ const focused = (page) => page.evaluate(() => {
 })
 
 // ── fixtures ────────────────────────────────────────────────────────────────
-
-const FE_ROOT = '/home/dev/workspace'
-const FE_API = '/apps/file-explorer/api'
-const FE_TREE = [
-  { name: 'notes', path: `${FE_ROOT}/notes`, type: 'dir', children: [] },
-  { name: 'README.md', path: `${FE_ROOT}/README.md`, type: 'file', size: 402, mtime: 1761700000 },
-]
 
 const ARTIFACT = {
   slug: 'release-checklist', name: 'Release checklist', kind: 'markdown', source: 'chat',
@@ -88,35 +82,6 @@ function knowledgeStub(state) {
 // region to photograph.
 
 const SCENES = {
-  async tabs(page, state, key) {
-    await stubDashboardApi(page, {
-      theme: THEME,
-      extra: async (path, route) => {
-        if (!path.startsWith(FE_API)) return false
-        if (path === `${FE_API}/health`) await json(route, { allowedRoots: [FE_ROOT], home: FE_ROOT })
-        else if (path === `${FE_API}/tree`) await json(route, { entries: FE_TREE })
-        else if (path === `${FE_API}/git-status`) await json(route, { repoRoot: FE_ROOT, branch: 'main', statuses: {} })
-        else if (path === `${FE_API}/resolve`) await json(route, { exists: true, type: 'dir' })
-        else await json(route, { entries: [] })
-        return true
-      },
-    })
-    await page.goto(`${state.base}/file-explorer`)
-    await page.waitForSelector('.mc-fe-tree')
-    const tab = page.locator('.mc-fe-tab-folder').first()
-    // The rename opens on double-click only, so the opener is the tab itself.
-    await tab.dblclick()
-    const input = page.getByRole('textbox', { name: 'Rename workspace tab' })
-    await input.waitFor()
-    await page.keyboard.press('ControlOrMeta+a')
-    await page.keyboard.type(key === 'Enter' ? 'Workspace' : 'Discarded')
-    await page.keyboard.press(key)
-    await input.waitFor({ state: 'detached' })
-    if ((await tab.textContent()).includes('Workspace')) state.writes.push('Workspace')
-    const tabTitle = await tab.getAttribute('title')
-    return { expected: tabTitle, clip: await clipAround(page, tab, 360, 56) }
-  },
-
   async artifact(page, state, key) {
     await stubDashboardApi(page, {
       theme: THEME,

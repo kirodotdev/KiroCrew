@@ -34,7 +34,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from kiro_crew.eval.runner import ScenarioResult
+    from kiro_crew.eval.runner import ScenarioResult, TurnResult
     from kiro_crew.eval.scenario import Scenario
 
 
@@ -50,13 +50,35 @@ def write_eval_artifacts(
     the US and western Europe, cp950, cp932 and friends elsewhere — encoding that
     raises ``UnicodeEncodeError``, and the raise lands AFTER the whole eval has
     run, taking the JSON summary with it.
+
+    *ts* changes once a second, so two runs that end in the same second in one
+    folder (two evals side by side, or two batches into one ``--out``) meet the
+    same name. The JSON summary is created exclusively: a taken name moves this
+    run to ``eval_<ts>_2``, ``_3`` and so on, and the report takes the same stem,
+    so each run keeps the pair it prints.
     """
 
     results_dir.mkdir(exist_ok=True)
-    report_path = results_dir / f"eval_{ts}.md"
+    body = json.dumps(json_data, indent=2) + "\n"
+    attempt = 1
+    while True:
+        stem = f"eval_{ts}" if attempt == 1 else f"eval_{ts}_{attempt}"
+        json_path = results_dir / f"{stem}.json"
+        try:
+            with json_path.open("x", encoding="utf-8") as handle:
+                handle.write(body)
+        except FileExistsError:
+            attempt += 1
+            continue
+        break
+    # The summary is on disk before the report, so a report write that raises still
+    # leaves the run's results; that summary keeps its name, and a later run in the
+    # same second takes the next one.
+    # shortcut: only the JSON name is claimed; the report is written at {stem}.md
+    # whatever is there, following a link. Claim it too if a stray report without
+    # its JSON ever turns up in a results folder.
+    report_path = results_dir / f"{stem}.md"
     report_path.write_text(report + "\n", encoding="utf-8")
-    json_path = results_dir / f"eval_{ts}.json"
-    json_path.write_text(json.dumps(json_data, indent=2) + "\n", encoding="utf-8")
     return report_path, json_path
 
 
@@ -232,6 +254,9 @@ async def _judge_results(
         criteria = scenario.judge_criteria or scenario.description
         for sr in result.sessions:
             for tr in sr.turns:
+                if tr.error:
+                    # Its assertions already failed with the turn: no finished reply to judge.
+                    continue
                 for idx, (a, _) in enumerate(tr.assertion_results):
                     if a.type == AssertionType.JUDGE:
                         try:
@@ -247,20 +272,39 @@ async def _judge_results(
                             )
                             reason, _ = redact_exfiltration_urls(verdict.reason)
                             reason, _ = redact_credentials(reason)
-                            print(
-                                f"  🧑‍⚖️ Judge: {verdict.score}/5 — {safe_terminal_line(reason)}"
-                            )
+                            shown = f"{verdict.score}/5 — {safe_terminal_line(reason)}"
+                            print(f"  🧑‍⚖️ Judge: {shown}")
+                            _note_judge(tr, idx, f"judge {shown}")
                         except Exception as exc:
                             print(f"  ⚠️ Judge failed for turn: {safe_terminal_line(str(exc))}")
                             tr.assertion_results[idx] = (a, False)
+                            _note_judge(tr, idx, f"judge failed: {type(exc).__name__}")
+
+
+def _note_judge(tr: TurnResult, idx: int, note: str) -> None:
+    """Keep the judge's verdict as assertion *idx*'s note, which ``format_results``
+    prints beside its PASS or FAIL in the saved report."""
+    tr.assertion_notes.extend([""] * (idx + 1 - len(tr.assertion_notes)))
+    tr.assertion_notes[idx] = note
 
 
 async def _run_eval(args: argparse.Namespace) -> None:
     """Run multi-session evaluation scenarios.
 
-    Exits 1 when a scenario name is unknown (nothing runs) or when any scenario
-    fails (after the report is written); returns normally when every one passes.
+    Exits 1 when a scenario name is unknown (nothing runs), when a session refuses
+    the ``--model`` at start (nothing is scored or saved), or when any scenario
+    fails or checks nothing (after the report is written); returns normally when
+    every one passes. ``capture KEY`` as the first name saves a recorded chat as a
+    scenario instead (``eval.capture``) and exits with that command's code.
     """
+
+    if (getattr(args, "scenarios", None) or [])[:1] == ["capture"] and not getattr(
+        args, "all_scenarios", False
+    ):
+        # `kirocrew eval capture KEY` saves a recorded chat as a scenario file; it runs nothing.
+        from kiro_crew.eval.capture import run_capture
+
+        sys.exit(await asyncio.to_thread(run_capture, args))
 
     scenarios = await asyncio.to_thread(_load_eval_scenarios, args)
     if scenarios is None:
@@ -278,28 +322,36 @@ async def _run_eval(args: argparse.Namespace) -> None:
 
     gate = await asyncio.to_thread(gate_from_args, args)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     config = KiroCrewConfig.load()
     provider_factory = build_provider_factory(config)
 
     provider_kwargs = await _eval_provider_kwargs(args, config)
+    # Imported here, not at the top: ``kiro_crew.cli_commands`` serves this module's
+    # module-level names, and it may serve only names an owner defines.
+    from kiro_crew.config.loader import DEFAULT_MODEL
+    from kiro_crew.eval.runner import ModelNotOffered
+
+    # ``auto`` pins nothing: a default the session inherits and the backend refuses
+    # was not asked for, so only a named model is judged.
+    model = (getattr(args, "model", None) or "").strip()
     runner = EvalRunner(
         provider_factory=provider_factory,
         judge_enabled=getattr(args, "judge", False),
         provider_kwargs=provider_kwargs,
         # The gate judges each call as the agent the sessions run as, as chat does.
         gate_agent=str(provider_kwargs.get("crew_agent") or provider_kwargs.get("agent") or ""),
+        requested_model="" if model == DEFAULT_MODEL else model,
     )
     rounds: list[list[ScenarioResult]] = []
-    for run_index in range(1, repeat + 1):
-        if repeat > 1:
-            print(f"Run {run_index}/{repeat}")
-        rounds.append(await runner.run_scenarios(scenarios))
+    try:
+        for run_index in range(1, repeat + 1):
+            if repeat > 1:
+                print(f"Run {run_index}/{repeat}")
+            rounds.append(await runner.run_scenarios(scenarios))
+    except ModelNotOffered as exc:
+        # Nothing is scored or saved: the results would name a model that never ran.
+        print(f"Error: {safe_terminal_line(str(exc))}", file=sys.stderr)
+        sys.exit(1)
 
     # LLM Judge scoring
     if getattr(args, "judge", False):
@@ -336,7 +388,9 @@ async def _run_eval(args: argparse.Namespace) -> None:
             )
 
     overall = sum(1 for r in results if r.passed)
-    print(f"\nOverall: {overall}/{len(results)} scenarios passed")
+    from kiro_crew.eval.runner import not_evaluated_note
+
+    print(f"\nOverall: {overall}/{len(results)} scenarios passed{not_evaluated_note(results)}")
 
     # Save results
     results_dir = Path.cwd() / "eval_results"
@@ -372,19 +426,33 @@ async def _run_eval(args: argparse.Namespace) -> None:
             baseline.print_comparison(found, gate.max_drop)
             reasons = found.reasons
             # The gate only adds: a regression fails the run, and so does every failure.
-            failed_run = failed_run or bool(found.regressions)
+            failed_run = failed_run or bool(found.regressions or found.not_evaluated)
         if junit_path:
             await asyncio.to_thread(baseline.write_junit, junit_path, rows, reasons)
 
     if failed_run:
-        # A failed scenario, or a score below the baseline when one is given, must fail
-        # the command, so `kirocrew eval && next` stops and a script can gate on it.
-        # The report is already on disk.
+        # A failed or not evaluated scenario, or a score below the baseline when one is
+        # given, must fail the command, so `kirocrew eval && next` stops and a script
+        # can gate on it. The report is already on disk.
         sys.exit(1)
 
 
 #: Flags that only mean something after ``kirocrew eval run`` (dest names).
-_EVAL_RUN_ONLY = ("suite", "tier", "harness", "case_ids", "eval_home", "out", "json", "check")
+_EVAL_RUN_ONLY = (
+    "suite",
+    "tier",
+    "harness",
+    "case_ids",
+    "eval_home",
+    "out",
+    "json",
+    "check",
+    "use_operator_credentials",
+    "keep_run_logs",
+    "crew_model",
+    "claude_model",
+    "effort",
+)
 #: Scenario flags ``kirocrew eval run`` does not take (dest names).
 _SCENARIO_ONLY = (
     "all_scenarios",
@@ -395,6 +463,8 @@ _SCENARIO_ONLY = (
     "baseline",
     "max_drop",
     "junit",
+    # Each harness names the model its own way: --crew-model and --claude-model.
+    "model",
 )
 
 
@@ -408,7 +478,12 @@ def _eval_run_flag_refusal(args: argparse.Namespace) -> str:
         if stray:
             return f"kirocrew eval run does not take --{stray[0].replace('_', '-')}"
         return ""
-    stray = [n for n in _EVAL_RUN_ONLY if getattr(args, n, None)]
+    stray = [
+        n
+        for n in _EVAL_RUN_ONLY
+        # `capture KEY --out FILE` names the scenario file it writes.
+        if getattr(args, n, None) and not (n == "out" and names[:1] == ["capture"])
+    ]
     if stray:
         return f"--{stray[0].replace('_', '-')} needs kirocrew eval run"
     return ""
@@ -418,7 +493,7 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     """``kirocrew eval run --suite tasks``: run or ``--check`` the task cases; the exit code.
 
     Exit: 0 every scored run passed, 1 a run FAILED (or none was scored), 2 usage,
-    3 preflight refused (rfc-builtin-eval.md §3.4).
+    3 preflight refused, or ``--check`` off POSIX (rfc-builtin-eval.md §3.4).
     """
     import os
 
@@ -438,6 +513,10 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
         print(safe_terminal_line(f"Error: no cases under {suite_dir}/cases."), file=sys.stderr)
         return 2
     if args.check:
+        refusal = tasks.platform_refusal()
+        if refusal:
+            print(f"Refused: {refusal}", file=sys.stderr)
+            return 3
         problems = tasks.check_cases(cases)
         for line in problems:
             print(safe_terminal_line(f"FAIL {line}"), file=sys.stderr)
@@ -450,9 +529,39 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(safe_terminal_line(f"Error: {exc}"), file=sys.stderr)
         return 2
+    import copy
+
+    from kiro_crew.effort import is_valid_effort
+    from kiro_crew.eval import arms as eval_arms
+
+    effort = getattr(args, "effort", None) or eval_arms.EFFORT
+    if not is_valid_effort(effort):
+        print(safe_terminal_line(f"Error: unknown --effort {effort!r}."), file=sys.stderr)
+        return 2
+    # One model and one effort on every arm, so the arms compare (each its own spelling).
+    crew_model = getattr(args, "crew_model", None) or eval_arms.CREW_MODEL
+    claude_model = getattr(args, "claude_model", None) or eval_arms.CLAUDE_MODEL
+    if eval_arms.AUTO_MODEL in (crew_model.lower(), claude_model.lower()):
+        print("Error: an eval pins a concrete model; 'auto' names none.", file=sys.stderr)
+        return 2
+    models = {
+        eval_arms.CrewChatArm.name: crew_model,
+        eval_arms.CrewConductorArm.name: crew_model,
+        eval_arms.ClaudeCodeArm.name: claude_model,
+    }
+    arms = [copy.copy(arm) for arm in arms]  # never the shared ARMS instances
+    operator = bool(getattr(args, "use_operator_credentials", False))
+    for arm in arms:
+        arm.effort = effort
+        arm.operator_credentials = operator
+    if operator:
+        print(safe_terminal_line(tasks.OPERATOR_RISK_LINE), file=sys.stderr)
+    keep_logs = bool(getattr(args, "keep_run_logs", False))
+    if keep_logs:
+        print(tasks.KEEP_RUN_LOGS_LINE, file=sys.stderr)
     if not args.eval_home:
         print(
-            "Error: --suite tasks needs --eval-home DIR; task arms never run in your own home.",
+            "Error: --suite tasks needs --eval-home DIR; each run gets a fresh home under it.",
             file=sys.stderr,
         )
         return 2
@@ -477,13 +586,22 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     mkdirs_owner_only(eval_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     records = tasks.run_batch(
-        cases, arms, args.repeat, eval_root, out_dir, suite_dir, args.model or "", env
+        cases,
+        arms,
+        args.repeat,
+        eval_root,
+        out_dir,
+        suite_dir,
+        models,
+        env,
+        keep_logs=keep_logs,
     )
     rows = tasks.summarize(records, tasks.requested_runs(cases, args.repeat))
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     summary: dict[str, object] = {
         "timestamp": ts,
         "suite": "tasks",
+        "credentials": tasks.OPERATOR_RISK_LINE if operator else "eval-only",
         "summary": rows,
         "runs": records,
     }

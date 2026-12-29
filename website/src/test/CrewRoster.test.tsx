@@ -159,6 +159,8 @@ const OTHER_CREW = {
   workspace: 'oncall',
   memory_store: 'oncall-mem',
   model: 'claude-opus-5',
+  // What `GET /api/agents` reports for a Bot whose crew pin is that model.
+  own_model: 'claude-opus-5',
 }
 
 const AGENTS_RESPONSE = { agents: [DEFAULT_CREW, OTHER_CREW], default_agent: 'kirocrew' }
@@ -370,6 +372,20 @@ describe('crew roster — filtering', () => {
     // Distinct copy from the filter case — a first run is not a failed search.
     expect(screen.getByTestId('empty-state-title')).not.toHaveTextContent('match your filter')
     expect(screen.queryAllByTestId('crew-card')).toHaveLength(0)
+  })
+
+  it('does not say there are no bots when the roster read fails', async () => {
+    mockApi.kirocrewAgents.mockRejectedValue(new Error('gateway unreachable'))
+    renderPage()
+    expect(await screen.findByTestId('crews-roster-load-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('pages.kiroCrewAgentsPage.create_your_first_crew') })).not.toBeInTheDocument()
+  })
+
+  it('does not say there are no bots before the first roster read returns', () => {
+    mockApi.kirocrewAgents.mockImplementation(() => new Promise(() => {}))
+    renderPage()
+    expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
   })
 
   it('does not flash the empty state while an invalidateQueries-driven refetch is in flight', async () => {
@@ -606,14 +622,15 @@ describe('crew editor — save', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Save changes' }))
 
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalled())
+    // No model or effort: they did not change, and sending them would undo the
+    // model the Bot's own chat picked with /model (#47523).
     expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', {
       display_name: 'Pager',
+      description: '',
       kiro_agent: 'oncall-agent',
       workspace: 'oncall',
       memory_store: 'oncall-mem',
       triggers: '',
-      model: 'claude-opus-5',
-      reasoning_effort: '',
       session_color: '',
       avatar: {},
     })

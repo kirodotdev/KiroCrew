@@ -38,6 +38,12 @@ _QUOTE = {
 }
 
 
+def _sans_author(meta):
+    """*meta* without the server-stamped Shared Crew author, which every person's
+    send now carries (``shared_crew.attribution``); these tests pin the rest."""
+    return {k: v for k, v in (meta or {}).items() if k != "author"}
+
+
 def _make_state() -> DashboardState:
     state = DashboardState.__new__(DashboardState)
     state._slots = {}
@@ -198,6 +204,12 @@ async def _post(state, slot_key, message, meta, **extra):
         return await resp.json()
 
 
+def _frame_meta(frame):
+    """A ``queue_push`` frame's meta without the sender stamp a person's send
+    carries (``test_queue_author_meta.py`` covers that stamp)."""
+    return {k: v for k, v in (frame.get("meta") or {}).items() if k != "author"}
+
+
 class TestQuoteThroughTheHandler:
     @pytest.mark.asyncio
     async def test_busy_slot_entry_and_push_frame_carry_the_bounded_quote(
@@ -210,7 +222,7 @@ class TestQuoteThroughTheHandler:
         entry = next(i for i in slot._queue if i["content"] == "> q\n\nwhy?")
         assert entry["meta"]["quote"] == _QUOTE
         frames = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_push"]
-        assert frames and frames[-1]["meta"] == {"quote": _QUOTE, "sendId": "s-1"}
+        assert frames and _frame_meta(frames[-1]) == {"quote": _QUOTE, "sendId": "s-1"}
 
     @pytest.mark.asyncio
     async def test_an_oversized_quote_is_dropped_on_the_busy_path_too(self, tmp_path, monkeypatch):
@@ -239,7 +251,7 @@ class TestQuoteThroughTheHandler:
             steer=True,
         )
         assert body.get("steered") is True
-        assert slot._steer_attachment_meta["> q\n\nwhy?"] == {
+        assert _sans_author(slot._steer_attachment_meta["> q\n\nwhy?"]) == {
             "files": ["/tmp/a.pdf"],
             "quote": _QUOTE,
         }
@@ -269,7 +281,10 @@ class TestQuoteThroughTheHandler:
             if c.args and c.args[0] == "queue_pop"
         ]
         pop = next(p for p in pops if p.get("content") == "> q\n\nwhy?")
-        assert pop["meta"] == {"files": ["/tmp/a.pdf"], "quote": _QUOTE}
+        assert {k: v for k, v in pop["meta"].items() if k != "author"} == {
+            "files": ["/tmp/a.pdf"],
+            "quote": _QUOTE,
+        }
 
     @pytest.mark.asyncio
     async def test_the_drained_row_s_quote_follows_the_row_s_redaction_rule(

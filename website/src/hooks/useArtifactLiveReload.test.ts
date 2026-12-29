@@ -33,7 +33,7 @@ class MockEventSource {
   }
 }
 
-/** Fire one watch frame carrying the (deliberately ignored) new file content. */
+/** Fire one watch frame carrying the new file content, which is never rendered. */
 function emitChange(content: string): void {
   act(() => {
     MockEventSource.instances[0].onmessage?.({ data: JSON.stringify({ content, mtime: 2 }) })
@@ -219,6 +219,31 @@ describe('useArtifactLiveReload in a side-panel tab', () => {
     // Staying visible owes nothing more.
     tab.rerender({ active: true })
     expect(invalidate).toHaveBeenCalledTimes(1)
+  })
+
+  it('a connect-time frame equal to the cached artifact refetches only while a read is in flight', async () => {
+    queryClient.setQueryData(['artifact', SLUG], { content: 'same' })
+    const tab = renderTab(true)
+    frame('same', 1)
+    await runDebounce()
+    expect(invalidate).not.toHaveBeenCalled()
+
+    // A read still in flight may have caught the file mid-write and lands after
+    // the frame, so the equal frame cannot vouch for what the cache will hold.
+    let release: (value: { content: string }) => void = () => {}
+    const inFlight = queryClient.fetchQuery({
+      queryKey: ['artifact', SLUG],
+      queryFn: () => new Promise<{ content: string }>((resolve) => { release = resolve }),
+    })
+    tab.rerender({ active: false })
+    tab.rerender({ active: true })
+    invalidate.mockClear()
+    expect(queryClient.getQueryState(['artifact', SLUG])?.fetchStatus).toBe('fetching')
+    frame('same', 2)
+    await runDebounce()
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact', SLUG] })
+    release({ content: 'same' })
+    await inFlight
   })
 
   it('does not refetch on mount: the artifact query is the read a mount owes', async () => {

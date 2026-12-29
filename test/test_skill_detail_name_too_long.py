@@ -2,22 +2,26 @@
 
 The URL name reaches the loader unbounded, and the loader's first ``exists()`` /
 ``is_dir()`` on ``<root>/<name>`` raises when the filesystem refuses the path for
-its length. That escaped the handler as an uncoded 500. The handler now maps the
+its length. That escaped the handler as an uncoded 500. The handler maps the
 filesystem's own too-long refusal onto the coded 400 ``POST /api/skills`` already
-answers, and leaves every other ``OSError`` as it was.
+answers. A PUT whose skill folder refuses writes gets an actionable coded 503;
+other ``OSError`` values keep their prior handling.
 """
 
 from __future__ import annotations
 
 import errno
 import json
+import os
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 import kiro_crew.dashboard.handlers.prompts as prompts_mod
+from kiro_crew import platform_compat
 from kiro_crew.skills import SkillsLoader
 
 
@@ -55,10 +59,12 @@ class _FakeRequest:
 class _RaisingSkills:
     """A loader whose every verb raises *exc*, standing in for the filesystem."""
 
+    _dir = "/skills"
+
     def __init__(self, exc: BaseException) -> None:
         self.exc = exc
 
-    def load_skill(self, name: str) -> str | None:
+    def load_skill(self, name: str, **_kw) -> str | None:
         raise self.exc
 
     def update_skill(self, name: str, content: str) -> bool:
@@ -75,6 +81,14 @@ def _use(monkeypatch, skills) -> None:
 async def _call(method: str, name: str):
     body = {"content": "body"} if method == "PUT" else None
     return await prompts_mod.api_skill_detail(_FakeRequest(method, name, body))
+
+
+async def _put_without_write_error(name: str = "my-skill"):
+    """Call PUT, failing as an assertion when a filesystem error escapes."""
+    try:
+        return await _call("PUT", name)
+    except OSError as exc:
+        pytest.fail(f"skill save error escaped: {exc!r}")
 
 
 def _is_name_too_long(resp) -> bool:
@@ -113,11 +127,88 @@ class TestMappedRefusal:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", VERBS)
-    async def test_any_other_oserror_still_raises(self, monkeypatch, sel, method):
+    @pytest.mark.parametrize(
+        "exc",
+        (
+            PermissionError(errno.EACCES, "denied"),
+            PermissionError(errno.EPERM, "not permitted"),
+            OSError(errno.EROFS, "read-only filesystem"),
+        ),
+    )
+    async def test_a_put_to_an_unwritable_skill_folder_is_actionable(self, monkeypatch, sel, exc):
+        _use(monkeypatch, _RaisingSkills(exc))
+
+        response = await _put_without_write_error()
+
+        expected_folder = os.path.join("/skills", "my-skill")
+        assert response.status == 503
+        assert json.loads(response.body) == {
+            "error": f"Make '{expected_folder}' writable, then press Save again.",
+            "code": "skill_write_failed",
+        }
+        kwargs = sel.log_tool_invocation.call_args.kwargs
+        assert kwargs["outcome"] == "error"
+        assert kwargs["metadata"] == {"name": "my-skill", "reason": "folder_not_writable"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ("GET", "DELETE"))
+    async def test_a_permission_error_on_other_verbs_still_raises(self, monkeypatch, sel, method):
         _use(monkeypatch, _RaisingSkills(PermissionError(errno.EACCES, "denied")))
         with pytest.raises(PermissionError):
             await _call(method, "my-skill")
+
+    @pytest.mark.asyncio
+    async def test_a_permission_error_while_reading_the_edit_base_still_raises(
+        self, monkeypatch, sel
+    ):
+        _use(monkeypatch, _RaisingSkills(PermissionError(errno.EACCES, "denied")))
+        request = _FakeRequest("PUT", "my-skill", {"content": "body", "base_hash": "0" * 64})
+
+        with pytest.raises(PermissionError):
+            await prompts_mod.api_skill_detail(request)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("winerror", (32, 33))
+    async def test_a_windows_sharing_violation_still_raises(self, monkeypatch, sel, winerror):
+        exc = PermissionError(errno.EACCES, "file in use")
+        exc.winerror = winerror  # type: ignore[attr-defined]
+        _use(monkeypatch, _RaisingSkills(exc))
+        with pytest.raises(PermissionError):
+            await _call("PUT", "my-skill")
+
+    @pytest.mark.asyncio
+    async def test_windows_access_denied_checks_for_a_held_file(self, monkeypatch, sel):
+        exc = PermissionError(errno.EACCES, "access denied")
+        exc.winerror = 5  # type: ignore[attr-defined]
+        _use(monkeypatch, _RaisingSkills(exc))
+        loop_thread = threading.get_ident()
+        checked: list[tuple[str, int]] = []
+
+        def held_open_elsewhere(path) -> bool:
+            checked.append((os.fspath(path), threading.get_ident()))
+            return True
+
+        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", held_open_elsewhere)
+
+        with pytest.raises(PermissionError):
+            await _call("PUT", "my-skill")
+
+        assert [path for path, _thread_id in checked] == [
+            os.path.join("/skills", "my-skill", "SKILL.md")
+        ]
+        assert all(thread_id != loop_thread for _path, thread_id in checked)
+
+    @pytest.mark.asyncio
+    async def test_windows_access_denied_without_a_hold_is_actionable(self, monkeypatch, sel):
+        exc = PermissionError(errno.EACCES, "access denied")
+        exc.winerror = 5  # type: ignore[attr-defined]
+        _use(monkeypatch, _RaisingSkills(exc))
+        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _path: False)
+
+        response = await _put_without_write_error()
+
+        assert response.status == 503
+        assert json.loads(response.body)["code"] == "skill_write_failed"
 
 
 @pytest.mark.skipif(
@@ -138,8 +229,18 @@ class TestRealLoader:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", VERBS)
-    async def test_a_300_character_name_is_a_coded_400(self, loader, sel, method):
-        assert _is_name_too_long(await _call(method, "a" * 300))
+    async def test_a_300_character_name_is_a_400_or_a_404_by_the_probe(
+        self, loader, sel, method, tmp_path
+    ):
+        """The coded 400 where the existence probe raises (CPython 3.12 and 3.13); from
+        3.14 the probe answers "absent" and the name is a 404, never a 500."""
+        name = "a" * 300
+        try:
+            (tmp_path / "skills" / name).exists()
+        except OSError:
+            assert _is_name_too_long(await _call(method, name))
+        else:
+            assert (await _call(method, name)).status == 404
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", VERBS)

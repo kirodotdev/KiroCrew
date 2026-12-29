@@ -150,6 +150,7 @@ describe('JobForm local zone', () => {
     )
     await waitFor(() => expect(tzTrigger()).toHaveTextContent('Local (follows this computer, now Asia/Shanghai)'))
 
+    fireEvent.change(screen.getByLabelText('Time limit in minutes'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateCron).toHaveBeenCalled())
     expect(vi.mocked(api.updateCron).mock.calls.at(-1)![1]).not.toHaveProperty('timezone')
@@ -219,6 +220,7 @@ describe('JobForm when the default zone cannot be read', () => {
     ).toBeInTheDocument()
     expect(tzTrigger()).toHaveTextContent('Default zone')
 
+    fireEvent.change(screen.getByLabelText('Time limit in minutes'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.updateCron).toHaveBeenCalled())
     expect(vi.mocked(api.updateCron).mock.calls.at(-1)![1]).not.toHaveProperty('timezone')

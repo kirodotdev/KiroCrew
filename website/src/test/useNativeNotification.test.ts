@@ -8,8 +8,12 @@ import { useNativeNotification } from '../hooks/useNativeNotification'
 // permission request) without standing up the full Redux tree.
 let notifCount = 0
 let latestNotif: Record<string, unknown> | null = null
+const NO_SLOTS: unknown[] = []
+// One store object for every render, as react-redux hands out.
+const STORE = { getState: () => ({ dashboard: { slots: NO_SLOTS } }) }
 
 vi.mock('../store', () => ({
+  useAppStore: () => STORE,
   useAppSelector: (sel: (s: unknown) => unknown) => {
     const state = {
       notifications: {
@@ -112,6 +116,36 @@ describe('useNativeNotification', () => {
       tag: 'kirocrew-notif',
       data: { url: '/' },
     })
+  })
+
+  it("titles a Crew API app's note with the app's name, its own title leading the body", () => {
+    setNotification('granted')
+    notifCount = 1
+    latestNotif = {
+      title: 'Kiro Crew: sign in again',
+      body: 'Open **this** link.',
+      channel: 'system.crew_api',
+      source: 'crew-api:grt_1',
+      crew_api_app: 'Notely',
+    }
+
+    renderHook(() => useNativeNotification('Kiro', '/avatar.png'))
+
+    const Ctor = (globalThis as unknown as { Notification: ReturnType<typeof vi.fn> }).Notification
+    expect(Ctor).toHaveBeenCalledWith('From Notely', expect.objectContaining({
+      body: 'Kiro Crew: sign in again\nOpen this link.',
+    }))
+  })
+
+  it('keeps the title of a note that only claims an app name in its meta', () => {
+    setNotification('granted')
+    notifCount = 1
+    latestNotif = { title: 'Hi', body: 'there', channel: 'app.x', source: 'app:x', crew_api_app: 'Notely' }
+
+    renderHook(() => useNativeNotification('Kiro', '/avatar.png'))
+
+    const Ctor = (globalThis as unknown as { Notification: ReturnType<typeof vi.fn> }).Notification
+    expect(Ctor).toHaveBeenCalledWith('Hi', expect.objectContaining({ body: 'there' }))
   })
 
   it('swallows an unsupported-platform throw from the constructor', () => {

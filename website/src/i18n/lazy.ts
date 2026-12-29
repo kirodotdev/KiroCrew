@@ -4,7 +4,7 @@
  * Importing it installs a loader that fetches one catalog as its own chunk the
  * first time that language is needed, and re-exports the runtime API, so a
  * caller needs exactly one import. `main.tsx` boots through it; `./all` is the
- * eager twin the catalog-auditing tests and the crew-companion / Mochi app
+ * eager twin the catalog-auditing tests and the Mochi app
  * windows use. Why a language is always registered before it renders:
  * `./index`'s header.
  */
@@ -37,6 +37,7 @@ const AUTHORED_LOADERS: Record<string, () => Promise<CatalogModule>> = {
   ru: () => import('./locales/ru.json'),
   de: () => import('./locales/de.json'),
   ja: () => import('./locales/ja.json'),
+  tr: () => import('./locales/tr.json'),
   ko: () => import('./locales/ko.json'),
   it: () => import('./locales/it.json'),
 }
@@ -49,11 +50,13 @@ export const CATALOG_LOADERS: Record<string, () => Promise<CatalogModule>> = imp
   ? { ...AUTHORED_LOADERS, 'en-XA': () => import('./locales/en-XA.json') }
   : AUTHORED_LOADERS
 
+// `en-rest`: the English keys the first load leaves out (./enRest). Its loader
+// recovers from a failed fetch itself, so a failure must not reload the page.
 const CATALOG_CHUNK_ERROR_RE = new RegExp(
-  `(?:^|/)(?:${Object.keys(CATALOG_LOADERS).join('|')})-[A-Za-z0-9_-]{8}\\.js(?:[?#\\s]|$)`,
+  `(?:^|/)(?:${[...Object.keys(CATALOG_LOADERS), 'en-rest'].join('|')})-[A-Za-z0-9_-]{8}\\.js(?:[?#\\s]|$)`,
 )
 
-/** True only when a dynamic-import error names one of this entry's catalog chunks. */
+/** True only when a dynamic-import error names one of this entry's catalog chunks, the English rest included. */
 export function isCatalogChunkError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('message' in error)) return false
   const message = (error as { message?: unknown }).message

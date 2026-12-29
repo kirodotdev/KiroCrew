@@ -30,8 +30,16 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.apps.execution import app_execution_denied
 from kiro_crew.apps.manager import apps_dir
-from kiro_crew.apps.registry import NATIVE_WINDOWS_HOOK_REFUSAL, minimal_env
+from kiro_crew.apps.registry import (
+    NATIVE_WINDOWS_HOOK_REFUSAL,
+    NO_BASH_HOOK_REFUSAL,
+    hook_bash,
+    minimal_env,
+)
+from kiro_crew.apps.registry_pipeline.checkout import _kill_process_group
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.sandbox import (
+    app_backend_secret_mask_targets,
     cgroup_scope_argv,
     create_subprocess_limited,
     wrap_argv,
@@ -54,13 +62,18 @@ async def run_lifecycle_script(
     timeout: int = 30,
     extra_env: dict[str, str] | None = None,
     action: str = "lifecycle_script",
+    writes_app: bool = True,
 ) -> dict[str, Any]:
     """Run a lifecycle script (onEnable/onDisable/onUninstall) in the app directory.
 
+    ``writes_app=False`` (a client app's launch hook) keeps the app folder sealed and
+    the user's own config, so the hook finds and uses what the user installed.
     Returns dict with ``output`` (str) and ``failed`` (bool).
     """
     app_root = apps_dir() / app_name
-    denied = app_execution_denied(
+    # Off-loop: a granted app's admission reads its installed row (``get_app``).
+    denied = await asyncio.to_thread(
+        app_execution_denied,
         app_name,
         action=action,
         app_root=app_root,
@@ -70,13 +83,20 @@ async def run_lifecycle_script(
         logger.warning("Refusing app %s lifecycle action %s: %s", app_name, action, denied)
         return {"output": denied, "failed": True, "denied": True}
 
-    if not app_root.is_dir():
+    # Both checks in one worker call: a stalled app filesystem must not stall the loop.
+    is_dir, is_link = await asyncio.to_thread(
+        lambda: (app_root.is_dir(), platform_compat.is_link_or_junction(app_root))
+    )
+    if not is_dir:
         return {"output": f"app directory not found: {app_root}", "failed": True}
+    # A linked app folder would hand this script the write carve-out for its target.
+    if is_link:
+        return {"output": f"app directory is a link: {app_root}", "failed": True}
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.
     # ``run_lifecycle_script`` runs ``onEnable`` / ``onDisable`` / ``onUninstall``
-    # through ``/bin/bash -c`` (``set -euo pipefail`` prepended), and native
-    # Windows has no ``/bin/bash``. Refuse before any spawn with a clear reason —
+    # through ``bash -c`` (:func:`hook_bash`, ``set -euo pipefail`` prepended), and
+    # native Windows has no ``/bin/bash``. Refuse before any spawn with a clear reason —
     # the same shape as ``backend.py`` refusing an exec (shell launcher) backend
     # on native Windows — rather than letting the spawn fail opaquely and read as
     # the app's own script breaking. The reason reaches the user through the
@@ -94,13 +114,37 @@ async def run_lifecycle_script(
         )
         return {"output": NATIVE_WINDOWS_HOOK_REFUSAL, "failed": True}
 
+    bash = await asyncio.to_thread(hook_bash)
+    if bash is None:
+        logger.warning("App %s lifecycle action %s not run: no bash found", app_name, action)
+        return {"output": NO_BASH_HOOK_REFUSAL, "failed": True}
+
     safe_script = f"set -euo pipefail\n{script}"
-    base_cmd = ["/bin/bash", "-c", safe_script]
-    sandboxed_cmd, cleanup = await wrap_argv_async(base_cmd, mode="standard", _prepare=wrap_argv)
+    base_cmd = [bash, "-c", safe_script]
+    # The script is app-authored text: it must not read the gateway's secret files.
+    sandboxed_cmd, cleanup = await wrap_argv_async(
+        base_cmd,
+        mode="standard",
+        _prepare=wrap_argv,
+        extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+        # The one app folder this script writes (``node_modules``, ``.venv``); every
+        # app's folder is read-only to a sandboxed spawn (``sandbox_app_seal``).
+        extra_writable_dirs=(str(app_root),) if writes_app else (),
+    )
     sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
     env = minimal_env(NONINTERACTIVE="1")
     if extra_env:
         env.update(extra_env)
+    # The script writes its app folder: it reads no user config a sandboxed shell wrote.
+    # Made and removed off the loop: the script can fill the fresh caches.
+    try:
+        user_cfg, cfg_env = await asyncio.to_thread(_enter_user_config, str(app_root), writes_app)
+    except OSError as exc:
+        # Same contract as a failed spawn below: callers roll back on ``failed``.
+        _unlink_quietly(cleanup)
+        logger.warning("App %s lifecycle action %s could not start", app_name, action)
+        return {"output": f"script could not be started: {exc}", "failed": True}
+    env.update(cfg_env)
     try:
         # Process-group isolation for timeout tree-kill. Pass both flags explicitly
         # (NOT **dict unpack — breaks mypy's Popen overload resolution on the build
@@ -128,25 +172,10 @@ async def run_lifecycle_script(
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             output = (stdout or b"").decode(errors="replace").strip()
             lines = output.split("\n")
-            output = "\n".join(lines[-20:])  # last 20 lines
+            output = "\n".join(lines[-20:])
         except asyncio.TimeoutError:
-            try:
-                # killpg on POSIX, taskkill /T on Windows — via platform_compat.
-                # Async variant offloads the Windows taskkill spawn to
-                # subprocess_executor so this lifecycle-script timeout path
-                # never blocks the event loop on taskkill.exe. SIGTERM first so
-                # a script's cleanup trap can run.
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGTERM)
-            except OSError:
-                pass
-            # Bounded grace: drain pipes while the trap runs. communicate()
-            # returns once the child exits; a script that ignores the TERM
-            # outlives the grace and is escalated to a SIGKILL tree kill with
-            # a bounded, pipe-draining reap.
-            with contextlib.suppress(Exception, asyncio.TimeoutError):
-                await asyncio.wait_for(proc.communicate(), timeout=_TERM_GRACE_SECS)
-            if proc.returncode is None:
-                await platform_compat.kill_and_reap(proc)
+            # SIGTERM first so a cleanup trap can run, then SIGKILL what is left.
+            await _kill_process_group(proc, grace=_TERM_GRACE_SECS)
             return {"output": f"script timed out after {timeout}s", "failed": True}
         except asyncio.CancelledError:
             # The script runs in its own session, so once this coroutine stops
@@ -156,11 +185,31 @@ async def run_lifecycle_script(
                 await platform_compat.kill_and_reap(proc)
             raise
     finally:
-        if cleanup:
-            try:
-                os.unlink(cleanup)
-            except OSError:
-                pass
+        # A cancel here still lets the worker thread finish the removal.
+        await asyncio.to_thread(user_cfg.close)
+        _unlink_quietly(cleanup)
 
     failed = bool(proc.returncode and proc.returncode != 0)
     return {"output": output, "failed": failed}
+
+
+def _enter_user_config(
+    app_root: str, writes_app: bool = True
+) -> tuple[contextlib.ExitStack, dict[str, str]]:
+    """Enter :func:`isolated_user_config` and return the stack that removes it."""
+    stack = contextlib.ExitStack()
+    if not writes_app:
+        return stack, {}
+    try:
+        return stack, stack.enter_context(isolated_user_config(app_root))
+    except BaseException:
+        stack.close()
+        raise
+
+
+def _unlink_quietly(path: str | None) -> None:
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass

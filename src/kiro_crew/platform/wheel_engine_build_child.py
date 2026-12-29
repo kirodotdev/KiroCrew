@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Callable, Mapping
 
+from kiro_crew import step_progress
 from kiro_crew.platform.wheel_engine_contract import (
     _NO_CONTEXT,
     WheelUpdateError,
@@ -100,7 +101,8 @@ def _spawn_build_child(
     given, reaches the child through an anonymous file too, and *extra_fds*
     are inherited beside the lock's descriptor (openssl reads its key and
     signature from them as ``/dev/fd/N``). *env_overrides* are set on top of
-    that environment.
+    that environment. :attr:`_BuildContext.progress`, when set, is called with the
+    whole seconds the child has run, every ``step_progress.PROGRESS_SECS``.
 
     The group is killed when *timeout* passes, when the cancel is set
     (synchronously, inside :meth:`ApplyCancel.set`), and when this call is
@@ -152,13 +154,19 @@ def _spawn_build_child(
         try:
             if ctx.cancel is not None:
                 undo = ctx.cancel.on_set(lambda: _kill("cancel"))
-            deadline = time.monotonic() + timeout
+            started = time.monotonic()
+            deadline = started + timeout
+            report_at = started + step_progress.PROGRESS_SECS
             while True:
                 with guard:
                     if proc.poll() is not None:
                         break
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if now >= deadline:
                     _kill("timeout")
+                elif ctx.progress is not None and now >= report_at:
+                    ctx.progress(int(now - started))
+                    report_at = now + step_progress.PROGRESS_SECS
                 time.sleep(_REAP_POLL_SECS)
         except BaseException as exc:
             _kill("interrupted")

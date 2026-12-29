@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { render, waitFor } from '@testing-library/react'
+import { namedCeiling } from './namedCeiling'
 
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { __resetRendererCache } from '../components/ExcalidrawBlock'
@@ -28,6 +29,10 @@ const fence = (body: string) => '```excalidraw\n' + body + '\n```'
 // Lucide icons in surrounding chrome (CodeBlock's toolbar ships one), and `role`
 // is only set when the scene has text to name it with.
 const DIAGRAM = 'svg[data-excalidraw-scene]'
+
+// Chain: ExcalidrawBlock effect -> dynamic import('../lib/excalidrawScene') -> render -> SVG install (or the
+// failure box). A wait behind that lazy boundary carries an explicit ceiling instead of the 1000 ms default.
+const EXCALIDRAW_DRAWN = namedCeiling('EXCALIDRAW_DRAWN', 5000)
 
 describe('excalidraw fenced blocks in chat', () => {
   beforeEach(() => { __resetRendererCache() })
@@ -63,6 +68,30 @@ describe('excalidraw fenced blocks in chat', () => {
       <MarkdownRenderer content={'```json\n{"elements":[]}\n```'} />,
     )
     await waitFor(() => expect(container.textContent).toContain('elements'))
+    expect(container.querySelector(DIAGRAM)).toBeNull()
+  })
+
+  it('marks the diagram block as one its bubble spans the column for, before and after the scene is drawn', async () => {
+    const { container } = render(<MarkdownRenderer content={fence(SCENE)} />)
+    expect(container.querySelector(DIAGRAM)).toBeNull()
+    expect(container.querySelectorAll('[data-fills-bubble]')).toHaveLength(1)
+    await waitFor(() => expect(container.querySelector(DIAGRAM)).not.toBeNull(), EXCALIDRAW_DRAWN)
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector(DIAGRAM)).not.toBeNull()
+  })
+
+  it('marks the failure box the same way', async () => {
+    const { container } = render(<MarkdownRenderer content={fence('{"elements": [ oops')} />)
+    await waitFor(() => expect(container.querySelector('pre')?.textContent).toContain('oops'), EXCALIDRAW_DRAWN)
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector('pre')).not.toBeNull()
+  })
+
+  it('marks the streaming diagram placeholder as one its bubble spans the column for, as mermaid does', () => {
+    const { container } = render(<MarkdownRenderer content={'```excalidraw\n{"elements":['} streaming />)
+    expect(container.querySelectorAll('[data-fills-bubble]')).toHaveLength(1)
     expect(container.querySelector(DIAGRAM)).toBeNull()
   })
 })

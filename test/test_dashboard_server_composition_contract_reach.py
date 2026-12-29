@@ -44,8 +44,8 @@ from dashboard_server_composition_contract_helpers import (
     _owner_sources,
     _run_child,
     _type_checking_nodes,
-    _within,
 )
+from facade_borrow_helpers import borrowed_owners, imported_owners
 from source_corpus import iter_statements, repo_files_named, repo_root
 
 import kiro_crew.dashboard.server as server
@@ -62,8 +62,10 @@ def _package_of(path: Path) -> str:
 
 
 def test_nothing_but_the_facade_imports_an_owner() -> None:
-    """The server module is the one import path and the one patch surface."""
-    importers = []
+    """The server module is the one import path and the one patch surface. The first stage
+    runs copies of owner functions before the server is loaded, and imports the owners it
+    borrows and no other."""
+    importers = {}
     for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
         resolved = path.resolve()
         if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
@@ -71,12 +73,12 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
         text = path.read_text(encoding="utf-8")
         if "server_runtime" not in text:
             continue
-        importers.extend(
-            f"{path.relative_to(_SRC)}:{node.lineno}"
-            for node, target in _import_targets(ast.parse(text), _package_of(path))
-            if _within(target, _OWNER_PACKAGE)
-        )
-    assert importers == []
+        targets = _import_targets(ast.parse(text), _package_of(path))
+        if owners := imported_owners(targets, _OWNER_PACKAGE):
+            importers[path.relative_to(_SRC).as_posix()] = owners
+    borrower = "kiro_crew/dashboard/first_stage.py"
+    borrowed = borrowed_owners((_SRC / borrower).read_text(encoding="utf-8"), _OWNER_PACKAGE)
+    assert borrowed and importers == {borrower: borrowed}
 
 
 #: The one runtime project import an owner keeps, as ``file_api``'s ``git_panel`` keeps
@@ -638,7 +640,6 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
         "KiroCrewConfig",
         "DashboardState",
         "_bind_once",
-        "_start_site",
         "_reserve_dashboard_port",
         "_start_unix_site",
         "_extra_frame_ancestors",
@@ -658,21 +659,27 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
 #: layer and the factory that built it. The order is a security contract: latency is
 #: outermost, the relay-path header rule is next so it reads a verified handover before
 #: any inner layer, the client-sent relay-header strip sits just inside it so no inner
-#: layer reads a client-sent relay header, the
+#: layer reads a client-sent relay header, the entry gate (dashboard only, the one
+#: chain beside which the entry port opens) is next so a request on the
+#: entry port is marked before any layer that refuses or routes, the
 #: deny-audit boundary is outer to every barrier that can refuse, the app web origin
 #: router is outer to the host canonicalization and the ``Host`` barrier, the SEL request
 #: audit is inner to them, the redaction audience sits right after token auth, the
 #: per-slot ownership checkpoint is inner to token auth and the audit record, and the
 #: workflow and crewmate-prune gates, the Shared Crew
-#: team-config gate and the change-card hook (innermost, after auth has classified
-#: the caller) are appended after the explicit list.
+#: team-config gate, the change-card hook and the teammate rule gate (innermost, after
+#: auth has classified the caller) are appended after the explicit list.
 _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
+    ("contract_refusals_middleware", "contract_refusals_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
+    ("entry_gate_middleware", "entry_gate_middleware"),
     ("deny_audit_middleware", "_make_deny_audit_middleware.<locals>."),
     ("app_web_origin_middleware", "build_app_web_origin_middleware.<locals>."),
+    ("relay_origin", "_relay_origin_middleware.<locals>."),
     ("host_canonical_redirect", "build_host_canonical_redirect.<locals>."),
     ("host_validation_middleware", "_make_host_validation_middleware.<locals>."),
     ("reject_compressed_body_middleware", "reject_compressed_body_middleware"),
@@ -682,15 +689,18 @@ _DASHBOARD_CHAIN = (
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_dashboard_middlewares.<locals>."),
     ("card_turn_delegation_middleware", "card_turn_delegation_middleware"),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("spa_fallback", "_install_dashboard_middlewares.<locals>."),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
     ("_crewmate_prune_gate", "_register_crewmate_prune_gate.<locals>."),
     ("team_config_middleware", "team_config_middleware"),
     ("_change_card_hook", "_register_change_card_hook.<locals>."),
+    ("teammate_rule_middleware", "teammate_rule_middleware"),
 )
 _API_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("deny_audit_middleware", "_make_deny_audit_middleware.<locals>."),
@@ -700,8 +710,10 @@ _API_CHAIN = (
     ("middleware", "token_auth_middleware.<locals>."),
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_api_middlewares.<locals>."),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("team_config_middleware", "team_config_middleware"),
+    ("teammate_rule_middleware", "teammate_rule_middleware"),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
 )
 
@@ -721,6 +733,7 @@ _DASHBOARD_HOOKS = {
         "_status_sink_shutdown",
         "_hooks_shutdown",
         "_contrib_shutdown",
+        "_stop_direct_tls",
         "_watchdog_shutdown",
         "_diag_recorder_shutdown",
         "_prevent_sleep_shutdown",
@@ -737,8 +750,9 @@ _DASHBOARD_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
-    "on_shutdown": ("_workflow_stop_publication",),
+    "on_shutdown": ("_stop_app_start", "_workflow_stop_publication"),
     "on_response_prepare": ("_finalize_asset_cache_control",),
 }
 _API_HOOKS = {
@@ -756,6 +770,7 @@ _API_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
     "on_shutdown": ("_workflow_stop_publication",),
     "on_response_prepare": (),
@@ -768,18 +783,21 @@ _API_HOOKS = {
 #: not reorder a step, drop one or move one across the bind; the boot phases the
 #: entrypoints now delegate to are names the base did not have, so only the calls
 #: they make count. A boot step added on purpose updates these with it.
+#: ``_strict_internal_api_paths`` is the first call each middleware installer makes: the
+#: strict set is built there, after ``_apply_builtin_adoptions`` in the dashboard boot, so
+#: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
-    set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
+    set_pending_consumed_hook set_skill_drafting_hook _register_lesson_change_hook set_lessons_changed_hook
     set_global_hook_store register_skill_read_observer
     wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
-    _wire_status_delta_sink register_status_delta_sink _precompute_telemetry
-    current_context
+    _wire_status_delta_sink register_status_delta_sink
     _apply_builtin_adoptions
     _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
-    _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -791,83 +809,95 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred
-    _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred
-    register_all subprocess_executor subprocess_executor subprocess_executor
-    subprocess_executor
+    _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred register_all _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred subprocess_executor subprocess_executor
     _register_deploy_routes
     setup_knowledge_routes setup_weixin_routes setup_feedback_routes
     setup_secrets_routes setup_whatsapp_routes setup_link_meta_routes bind_address_for
-    _reserve_dashboard_port subprocess_executor init_hooks_system safe_context_call
+    _reserve_dashboard_port subprocess_executor init_hooks_system register_pre_exec_stop safe_context_call
     current_context _register_dist_static_routes _dist_file_handler _dist_file_handler
     _dist_file_handler _dist_file_handler _dist_file_handler discover_app_window_entries
-    register_app_window_paths _install_asset_cache_control_finalizer
+    _install_asset_cache_control_finalizer
     tailnet_effective_allowed_logins tailnet_identity_unknown degraded_config_files
-    build_allowed_origins build_allowed_origins _make_host_validation_middleware
-    _make_csrf_middleware
+    install_relay_ingress build_allowed_origins build_allowed_origins
+    _make_host_validation_middleware _make_csrf_middleware
     _make_deny_audit_middleware resolve_dashboard_host build_host_canonical_redirect
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware _relay_origin_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_prevent_sleep_shutdown _register_listener_guard_shutdown
     _register_stt_hooks _register_own_host_warm _register_config_watch
     _register_instances_hooks _register_browser_harness_lifecycle _register_connections_warm_lifecycle
     _register_workflow_lifecycle _register_crewmate_prune_gate _register_change_card_hook
     _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    on_gateway_startup
     init_hook_reconciler async_safe_context_call current_context register_pre_exec_stop
-    _arm_listener_guard
-    _kick_crewmate_prune _kick_pinned_order_load _kick_default_app_installs
-    _kick_builtin_adoption_staging _kick_interrupted_update_sweep _kick_app_backend_backstop
-    _resolved_bound_port
+    register_pre_exec_stop register_pre_exec_stop
+    _arm_listener_guard _arm_entry_listener_guards _listener_closed_before_arming
+    _kick_crewmate_prune _kick_pinned_order_load
     _start_unix_site
     _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
-    _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
-    _kick_display_verdicts _kick_otel_crew_log_subscriber
-    load_loop_stall_exit_after register_pre_exec_stop
-    _arm_prevent_sleep_poll register_pre_exec_stop safety_override safety_override
-    safety_override
-    await_crewmate_prune_settled current_context record_boot_to_ready
+    _kick_config_watch
+    _arm_prevent_sleep_poll register_pre_exec_stop register_pre_exec_stop
+    safety_override safety_override safety_override
+    await_crewmate_prune_settled current_context sel setup_tunnel current_context
+    _kick_default_app_installs
+    _start_after_tabs _spawn_watchdog_reasons
+    _kick_session_search_index
+    _kick_knowledge_orphan_reclaim _kick_owner_only_sweep _kick_driver_removal
     _dispatch_healthy_boot_marker
     """.split())
 _DASHBOARD_TEARDOWN = tuple("""
-    current_context unregister_status_delta_sink stop_hook_reconciler
-    on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
+    unregister_status_delta_sink
+    async_safe_context_call current_context _release_sleep_block
     """.split())
 _DASHBOARD_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_prebuild_memory_after_preparation
-    S:_stt_idle_sweep
-    S:_stt_startup_prewarm T:_apply_startup_yolo T:_claimed_dashboard_slots
-    T:_live_sibling_port T:_register_deploy_skills
-    T:_take_prior_dropped_grant
-    T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
-    T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks
+    S:_kick_app_backend_backstop S:_kick_builtin_adoption_staging
+    S:_kick_connections_warm_scavenge S:_kick_display_verdicts
+    S:_kick_interrupted_update_sweep S:_kick_kiro_cli_carry_over S:_kick_local_decision_model
+    S:_kick_otel_crew_log_subscriber
+    S:_precompute_telemetry S:_retake_hops_then_revive
+    S:_revive_intended_instances S:_start_beside_tabs S:_stt_idle_sweep S:_stt_startup_prewarm
+    S:_sweep_remote_closes S:current_context
+    S:hosted_by_desktop S:load_loop_stall_exit_after S:on_gateway_shutdown
+    S:register_pre_exec_stop S:stop_hook_reconciler S:subprocess_executor
+    T:_apply_startup_yolo T:_claimed_dashboard_slots T:_live_sibling_port
+    T:_load_notifications T:_register_deploy_skills T:_take_prior_dropped_grant
+    T:_write_instance_credentials
+    T:_write_secret_file T:_write_secret_file T:_write_secret_file T:apply_config_duration
     T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
     T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
-    T:migrate_channel_transcripts T:migrate_existing_crewmates T:newest_dump_with_stacks T:open_dump_file
-    T:prune_synced_crewmates T:record_healthy_boot T:refresh_config_meta_stamp
-    T:refresh_materialized_agents
-    T:register_builtin_apps T:rotate_dumps
-    T:start_enabled_app_backends T:sweep_stale_dumps T:take_dropped_grant
-    T:tighten_data_home T:warm_own_host_names
+    T:cleanup_migrated_builtin T:migrate_existing_crewmates
+    T:newest_dump_with_stacks T:open_dump_file T:prune_synced_crewmates
+    T:record_boot_to_ready T:record_healthy_boot T:refresh_config_meta_stamp
+    T:refresh_materialized_agents T:register_builtin_apps T:rotate_dumps
+    T:sweep_stale_dumps T:take_dropped_grant
+    T:vet_enabled_apps T:warm_own_host_names
     """.split())
 _API_BOOT = tuple("""
     set_global_hook_store register_skill_read_observer wire_session_subagent_probe
-    install_acquire_identity_check _precompute_telemetry current_context
+    install_acquire_identity_check
     tailnet_effective_allowed_logins
     tailnet_identity_unknown degraded_config_files build_allowed_origins
     _make_host_validation_middleware _make_csrf_middleware _make_deny_audit_middleware
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
-    _deferred
-    _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
+    _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -879,30 +909,37 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred
-    _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred
-    _register_deploy_routes _register_stt_hooks _register_own_host_warm
+    _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
     _register_listener_guard_shutdown
     _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle
     _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    register_pre_exec_stop bind_address_for _start_site
+    register_pre_exec_stop register_pre_exec_stop bind_address_for _reserve_dashboard_port
     _arm_listener_guard _kick_pinned_order_load _export_bound_port _resolved_bound_port
     _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
     subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar
     _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
-    _arm_prevent_sleep_poll
-    register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
+    _kick_driver_removal _kick_kiro_cli_carry_over _arm_prevent_sleep_poll
+    register_pre_exec_stop _dispatch_healthy_boot_marker
     """.split())
 _API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
 _API_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_stt_idle_sweep S:_stt_startup_prewarm
-    T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
-    T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
-    T:warm_own_host_names
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks
+    S:_precompute_telemetry S:_stt_idle_sweep
+    S:_stt_startup_prewarm S:current_context
+    T:_live_sibling_port T:_load_notifications T:_write_instance_credentials
+    T:_write_secret_file T:_write_secret_file T:_write_secret_file T:record_boot_to_ready
+    T:record_healthy_boot T:warm_own_host_names
     """.split())
 
 #: Done callbacks of tasks the boot creates, whose position depends on when a worker
@@ -993,10 +1030,13 @@ async def _traced_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[web.AppRunner, Any, list[str], list[str]]:
     """Boot the real dashboard through the startup-coverage harness, traced, with the
-    second loopback family left unbound so the boot takes one path on every host."""
+    second loopback family left unbound and no frontend build, so the boot takes one
+    path on every host."""
     import test_dashboard_server_startup_coverage as harness
 
     monkeypatch.setattr(server, "_start_secondary_loopback_site", AsyncMock(return_value=None))
+    # A local frontend build adds one traced call per app window file it holds.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     # The crewmate prune is kicked onto a worker thread a few steps before the boot
     # merges channel transcripts, and the merge kicks a deferred removal when the
     # prune has not settled yet. Which branch runs depends on the worker thread's
@@ -1019,32 +1059,29 @@ async def _traced_dashboard(
 
     monkeypatch.setattr(server, "start_dashboard", _start)
     runner, state, _spies = await harness._start_dashboard(tmp_path, monkeypatch)
-    await _knowledge_reclaim_finished(state)
+    await _ready_records_made(state)
     boot = list(holder["trace"])
     del holder["trace"][:]
     return runner, state, boot, holder["trace"]
 
 
-#: How long the boot's knowledge-reclaim task may run before the test gives up on it.
-_RECLAIM_WAIT_SECONDS = 30
+#: How long a ready gateway's two records may take before the test gives up on them.
+_RECORDS_WAIT_SECONDS = 30
 
 
-async def _knowledge_reclaim_finished(state: Any) -> None:
-    """Wait for the boot's knowledge reclaim task, which then calls the memory prebuild.
+async def _ready_records_made(state: Any) -> None:
+    """Wait for the two records a ready gateway makes of its own start.
 
-    ``_kick_knowledge_orphan_reclaim`` reaches ``_prebuild_memory_after_preparation``
-    only after its worker thread returns. The teardown cancels every stray task, so
-    on a slow runner the prebuild is never called and drops out of the trace.
-    This one task is finite, unlike the boot's other background loops, so waiting
-    for it alone records the prebuild on every runner.
+    Each calls a traced name only after a worker thread has started or returned, and the
+    teardown cancels stray tasks, so a slow runner would drop them out of the trace.
     """
-    reclaim = [
+    records = [
         task
         for task in state._background_tasks
-        if task.get_coro().__qualname__.endswith("._knowledge_orphan_reclaim")
+        if task.get_name() in ("boot-to-ready", "gateway-start")
     ]
-    if reclaim:
-        await asyncio.wait_for(asyncio.gather(*reclaim), timeout=_RECLAIM_WAIT_SECONDS)
+    if records:
+        await asyncio.wait_for(asyncio.gather(*records), timeout=_RECORDS_WAIT_SECONDS)
 
 
 async def _traced_api(
@@ -1063,6 +1100,7 @@ async def _traced_api(
 
     monkeypatch.setattr(server, "start_api_server", _start)
     runner, state = await harness._start_api(tmp_path, monkeypatch)
+    await _ready_records_made(state)
     boot = list(holder["trace"])
     del holder["trace"][:]
     return runner, state, boot, holder["trace"]
@@ -1124,7 +1162,10 @@ def _routes(app: web.Application) -> list[tuple[str, str, str]]:
 
 
 #: The MCP route table's ``"<method> <path> <handler>"`` rows in registration order,
-#: one per line. The table is shared by both entrypoints, so a route added to it on
+#: one per line. These rows are the gateway's HTTP API contract: the MCP server
+#: processes, the dashboard page and the strict-internal path list call these paths, so a
+#: route dropped, renamed, rebound or reordered is a defect even when no caller's test
+#: names it. The table is shared by both entrypoints, so a route added to it on
 #: purpose edits its own row there; a stored count or digest of the whole table would
 #: make every such change rewrite one shared line (see testing-conventions.md
 #: § Merge-safe ratchets and counts).

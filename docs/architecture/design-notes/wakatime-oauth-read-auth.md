@@ -6,7 +6,7 @@ WakaTime announced that on 1 November 2026 an API key becomes write-only. A key 
 
 Kiro Crew's WakaTime integration has two callers, and each builds its own `WakaTimeClient`:
 
-- The gateway's read path. `wakatime/service.py` `build_client()` builds the client the dashboard handlers use: `fetch_stats` behind `GET /api/wakatime/stats` (the Overview tab's stats panel and language bars in `WakaTimeTab.tsx`) and `fetch_summaries` behind `GET /api/wakatime/export` (the billable-hours export). Those go dark on 1 November unless read auth moves to OAuth.
+- The gateway's read path. `wakatime/service.py` `build_client()` builds the client the dashboard handlers use: `fetch_stats` behind `GET /api/wakatime/stats` (the stats panel and language bars of the WakaTime drill-in on Settings > Usage, `WakaTimeTab.tsx`) and `fetch_summaries` behind `GET /api/wakatime/export` (the billable-hours export). Those go dark on 1 November unless read auth moves to OAuth.
 - The heartbeat sender. `wakatime/heartbeats.py` builds its own key-only client for `send_heartbeats` (`POST /users/current/heartbeats.bulk`), which is a write and keeps working on the key.
 
 The client's other read verbs, `verify` (`GET /users/current`) and `get_durations` (`GET /users/current/durations`), have no product caller today.
@@ -54,6 +54,10 @@ The dashboard reads use the strict verbs, so a failed read is never shown as an 
 The split between a 401 and an outage is made in the strict verbs only. `_api_with_status` hands the strict verbs the failing status, and `fetch_stats` and `fetch_summaries` raise `WakaTimeAuthError`, the class `verify` also raises, on a 401 or 403. Every other failure still raises `WakaTimeUnavailableError`. Against the public WakaTime API the handlers map `WakaTimeAuthError` to a distinct reconnect response; against a self-hosted backend they keep the 502. The plain `get_*` reads keep degrading to empty, since their callers want a quiet result and show no auth state.
 
 Scopes requested are the minimum the reads need, per the security standard's least-privilege rule. `read_stats` covers `fetch_stats`, and `read_summaries` covers `fetch_summaries` and the summaries-backed today and yesterday ranges of `fetch_stats`. `read_heartbeats` is not requested: it is the broad scope that covers durations and raw heartbeats, and `get_durations` has no product caller. A later change that adds a durations caller must add that scope and a fresh consent with it. No `write_*` or `email` scope is requested: heartbeats keep the key, and the integration has no use for the user's email.
+
+### Connecting from the desktop app
+
+The desktop window cannot run the redirect: its navigation guard refuses to leave the dashboard's origin, and the callback checks the host-only `wakatime_oauth_state` cookie the authorize response set, so the authorize step and the callback must happen in one browser. Connect in the desktop therefore opens this dashboard's WakaTime panel (`/settings/usage?view=wakatime`) in the system browser through the shell's `wakatime:open-in-browser` channel ([desktop-app](../../build/desktop-app.md)), and the person clicks Connect there. A browser not yet signed in to the dashboard gets the gateway's sign-in page or the session banner first; no sign-in link or token rides in the URL, and nothing starts the sign-in by itself. When `dashboard.url` names another host than the window's own (`127.0.0.1` against the window's `localhost`, for example), the browser's Connect answers the existing 409 `wrong_host` and its link to the configured address is one more hop. Back in the desktop window, each focus re-reads the status and the stats until the status reads connected and the stats read succeeds (a stored grant still reads connected while WakaTime refuses it or cannot be reached). A remote-crew window, or a failed hand-off, keeps the note telling the person to open the dashboard in a web browser.
 
 ## Credentials and storage
 

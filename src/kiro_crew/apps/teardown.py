@@ -34,7 +34,7 @@ import logging
 import socket
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 # Module level, not deferred inside the function: these are the seams both callers'
@@ -49,14 +49,15 @@ from kiro_crew.apps.backend import (
     stop_app_backend,
     unstopped_backend_port,
 )
-from kiro_crew.apps.bridges import deregister_app
+from kiro_crew.apps.bridges import deregister_app, discard_agent_copies
 from kiro_crew.apps.hooks_integration import (
+    is_cron_cleanup_removed_note,
+    is_job_cleanup_removed_note,
     loaded_hook_manifest,
     on_app_disable,
     stop_app_startup_hooks,
 )
 from kiro_crew.apps.lifecycle_scripts import run_lifecycle_script
-from kiro_crew.apps.manifest import lifecycle_timeout_seconds
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.security import redact
@@ -92,6 +93,13 @@ class TeardownResult:
 
     warnings: list[str]
     failures: list[str]
+    # Slugs of Bot chats that could not be stopped during teardown.  Populated by
+    # teardown_app_runtime when stop_app_bot_chat_servers reports failures.
+    bot_stop_failures: list[str] = field(default_factory=list)
+    # True when stop_app_bot_chat_servers raised an exception and the stop state is
+    # unknown.  Callers must treat this as a failure and surface it even when
+    # bot_stop_failures is empty (no slug list is available).
+    bot_stop_errored: bool = False
 
     @property
     def ok(self) -> bool:
@@ -200,10 +208,91 @@ def port_released(port: int) -> bool:
     return completed and not listeners
 
 
+async def stop_sandboxed_children(name: str) -> str | None:
+    """Stop the long-lived sandboxed children this process started for *name*.
+
+    ``sandboxed_child_host.stop_app_children``: each child's own tree is ended
+    (``apps/backend_sdk/children.py``). Returns a failure note naming how many trees
+    did not confirm they were gone, else ``None``. Residual third-party execution, so
+    a caller reports it as a failure. A spawned backend's children are not in this
+    process: stopping the backend ends them, since their supervisor or Job outlives no
+    owner. Never raises.
+    """
+    from kiro_crew.apps.sandboxed_child_host import stop_app_children
+
+    try:
+        left = await stop_app_children(name)
+    except Exception as exc:  # noqa: BLE001 - the teardown must complete regardless
+        logger.warning("stopping sandboxed children of %r failed", name, exc_info=True)
+        return f"sandboxed children stop failed: {exc}"
+    if left:
+        return f"{left} sandboxed child process tree(s) did not confirm they stopped"
+    return None
+
+
+#: ``on_app_disable`` result keys whose ``failed:`` value is third-party code still
+#: running, and how a teardown failure names each.
+_RESIDUAL_EXECUTION = {
+    "cron_cleanup": "cron cleanup",
+    "startup_cleanup": "startup cleanup",
+    "sandboxed_children": "sandboxed children stop",
+}
+
+
+async def _note_children_left(name: str, failures: list[str]) -> None:
+    """Stop *name*'s sandboxed children when ``on_app_disable`` raised; note what is left."""
+    if (note := await stop_sandboxed_children(name)) is not None:
+        failures.append(redact(note))
+
+
+async def run_on_disable(name: str, record: dict[str, Any]) -> str:
+    """Run the app's own ``setup.onDisable``, when *record* declares one.
+
+    Returns what went wrong, redacted, or ``""``. Never raises: no teardown is aborted on
+    the app's script.
+    """
+    setup = (record.get("manifest") or {}).get("setup") or {}
+    on_disable = setup.get("onDisable") or ""
+    if not on_disable:
+        return ""
+    # Call time: the bound's module stays off a manifest load (the facade serves it lazily).
+    from kiro_crew.apps.manifest_lifecycle_timeouts import (  # noqa: PLC0415
+        lifecycle_timeout_seconds,
+    )
+
+    try:
+        script_output = await run_lifecycle_script(
+            name,
+            on_disable,
+            # The stored record keeps the manifest as written: clamp (and log) here.
+            timeout=lifecycle_timeout_seconds(
+                setup.get("onDisableTimeout"), app_name=name, field_name="onDisableTimeout"
+            ),
+            action="on_disable",
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onDisable could not be run for %s", name, exc_info=True)
+        return redact(f"onDisable script could not be run: {exc}")
+    if not script_output.get("failed"):
+        return ""
+    logger.warning("onDisable failed for %s, continuing teardown", name)
+    raw = str(script_output.get("output", ""))[:200]
+    return redact(f"onDisable script failed: {raw}")
+
+
 async def teardown_app_runtime(
-    name: str, record: dict[str, Any], *, withdrawing_trust: bool = False
+    name: str,
+    record: dict[str, Any],
+    *,
+    withdrawing_trust: bool = False,
+    ran_on_disable: bool = False,
+    state: "Any | None" = None,
 ) -> TeardownResult:
-    """Stop *name*'s running code.
+    """Stop *name*'s running code. ``ran_on_disable``: the caller has run its script already.
+
+    Every caller runs this inside ``bot_chat_app_tools.app_stop_fence(name)`` and
+    keeps that span open until its own state write (disabled, uninstalled, trust
+    revoked) is on disk, so no Bot chat can mount the app during any await here.
 
     Never raises for a failing step: once teardown starts, aborting halfway leaves
     the app in a worse state than pushing through and reporting. The sole preflight
@@ -240,9 +329,7 @@ async def teardown_app_runtime(
     # and refuses BEFORE any teardown mutation. Ordinary disable keeps its existing
     # unbounded wait contract. The proven result is passed into on_app_disable so
     # ownership cannot be checked a second time after teardown has begun.
-    startup_stopped = await stop_app_startup_hooks(
-        name, bounded=withdrawing_trust
-    )
+    startup_stopped = await stop_app_startup_hooks(name, bounded=withdrawing_trust)
     if not startup_stopped:
         return TeardownResult(
             warnings=[],
@@ -262,7 +349,40 @@ async def teardown_app_runtime(
     # call is first so the window is closed before it can open, and it runs before
     # ``disable_app`` writes the ``enabled`` flag, so a hook must not wait on that
     # flag to decide it has been switched off.
-    await notify_app_disabled(name)
+    await notify_app_disabled(name, state=state)
+
+    # Stop Bot chats that have this app's servers mounted AFTER the in-process
+    # workers are down.  Notify FIRST so app workers lose their authority before
+    # Bot teardown (which can block on network-bound close timeouts) starts.
+    # This is the ONE place the bot stop runs, so paths that never reach a route
+    # handler (session_consent.py, uninstall_app_in_process, handle_migrate_cleanup)
+    # are covered too.
+    _bot_stop_failures: list[str] = []
+    _bot_stop_errored = False
+    if state is not None:
+        try:
+            from kiro_crew.bot_chat_app_tools import (
+                revoke_app_generation,
+                stop_app_bot_chat_servers,
+            )
+
+            revoke_app_generation(name)
+            _bot_stopped, _bot_failed = await stop_app_bot_chat_servers(state, name)
+            _bot_stop_failures = _bot_failed
+            if _bot_failed:
+                logger.warning(
+                    "teardown_app_runtime: could not stop Bot chats for %r (slugs %s)",
+                    name,
+                    _bot_failed,
+                )
+        except Exception as exc:  # noqa: BLE001
+            # stop_app_bot_chat_servers raised: we do not know which Bot chats were
+            # stopped.  Mark this as a stop error so callers report incomplete cleanup
+            # rather than silently claiming success.
+            _bot_stop_errored = True
+            logger.warning(
+                "teardown_app_runtime: bot chat stop failed for %r: %s", name, exc, exc_info=True
+            )
 
     # Every note is scrubbed HERE, as it is created, rather than by each caller.
     #
@@ -306,8 +426,6 @@ async def teardown_app_runtime(
     # of its own trust by exiting non-zero, or stall it by hanging. The manifest's
     # ``onDisableTimeout`` bounds the hang, and the tracked teardown below runs
     # regardless, so the app still ends up stopped as far as the gateway can reach.
-    setup = (record.get("manifest") or {}).get("setup") or {}
-    on_disable = setup.get("onDisable") or ""
 
     # WHETHER to run the app's own code at all — the one place a persisted flag is
     # consulted, and only ever to run LESS of it.
@@ -351,36 +469,17 @@ async def teardown_app_runtime(
     # (a)'s benefit is kept where it is free: on an ORDINARY disable there is no
     # security urgency, so an app that is off and has no observed port still does
     # not get its code launched.
-    live_port = await loop.run_in_executor(
-        subprocess_executor(), recorded_backend_port, name
-    )
-    app_may_be_running = (
-        withdrawing_trust or record.get("enabled") is True or live_port is not None
-    )
+    live_port = await loop.run_in_executor(subprocess_executor(), recorded_backend_port, name)
+    app_may_be_running = withdrawing_trust or record.get("enabled") is True or live_port is not None
     if not app_may_be_running:
         logger.info(
             "skipping %r's own shutdown code: not enabled and no backend port observed",
             name,
         )
 
-    if on_disable and app_may_be_running:
-        try:
-            script_output = await run_lifecycle_script(
-                name,
-                on_disable,
-                # The stored record keeps the manifest as written: clamp (and log) here.
-                timeout=lifecycle_timeout_seconds(
-                    setup.get("onDisableTimeout"), app_name=name, field_name="onDisableTimeout"
-                ),
-                action="on_disable",
-            )
-            if script_output.get("failed"):
-                raw = str(script_output.get("output", ""))[:200]
-                _warn(f"onDisable script failed: {raw}")
-                logger.warning("onDisable failed for %s, continuing teardown", name)
-        except Exception as exc:  # noqa: BLE001 - never abort a teardown on the app's script
-            _warn(f"onDisable script could not be run: {exc}")
-            logger.warning("onDisable could not be run for %s", name, exc_info=True)
+    if app_may_be_running and not ran_on_disable:
+        if note := await run_on_disable(name, record):
+            _warn(note)
 
     try:
         hooks_result = await on_app_disable(
@@ -390,8 +489,8 @@ async def teardown_app_runtime(
             bounded_startup_cleanup=withdrawing_trust,
             startup_stopped=True,
         )
-        # Two outcome fields, deliberately classified DIFFERENTLY, because they say
-        # different things about the postcondition this teardown exists to reach:
+        # The outcome fields are deliberately classified DIFFERENTLY, because they
+        # say different things about the postcondition this teardown exists to reach:
         #
         # ``cron_cleanup`` failing means scheduled jobs MAY STILL FIRE, while
         # ``startup_cleanup`` failing means a detached startup hook IS STILL
@@ -410,12 +509,30 @@ async def teardown_app_runtime(
         # failure that refuses. Silence was the actual bug: the loop only inspected
         # ``cron_cleanup``, so a failed shutdown hook was neither reported nor acted
         # on and the operator had no way to learn state was dropped.
+        #
+        # ``job_cleanup`` is ``partial:`` when run records remain or job workers
+        # are still running past the cleanup's deadline, and ``failed:`` when the
+        # cleanup raised ``OSError``. Either is surfaced as a WARNING so the
+        # operator learns of it; whether a worker still running should refuse a
+        # trust revocation, as a failed cron cleanup does, is not decided here.
+        # Its success note is the writer's own, as for ``cron_cleanup``, and any
+        # other value still warns, so a new note is seen rather than dropped.
         if hooks_result:
             for key, value in hooks_result.items():
-                if key in {"cron_cleanup", "startup_cleanup"} and isinstance(value, str):
+                if key in _RESIDUAL_EXECUTION and isinstance(value, str):
                     if value.startswith("failed:"):
-                        label = "cron cleanup" if key == "cron_cleanup" else "startup cleanup"
-                        _fail(f"{label} incomplete: {value}")
+                        _fail(f"{_RESIDUAL_EXECUTION[key]} incomplete: {value}")
+                    elif key == "cron_cleanup" and is_cron_cleanup_removed_note(value):
+                        # A finished step, not a warning. Any other value of no known
+                        # shape still warns below, so a new note is seen, not hidden.
+                        logger.info("teardown of %r: cron cleanup %s", name, value)
+                    else:
+                        _warn(value)
+                elif key == "job_cleanup" and isinstance(value, str):
+                    if value.startswith(("failed:", "partial:")):
+                        _warn(f"job cleanup incomplete: {value}")
+                    elif is_job_cleanup_removed_note(value):
+                        logger.info("teardown of %r: job cleanup %s", name, value)
                     else:
                         _warn(value)
                 elif key == "hooks_shutdown" and value == "failed":
@@ -427,6 +544,10 @@ async def teardown_app_runtime(
     except Exception as exc:  # noqa: BLE001 - a failed hook must not skip the rest
         logger.warning("shutdown hooks failed for app %r: %s", name, exc, exc_info=True)
         _fail(f"hooks disable failed: {exc}")
+        # ``on_app_disable`` stops the app's sandboxed children; when it raised, they
+        # are stopped here, since each is third-party code still running.
+        if (children_note := await stop_sandboxed_children(name)) is not None:
+            _fail(children_note)
 
     # The backend process is stopped for EVERY app, self-managed included: it is the
     # thing actually executing third-party code.
@@ -441,7 +562,8 @@ async def teardown_app_runtime(
         if live_port is not None:
             logger.warning(
                 "backend for app %r is still listening on port %s after stop",
-                name, live_port,
+                name,
+                live_port,
             )
             _fail(
                 f"backend still running on port {live_port} — the gateway stopped "
@@ -470,11 +592,26 @@ async def teardown_app_runtime(
         except Exception as exc:  # noqa: BLE001
             logger.warning("deregistering app %r failed: %s", name, exc, exc_info=True)
             _fail(f"deregister failed: {exc}")
+    if withdrawing_trust:
+        await loop.run_in_executor(subprocess_executor(), discard_agent_copies, name)
 
-    return TeardownResult(warnings=warnings, failures=failures)
+    # Reconcile after the teardown so live Bot chats that were affected reload.
+    if state is not None:
+        try:
+            from kiro_crew.bot_chat_app_tools import after_app_change
+
+            await after_app_change(state)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("teardown_app_runtime: after_app_change failed for %r: %s", name, exc)
+    return TeardownResult(
+        warnings=warnings,
+        failures=failures,
+        bot_stop_failures=_bot_stop_failures,
+        bot_stop_errored=_bot_stop_errored,
+    )
 
 
-async def stop_app_hooks_for_uninstall(name: str) -> TeardownResult:
+async def stop_app_hooks_for_uninstall(name: str, *, state: Any = None) -> TeardownResult:
     """Stop *name*'s in-process code before an uninstall removes its files.
 
     The uninstall handler runs its own backend stop and deregistration, so it does
@@ -501,7 +638,7 @@ async def stop_app_hooks_for_uninstall(name: str) -> TeardownResult:
     """
     warnings: list[str] = []
     failures: list[str] = []
-    await notify_app_disabled(name)
+    await notify_app_disabled(name, state=state)
     retained = loaded_hook_manifest(name)
     try:
         result = await on_app_disable(
@@ -513,7 +650,9 @@ async def stop_app_hooks_for_uninstall(name: str) -> TeardownResult:
         )
     except Exception as exc:  # noqa: BLE001 - uninstall must still remove the app
         logger.warning("in-process teardown failed for app %r: %s", name, exc, exc_info=True)
-        return TeardownResult(warnings=[], failures=[redact(f"hooks disable failed: {exc}")])
+        failures.append(redact(f"hooks disable failed: {exc}"))
+        await _note_children_left(name, failures)
+        return TeardownResult(warnings=[], failures=failures)
     for key, value in (result.items() if isinstance(result, dict) else ()):
         if key == "hooks_shutdown":
             if value == "failed":
@@ -569,16 +708,23 @@ def unregister_app_disable_hook(app: str) -> None:
     _APP_DISABLE_HOOKS.pop(app, None)
 
 
-async def notify_app_disabled(app: str) -> None:
+async def notify_app_disabled(app: str, *, state: Any = None) -> None:
     """Tell *app* its in-process workers must stop now.
 
     Never raises: the teardown has to complete whether or not the app could stand
     its workers down, for the same reason every other step here pushes through.
 
     The app's worker auto-approve grants end FIRST, before its own hook runs, so a
-    hook that fails or stalls cannot keep one alive (``worker_auto_approve``).
+    hook that fails or stalls cannot keep one alive (``worker_auto_approve``). The
+    goal loops on its slots stop next, for the same reason (``app_loops``), and so do
+    the owner's browser forwards to its hosts' pods (``host_pods_sdk``).
     """
     revoke_worker_auto_approve(app)
+    from kiro_crew.apps.app_loops import stop_app_loops  # noqa: PLC0415
+    from kiro_crew.apps.host_pods_sdk import close_app_forwards  # noqa: PLC0415
+
+    await stop_app_loops(app, state=state)
+    await close_app_forwards(app, state=state)
     hook = _APP_DISABLE_HOOKS.get(app)
     if hook is None:
         return
@@ -593,6 +739,11 @@ SlotCloseHook = Callable[[str], Awaitable[None]]
 
 _SLOT_CLOSE_HOOKS: dict[str, SlotCloseHook] = {}
 
+#: The slots the user dismissed while their app had not started, by app and slot key, with
+#: the loop to tell the app on. Process memory, like the registry.
+_UNTOLD_CLOSES: dict[str, dict[str, asyncio.AbstractEventLoop]] = {}
+_telling: set[asyncio.Task[bool]] = set()
+
 
 def register_slot_close_hook(app: str, hook: SlotCloseHook) -> None:
     """Ask to be told when the user dismisses one of *app*'s slots.
@@ -600,10 +751,20 @@ def register_slot_close_hook(app: str, hook: SlotCloseHook) -> None:
     Idempotent by app name — re-registering replaces. Apps re-register from their
     own periodic watchdog rather than once at boot, because this registry is
     process memory: a gateway restart empties it, and an app that only registered
-    at import time would go quiet after any reload.
+    at import time would go quiet after any reload. The hook is called at once for each
+    slot dismissed before the app had started.
     """
-    if app:
-        _SLOT_CLOSE_HOOKS[app] = hook
+    if not app:
+        return
+    _SLOT_CLOSE_HOOKS[app] = hook
+    for slot_key, loop in _UNTOLD_CLOSES.pop(app, {}).items():
+        loop.call_soon_threadsafe(_tell_late, app, slot_key)
+
+
+def _tell_late(app: str, slot_key: str) -> None:
+    telling = asyncio.ensure_future(notify_slot_closed(app, slot_key))
+    _telling.add(telling)
+    telling.add_done_callback(_telling.discard)
 
 
 def unregister_slot_close_hook(app: str) -> None:
@@ -645,15 +806,15 @@ async def notify_slot_close_undone(app: str, slot_key: str) -> bool:
     has nothing better to do with a second failure than log it, and the app's own
     reconciliation is what recovers from there.
     """
+    if _UNTOLD_CLOSES.get(app, {}).pop(slot_key, None) is not None:
+        return True
     hook = _SLOT_CLOSE_UNDO_HOOKS.get(app)
     if hook is None:
         return True
     try:
         await hook(slot_key)
     except Exception:  # noqa: BLE001 - reported to the caller, never raised
-        logger.warning(
-            "slot-close UNDO hook for app %r failed on %r", app, slot_key, exc_info=True
-        )
+        logger.warning("slot-close UNDO hook for app %r failed on %r", app, slot_key, exc_info=True)
         return False
     return True
 
@@ -678,16 +839,22 @@ async def notify_slot_closed(app: str, slot_key: str) -> bool:
     is reported rather than raised — the seam keeps its promise not to blow up an
     unrelated app's teardown, and the close path decides what a lost dismissal
     means (see ``api_chat_slot_delete``, which refuses to proceed).
+
+    An app that has not started since the gateway did has registered nothing yet, and drives
+    nothing yet either. It counts as told, and is told as it registers its hook.
     """
+    from kiro_crew.apps import boot_start
+
+    if app not in _SLOT_CLOSE_HOOKS and boot_start.is_starting(app, backend=False):
+        _UNTOLD_CLOSES.setdefault(app, {})[slot_key] = asyncio.get_running_loop()
+        return True
     hook = _SLOT_CLOSE_HOOKS.get(app)
     if hook is None:
         return True
     try:
         await hook(slot_key)
     except Exception:  # noqa: BLE001 - reported to the caller, never raised
-        logger.warning(
-            "slot-close hook for app %r failed on %r", app, slot_key, exc_info=True
-        )
+        logger.warning("slot-close hook for app %r failed on %r", app, slot_key, exc_info=True)
         return False
     return True
 
@@ -723,3 +890,4 @@ def forget_app_hooks(app: str) -> None:
     unregister_app_disable_hook(app)
     unregister_slot_close_hook(app)
     unregister_slot_close_undo_hook(app)
+    _UNTOLD_CLOSES.pop(app, None)

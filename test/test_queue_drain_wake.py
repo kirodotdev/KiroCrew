@@ -189,7 +189,9 @@ class TestTheRegistry:
 
         assert rounds["n"] == qd._MAX_WAKE_ROUNDS, "the cap bounds the rounds"
         assert qd._peek_pending("telegram", _UNIFIED), "and the owed wake survives the exit"
-        assert len(caplog.records) == 1, "and the operator is told once, not per round"
+        assert (
+            len([r for r in caplog.records if r.name == "kiro_crew.messaging.queue_drain"]) == 1
+        ), "and the operator is told once, not per round"
 
     @pytest.mark.asyncio
     async def test_a_channel_named_twice_is_woken_once(self) -> None:
@@ -229,7 +231,9 @@ class TestTheRegistry:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.messaging.queue_drain"):
             await wake_other_drains(waker="telegram", session_key=_UNIFIED, channels={"discord"})
 
-        assert caplog.records == [], "a channel that is not deployed is not a wake failure"
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.messaging.queue_drain"
+        ] == [], "a channel that is not deployed is not a wake failure"
 
     @pytest.mark.asyncio
     async def test_a_peer_whose_client_is_not_connected_does_not_strand_the_others(
@@ -597,8 +601,8 @@ class TestTheTwoDispatchersDriveEachOther:
     async def test_an_entry_naming_no_channel_is_kept_without_a_wake(self) -> None:
         """An untagged entry is not lost, but nothing can be woken for it either.
 
-        All four channels that drain this queue tag their entries now, so this is the
-        fifth-channel case: a new producer that forgot. There is nothing naming its
+        Every channel that drains this queue tags its entries now, so this is the
+        new-channel case: a new producer that forgot. There is nothing naming its
         owner, so it stays queued for that channel's own next turn rather than being
         answered here under an address this drain guessed.
         """
@@ -614,7 +618,7 @@ class TestTheTwoDispatchersDriveEachOther:
 
 
 class TestTheContractCoversEveryDrainingChannel:
-    """Four channels drain this queue. The contract is only worth anything on all four.
+    """Four dispatchers drain this queue with a ``_drain_queue``; the contract binds all four.
 
     The finding that forced these: two of the four tagged their entries, so a Teams or
     Webex entry read as belonging to NOBODY. Telegram and Discord set it aside correctly

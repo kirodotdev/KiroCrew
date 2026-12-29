@@ -15,8 +15,9 @@ import pytest
 
 from kiro_crew.security import exfil_bash, rm_floor
 from kiro_crew.security import shell_normalizer as _shell
+from kiro_crew.security import shell_normalizer_walk as _walk
 from kiro_crew.security.deny_gate import is_denied
-from kiro_crew.security.shell_commands import SUBST, read_commands
+from kiro_crew.security.shell_commands import SUBST, pipelines, read_commands
 
 
 def _shape(text: str) -> "list[tuple[str, list[str], list[tuple[str, str | None]]]]":
@@ -110,6 +111,96 @@ class TestReader:
             ["echo", f'"x{SUBST}y"', "z"],
         ]
 
+    @pytest.mark.parametrize("body", ["it's done", 'say "hi', "open ( paren"])
+    def test_a_quoted_substitution_ends_past_its_heredoc_body(self, body):
+        # A heredoc body is data: its quote or open paren does not hide bash's ``)``. A
+        # nested read lists main's reading after it too, so look for the span in each.
+        text = f"git commit -m \"$(cat <<'EOF'\n{body}\nEOF\n)\" && gh pr create --fill"
+        for nested in (False, True):
+            commands = read_commands(text, nested=nested)
+            spans = [
+                text[s.start : s.end] for cmd in commands for s in cmd.steps if s.text == SUBST
+            ]
+            assert f"$(cat <<'EOF'\n{body}\nEOF\n)" in spans
+            assert ["gh", "pr", "create", "--fill"] in [[w.raw for w in c.argv] for c in commands]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "echo \"$(cat <<'EOF'\nfix it\nEOF)\" && gh pr merge 5",
+            'x="$(echo $((1 <<\n2)))" && gh pr merge 5',
+            "git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\" && gh pr merge 5 && "
+            "gh pr comment 5 --body \"$(cat <<'EOF'\nthanks\nEOF\n)\"",
+            'x="$(echo $((1 <<\n(2\n\n))) "\'")"; gh pr merge 5',
+        ],
+    )
+    def test_a_close_past_heredocs_reads_every_command_the_paren_walk_reads(self, text):
+        # A body that never ends, a shift held in arithmetic, a tag line glued to the ``)``:
+        # whatever the heredoc reading makes of them, no command main reads is lost.
+        for heredocs in (False, True):
+            argvs = [[w.raw for w in cmd.argv] for cmd in read_commands(text, heredocs=heredocs)]
+            assert ["gh", "pr", "merge", "5"] in argvs
+
+    def test_a_close_past_heredocs_keeps_the_words_of_a_command_the_paren_walk_reads(self):
+        # The new close cuts the inner ``$(`` at the quoted ``)``; main's whole command stays.
+        text = 'echo "$(cat <<\'EOF\'\nit\'s\nEOF\necho "$(gh pr merge ")" 5)")"'
+        argvs = [[w.raw for w in cmd.argv] for cmd in read_commands(text, heredocs=True)]
+        assert ["gh", "pr", "merge", '")"', "5"] in argvs
+
+    def test_a_close_past_heredocs_keeps_the_pipes_the_paren_walk_reads(self):
+        # The new close cuts the inner ``$(`` at the quoted ``)``; main's ``echo … | sh`` stays.
+        text = 'git commit -m "$(cat <<\'EOF\'\nit\'s done\nEOF\necho "$(echo "ls\n)" | sh)")"'
+        piped = [
+            [[w.raw for w in c.argv] for c in p]
+            for p in pipelines(read_commands(text, heredocs=True))
+        ]
+        assert [["echo", '"ls\n)"'], ["sh"]] in piped
+
+    def test_a_close_past_heredocs_keeps_the_heredoc_bodies_the_paren_walk_reads(self):
+        # The second ``$(`` keeps the paren walk's early close at ``a)``; main's whole body stays.
+        text = (
+            "git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\" && gh pr comment 5 --body "
+            '"$(cat <<\'EOF\'\nfix a) and say "hi\nEOF\n)"; ls ~'
+        )
+        bodies = [doc.body for cmd in read_commands(text, heredocs=True) for doc in cmd.heredocs]
+        assert 'fix a) and say "hi\n' in bodies
+
+    def test_a_home_subpath_read_twice_is_still_a_subpath(self):
+        # The line lists main's reading beside its own, so ``$HOME`` is read twice; the
+        # rm floor's home view swaps it once, and ``$HOME/tmp`` stays a subpath.
+        text = (
+            "git commit -m \"$(cat <<'EOF'\nFix it; it's done\nEOF\n)\" && "
+            'bash -c "rm -rf $HOME/tmp"'
+        )
+        assert rm_floor._rm_wipe_targets_nested(text) == set()
+        assert is_denied(text) is None
+
+    @pytest.mark.parametrize(
+        "unit",
+        ['echo "$(cat <<E\n(\nE\n)" ', 'echo "$(cat <<E\nx\nE\n', 'echo "$(x <<E\n'],
+        ids=["paren-in-body", "nested", "nested-unclosed"],
+    )
+    def test_a_line_of_heredoc_substitutions_reads_in_linear_steps(self, monkeypatch, unit):
+        # Counted, not timed: every paren walk, the re-read's included, steps through the
+        # quote machine in its own module, so its steps grow with the line, not with
+        # substitutions times the line. The patch lands only where the walk reads it.
+        real = _walk._iter_shell_chars
+
+        def steps(n):
+            count = [0]
+
+            def counting(*args, **kwargs):
+                for step in real(*args, **kwargs):
+                    count[0] += 1
+                    yield step
+
+            with monkeypatch.context() as mp:
+                mp.setattr(_walk, "_iter_shell_chars", counting)
+                read_commands(unit * n)
+            return count[0]
+
+        assert steps(400) < 2.5 * steps(200)
+
     def test_offsets_and_quote_state_index_the_raw_text(self):
         text = "  ls 'a b'\\ c"
         (cmd,) = read_commands(text)
@@ -192,7 +283,10 @@ def _oracle_carveout(command: str) -> bool:
     if not exfil_bash._exception_eligible(command):
         return False
     words = re.split(r"[ \t]+", command.strip(" \t"))
-    return words[0] in exfil_bash._CARVEOUT_VERBS
+    return (
+        words[0] in exfil_bash._CARVEOUT_VERBS
+        or words[0].lower() == exfil_bash._POWERSHELL_SEARCH_VERB
+    )
 
 
 _WIPE = "rm -" + "rf "  # kept split so this file's text is not itself a wipe command
@@ -239,6 +333,11 @@ _HAND_CORPUS = [
     "da\\te -" + "d @1",
     'date"" -' + "d @1",
     "date\u00a0x -" + "d @1",
+    "Select-String -Pattern '-" + "d @' a.txt",
+    "SELECT-STRING -" + "d @x",
+    "'Select-String' -" + "d @x",
+    "Select-String\u00a0x -" + "d @x",
+    "sls -" + "d @x",
     "",
     "   ",
     "date",

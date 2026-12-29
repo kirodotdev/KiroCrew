@@ -9,7 +9,9 @@ unchanged.
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,7 @@ from chat_test_helpers import _make_state
 
 from kiro_crew import resource_status
 from kiro_crew import subagent as subagent_facade
+from kiro_crew import work_vocab
 from kiro_crew.config.section_builders import _build_work_ledger_config
 from kiro_crew.dashboard import remote_dispatch_headroom as headroom_mod
 
@@ -323,6 +326,59 @@ async def test_short_work_item_create_is_crew_busy_and_creates_nothing(
     assert body["short"] == short
     assert set(body["headroom"]) == CREATE_HEADROOM_FIELDS
     assert set(state._slots) == before
+
+
+@pytest.mark.asyncio
+async def test_a_crew_busy_refusal_is_logged_with_what_was_measured(
+    tmp_path, monkeypatch, host, caplog
+):
+    """The peer's gateway log says why it refused, with the numbers the gate read,
+    so an operator whose host shows ample memory can see the reservation."""
+    _flag(monkeypatch, True)
+    _make_short(host, "memory-check")
+    state = _make_state(tmp_path)
+    with caplog.at_level("INFO", logger=headroom_mod.logger.name):
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.post("/api/chat/slots", json={"name": "w1", "work_item": WORK_ITEM})
+            assert resp.status == 503
+    lines = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
+    assert lines == [
+        "remote dispatch: work-item create refused crew_busy, short on memory "
+        "(32.0 GB available, 0 open hub workers)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("short", "headroom", "detail"),
+    [
+        (
+            "memory",
+            {"mem_free_gb": 23.4, "open_workers": 4},
+            "23.4 GB available, 4 open hub workers each holding one estimate",
+        ),
+        (
+            "memory",
+            {"mem_free_gb": 23.4, "open_workers": 0},
+            "23.4 GB available, 0 open hub workers",
+        ),
+        (
+            "memory",
+            {"mem_free_gb": None, "open_workers": 2},
+            "2 open hub workers each holding one estimate",
+        ),
+        (
+            "disk",
+            {"disk_free_gb": 3.0, "open_workers": 1},
+            "3.0 GB free, 1 open hub worker holding one estimate",
+        ),
+        ("cpu", {"load_per_cpu": 1.25, "open_workers": 3}, "load 1.25 per cpu, 3 open hub workers"),
+        ("cpu", {"load_per_cpu": 0.3, "open_workers": 3}, "3 open hub workers"),
+        ("cpu", {"load_per_cpu": None, "open_workers": None}, ""),
+        ("memory", {}, ""),
+    ],
+)
+def test_busy_detail_formats_only_typed_readings(short, headroom, detail):
+    assert headroom_mod.busy_detail(short, headroom) == detail
 
 
 @pytest.mark.asyncio
@@ -777,6 +833,44 @@ def test_config_tags_keep_only_plain_words(monkeypatch):
     assert _build_work_ledger_config({}).remote_dispatch_tags == []
 
 
+def test_the_tag_check_accepts_exactly_what_the_old_pattern_did():
+    # The pattern the check replaced, kept here as the oracle.
+    oracle = re.compile(r"(?=[a-z0-9_-]*[a-z])[a-z0-9][a-z0-9_-]{0,31}")
+    corpus = [
+        "",
+        "a",
+        "1",
+        "_",
+        "-",
+        "a" * 32,
+        "a" * 33,
+        "1" * 31 + "a",
+        "1" * 32,
+        "123",
+        "_a",
+        "-a",
+        "a_",
+        "a-",
+        "a-b_c",
+        "1a",
+        "A",
+        "aB",
+        "\u00e9",
+        "a\u00e9",
+        "a\u0661",  # an Arabic-Indic digit
+        "\uff41",  # a fullwidth a
+        "a\n",
+        "a.b",
+        "a b",
+        "a\x00",
+    ]
+    alphabet = ["a", "1", "_", "-", "A", "."]
+    corpus += ["".join(p) for n in (1, 2, 3) for p in itertools.product(alphabet, repeat=n)]
+    disagree = [t for t in corpus if work_vocab.is_dispatch_tag(t) != bool(oracle.fullmatch(t))]
+    assert disagree == []
+    assert work_vocab.is_dispatch_tag("a-b_c") and not work_vocab.is_dispatch_tag("-a")
+
+
 @pytest.mark.asyncio
 async def test_route_carries_the_tags_and_one_word_per_login(tmp_path, monkeypatch, host):
     settings = headroom_mod.RemoteDispatchSettings(True, 2.0, 10.0, tags=("gpu",))
@@ -912,3 +1006,193 @@ async def test_readings_are_cached_and_one_slow_check_hides_no_other(monkeypatch
     headroom_mod._login_cache["github.com"] = (stamp - headroom_mod.LOGINS_TTL_S, state)
     await headroom_mod.peer_logins()
     assert asked.count("github.com") == 2
+
+
+# -- the user's own skills and MCP servers (crew_list) -------------------------
+
+#: A token the redactors rewrite; a name carrying it is dropped, never shown.
+_SECRET = "xoxb-" + "1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx"
+
+
+class _Skills:
+    """The three ``SkillsLoader`` reads the names come from."""
+
+    def __init__(self, rows: list[dict], status: str = "ready") -> None:
+        self.rows, self.status = rows, status
+
+    def scoped_skills(self) -> list[dict]:
+        return self.rows
+
+    def catalog_status(self) -> str:
+        return self.status
+
+    def _is_user_authored(self, row: dict) -> bool:
+        return row.get("origin") == "user"
+
+
+_SKILL_ROWS = [
+    {"key": "ops/runbook", "origin": "user"},
+    {"key": "deploy", "origin": "user"},
+    {"key": "kirocrew-dev/prepare", "origin": "builtin"},
+    {"key": _SECRET, "origin": "user"},
+]
+
+
+def _servers(monkeypatch, servers: list[tuple[str, str, bool]], *, probe_age: float = 0.0):
+    """Stub the MCP list (name, status, disabled); returns the probes started."""
+    import time
+
+    from kiro_crew import agent, mcp_discovery
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    probes: list[object] = []
+
+    async def bg_probe(state) -> None:
+        probes.append(state)
+
+    rows = [SimpleNamespace(name=n, status=st, disabled=off) for n, st, off in servers]
+    monkeypatch.setattr(mcp_discovery, "list_servers", lambda *a, **k: rows)
+    monkeypatch.setattr(agent, "crew_owned_mcp_servers", lambda: frozenset({"crew", "granted"}))
+    monkeypatch.setattr(mcp_handlers, "_app_owned_mcp_servers", lambda: {"app-mail": "mail"})
+    monkeypatch.setattr(mcp_handlers, "_bg_mcp_probe", bg_probe)
+    monkeypatch.setattr(mcp_handlers, "_mcp_probe_ts", time.time() - probe_age)
+    return probes
+
+
+_SERVERS = [
+    ("github", "ok", False),
+    ("tracker", "needs_auth", False),
+    ("docs", "error", False),
+    ("wiki", "probing", False),
+    ("off", "ok", True),  # switched off: not offered
+    ("crew", "ok", False),  # Kiro Crew's own
+    ("granted", "ok", False),  # Kiro Crew's own opt-in server, granted
+    ("app-mail", "ok", False),  # an app's
+    (_SECRET, "ok", False),
+]
+
+
+def _setup_app(tmp_path, skills: _Skills) -> web.Application:
+    state = _make_state(tmp_path)
+    state.context_builder = SimpleNamespace(skills=skills)
+    return _app(state)
+
+
+@pytest.mark.asyncio
+async def test_a_setup_read_names_the_users_own_skills_and_servers(tmp_path, monkeypatch, host):
+    _flag(monkeypatch, True)
+    probes = _servers(monkeypatch, _SERVERS, probe_age=10_000.0)
+    async with TestClient(TestServer(_setup_app(tmp_path, _Skills(_SKILL_ROWS)))) as client:
+        plain = await (await client.get("/api/chat/headroom")).json()
+        body = await (await client.get("/api/chat/headroom", params={"setup": "1"})).json()
+    assert set(plain) == HEADROOM_FIELDS  # placement's read carries no names
+    assert body["skills"] == ["deploy", "ops/runbook"]
+    assert body["mcp_servers"] == ["docs", "github", "tracker", "wiki"]
+    assert "mcp" not in body and probes == []  # states, and their check, only when asked
+    assert "xoxb" not in json.dumps(body)
+
+
+@pytest.mark.asyncio
+async def test_mcp_states_are_one_word_each_and_a_stale_check_runs_first(
+    tmp_path, monkeypatch, host
+):
+    _flag(monkeypatch, True)
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    probes = _servers(monkeypatch, _SERVERS, probe_age=mcp_handlers._MCP_PROBE_CACHE_SECS + 1)
+    app = _setup_app(tmp_path, _Skills(_SKILL_ROWS))
+    async with TestClient(TestServer(app)) as client:
+        body = await (
+            await client.get("/api/chat/headroom", params={"setup": "1", "mcp": "1"})
+        ).json()
+    assert body["mcp"] == {
+        "docs": "failed",
+        "github": "connected",
+        "tracker": "failed",
+        "wiki": "unknown",
+    }
+    assert probes == [app["state"]]
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_check_is_read_as_it_stands(monkeypatch):
+    probes = _servers(monkeypatch, [("github", "ok", False)], probe_age=1.0)
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=_Skills([])))
+    names = await headroom_mod.peer_setup(state, mcp=True)
+    assert names == {"skills": [], "mcp_servers": ["github"], "mcp": {"github": "connected"}}
+    assert probes == []
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_ends_the_wait_not_the_read(monkeypatch):
+    import asyncio
+
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    _servers(monkeypatch, [("github", "ok", False)], probe_age=10_000.0)
+    hung = asyncio.Event()
+
+    async def slow_probe(state) -> None:
+        await hung.wait()
+
+    monkeypatch.setattr(mcp_handlers, "_bg_mcp_probe", slow_probe)
+    monkeypatch.setattr(headroom_mod, "MCP_WAIT_S", 0.05)  # flake-ok: the probe never ends
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=_Skills([])))
+    names = await headroom_mod.peer_setup(state, mcp=True)
+    assert names["mcp"] == {"github": "connected"}
+
+
+def test_a_building_catalog_or_an_unreadable_list_is_absent_not_empty(monkeypatch):
+    from kiro_crew import mcp_discovery
+
+    _servers(monkeypatch, [("github", "ok", False)])
+    building = _Skills(_SKILL_ROWS, "building")
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=building))
+    assert headroom_mod.setup_names(state) == {"mcp_servers": ["github"]}
+
+    def unreadable(*a, **k):
+        raise OSError("mcp.json unreadable")
+
+    monkeypatch.setattr(mcp_discovery, "list_servers", unreadable)
+    ready = SimpleNamespace(context_builder=SimpleNamespace(skills=_Skills(_SKILL_ROWS)))
+    assert headroom_mod.setup_names(ready, mcp=True) == {"skills": ["deploy", "ops/runbook"]}
+
+
+@pytest.mark.asyncio
+async def test_the_skills_are_read_while_the_check_is_waited_on(monkeypatch):
+    import asyncio
+
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    _servers(monkeypatch, [("github", "ok", False)], probe_age=10_000.0)
+    loop = asyncio.get_running_loop()
+    reading = asyncio.Event()
+    seen: list[bool] = []
+
+    class _Slow(_Skills):
+        def scoped_skills(self) -> list[dict]:
+            loop.call_soon_threadsafe(reading.set)
+            return self.rows
+
+    async def probe(state) -> None:
+        # Ends only once the skill read has started; MCP_WAIT_S cuts it otherwise.
+        await reading.wait()
+        seen.append(True)
+
+    monkeypatch.setattr(mcp_handlers, "_bg_mcp_probe", probe)
+    state = SimpleNamespace(context_builder=SimpleNamespace(skills=_Slow(_SKILL_ROWS)))
+    names = await headroom_mod.peer_setup(state, mcp=True)
+    assert seen == [True]  # the skill read had started before the wait ended
+    assert names["skills"] == ["deploy", "ops/runbook"]
+
+
+@pytest.mark.asyncio
+async def test_a_names_failure_leaves_the_headroom_read_whole(monkeypatch, host):
+    def broken(*, mcp=False):
+        raise RuntimeError("boom")
+
+    _servers(monkeypatch, [])
+    monkeypatch.setattr(headroom_mod, "_user_mcp", broken)
+    settings = headroom_mod.RemoteDispatchSettings(True, 2.0, 10.0)
+    body, _ = await headroom_mod.snapshot(settings, setup_state=SimpleNamespace(), mcp=True)
+    assert set(body) == HEADROOM_FIELDS - {"logins"}

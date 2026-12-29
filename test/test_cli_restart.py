@@ -795,6 +795,33 @@ class TestRestart:
         mock_spawn.assert_called_once()
         assert "Started detached gateway (pid 4321)" in capsys.readouterr().out
 
+    def test_explicit_port_restart_names_that_port_in_the_resume_hint(
+        self, capsys, tmp_path, monkeypatch
+    ):
+        """Following the hint must reach the gateway this restart named, not the default port."""
+        from kiro_crew import cli_server, cli_server_restart
+        from kiro_crew.dashboard import restart_resume
+
+        record = tmp_path / "resume-after-stop.json"
+        monkeypatch.setattr(restart_resume, "last_stop_path", lambda: record)
+        monkeypatch.setattr(cli_server_restart, "_now", lambda: 1_000_000.0)
+
+        def spawn(*_a, **_kw):
+            restart_resume.write_last_stop(["cut-a"])
+            os.utime(record, (1_000_000.0, 1_000_000.0))
+            return self._fake_proc(4321)
+
+        with (
+            self._mock_sel(),
+            patch("kiro_crew.cli_server.platform_compat.find_listening_pids", return_value=[]),
+            patch("kiro_crew.cli_server._spawn_detached_gateway", side_effect=spawn),
+        ):
+            cli_server._restart(5999)
+        assert (
+            "1 chat(s) were cut by the stop. To resume them, run: kirocrew resume --port 5999\n"
+            in capsys.readouterr().out
+        )
+
     @contextlib.contextmanager
     def _probe_missed_gateway(self, holder_pid: int, *, kirocrew: bool):
         """Patches for the tool-present path where the port probe finds nothing
@@ -943,6 +970,14 @@ class TestRestart:
                 return_value=acknowledged,
             ),
             patch("kiro_crew.cli_server.lock_holder", **holder_kwargs),
+            # The restart's mode read binds its own ``lock_holder``; it sees the
+            # same holder, and that holder's argv is an ordinary gateway start.
+            patch("kiro_crew.cli_restart_headless.lock_holder", **holder_kwargs),
+            patch(
+                "kiro_crew.cli_restart_headless.platform_compat.process_argv",
+                return_value=["kirocrew", "gateway"],
+            ),
+            patch("kiro_crew.cli_restart_headless._recorded_gateway_pid", return_value=None),
             patch("kiro_crew.cli_server._is_kirocrew_process", return_value=kirocrew),
         ):
             yield
@@ -1449,6 +1484,29 @@ class TestRestart:
         # a detached terminal would block the new gateway.
         assert kw["stdin"] == subprocess.DEVNULL
 
+    def test_spawn_detached_gateway_drops_an_inherited_workspace_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        # A restart run in a shell the fallen-back gateway started carries its
+        # exported fallback root; the new gateway must not read it as a choice.
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.config.loader import fallback_workspace_root
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path / "home")
+        fallback = fallback_workspace_root()
+        fallback.mkdir()
+        monkeypatch.setenv("KIROCREW_WORKSPACE", str(fallback))
+        monkeypatch.setenv("KIROCREW_WORKSPACE_IS_FALLBACK", "1")
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway()
+        env = mock_popen.call_args.kwargs["env"]
+        assert "KIROCREW_WORKSPACE" not in env
+        assert env.get("PATH") == os.environ.get("PATH")
+
     def test_spawn_detached_gateway_prefers_own_console_script(self, tmp_path, monkeypatch):
         # Two `kirocrew` scripts can exist at once — an edition composes this
         # core behind an entry point of the same name, and a stock editable
@@ -1616,6 +1674,10 @@ class TestRestart:
             patch(
                 "kiro_crew.cli_server.platform_compat.process_command_line",
                 return_value=app_argv,
+            ),
+            patch(
+                "kiro_crew.cli_server.platform_compat.process_argv",
+                return_value=app_argv.split(),
             ),
             patch(
                 "kiro_crew.cli_server._verified_loopback_gateway_pids",

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from unittest.mock import AsyncMock
 
 import pytest
 from chat_test_helpers import _make_state
@@ -37,13 +38,16 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
+from kiro_crew.dashboard import chat_trust_restart, pending_modes
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.workflow_session_port import (
     WORKFLOW_OPENED_TAG,
     WorkflowSessionError,
     WorkflowSessionPort,
 )
+from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import await_until, until_parked
 from kiro_crew.workflow_memory import WorkflowScope
 from kiro_crew.workflows import BudgetExceeded
 from kiro_crew.workflows.runner import WorkflowRunner
@@ -120,6 +124,31 @@ def test_a_workflow_cannot_raise_a_session_above_its_launching_session(setup):
     assert child._trust is False and child._trust_reads is False
 
 
+def test_a_mode_waits_until_the_start_has_read_what_every_chat_kept(setup):
+    """Set before that it would end the kept mode of every other chat too."""
+    state, launcher, port = setup
+    launcher._trust_reads = True
+    child = _open_child(state, launcher, port)
+
+    async def _change() -> bool:
+        chat_trust_restart.expect_record(state)
+        change = asyncio.create_task(
+            port.set_session_mode(
+                run_id="wf_1",
+                caller_session_key=_key(launcher),
+                slot=child.key,
+                mode="normal",
+            )
+        )
+        await until_parked(getattr(state, pending_modes._READ_ATTR), describe=lambda: change)
+        waited = child._trust_reads is True
+        pending_modes.note_read(state)
+        await await_until(change, what="the change")
+        return waited
+
+    assert asyncio.run(_change()) and child._trust_reads is False
+
+
 def test_the_ceiling_is_the_launching_sessions_posture_now(setup):
     state, launcher, port = setup
     launcher._trust_reads = True
@@ -134,13 +163,31 @@ def test_the_ceiling_is_the_launching_sessions_posture_now(setup):
     assert child._trust is False
 
 
-def test_a_card_scoped_launcher_trust_sets_no_ceiling_above_normal(setup):
-    # A Crew Mode card trust covers the launcher's own tools and does not carry to
-    # what it starts (``approval_posture.trust_carries``), so it lets a workflow
-    # hold no session above ``normal``.
+def test_a_card_scoped_launcher_trust_is_a_trust_ceiling(setup):
+    # A Crew Mode card trust carries to what the launcher starts, as any Trust does
+    # (``approval_posture.trust_carries``), so its workflow keeps a child on Trust.
     state, launcher, port = setup
     launcher._trust = True
     launcher._trust_card_scoped = True
+    child = _open_child(state, launcher, port)
+    assert child._trust is True and child._trust_card_scoped is False
+    out = asyncio.run(
+        port.set_session_mode(
+            run_id="wf_1", caller_session_key=_key(launcher), slot=child.key, mode="trust"
+        )
+    )
+    assert out == {"ok": True, "mode": "trust", "slot": child.key, "unchanged": True}
+    assert child._trust is True
+
+
+def test_a_launcher_trust_that_does_not_carry_sets_no_ceiling_above_normal(setup):
+    # A job's wake that takes no grant lends its Trust to nothing it starts
+    # (``approval_posture.trust_carries``), so it lets a workflow hold no session
+    # above ``normal``.
+    state, launcher, port = setup
+    launcher._trust = True
+    launcher._turn_admission_reserved = True  # its turn runs
+    launcher._turn_job_wake = launcher._wake_card_wrote = True
     child = _open_child(state, launcher, port)
     assert child._trust is False  # create_session does not pass it on either
     child._trust_reads = True  # a person's own choice on the child
@@ -648,7 +695,7 @@ def test_a_workflow_opens_a_session_and_seeds_it_as_the_launcher(setup, monkeypa
     state, launcher, port = setup
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -692,7 +739,7 @@ def test_send_to_session_reaches_only_sessions_the_launcher_opened(setup, monkey
     state, launcher, port = setup
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -718,6 +765,21 @@ def test_send_to_session_reaches_only_sessions_the_launcher_opened(setup, monkey
 
     assert asyncio.run(_send_child())["ok"] is True
     assert set(ran) == {child.key}
+
+
+@pytest.mark.parametrize("follows", [True, False], ids=["owners_turn", "outside_turn"])
+def test_a_scripts_send_is_the_words_of_the_turn_that_started_the_run(setup, monkeypatch, follows):
+    """A card's, an app's or a teammate's run regains no mode by sending to another session."""
+    state, launcher, port = setup
+    sent = AsyncMock(return_value={"ok": True, "target": "chat-5"})
+    monkeypatch.setattr("kiro_crew.dashboard.session_control.send_to_target", sent)
+    port.launches.bind("wf_1", RunLaunch(state, _key(launcher), follows), AsyncMock())
+    asyncio.run(
+        _verb(port, "send_to_session")(
+            run_id="wf_1", caller_session_key=_key(launcher), slot="chat-5", message="go"
+        )
+    )
+    assert sent.await_args.kwargs["outside_text"] is not follows
 
 
 def _send_script(n: int) -> str:

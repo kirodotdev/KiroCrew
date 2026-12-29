@@ -7,8 +7,8 @@ and whether it is live. That reading is pure filesystem work with no channel in
 it, so it lives here and each surface owns only its own rendering.
 
 Dependency direction stays one-way: this module imports ``config.paths``,
-``history`` and ``security``, and nothing from ``kiro_crew.slack`` /
-``kiro_crew.dashboard``.
+``cron_service.identity``, ``history`` and ``security``, and nothing from
+``kiro_crew.slack`` / ``kiro_crew.dashboard``.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import history_turn_state
 from kiro_crew.config.paths import data_home
+from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history import transcript_sort_key, transcript_stem
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
@@ -83,7 +85,8 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
     content, so archival, consolidation, rotation, backup and migration all leave
     it alone.
 
-    Costs ONE line. Line 0 is always the metadata line -- every writer in
+    Costs ONE line, and the small file a newer turn's time is kept in
+    (``history_turn_state``). Line 0 is always the metadata line -- every writer in
     ``history`` rewrites it in place instead of appending a second record -- so a
     stamp that is missing, malformed, or not on a metadata line costs a single
     ``readline`` and falls back rather than raising.
@@ -111,7 +114,7 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
         return mtime
     if not isinstance(head, dict) or head.get("_type") != "metadata":
         return mtime
-    stamped = head.get(_META_LAST_USER_AT)
+    stamped = history_turn_state.overlay(head, jsonl).get(_META_LAST_USER_AT)
     if not isinstance(stamped, str) or not stamped:
         return mtime
     try:
@@ -137,6 +140,28 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
         # its precision, not its place in the list.
         return mtime
     return seconds
+
+
+def _is_untabbed_stateless_run(jsonl: Path, key: str) -> bool:
+    """True when *jsonl* is one fire of a stateless cron job that opened no chat tab.
+
+    Such a job writes a transcript per fire (``cron_<job>_<run>``) and the residue
+    prune keeps each job's newest 20 of them, so ranked by mtime they take every
+    slot of the list from the conversations it exists to show. Session search
+    leaves them out for the same reason (``history_search._searchable``), with the
+    same exception: a ``new_chat_per_run`` run that opened its own tab is tagged
+    ``cron_run="tab"`` and is a conversation. Costs one line, and only for a key
+    of that shape.
+    """
+    if not is_stateless_cron_run_key(key):
+        return False
+    try:
+        with jsonl.open(encoding="utf-8") as fh:
+            head = json.loads(fh.readline().strip() or "null")
+    except (OSError, ValueError):
+        # ValueError covers a decode failure and a line that is not JSON.
+        return True
+    return not (isinstance(head, dict) and head.get("cron_run") == "tab")
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +341,9 @@ def _collect_recent_sessions(
     is bounded by the directory and cheap to bound further:
     ``with_messages=False`` reads only line 0, which is where the flag is.
 
+    A stateless cron job's per-run transcript never becomes a candidate (see
+    :func:`_is_untabbed_stateless_run`).
+
     This function performs synchronous filesystem I/O (directory scan plus
     up to *limit* whole-file reads plus one per skipped candidate, each
     bounded only by transcript size).
@@ -369,6 +397,8 @@ def _collect_recent_sessions(
 
         row_kind = _classify_session_key(key)
         if kinds_set is not None and row_kind not in kinds_set:
+            continue
+        if _is_untabbed_stateless_run(jsonl, key):
             continue
 
         try:

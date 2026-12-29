@@ -40,6 +40,12 @@ def _pin_spec_permissions_cli(monkeypatch, which):
     """
     version = {"accepts": _ACCEPTS, "refuses": _REFUSES, "unknown": None}[which]
     monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: version)
+    # The gate's reader is Kiro Crew's own engine (``auto_approve._spec_permissions_accepted``),
+    # so the engine's verdict follows *which*.
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.auto_approve._bundled_engine_accepts_permissions",
+        lambda: which == "accepts",
+    )
 
 
 class TestPipelineConductorInstaller(
@@ -203,6 +209,16 @@ class TestPipelineConductorInstaller(
         assert {"kirocrew-work/work_ledger_read", "kirocrew-work/work_ledger_record"} <= set(match)
         assert agent._CONDUCTOR_WORK_LEDGER_PROTOCOL in data["prompt"]
         assert data["prompt"].startswith(agent._PIPELINE_CONDUCTOR_SYSTEM_PROMPT)
+
+    def test_it_can_relay_a_person_wait_unattended(self, tmp_path, monkeypatch):
+        """ "Needs you" on every surface counts an item only once its conductor
+        recorded the ask. So the pipeline conductor auto-approves ``work_ask_record``
+        and its prompt names the relay step; without both, its workers' person
+        waits would never surface."""
+        data = self._install(tmp_path, monkeypatch)
+        assert "@kirocrew-work/work_ask_record" in data["allowedTools"]
+        assert "kirocrew-work/work_ask_record" in data["permissions"]["rules"][0]["match"]
+        assert "load and call\n   `work_ask_record`" in data["prompt"]
 
     def test_governed_host_withholds_and_audits(self, tmp_path, monkeypatch):
         """A ceiling that strips a grant must leave an audit record naming THIS

@@ -24,25 +24,31 @@ def _harness_of(provider: Any, backend: str) -> tuple[str, bool]:
     """``(provider_type, native_steering)`` for a live provider, else for *backend*.
 
     The cold answer resolves the label the way ``provider_label`` does, and
-    ``native_steering`` the way ``AcpProvider`` reports it (KAS owns conditional
-    steering).
+    ``native_steering`` from the same capability a live provider reports it from
+    (``SessionCapabilities.loads_steering_natively``).
     """
     if provider is not None:
         return str(provider.context_provider_type), bool(provider.native_steering)
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.drivers.acp import provider_label_for_backend
 
-    return provider_label_for_backend(backend), backend == ACP_BACKEND_KAS
+    return provider_label_for_backend(backend), capabilities_for(backend).loads_steering_natively
 
 
-def _resolved_agent(slot: Any, session_key: str, project: str | None) -> str | None:
-    """The template this chat's turns run on, resolved as turn admission resolves it.
+def _resolved_agent(slot: Any, session_key: str, project: str | None) -> tuple[str | None, bool]:
+    """``(agent, crewmate)``: the template this chat's turns run on, resolved as turn
+    admission resolves it, and whether those turns carry a crewmate's essentials envelope.
 
     ``turn_admission`` passes ``bindings.kiro_agent`` to the context builder, so the
     steering load's default-agent gate and the kiro-cli resources read judge that name,
-    not the slot's raw pick (an alias, or empty for the configured default).
+    not the slot's raw pick (an alias, or empty for the configured default). The
+    crewmate is the turn's owner from ``resolve_turn_owner``, as ``turn_message`` reads
+    it (before a record exists, the crewmate the chat picks), not the slot's mode.
     """
     from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+    from kiro_crew.context_assembly.member import resolve_turn_owner
+    from kiro_crew.member_essential_context import member_context_identity
+    from kiro_crew.memory_stores import UnknownMemoryStore
     from kiro_crew.session_agent_selection import resolve_session_agent_bindings
 
     bindings = resolve_session_agent_bindings(
@@ -53,7 +59,17 @@ def _resolved_agent(slot: Any, session_key: str, project: str | None) -> str | N
         project,
         agent_kind=slot.agent_kind,
     )
-    return bindings.kiro_agent or slot.agent or None
+    picked = bindings.resolved_alias if bindings.selection_kind == "member" else ""
+    record, _desk, member, _store, _blocks = resolve_turn_owner(
+        bindings.execution_context, session_key, picked, None, False
+    )
+    member_is_id = bool(record and record.member_id)
+    try:
+        crewmate = bool(member_context_identity(member, member_is_id=member_is_id)[0])
+    except UnknownMemoryStore:
+        # A crewmate since removed: the turn raises the same error, so nothing is sent.
+        crewmate = True
+    return bindings.kiro_agent or slot.agent or None, crewmate
 
 
 #: Default of ``_plan_blocking``'s *binding_project*: the same as *project*.
@@ -69,13 +85,27 @@ def _plan_blocking(
     native_steering: bool,
     native_launch_sources: tuple[str, ...] = (),
     binding_project: Any = _SAME_PROJECT,
+    loads_project_memory: bool = False,
+    local_memory_held: bool | None = None,
+    user_memory_loaded: frozenset[str] | None = None,
 ) -> list[dict[str, str]]:
     """The rows for one chat. *binding_project* is the project turn admission
-    resolves the agent with when it differs from the one context is built for."""
+    resolves the agent with when it differs from the one context is built for.
+    *loads_project_memory* is the live provider's record that its harness loads the
+    project's memory files (False with no live provider), read as the turn reads it,
+    *local_memory_held* its record that the ``local`` source was left out, and
+    *user_memory_loaded* its record of the user's own memory files the harness loaded
+    (``None`` with no live provider)."""
     from pathlib import Path
 
     from kiro_crew import context as ctx
-    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+    from kiro_crew.context_assembly.agent_spec import (
+        claude_loaded_user_files,
+        crew_loads_claude_local_memory,
+        crew_loads_claude_memory,
+        harness_reads_agents_md,
+        steering_resource_documents,
+    )
     from kiro_crew.context_assembly.inclusion import (
         _folder_steering_delivery_snapshot,
     )
@@ -87,12 +117,16 @@ def _plan_blocking(
     from kiro_crew.steering_off import steering_off_for
     from kiro_crew.steering_plan import chat_steering_plan
 
-    # The member identity the context builder receives (``prompt_assembly``'s
-    # ``member=``): a member chat's envelope decides its steering.
+    # A crewmate's essentials envelope decides the steering of every chat whose turns
+    # carry it: its DM (``prompt_assembly``'s ``member=``), and any chat a crewmate owns.
     is_member = slot.mode == "member" and bool(slot.agent)
     if binding_project is _SAME_PROJECT:
         binding_project = project
-    agent = None if is_member else _resolved_agent(slot, session_key, binding_project)
+    agent = None
+    if not is_member:
+        agent, is_member = _resolved_agent(slot, session_key, binding_project)
+        if is_member:
+            agent = None
     listed = list_steering_blocking(Path(project) if project else None)["files"]
     steering_off = steering_off_for(session_key)
     folder: list[str] = []
@@ -133,12 +167,25 @@ def _plan_blocking(
             folder_resolved[display] = _resolved_str(path)
             kept = is_member or f"# {scrub(path)}\n" in section
             (folder if kept else folder_cut).append(display)
+    harness_loaded = (
+        None
+        if user_memory_loaded is None
+        else claude_loaded_user_files(provider_type, project, user_memory_loaded=user_memory_loaded)
+    )
     loader = [
         (_redact_meta(_display_path(path)), resolved, body is not None)
         for path, resolved, body in (
             steering_resource_documents(
                 project,
-                harness_reads_agents_md=ctx.acp_driver.reads_project_agents_md(provider_type),
+                harness_reads_agents_md=harness_reads_agents_md(
+                    provider_type, project, loads_project_memory=loads_project_memory
+                ),
+                claude_memory=crew_loads_claude_memory(
+                    provider_type, project, loads_project_memory=loads_project_memory
+                ),
+                claude_local_memory=crew_loads_claude_local_memory(
+                    provider_type, project, local_memory_held=local_memory_held
+                ),
             )
             if ctx.acp_driver.crew_loads_spec_steering(provider_type)
             else ()
@@ -156,15 +203,21 @@ def _plan_blocking(
         project=project,
         agent=agent,
         is_member=is_member,
+        harness_loaded=harness_loaded,
     )
 
 
 def _resolved_str(path: str) -> str:
-    """*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores."""
+    r"""*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores.
+
+    Without Windows' ``\\?\`` prefix, like every other steering identity.
+    """
     from pathlib import Path
 
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     try:
-        return str(Path(path).resolve())
+        return strip_extended_length_prefix(str(Path(path).resolve()))
     except (OSError, RuntimeError):
         return path
 
@@ -354,8 +407,12 @@ def _plan_for_provider(
     context_provider = context_provider_of(provider) if provider is not None else None
     launched: tuple[str, ...] = ()
     context_project = project
+    loads_project_memory = False
+    local_memory_held: bool | None = None
     if context_provider is not None:
         launched = tuple(context_provider.native_context_documents)
+        loads_project_memory = bool(context_provider.loads_project_memory)
+        local_memory_held = getattr(context_provider, "local_memory_held", None)
         if project is None and not session_key.startswith("subagent:"):
             context_project = context_provider.cwd or None
     return _plan_blocking(
@@ -367,4 +424,11 @@ def _plan_for_provider(
         native_steering,
         launched,
         binding_project=project,
+        loads_project_memory=loads_project_memory,
+        local_memory_held=local_memory_held,
+        user_memory_loaded=(
+            None
+            if context_provider is None
+            else getattr(context_provider, "user_memory_loaded", frozenset())
+        ),
     )

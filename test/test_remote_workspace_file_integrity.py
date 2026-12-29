@@ -1,6 +1,8 @@
 """Guest file searches stay confined and exact edits preserve untouched bytes."""
 
+import itertools
 import os
+from pathlib import Path
 
 import pytest
 
@@ -153,6 +155,76 @@ def test_glob_matches_path_segments(tmp_path, pattern, expected):
     found = Workspace(str(tmp_path)).glob(pattern, ".").splitlines()
     # Results use the host's separator; the guest that serves them is POSIX.
     assert sorted(f.replace(os.sep, "/") for f in found) == expected
+
+
+#: Six folders deep, one chain of single folders: no one-level pattern reaches it.
+LEAF = "src/deep/y/y/y/y/leaf.py"
+LEAF_LEVELS = LEAF.count("/")
+
+
+def _glob_tree(root):
+    for rel in ("src/top.py", "src/deep/nested.py", LEAF, "docs/x/x/x/x/page.md"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("")
+    return os.path.realpath(root)
+
+
+def _glob_and_deepest_scan(root, pattern, monkeypatch):
+    """The sorted matches, and the deepest scanned folder's levels below ``root``."""
+    levels = []
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        try:
+            levels.append(len(Path(path).relative_to(root).parts))
+        except ValueError:  # a folder outside the tree
+            pass
+        return real_scandir(path)
+
+    workspace = Workspace(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        found = workspace.glob(pattern, ".").splitlines()
+    return sorted(f.replace(os.sep, "/") for f in found), max(levels)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected", "deepest"),
+    [
+        ("src/*.py", ["src/top.py"], 1),
+        ("src/*/*.py", ["src/deep/nested.py"], 2),
+        # A class can match a "/", so it lets a match sit one folder deeper.
+        ("src/deep[!x]nested.py", ["src/deep/nested.py"], 2),
+        ("src/*/*/*/*/*/leaf.py", [LEAF], LEAF_LEVELS),
+        # No "/" matches the file name at any depth, and "**" spans segments.
+        ("*.py", ["src/deep/nested.py", LEAF, "src/top.py"], LEAF_LEVELS),
+        ("src/**/*.py", ["src/deep/nested.py", LEAF, "src/top.py"], LEAF_LEVELS),
+    ],
+)
+def test_glob_scans_no_folder_below_the_depth_its_pattern_can_match_at(
+    tmp_path, monkeypatch, pattern, expected, deepest
+):
+    found = _glob_and_deepest_scan(_glob_tree(tmp_path), pattern, monkeypatch)
+    assert found == (expected, deepest)
+
+
+def _spellings(rel):
+    """``rel`` with ``*`` for any of its segments and ``/``, ``[/]`` or ``[!x]`` for each slash."""
+    names = rel.split("/")
+    for stars in itertools.product((False, True), repeat=len(names)):
+        parts = ["*" if star else name for star, name in zip(stars, names)]
+        for joints in itertools.product(("/", "[/]", "[!x]"), repeat=len(names) - 1):
+            yield "".join(a + b for a, b in zip(parts, (*joints, "")))
+
+
+def test_a_depth_bounded_glob_finds_what_the_full_walk_finds(tmp_path):
+    root = _glob_tree(tmp_path)
+    ws = Workspace(root)
+    every = [os.path.relpath(full, root).replace(os.sep, "/") for full in ws._walk(root)]
+    for pattern in (*_spellings("src/top.py"), *_spellings("src/deep/nested.py")):
+        want = [rel for rel in every if workspace_tools.glob_matches(rel, pattern)]
+        got = ws.glob(pattern, ".").replace(os.sep, "/")
+        assert got == ("\n".join(want) or "(no matches)"), pattern
 
 
 def test_paging_counts_a_line_longer_than_one_bounded_read_once(tmp_path):

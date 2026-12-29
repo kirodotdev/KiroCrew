@@ -23,6 +23,7 @@
  */
 
 import { LOCKED_DEBUG_TOOLS, controlLocked } from '../utils/editionLocks'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const ENABLED_KEY = 'mc-scroll-inspector'
 const ENABLED_EVENT = 'mc-scroll-inspector-changed'
@@ -251,6 +252,13 @@ function teardown(): void {
   watchedMsgs = -1
   watchedTotal = -1
 }
+
+/** Test seam: no overlay, and the switch read again from storage, as at load. */
+function __resetScrollInspectorForTests(): void {
+  teardown()
+  enabled = readFlag()
+}
+registerModuleStateReset(__resetScrollInspectorForTests)
 
 // ---- public feed ----
 

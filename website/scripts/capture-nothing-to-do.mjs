@@ -144,16 +144,17 @@ async function sessionsShot(name, rows, { title, lastMessage }) {
   await page.addInitScript(() => localStorage.setItem('mc-lang', 'en'))
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1500)
-  // Expand the tool rows so the frame shows what each one carries.
-  // Expand the LAST tool pill (the directive's row) so the frame shows the
-  // declared title and the applied quiet line it carries; the shell row stays
-  // folded so the frame reads as a transcript, not a dump.
+  // A finished turn's tool rows render folded inside its "Worked through N
+  // steps" group, so open the group first. Then expand the LAST tool pill (the
+  // directive's row) so the frame shows the declared title and the applied
+  // quiet line it carries; the shell row stays folded so the frame reads as a
+  // transcript, not a dump.
+  await page.getByText(/Worked through/).first().click()
   const pills = page.locator('[data-testid="tool-pill-label"]')
+  await pills.first().waitFor({ timeout: 10000 })
   const n = await pills.count()
-  if (n) {
-    await pills.nth(n - 1).evaluate(el => { el.scrollIntoView({ block: 'center' }); el.click() })
-    await page.waitForTimeout(700)
-  }
+  await pills.nth(n - 1).evaluate(el => { el.scrollIntoView({ block: 'center' }); el.click() })
+  await page.waitForTimeout(700)
   await page.mouse.move(0, 0)
   await page.waitForTimeout(500)
   const text = await page.locator('body').innerText()
@@ -233,10 +234,9 @@ async function crewmateShot(name, rows) {
   }
   await stubDashboardApi(page, { theme: 'dark', extra, localStorageEntries: { 'mc-lang': 'en' } })
   await page.goto(`${base}/members?member=radar`, { waitUntil: 'domcontentloaded' })
-  await page.getByTestId('member-roster').waitFor({ state: 'visible', timeout: 30000 })
-  // Dispatched on the node: the roster row animates on mount, so Playwright's
-  // stability wait can outlast the timeout while the React onClick is fine.
-  await page.locator('#main-content li button', { hasText: 'radar' }).first().evaluate(el => el.click())
+  // `?member=radar` opens radar's thread itself, and an open thread folds the
+  // roster column into the header's switcher, so there is no roster row to wait
+  // for or click here.
   // Text presence, not Playwright visibility: the crewmate bubble fades in on
   // mount and the visibility wait can outlast the timeout on the fade.
   await page.waitForFunction(() => document.body.innerText.includes('Both PRs are green'), null, { timeout: 20000 })

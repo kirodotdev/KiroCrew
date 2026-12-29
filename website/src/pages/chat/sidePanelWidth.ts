@@ -19,12 +19,17 @@
  * before sizes were per chat, and an install that already had a size upgrades
  * with nothing reset (see `loadSidePanelDim`).
  */
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 
 /** Base key for the right-dock width. `sidePanelDimKey` appends the slot; the
  *  bare key is the size last dragged in any chat, written at every drag end and
  *  read as the seed for a chat that has no size of its own. */
 export const SIDE_PANEL_WIDTH_KEY = 'mc-side-panel-width'
+/** The Bots page's own panel width: one size for the page, whatever thread the
+ *  bot is on (a wake or a check-in starts a new one). Passed as `widthKey`, so
+ *  it is neither seeded from nor written to the bare key above, and a drag in a
+ *  chat never resizes it. No ':' so `utils/storageGc.ts` never collects it. */
+export const BOTS_SIDE_PANEL_WIDTH_KEY = 'mc-bots-side-panel-width'
 /** Base key for the bottom-dock height. Separate from width so flipping dock
  *  orientation restores each orientation's own last size. */
 export const SIDE_PANEL_HEIGHT_KEY = 'mc-side-panel-height'
@@ -69,7 +74,7 @@ export function loadSidePanelDim(
   { base, slot, min, fallback }: { base: string; slot: string; min: number; fallback: number },
 ): number {
   for (const key of sidePanelDimKeys(base, slot)) {
-    const v = parseInt(localStorage.getItem(key) || '', 10)
+    const v = parseInt(safeGetItem(key) || '', 10)
     if (!isNaN(v) && v >= min) return v
   }
   return fallback

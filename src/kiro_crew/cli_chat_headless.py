@@ -10,14 +10,16 @@ the dashboard does, as its owner:
    over the peer-verified transport) and exchange it for the session cookie;
 2. open one chat slot -- in conductor mode on the agent ``crew_mode.crew_mode_agent``
    resolves, so slot create stamps it the way a Crew Mode chat is stamped;
-3. with ``--approval-mode trust``, set Trust on THAT slot only (``POST
-   /api/chat/mode``, which the gateway audits as a mode change); workers it creates
-   inherit it at ``session_create``;
+3. with ``--approval-mode trust``, open THAT slot on Trust (the create's ``start_mode``,
+   seeded and audited as the owner's start mode is, so a declared YOLO grant stays
+   on); workers it creates inherit it at ``session_create``;
 4. send the seed, then poll until the run is done, asks a person, or hits
-   ``--timeout`` / ``--budget``.
+   ``--timeout`` / ``--budget``. With ``--detach`` the CLI waits only until the
+   seed's turn has started, prints the chat and exits: the run is then the
+   gateway's, as a chat opened from the dashboard is, and nothing here stops it.
 
-Design: docs/request-for-change/rfc-builtin-eval.md §12. Nothing on the gateway
-side changes: every request is one the dashboard owner can already make.
+Design: docs/request-for-change/rfc-builtin-eval.md §12. Every request is one the
+dashboard owner can already make, the create's ``start_mode`` aside.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import http.cookies
 import json
+import math
 import os
 import sys
 import time
@@ -35,6 +38,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from kiro_crew.cli_chat_stdin import STDIN_MESSAGE
 
 #: Exit codes, one per way a run ends (rfc-builtin-eval.md §12.5).
 EXIT_DONE = 0
@@ -60,6 +65,7 @@ STATUS_EXIT = {
     "no_gateway": EXIT_NO_GATEWAY,
     "incomplete": EXIT_INCOMPLETE,
     "interrupted": EXIT_INTERRUPTED,
+    "detached": EXIT_DONE,
 }
 
 #: The flags that only mean something with ``--headless``.
@@ -68,17 +74,50 @@ HEADLESS_ONLY = (
     "approval_mode",
     "until_done",
     "cwd",
+    "folder",
+    "title",
     "timeout",
     "budget",
     "json",
     "idle_grace",
+    "keep_open",
+    "continue_slot",
+    "detach",
 )
+#: The flags that only mean something while the CLI owns the run, so a
+#: ``--detach`` run refuses them: it hands the run to the gateway and exits.
+_OWNED_RUN_FLAGS = ("until_done", "idle_grace", "timeout", "budget", "keep_open", "continue_slot")
+#: What a ``--continue-slot`` key may hold: it goes into request paths.
+_SLOT_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
+#: The longest ``--title`` the run sends: ``POST /api/chat/slots`` keeps ``title[:200]``,
+#: so a longer one is refused rather than cut without notice.
+_MAX_TITLE = 200
 
 #: Seconds between status reads. Overridable for tests.
 POLL_SECS = float(os.environ.get("KIROCREW_HEADLESS_POLL_SECS") or 5.0)
+#: The wall cap of a run given no ``--timeout`` (``--timeout 0`` turns it off), so a
+#: run that waits on an ask the poller does not recognise still ends.
+DEFAULT_TIMEOUT_SECS = 6 * 3600.0
 #: How long a finished background agent's result can be held before it reaches its
 #: parent: ``subagent_parts.run_limits._RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE``.
 _DELIVERY_GRACE_SECS = 60.0
+#: How long a ``--detach`` run waits for the agent's first output on its seed (a
+#: row, its answer still streaming, or live thinking, :func:`seed_turn_started`)
+#: before it gives up and closes the chat. It covers admission, the backend spawn
+#: and the wait on the agent's MCP servers, and the agent's first output after them.
+_DETACH_START_SECS = 180.0
+#: How long each sign-in request waits: as long as ``kirocrew token`` waits for the
+#: same mint, since a gateway that is up but busy can take 12-14 s to answer.
+_SIGN_IN_TIMEOUT_SECS = 20.0
+#: How long a request is asked again while the gateway still brings back the chats it needs,
+#: and how often. A chat still missing then has a problem of its own.
+_LOADING_WAIT_SECS = 60.0
+_LOADING_POLL_SECS = 1.0
+#: How long the session list may take: after a start the gateway answers it once every saved
+#: chat is back, however long that takes.
+_LIST_TIMEOUT_SECS = 300.0
+_clock = time.monotonic
+_sleep = time.sleep
 
 #: A turn that ends with an option list is asking the person to pick.
 _OPTIONS_MARK = "[OPTIONS:"
@@ -112,9 +151,21 @@ class Options:
     until_done: bool = False
     idle_grace: float = 900.0
     cwd: str = ""
-    timeout: float = 0.0
+    #: The sidebar folder the new chat is filed in: an id or a path of existing folders.
+    folder: str = ""
+    #: The new chat's title, instead of ``headless <UTC time>``.
+    title: str = ""
+    timeout: float = DEFAULT_TIMEOUT_SECS
     budget: float = 0.0
     json: bool = False
+    #: On a done run, stop the chat's automation but do not close it.
+    keep_open: bool = False
+    #: The open chat whose next turn this run sends, instead of opening one.
+    continue_slot: str = ""
+    #: Return once the seed's turn has started and leave the run to the gateway.
+    detach: bool = False
+    #: Seconds a detached run waits for the seed turn to start.
+    detach_start_secs: float = _DETACH_START_SECS
 
 
 @dataclass
@@ -135,6 +186,10 @@ class Result:
     cwd: str = ""
     error: str = ""
     unclosed: list[str] = field(default_factory=list)
+    #: Whether the agent ever answered: a reply in the root chat, or spend. A run
+    #: that ends without one never started (a refused chat, a missing agent), so
+    #: an eval scores it VOID instead of FAILED.
+    started: bool = False
 
     def to_json(self) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -148,6 +203,10 @@ class Result:
 def options_from_args(args: argparse.Namespace) -> Options:
     """Validate the flags of one headless run; raise :class:`UsageError` on a bad set."""
     message = args.message or ""
+    if message == STDIN_MESSAGE:
+        # `-m -` reads stdin only on the interactive chat; sent here it would
+        # seed an unattended run with the text "-" and drop the piped message.
+        raise UsageError("-m - does not read stdin with --headless; use --message-file PATH")
     if getattr(args, "message_file", None):
         if message:
             raise UsageError("give -m or --message-file, not both")
@@ -181,8 +240,57 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError("--cwd must be an absolute path to an existing directory")
     for flag in ("timeout", "budget", "idle_grace"):
         value = getattr(args, flag, None)
+        # A NaN cap never fires (`x >= nan` is always False) and an infinite one never ends.
+        if value is not None and not math.isfinite(value):
+            raise UsageError(f"--{flag.replace('_', '-')} must be a finite number")
         if value is not None and value < 0:
             raise UsageError(f"--{flag.replace('_', '-')} must not be negative")
+    # No length cap here: the folder resolver refuses an over-long path itself.
+    folder = _text_flag(args, "folder")
+    title = _text_flag(args, "title", _MAX_TITLE)
+    continue_slot = getattr(args, "continue_slot", None) or ""
+    if continue_slot and not (len(continue_slot) <= 128 and set(continue_slot) <= _SLOT_KEY_CHARS):
+        raise UsageError("--continue-slot must be a slot key (letters, digits, _ . : -)")
+    if continue_slot and (args.agent or cwd or args.model or args.approval_mode):
+        # The chat keeps the agent, project, model and approval mode it was opened with.
+        raise UsageError(
+            "--continue-slot takes no --agent, --cwd, --model or --approval-mode: "
+            "the chat keeps its own"
+        )
+    if continue_slot and (folder or title):
+        # Both name a chat at its creation; the open chat keeps where it is filed and
+        # its title, and a rename or a move is the dashboard's.
+        raise UsageError(
+            "--continue-slot takes no --folder or --title: they apply to a new chat only"
+        )
+    detach = bool(getattr(args, "detach", False))
+    detach_start_secs = _DETACH_START_SECS
+    if detach:
+        # Supplied is what counts, a zero (`--timeout 0`) included: each of these
+        # parses to None, False or "" when it was not given. Compared by identity,
+        # since `0.0 == False` would read a supplied zero as absent.
+        def supplied(value: Any) -> bool:
+            return value is not None and value is not False and value != ""
+
+        owned = next((f for f in _OWNED_RUN_FLAGS if supplied(getattr(args, f, None))), "")
+        if owned:
+            # A detached run is the gateway's: no CLI is left to enforce a cap,
+            # wait for done or close the chats, so a flag that promises one is refused.
+            raise UsageError(
+                f"--detach takes no --{owned.replace('_', '-')}: the run is not watched"
+            )
+        raw_start_secs = os.environ.get("KIROCREW_HEADLESS_DETACH_START_SECS") or ""
+        if raw_start_secs:
+            try:
+                detach_start_secs = float(raw_start_secs)
+            except ValueError:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                ) from None
+            if not math.isfinite(detach_start_secs) or detach_start_secs <= 0:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                )
     return Options(
         message=message,
         mode=mode,
@@ -192,10 +300,54 @@ def options_from_args(args: argparse.Namespace) -> Options:
         until_done=bool(args.until_done),
         idle_grace=900.0 if args.idle_grace is None else float(args.idle_grace),
         cwd=cwd,
-        timeout=float(args.timeout or 0),
+        folder=folder,
+        title=title,
+        timeout=DEFAULT_TIMEOUT_SECS if args.timeout is None else float(args.timeout),
         budget=float(args.budget or 0),
         json=bool(args.json),
+        keep_open=bool(getattr(args, "keep_open", False)),
+        continue_slot=continue_slot,
+        detach=detach,
+        detach_start_secs=detach_start_secs,
     )
+
+
+def _text_flag(args: argparse.Namespace, name: str, limit: int | None = None) -> str:
+    """``--<name>`` stripped: refused when given empty, over *limit* or with a control character."""
+    raw = getattr(args, name, None)
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if not value:
+        raise UsageError(f"--{name} must not be empty")
+    if limit is not None and len(value) > limit:
+        raise UsageError(f"--{name} must be at most {limit} characters")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise UsageError(f"--{name} must not contain control characters (a newline, a tab)")
+    return value
+
+
+def resolve_folder(client: "GatewayClient", ref: str) -> tuple[str, str]:
+    """``(folder_id, error)`` for ``--folder``, against the gateway's folder tree.
+
+    Resolved by the folder tools' own chokepoint, as ``session_create``'s ``folder``
+    is, but read-only: an unknown folder is an error, never created, so the chat is
+    not filed somewhere the caller did not name.
+    """
+    # Imported here: the module brings the MCP client helpers, which only a run with
+    # --folder needs.
+    from kiro_crew.mcp_dashboard import _resolve_chat_folder_id
+
+    rows = client.call("GET", "/api/chat/folders")
+    if not isinstance(rows, list):
+        return "", "could not read the sidebar folders"
+    folder_id, err = _resolve_chat_folder_id(ref, [r for r in rows if isinstance(r, dict)])
+    if err:
+        return "", f"--folder: {err}"
+    if not folder_id:
+        # "root" or "/" name the top level, which is where a chat with no --folder goes.
+        return "", "--folder names the top level; leave --folder out for that"
+    return folder_id, ""
 
 
 def refuse_headless_flags_without_headless(args: argparse.Namespace) -> str:
@@ -238,6 +390,21 @@ def resolve_conductor_agent(cfg: Any, gateway_resolved: str = "") -> dict[str, s
 
 
 # ---------- gateway client ----------
+class _StillLoading(RuntimeError):
+    """The gateway did nothing: chats the request needs are not back since its start."""
+
+
+def _says_loading(status: int, detail: str) -> bool:
+    """Whether a refused request's body *detail* says so."""
+    if status != 409:
+        return False
+    try:
+        body = json.loads(detail)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("code") == "session_loading"
+
+
 class GatewayClient:
     """Owner requests to the local gateway over the peer-verified transport."""
 
@@ -269,12 +436,12 @@ class GatewayClient:
             mint = urllib.request.Request(
                 f"{self.base}/api/token/local?ttl=1m", headers={"X-Local-Secret": secret}
             )
-            with self._open(mint, 10, "cli_headless_token") as resp:
+            with self._open(mint, _SIGN_IN_TIMEOUT_SECS, "cli_headless_token") as resp:
                 self._token = json.loads(resp.read())["token"]
             prime = urllib.request.Request(
                 f"{self.base}/api/status?token={urllib.parse.quote(self._token, safe='')}"
             )
-            with self._open(prime, 10, "cli_headless_session") as resp:
+            with self._open(prime, _SIGN_IN_TIMEOUT_SECS, "cli_headless_session") as resp:
                 jar = http.cookies.SimpleCookie()
                 for raw in resp.headers.get_all("Set-Cookie") or []:
                     jar.load(raw)
@@ -289,7 +456,30 @@ class GatewayClient:
             raise NoGateway(f"gateway on port {self.port} not reachable: {exc}") from None
 
     def call(self, method: str, path: str, body: dict | None = None, timeout: float = 60) -> Any:
-        """One owner request; JSON answer. Re-signs once when the session lapsed."""
+        """One owner request; JSON answer.
+
+        Asked again, for :data:`_LOADING_WAIT_SECS`, while the answer is
+        ``409 session_loading``: the chats the request needs are there, the gateway still
+        brings them back, and it did nothing.
+        """
+        deadline = _clock() + _LOADING_WAIT_SECS
+        while True:
+            try:
+                return self._send(method, path, body, timeout)
+            except _StillLoading:
+                if _clock() >= deadline:
+                    raise
+                _sleep(_LOADING_POLL_SECS)
+
+    def _send(self, method: str, path: str, body: dict | None, timeout: float) -> Any:
+        """:meth:`call`, once. Re-signs once when the session lapsed.
+
+        The session cookie lives as long as the one-minute sign-in token, so a run
+        longer than that re-signs on every lapse. The gateway answers a lapsed
+        credential on ``/api/`` with 403 and ``X-Auth-Required: true``, not 401. Its other
+        auth refusals carry the same header, so a real one costs one extra sign-in and is
+        then raised; a 403 without the header is raised at once.
+        """
         for attempt in (0, 1):
             url = self.base + path
             if not self._cookie:
@@ -312,11 +502,17 @@ class GatewayClient:
                     raw = resp.read()
                     return json.loads(raw) if raw else {}
             except urllib.error.HTTPError as exc:
-                if exc.code == 401 and attempt == 0:
+                lapsed = exc.code == 401 or (
+                    exc.code == 403
+                    and exc.headers is not None
+                    and exc.headers.get("X-Auth-Required") == "true"
+                )
+                if lapsed and attempt == 0:
                     self.sign_in()
                     continue
                 detail = exc.read(2000).decode(errors="replace")
-                raise RuntimeError(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
+                refused = _StillLoading if _says_loading(exc.code, detail) else RuntimeError
+                raise refused(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
             except (urllib.error.URLError, OSError) as exc:
                 raise NoGateway(f"lost the gateway on port {self.port}: {exc}") from None
         raise RuntimeError(f"{method} {path}: session could not be renewed")
@@ -329,24 +525,22 @@ def transcript_path(slot: str) -> Path:
     return Path(data_home()) / "sessions" / f"dashboard_{slot}.jsonl"
 
 
-def transcript_credits(path: Path) -> float:
-    """Sum of ``meta.turn_stats.credits`` over a slot's transcript; 0 when absent."""
-    total = 0.0
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return 0.0
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        meta = entry.get("meta") if isinstance(entry, dict) else None
-        stats = meta.get("turn_stats") if isinstance(meta, dict) else None
-        value = stats.get("credits") if isinstance(stats, dict) else None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            total += float(value)
-    return total
+def usage_credits(slots: set[str], since: float) -> float:
+    """The credits the per-turn usage store holds for *slots*' turns since *since*.
+
+    Read from the usage rows (``<data home>/usage/tokens``) every billed turn writes
+    when it ends, whether or not it left a reply. A transcript's ``meta.turn_stats``
+    is not enough: it sits on the turn's reply row, so a turn that ends on tool calls
+    with no reply (a conductor turn that stops after ``autonudge_stop``) has no
+    footer and its credits were missed. The window starts at the run's own start, so
+    a run of any length keeps every turn it paid for. The read is
+    ``usage_rows.slot_turn_rows``, outside ``kiro_crew.dashboard.handlers``, so counting
+    a run's credits does not import that package.
+    """
+    from kiro_crew.usage_rows import slot_turn_rows
+
+    days = max(time.time() - since, 0.0) / 86400
+    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_rows(k, days))
 
 
 def ledger_items(client: "GatewayClient", slot: str) -> list[dict[str, Any]]:
@@ -401,6 +595,24 @@ def busy(row: dict[str, Any]) -> bool:
     )
 
 
+def owns_work(detail: dict[str, Any]) -> bool:
+    """Whether the chat's slot read says it still owns work past its own turn.
+
+    ``activity`` names that work, a finished agent whose report has not reached
+    the chat yet included. It is read as ``session_status`` reads it: execution
+    (an unreadable probe counts) or a queued agent. A loop between its checks
+    (``automation``) is not the run's work, and an older gateway omits the field.
+    """
+    # Deferred, as ``_turn_role`` defers its dashboard imports: only a poll reads it.
+    from kiro_crew.dashboard.session_activity import session_execution_active
+
+    activity = detail.get("activity")
+    if not isinstance(activity, list):
+        return False
+    kinds = tuple(activity)
+    return session_execution_active(kinds) or "subagents_queued" in kinds
+
+
 def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     """``(role, text)`` of the last row after the newest user row, else ``("", "")``.
 
@@ -408,24 +620,89 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     harness hook ended with only an advisory shows its output, so it reads as the
     turn's answer. The runner's empty-response notice (``EMPTY_TURN_NOTICE_KIND``)
     reads as an error: once the chat is idle, it is how a turn that gave up on an
-    empty reply ends. Other notices are not turn output.
+    empty reply ends. Other notices are not turn output. The text-less row a turn's
+    file changes ride on is read past to the row that ended its turn, unless a later
+    turn's row comes first.
     """
-    from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
-    from kiro_crew.dashboard.system_notices import is_harness_advisory_row
+    from kiro_crew.dashboard.system_notices import TURN_ROW_ROLES, is_file_changes_row
 
+    # The row a turn's file changes ride on, read past to the row that ended its turn.
+    files_row: dict[str, Any] | None = None
     for msg in reversed(messages or []):
-        role = msg.get("role")
-        meta = msg.get("meta")
-        if role == "notice" and is_harness_advisory_row(msg):
-            role = "assistant"
-        elif role == "notice" and isinstance(meta, dict):
-            role = "error" if meta.get("kind") == EMPTY_TURN_NOTICE_KIND else role
+        if files_row is None and is_file_changes_row(msg):
+            files_row = msg
+            continue
+        role = _turn_role(msg)
         if role in ("assistant", "error", "system"):
             content = msg.get("content")
             return role, content if isinstance(content, str) else json.dumps(content)
         if role == "user":
-            return "", ""
-    return "", ""
+            break
+        if files_row is not None and role in TURN_ROW_ROLES:
+            break  # a later turn (a tool row, no opener) ended quietly on it
+    return ("assistant", "") if files_row is not None else ("", "")
+
+
+#: The rows only an agent that ran writes for its turn: its answer, the slot read's
+#: ``streaming`` row of that answer while it is still being written, its tool steps,
+#: and the asks its event stream raises for a person (a ``permission`` row before a
+#: tool step, an ``elicitation`` row for an MCP server's question), either of which
+#: can be the stream's first event.
+_AGENT_RAN_ROLES = frozenset(
+    {"assistant", "streaming", "tool", "tool_call", "tool_result", "permission", "elicitation"}
+)
+
+
+def seed_turn_started(detail: dict[str, Any]) -> bool:
+    """Whether one slot read shows the agent running the newest user row's turn.
+
+    The evidence is the agent's own output: a row in :data:`_AGENT_RAN_ROLES` after
+    the newest user row (a ``streaming`` row only with text), or the live
+    ``thinking`` the read carries while a turn task streams it. ``running`` and
+    ``activity`` are not evidence: the slot reads
+    as running (``activity`` as ``admission`` or ``turn``) from the moment the
+    gateway accepts the turn, through the backend spawn, its handshake and the MCP
+    readiness wait, and a turn that fails there writes its error row only later.
+    """
+    if detail.get("thinking"):
+        return True
+    for msg in reversed(detail.get("messages") or []):
+        role = _turn_role(msg)
+        if role == "user":
+            return False
+        if role == "streaming" and not msg.get("content"):
+            continue
+        if role in _AGENT_RAN_ROLES:
+            return True
+    return False
+
+
+def newest_user_text(messages: list[dict[str, Any]]) -> str:
+    """The text of the newest user row, or ``""``."""
+    for msg in reversed(messages or []):
+        if _turn_role(msg) == "user":
+            content = msg.get("content")
+            return content if isinstance(content, str) else json.dumps(content)
+    return ""
+
+
+def _turn_role(msg: dict[str, Any]) -> Any:
+    """The role *msg* plays in a turn's output (see :func:`last_agent_turn`)."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
+    from kiro_crew.dashboard.system_notices import is_harness_advisory_row
+
+    role = msg.get("role")
+    meta = msg.get("meta")
+    if role == "notice" and is_harness_advisory_row(msg):
+        return "assistant"
+    if role == "notice" and isinstance(meta, dict):
+        return "error" if meta.get("kind") == EMPTY_TURN_NOTICE_KIND else role
+    return role
+
+
+def agent_replied(messages: list[dict[str, Any]]) -> bool:
+    """Whether any row of *messages* is an agent's answer."""
+    return any(_turn_role(msg) == "assistant" for msg in messages or [])
 
 
 def classify_failure(text: str) -> str:
@@ -515,6 +792,8 @@ class Spawns:
 
     credits: dict[str, float] = field(default_factory=dict)
     done_at: dict[str, float] = field(default_factory=dict)
+    #: Already-finished agents excluded from spend, not roots of this run's ownership.
+    seen: set[str] = field(default_factory=set)
 
     def delivering(self, now: float, grace: float) -> bool:
         """Whether an agent finished so recently that its result may still be on its way.
@@ -522,8 +801,10 @@ class Spawns:
         The gateway holds a finished run's report while its session teardown runs
         (``subagent_manager.terminal``, at most ``_RESET_TIMEOUT +
         _TEARDOWN_REPORT_GRACE``), and only then wakes the parent with it; closing the
-        parent in that window drops the result. shortcut: a fixed window from first
-        seeing the run done; read a pending-delivery flag if the gateway publishes one.
+        parent in that window drops the result. The root chat's slot read says so
+        (:func:`owns_work`); the poll reads no other chat's slot read, and an older
+        gateway omits the field. shortcut: a fixed window from first seeing the run
+        done, for every chat of the run; read each chat's ``activity`` instead.
         """
         return any(now - t < grace for t in self.done_at.values())
 
@@ -555,7 +836,12 @@ def spawn_credits(client: GatewayClient, slots: set[str], settled: Spawns) -> fl
                     grew = True
         for agent in agents:
             agent_id = str(agent.get("id") or "")
-            if agent.get("done") and agent_id in owned and agent_id not in settled.credits:
+            if (
+                agent.get("done")
+                and agent_id in owned
+                and agent_id not in settled.credits
+                and agent_id not in settled.seen
+            ):
                 credits = (client.call("GET", f"/api/spawn/{agent_id}") or {}).get("credits")
                 if isinstance(credits, bool) or not isinstance(credits, (int, float)):
                     credits = 0.0
@@ -567,13 +853,13 @@ def spawn_credits(client: GatewayClient, slots: set[str], settled: Spawns) -> fl
 
 
 def run_spend(client: GatewayClient, slots: set[str], since: float, settled: Spawns) -> float:
-    """The run's credits: its chats' saved turns plus its finished background agents.
+    """The run's credits: its chats' finished turns plus its finished background agents.
 
     Both halves use the same chat set, so the agents of a chat closed between two
     polls (found only from its transcript) count as well.
     """
     chats = spend_slots(slots, since)
-    spent = sum(transcript_credits(transcript_path(k)) for k in chats)
+    spent = usage_credits(chats, since)
     return spent + spawn_credits(client, chats, settled)
 
 
@@ -631,11 +917,14 @@ def spend_slots(roots: set[str], since: float) -> set[str]:
 
 
 def ledger_asks(items: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Items the board reads as waiting on the person (``awaits_person``), or with a recorded ask."""
+    """Items the board reads as waiting on the person (``awaits_person``), or with the
+    conductor's current ask record (a ``human_approval`` item it asks about after a
+    ``done``). The board sends ``ask`` only while it is current, so an item whose newer
+    report the main chat is still checking is neither."""
     out = []
     for item in items:
         ask = item.get("ask")
-        if item.get("awaits_person") or (ask and item.get("state") == "open"):
+        if item.get("awaits_person") or (isinstance(ask, dict) and item.get("state") == "open"):
             text = (ask.get("what") or "") if isinstance(ask, dict) else ""
             out.append(
                 {
@@ -670,7 +959,8 @@ def run(
     poll = POLL_SECS if poll_secs is None else poll_secs
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
     t0 = clock()
-    if getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True:
+    remote = getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True
+    if remote and not opts.detach:
         # A worker placed on a remote crew is reachable only through the conductor's
         # own session tools, so this CLI could not stop it on timeout or budget.
         # shortcut: refused while `work_ledger.remote_dispatch` is on (read once, at
@@ -692,9 +982,18 @@ def run(
             "configured": "",
         }
 
+    if opts.continue_slot:
+        return _continue(opts, client, res, t0, clock, sleep, poll)
     create: dict[str, Any] = {
-        "title": "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        "title": opts.title or "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     }
+    if opts.folder:
+        # Resolved before the create, so an unknown folder opens no chat at all.
+        folder_id, folder_error = resolve_folder(client, opts.folder)
+        if folder_error:
+            res.error = folder_error
+            return res
+        create["folder_id"] = folder_id
     if agent:
         create["agent"] = agent
     if agent_kind:
@@ -703,6 +1002,10 @@ def run(
         # The run sets the project itself right after the create (`--cwd`), so the
         # owner's `session_folder_root` must not mint a folder it would abandon.
         create["no_session_folder"] = True
+    if opts.approval_mode == "trust":
+        # Seeded at create: `POST /api/chat/mode` is a person's pick, which ends a
+        # declared YOLO grant on every chat.
+        create["start_mode"] = "trust"
     slot = client.call("POST", "/api/chat/slots", create)
     res.slot = str(slot.get("key") or "")
     if not res.slot:
@@ -715,10 +1018,82 @@ def run(
     settled = Spawns()
     # From here the run owns a chat: any way out stops what it started, so a trusted
     # chat or its workers never keep running and spending after the CLI exits.
-    try:
-        res = _seed_and_poll(
+    return _own_run(
+        client,
+        res,
+        run_slots,
+        since,
+        settled,
+        lambda: _seed_and_poll(
             opts, client, res, slot, run_slots, t0, clock, sleep, poll, since, settled
+        ),
+    )
+
+
+def _continue(
+    opts: Options,
+    client: GatewayClient,
+    res: Result,
+    t0: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    poll: float,
+) -> Result:
+    """Send the seed as the next turn of the open chat ``--continue-slot`` names, then poll.
+
+    The chat keeps its agent, project, model and approval mode. Spend counts from
+    this run's own start, with no slack, and every background agent already finished
+    is excluded from spend without establishing ownership, so a turn or agent the
+    earlier run paid for is not counted again.
+    """
+    res.slot = opts.continue_slot
+    res.transcript = str(transcript_path(res.slot))
+    # Raises (HTTP 404) when the chat is gone: nothing of this run exists yet to stop.
+    detail = client.call("GET", f"/api/chat/slots/{urllib.parse.quote(res.slot)}") or {}
+    if isinstance(detail.get("agent"), str) and detail["agent"]:
+        res.agent["name"] = detail["agent"]
+    run_slots = {res.slot}
+    since = time.time()
+    settled = Spawns()
+    try:
+        agents = (client.call("GET", "/api/spawn") or {}).get("agents") or []
+    except Exception:  # noqa: BLE001 - no list: nothing earlier to set aside
+        agents = []
+    for agent in agents:
+        if agent.get("done") and agent.get("id"):
+            settled.seen.add(str(agent["id"]))
+    baseline = (
+        item_counts(ledger_items(client, res.slot))["total"] if opts.mode == "conductor" else 0
+    )
+
+    def send_and_poll() -> Result:
+        client.call(
+            "POST",
+            "/api/chat?ws=1",
+            {
+                "message": opts.message,
+                "slot": res.slot,
+                "agent": "",
+                "unattended": True,
+                "run_id": res.run_id,
+            },
         )
+        return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled, baseline)
+
+    return _own_run(client, res, run_slots, since, settled, send_and_poll)
+
+
+def _own_run(
+    client: GatewayClient,
+    res: Result,
+    run_slots: set[str],
+    since: float,
+    settled: Spawns,
+    body: Callable[[], Result],
+) -> Result:
+    """Run *body* on a chat the run owns: any way out stops what it started."""
+    try:
+        res = body()
     except KeyboardInterrupt:
         res = _stop(client, run_slots, res, "interrupted")
     except NoGateway as exc:
@@ -730,6 +1105,8 @@ def run(
     # Closing a chat saves the stopped turn's usage, and `_stop` may have found
     # more chats: count the spend again now that it is all on disk.
     res.credits = max(res.credits, run_spend(client, run_slots, since, settled))
+    # From the final count: a turn's spend is written only when it ends or is stopped.
+    res.started = res.started or res.credits > 0
     return res
 
 
@@ -759,12 +1136,18 @@ def _seed_and_poll(
             }
     elif created_agent:
         res.agent["name"] = created_agent
+    if opts.approval_mode == "trust" and slot.get("trust") is not True:
+        why = (
+            "the approval_modes policy does not allow it"
+            if slot.get("default_mode_refused") == "policy"
+            else "the gateway did not apply it"
+        )
+        res.error = f"slot {res.slot} did not open in Trust: {why}"
+        return _stop(client, run_slots, res, "error")
     if opts.cwd:
         # The chat's own project, not a folder: a folder per run would outlive it
         # and fill the owner's folder cap.
         client.call("POST", f"/api/chat/slots/{res.slot}/project", {"project": opts.cwd})
-    if opts.approval_mode == "trust":
-        client.call("POST", "/api/chat/mode", {"slot": res.slot, "mode": "trust"})
     if opts.model:
         client.call("POST", f"/api/chat/slots/{res.slot}/model", {"model": opts.model})
     client.call(
@@ -780,7 +1163,61 @@ def _seed_and_poll(
             "run_id": res.run_id,
         },
     )
+    if opts.detach:
+        seed_t0 = clock()
+        return _detach(
+            client,
+            res,
+            run_slots,
+            t0,
+            seed_t0,
+            clock,
+            sleep,
+            poll,
+            opts.detach_start_secs,
+        )
     return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled)
+
+
+def _detach(
+    client: GatewayClient,
+    res: Result,
+    run_slots: set[str],
+    t0: float,
+    seed_t0: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    poll: float,
+    start_secs: float,
+) -> Result:
+    """Hand the started run to the gateway and return without owning it.
+
+    The seed's turn must be seen starting first (:func:`seed_turn_started`: the
+    agent wrote a row for it or is streaming its thinking), so a refused seed is
+    reported once its chat is idle, as is one that fails before the agent runs
+    (backend spawn, sign-in, MCP readiness). Its chat is stopped and closed while
+    this run still owns it. Once the turn has started nothing here stops or closes
+    anything: the chat runs on the gateway as one opened from the dashboard does,
+    its own loops and wakes keep it going, and the person stops it from the dashboard.
+    """
+    while True:
+        sleep(poll)
+        res.wall_s = clock() - t0
+        # One read: its rows and its thinking are the same moment, so a turn that
+        # is refused between two reads cannot pass as started.
+        detail = client.call("GET", f"/api/chat/slots/{res.slot}") or {}
+        role, text = last_agent_turn(detail.get("messages") or [])
+        if seed_turn_started(detail):
+            res.status = "detached"
+            res.started = True
+            return res
+        if not turn_busy(detail) and role in ("error", "system") and text:
+            # Once the same slot read is idle, the gateway refused or failed the seed.
+            res.error = text[:300]
+            return _stop(client, run_slots, res, classify_failure(text))
+        if clock() - seed_t0 >= start_secs:
+            res.error = f"the seed's turn did not start within {start_secs:g} s"
+            return _stop(client, run_slots, res, "error")
 
 
 def _poll(
@@ -794,9 +1231,24 @@ def _poll(
     poll: float,
     since: float,
     settled: Spawns,
+    baseline_items: int | None = None,
 ) -> Result:
+    """Poll the run until it is done, asks a person, or meets a cap.
+
+    *baseline_items* is set on a ``--continue-slot`` run: the conductor items the
+    chat already had. Its earlier answer is not this turn's (only a turn after the
+    newest user row that carries this run's marker counts), and its earlier items
+    are all finished, so the conductor is done only once this turn added an item or
+    reopened one, and none is open.
+    """
     idle_since: float | None = None
     poll_n = 0
+    saw_open = False
+    marker = f"[headless run cli:{res.run_id}]"
+
+    def done() -> Result:
+        return _stop(client, run_slots, res, "done", keep_open=opts.keep_open)
+
     while True:
         sleep(poll)
         poll_n += 1
@@ -811,13 +1263,22 @@ def _poll(
         run_slots |= descendant_slots(rows, run_slots | worker_slots(items))
         any_busy = any(busy(rows.get(k) or {}) for k in run_slots)
         detail = client.call("GET", f"/api/chat/slots/{res.slot}")
-        role, root_text = last_agent_turn((detail or {}).get("messages") or [])
+        root_owns_work = owns_work(detail or {})
+        messages = (detail or {}).get("messages") or []
+        role, root_text = last_agent_turn(messages)
+        if baseline_items is not None and marker not in newest_user_text(messages):
+            role, root_text = "", ""  # this run's turn is not in the transcript yet
+        saw_open = saw_open or bool(res.items.get("open"))
         root_idle = not turn_busy(rows.get(res.slot) or {})
         cards = (client.call("GET", "/api/ask-question/pending") or {}).get("pending") or []
         res.credits = run_spend(client, run_slots, since, settled)
+        # A continued chat's earlier answers are not this run's: only its own turn counts.
+        res.started = res.started or (
+            role == "assistant" if baseline_items is not None else agent_replied(messages)
+        )
         # A background agent's result may still be on its way to its parent.
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
-        _progress(poll_n, res, any_busy)
+        _progress(poll_n, res, any_busy or root_owns_work)
 
         events = asks_now(
             rows, run_slots, cards, root_text, root_idle and bool(root_text), res.slot
@@ -839,23 +1300,39 @@ def _poll(
             # turn before dispatch (a blocked @prompt): the seed did not run to the end.
             res.error = root_text[:300]
             return _stop(client, run_slots, res, classify_failure(root_text))
+        if root_owns_work:
+            # The chat still owns work past its turn, so its answer may not be the
+            # last. It holds only the quiet exits (done, incomplete): an error or
+            # system row ends the run as above.
+            idle_since = None
+            continue
         if not opts.until_done:
             res.completed = True
-            return _stop(client, run_slots, res, "done")
+            return done()
         idle_since = now if idle_since is None else idle_since
-        if opts.mode == "conductor" and res.items.get("total") and not res.items.get("open"):
+        this_round = (
+            baseline_items is None or saw_open or res.items.get("total", 0) > baseline_items
+        )
+        if (
+            opts.mode == "conductor"
+            and res.items.get("total")
+            and not res.items.get("open")
+            and this_round
+        ):
             res.completed = True
-            return _stop(client, run_slots, res, "done")
+            return done()
         if now - idle_since >= opts.idle_grace:
             # Quiet for the whole grace window: no patrol, monitor or worker woke it.
             # A conductor that went quiet with items still open did not finish.
             res.completed = opts.mode != "conductor" or not res.items.get("open")
-            return _stop(client, run_slots, res, "done" if res.completed else "incomplete")
+            if res.completed:
+                return done()
+            return _stop(client, run_slots, res, "incomplete")
 
 
 def _slot_rows(client: GatewayClient) -> dict[str, dict[str, Any]]:
     """Every chat row by key, Crew Mode workers included."""
-    raw = client.call("GET", "/api/chat/slots?crew=all")
+    raw = client.call("GET", "/api/chat/slots?crew=all", timeout=_LIST_TIMEOUT_SECS)
     rows = raw.get("slots", []) if isinstance(raw, dict) else raw or []
     return {str(r.get("key")): r for r in rows if isinstance(r, dict)}
 
@@ -888,8 +1365,13 @@ def _halt(client: GatewayClient, key: str) -> None:
 _STOP_ROUNDS = 5
 
 
-def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> Result:
+def _stop(
+    client: GatewayClient, slots: set[str], res: Result, status: str, keep_open: bool = False
+) -> Result:
     """End the run as *status*: disarm each chat's automation, stop its turn, close it.
+
+    With *keep_open* (``--keep-open``) the chats are disarmed and stopped but not
+    closed, so a ``--continue-slot`` run can send the root chat its next turn.
 
     Every exit after the chat exists comes here, a clean ``done`` included, so nothing
     the run started (an armed monitor, a running turn) outlives it. The automation
@@ -897,7 +1379,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
     gateway declines (the session is compacting) or leaves pending is pressed once
     more with ``force``, the dashboard's own second-press escape to a hard kill. The
     chat's Trust is left as is: the owner route's ``normal`` would also end a
-    process-wide YOLO grant, and a stopped chat with no automation starts no turn.
+    process-wide YOLO grant, and a stopped chat with no automation starts no turn, so
+    a Trust chat the gateway refuses to close is reported as left in Trust.
     *slots* is the last poll's view, so after each round of stops (root first) the
     slot list is read again and any chat created since then is stopped too; *slots*
     grows in place, so the caller's final spend count covers those chats.
@@ -916,6 +1399,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
             slots |= descendant_slots(_slot_rows(client), slots)
         except Exception:  # noqa: BLE001 - no fresh list: close what is known
             break
+    if keep_open:
+        return res
     # Then close the chats, root last: a turn stop leaves background subagents
     # running, and the close (`DELETE /api/chat/slots/{key}`) tears them down, takes
     # a conductor's workers with it, and saves the history the transcript path names.
@@ -928,7 +1413,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
                 # itself stays open, so the result names it.
                 res.unclosed.append(key)
     if res.unclosed:
-        note = "not closed: " + ", ".join(res.unclosed)
+        left = ", left in Trust" if res.approval_mode == "trust" else ""
+        note = f"not closed{left}: " + ", ".join(res.unclosed)
         res.error = f"{res.error}; {note}" if res.error else note
     return res
 
@@ -940,6 +1426,19 @@ def main(args: argparse.Namespace) -> int:
         opts = options_from_args(args)
     except UsageError as exc:
         print(f"kirocrew chat --headless: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    from kiro_crew.cloud.aws import _in_agent_session
+
+    # A run signs in as the owner and can open a Trust chat, which an agent's own
+    # shell must not do outside its session's approval mode.
+    if _in_agent_session():
+        print(
+            "kirocrew chat --headless: refused inside an agent session: it signs in as "
+            "the owner and opens a new chat outside this session's approval mode. "
+            "Run it yourself from a normal terminal, or start a sub-agent from the "
+            "agent instead (spawn_run).",
+            file=sys.stderr,
+        )
         return EXIT_USAGE
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.port_resolution import resolve_client_port

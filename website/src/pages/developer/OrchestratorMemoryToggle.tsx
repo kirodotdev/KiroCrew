@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsToggle } from '../../components/settings'
 import { Badge } from '../../components/ui'
+import { resolveLegacyHighlightId } from '../../hooks/useSettingHighlight'
 
 export const ORCHESTRATOR_MEMORY_CONFIG_KEY = 'agent.orchestrator_memory'
 
@@ -31,7 +32,6 @@ export function OrchestratorMemoryToggle() {
             {t('pages.developer.agentBackendTab.orchestrator_memory_preview')}
           </Badge>
         }
-        description={t('pages.developer.agentBackendTab.orchestrator_memory_description')}
         hint={t('pages.developer.agentBackendTab.orchestrator_memory_hint')}
         checked={config.data?.agent?.orchestrator_memory === true}
         disabled={!config.data || config.isError}
@@ -53,7 +53,9 @@ export function OrchestratorMemoryToggle() {
 export function OrchestratorMemoryDeepLink({ onOpen }: { onOpen: () => void }) {
   const [params] = useSearchParams()
   const highlight = params.get('highlight')
-  const wanted = highlight === `key:${ORCHESTRATOR_MEMORY_CONFIG_KEY}` || highlight === 'agent.orchestrator-memory'
+  const wanted =
+    highlight === `key:${ORCHESTRATOR_MEMORY_CONFIG_KEY}` ||
+    (highlight !== null && resolveLegacyHighlightId(highlight) === 'agent.kiro-memory')
   const callback = useRef(onOpen)
   callback.current = onOpen
   useEffect(() => {

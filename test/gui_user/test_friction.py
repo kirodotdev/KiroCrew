@@ -37,9 +37,7 @@ def _entry(**over) -> dict:
     )
 
 
-# --------------------------------------------------------------------------
 # Persona on the scenario
-# --------------------------------------------------------------------------
 
 
 class TestPersona:
@@ -101,9 +99,7 @@ class TestPersona:
         assert friction.FRICTION_TOOL["name"] not in x11.ACTIONS
 
 
-# --------------------------------------------------------------------------
 # Entries
-# --------------------------------------------------------------------------
 
 
 class TestEntries:
@@ -245,9 +241,7 @@ class TestEntries:
         assert got["severity"] == "blocker" and got["screenshot"] == "a1/step-2.png"
 
 
-# --------------------------------------------------------------------------
 # Harness routing
-# --------------------------------------------------------------------------
 
 
 class _Log:
@@ -430,9 +424,7 @@ class TestBatchedFrictionCitesTheScreenTheModelSaw:
         assert "WHO YOU ARE" in client.bodies[0]["system"]
 
 
-# --------------------------------------------------------------------------
 # Ledger and issues
-# --------------------------------------------------------------------------
 
 
 def _ledger_two_nights():
@@ -944,9 +936,7 @@ class TestIssues:
         assert set(friction.AREA_LABELS) <= set(scenarios.FEATURES)
 
 
-# --------------------------------------------------------------------------
 # Rendering
-# --------------------------------------------------------------------------
 
 
 class TestRendering:

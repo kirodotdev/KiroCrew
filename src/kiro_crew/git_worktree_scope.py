@@ -17,10 +17,11 @@ written after the check would be read by git while the guard never looked at
 it. Probe-first means every scope git can read is listed for drivers, and this
 classifier is consulted only for a scope git itself just refused to read.
 
-Four guards share this decision (``dashboard/handlers/worktree.py``,
-``dashboard/handlers/files.py``, ``platform/update_governance.py``,
-``apps/builtins/md_notebook/git_ops.py``), each through its own git runner and
-environment. The classification lives here exactly once; each caller runs
+Three guards share this decision (``dashboard/handlers/worktree.py``,
+``dashboard/handlers/files.py``, ``platform/update_governance.py``), each
+through its own git runner and environment, and an app's backend asks it
+through the backend SDK (``worktree_probe_failure_is_empty_scope``). The
+classification lives here exactly once; each caller runs
 ``git rev-parse --absolute-git-dir`` on its failure path and feeds the result
 in.
 """
@@ -31,7 +32,22 @@ import os
 
 from kiro_crew import platform_compat
 
-__all__ = ["worktree_probe_failure_is_empty_scope"]
+__all__ = ["git_path_output", "worktree_probe_failure_is_empty_scope"]
+
+
+def git_path_output(stdout: str) -> str:
+    """A git path answer (``rev-parse --show-toplevel`` and the like) without its line terminator.
+
+    Exactly one terminator, never path whitespace: a folder name can begin or end in a
+    space, and ``.strip()`` would name a different folder. The CR is removed only on
+    Windows, where a text-mode pipe delivers git's terminator as CRLF; on POSIX git ends
+    the line with a bare LF, so a preceding CR is part of the real path.
+    """
+    if stdout.endswith("\n"):
+        stdout = stdout[:-1]
+    if not platform_compat.IS_POSIX and stdout.endswith("\r"):
+        stdout = stdout[:-1]
+    return stdout
 
 
 def worktree_probe_failure_is_empty_scope(gitdir: str, base: str) -> bool:
@@ -70,17 +86,7 @@ def worktree_probe_failure_is_empty_scope(gitdir: str, base: str) -> bool:
     The ``os.lstat`` here is a blocking stat: an async caller must run this
     function off the event loop (``asyncio.to_thread``).
     """
-    path = gitdir
-    # Exactly one line terminator, never path whitespace: .strip() would
-    # rewrite a whitespace-bearing git dir into a different path and lstat
-    # the wrong location. The CR is removed only on Windows, where a
-    # text-mode pipe delivers git's terminator as CRLF; on POSIX git ends
-    # the line with a bare LF, so a preceding CR is part of the real path
-    # and removing it would misdirect the lstat the same way .strip() did.
-    if path.endswith("\n"):
-        path = path[:-1]
-    if not platform_compat.IS_POSIX and path.endswith("\r"):
-        path = path[:-1]
+    path = git_path_output(gitdir)
     if not path:
         return False
     if not os.path.isabs(path):

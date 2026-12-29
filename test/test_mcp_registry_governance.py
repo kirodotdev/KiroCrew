@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -358,6 +359,24 @@ class TestDoctorGovernanceSection:
         for name in MANAGED:
             assert name in out
 
+    def test_a_mode_the_policy_sets_names_the_policy_not_a_local_write(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """A local write cannot turn off what the security policy turns on."""
+        import kiro_crew.platform.governance as governance_mod
+
+        monkeypatch.setattr(governance_mod, "registry_mode_set_by_policy", lambda: True)
+        monkeypatch.setattr(cli_doctor, "mcp_governance_may_apply", lambda: False)
+        monkeypatch.setattr(
+            cli_doctor.KiroCrewConfig, "load", staticmethod(lambda: _cfg(registry_mode=False))
+        )
+        issues: list[str] = []
+        cli_doctor._doctor_mcp_governance(self._spec(tmp_path, marked=True), issues)
+        out = capsys.readouterr().out
+        assert issues == ["MCP registry mode on non-IDC account"]
+        assert "mcp_registry_mode in the security policy" in out
+        assert "config set agent.mcp_registry_mode false" not in out
+
     def test_stale_markers_without_the_declaration_are_flagged(self, tmp_path, monkeypatch, capsys):
         """Markers can outlive the declaration (a spec written under an enterprise
         account, refreshed by an older build). Same silent drop, so same warning."""
@@ -416,6 +435,61 @@ class TestDoctorGovernanceSection:
         assert "cannot verify" in out
         # And it must name the way out of a stale declaration.
         assert "mcp_registry_mode false" in out
+
+
+#: The KAS start check's own words for servers the host's registry filtered.
+_START_CHECK_WORDS = "filtered by this account's MCP registry"
+
+
+class TestOneRegistryModeAnswer:
+    """Every local "turn registry mode off" remedy names the KAS start check's answer.
+
+    With the mode off, a registry-governed profile's KAS start fails naming Crew's
+    servers as filtered by the account's registry and tells the user to declare the
+    mode. A remedy that says "turn it off" without that answer sends the same user
+    back to the refused start.
+    """
+
+    @pytest.mark.parametrize(
+        ("may_apply", "whoami"),
+        [(False, None), (False, False), (True, True)],
+        ids=["identity-unknown", "not-identity-center", "identity-center"],
+    )
+    @pytest.mark.parametrize("by_policy", [False, True], ids=["local", "policy"])
+    def test_doctor_off_remedies_carry_the_answer(
+        self, tmp_path, monkeypatch, capsys, may_apply, whoami, by_policy
+    ):
+        import kiro_crew.platform.governance as governance_mod
+
+        monkeypatch.setattr(governance_mod, "registry_mode_set_by_policy", lambda: by_policy)
+        monkeypatch.setattr(cli_doctor, "mcp_governance_may_apply", lambda: may_apply)
+        monkeypatch.setattr(cli_doctor, "_doctor_whoami_governance", lambda: whoami)
+        monkeypatch.setattr(
+            cli_doctor.KiroCrewConfig, "load", staticmethod(lambda: _cfg(registry_mode=True))
+        )
+        entry = {"command": "kirocrew", "args": ["mcp-core"], "type": "registry"}
+        spec = tmp_path / "kirocrew.json"
+        spec.write_text(
+            json.dumps({"mcpServers": {name: dict(entry) for name in MANAGED}}), encoding="utf-8"
+        )
+        cli_doctor._doctor_mcp_governance(spec, [])
+        out = capsys.readouterr().out
+        assert (_START_CHECK_WORDS in out) is not by_policy
+        assert ("config set agent.mcp_registry_mode false" in out) is not by_policy
+        assert "try `" not in out
+
+    def test_the_notice_off_line_and_the_start_check_agree(self):
+        from kiro_crew.acp.kas_withheld_notice import _registry_mode_notice
+        from kiro_crew.acp.session_handle_mcp import _registry_filtered_message
+
+        start_check = _registry_filtered_message(
+            SimpleNamespace(filtered_detail="kirocrew-core (accessModeFilteredServers)")
+        )
+        assert _START_CHECK_WORDS in start_check
+        assert "agent.mcp_registry_mode true" in start_check
+        off_line = _registry_mode_notice(["test-server"], []).splitlines()[-1]
+        assert "config set agent.mcp_registry_mode false" in off_line
+        assert _START_CHECK_WORDS in off_line
 
 
 def _make_auth_kv_layout_db(path: Path) -> None:

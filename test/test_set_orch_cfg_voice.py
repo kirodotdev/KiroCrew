@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -56,11 +57,10 @@ def test_set_orch_cfg_auto_speak_defaults_false_when_missing(tmp_path, monkeypat
     assert _vc.auto_speak is False
 
 
-def test_set_orch_cfg_reads_auto_speak_from_raw(tmp_path, monkeypatch):
-    # Ensure disk fallback isn't used when cfg.raw is present.
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    cfg = SimpleNamespace(raw={"voice_reply": {"auto_speak": True}})
-    set_orch_cfg(cfg)
+def test_set_orch_cfg_reads_auto_speak_from_the_files(tmp_path, monkeypatch):
+    # The files are read even when a config object is supplied.
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    set_orch_cfg(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 
@@ -240,9 +240,14 @@ def test_string_path_and_voice_values_are_preserved(tmp_path, monkeypatch):
 def test_load_voice_reply_config_restores_from_disk_without_cfg(tmp_path, monkeypatch):
     """A gateway with no Slack tokens never calls set_orch_cfg, so the
     loader must be callable with no config object and fall back to disk."""
-    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    _cfg_file(
+        tmp_path,
+        monkeypatch,
+        {"enabled": True, "auto_speak": True, "auto_speak_after_dictation": True},
+    )
     load_voice_reply_config()
     assert _vc.auto_speak is True
+    assert _vc.auto_speak_after_dictation is True
     assert _vc.global_enabled is True
     assert _vc.auto_reply_to_voice is True
 
@@ -251,28 +256,44 @@ def test_load_voice_reply_config_keeps_defaults_when_config_missing(tmp_path, mo
     monkeypatch.setattr(handler_mod, "config_path", lambda: tmp_path / "missing.json")
     load_voice_reply_config()
     assert _vc.auto_speak is False
+    assert _vc.auto_speak_after_dictation is False
     assert _vc.global_enabled is False
 
 
-def test_load_voice_reply_config_prefers_cfg_raw_over_disk(tmp_path, monkeypatch):
-    _cfg_file(tmp_path, monkeypatch, {"auto_speak": False})
-    load_voice_reply_config(SimpleNamespace(raw={"voice_reply": {"auto_speak": True}}))
+def test_load_voice_reply_config_reads_the_files_not_the_config_object(tmp_path, monkeypatch):
+    _cfg_file(tmp_path, monkeypatch, {"auto_speak": True})
+    load_voice_reply_config(SimpleNamespace(to_dict=lambda: {"voice_reply": {"auto_speak": False}}))
     assert _vc.auto_speak is True
 
 
-def test_dashboard_entrypoints_restore_voice_settings():
-    """Wiring pin: BOTH dashboard app builders must load persisted voice
-    settings at boot. On a dashboard-only gateway (no Slack tokens) nothing
-    else does — without this call every restart silently resets TTS to
-    disabled while the dashboard's settings PUT keeps reporting success."""
+@pytest.mark.asyncio
+async def test_dashboard_entrypoints_restore_voice_settings(tmp_path, monkeypatch):
+    """BOTH dashboard app builders must load persisted voice settings at boot,
+    through the one step that reads the start's record files. On a dashboard-only
+    gateway (no Slack tokens) nothing else does: without it every restart silently
+    resets TTS to disabled while the dashboard's settings PUT keeps reporting
+    success."""
     import inspect
 
+    from kiro_crew.atomic_write import on_event_loop
     from kiro_crew.dashboard import server as server_mod
+
+    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    loaded_on_loop: list[bool] = []
+
+    def _load() -> None:
+        loaded_on_loop.append(on_event_loop())
+        load_voice_reply_config()
+
+    monkeypatch.setattr(handler_mod, "load_voice_reply_config", _load)
+    await server_mod._load_dashboard_records(MagicMock())
+    assert _vc.auto_speak is True
+    assert loaded_on_loop == [False], "the voice read must not block the event loop"
 
     for func, name in (
         (server_mod.start_dashboard, "start_dashboard"),
         (server_mod.start_api_server, "start_api_server"),
     ):
-        assert "await asyncio.to_thread(load_voice_reply_config)" in inspect.getsource(
+        assert "await _load_dashboard_records(state)" in inspect.getsource(
             func
-        ), f"{name} must restore persisted voice settings without blocking the event loop"
+        ), f"{name} must restore persisted voice settings"

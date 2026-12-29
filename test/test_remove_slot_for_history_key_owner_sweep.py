@@ -11,6 +11,8 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any, Collection, Iterator
 from unittest.mock import MagicMock
 
@@ -265,6 +267,7 @@ class _FakeTranscriptStore:
     ) -> None:
         meta = {"linked_session_key": linked_session_key} if linked_session_key else {}
         self._meta: dict[str, Any] = {key: meta if malformed is None else malformed}
+        self._dir = Path(os.devnull)  # nothing is kept beside this store
         self.calls: list[str] = []
         self._unreadable = unreadable
         self._raises = raises
@@ -287,6 +290,10 @@ class _FakeTranscriptStore:
     def delete_in_flight_window(self, key: str) -> Iterator[None]:
         """No-op stand-in: nothing in these tests races a resume."""
         yield
+
+    def has_log(self, key: str) -> bool:
+        """Only the one row this store was made for has a transcript."""
+        return key in self._meta
 
     def get_metadata_status(self, key: str) -> tuple[Any, bool]:
         self.calls.append(f"get_metadata:{key}")

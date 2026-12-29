@@ -19,6 +19,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from kiro_crew.credential_cut import cut_head
+
 from ..dependency import (
     KIND_AUTH_FAILED,
     KIND_DEPENDENCY_UNAVAILABLE,
@@ -253,7 +255,7 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
         scope=effective_scope,
         source=SOURCE,
         retry_at=retry_at_from(exc, now),
-        detail=f"HTTP {status}: {str(exc)[:200]}",
+        detail=f"HTTP {status}: {cut_head(str(exc), 200)}",
     )
 
 

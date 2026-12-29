@@ -19,7 +19,7 @@ kernel memory-pressure hold, a full cap, a paused cap, the stagger -- always
 queues; only the policy gates (memory identity, cwd, governance, the parent
 spec's allowlist) and a store that cannot hold the row refuse. The one capacity
 terminal is the pressure hold's bound: a start it kept past
-``_PRESSURE_HOLD_MAX_WAIT_SECS`` is ended "never started", after its caller was
+``agent.subagent_queue_max_wait_secs`` is ended "never started", after its caller was
 told it was queued, never as the answer to its submission.
 """
 
@@ -58,17 +58,22 @@ _POLICY_REFUSALS = frozenset(
     {
         "rejected_empty_task",
         "rejected_invalid_cwd",
+        # spawn_run's isolate without a cwd, or with a value but "worktree".
+        "rejected_invalid_isolate",
         "rejected_depth_cap",  # the child would sit past _MAX_SPAWN_DEPTH
         "denied",  # governance, and the parent spec's availableAgents
         "rejected",  # the spawn-approval prompt said no, or had no surface
         "rejected_spawn",
         # The parent's turn was started by a Dashboard card (CARD_TURN_POLICY).
         "rejected_card_origin_turn",
+        # The parent is a remote credential's turn (``remote_turn``).
+        "rejected_remote_credential_turn",
         "rejected_batch_owner",  # app/parent ownership conflicts, never capacity
     }
 )
 _STORE_REFUSALS = frozenset({"refused_task_store"})
-_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory"})
+#: ``deferred_lane_share`` is the per-lane share's hold: it takes no reading.
+_CAPACITY_OUTCOMES = frozenset({"deferred_low_memory", "deferred_lane_share"})
 _DIAGNOSTICS = frozenset({"memory_check_unavailable", "auto_approved_spawn"})
 
 #: Every wait label a queued spawn can carry, and which of them are deferrals.
@@ -95,6 +100,13 @@ def _string_constants(node: ast.AST) -> set[str]:
     return found
 
 
+def _assigned_outcome(node: ast.AST) -> set[str]:
+    """What an ``_outcome = ...`` assignment gives a later ``outcome=_outcome``."""
+    if isinstance(node, ast.Assign) and any(ast.unparse(t) == "_outcome" for t in node.targets):
+        return _string_constants(node.value)
+    return set()
+
+
 def _spawn_impl() -> ast.FunctionDef:
     tree = ast.parse((_ADMISSION / "gate.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -113,6 +125,7 @@ def test_every_outcome_the_spawn_gate_can_write_is_accounted_for() -> None:
             for keyword in node.keywords:
                 if keyword.arg == "outcome":
                     outcomes |= _string_constants(keyword.value)
+        outcomes |= _assigned_outcome(node)
     assert outcomes == _POLICY_REFUSALS | _STORE_REFUSALS | _CAPACITY_OUTCOMES | _DIAGNOSTICS
 
 
@@ -161,13 +174,16 @@ _REFUSAL_TEXTS = frozenset(
         "<err>",  # an agent name that does not resolve
         "spawn rejected: no approval mechanism configured",
         "spawn refused: a turn started by a Dashboard card cannot start a sub-agent",
+        "<_remote_refusal>",  # a remote credential's turn (``remote_turn.tool_refusal``)
         # The pressure hold's terminal: ended, never started, past its bound. The
         # caller was already told the start was queued (test below).
         "<MEMORY_PRESSURE_NEVER_STARTED>",
-        # The floor's terminal for a wait with no durable row, past
-        # ``agent.subagent_queue_max_wait_secs``: also the end of a wait the
-        # caller was told was queued (test_subagent_queue_max_wait.py).
-        "<QUEUED_WAIT_EXPIRED_TEXT>",
+        # The terminal for a wait with no durable row, past
+        # ``agent.subagent_queue_max_wait_secs``: ``QUEUED_WAIT_EXPIRED_TEXT``, or
+        # ``LANE_SHARE_NEVER_STARTED`` when the per-lane share held it
+        # (``queued_wait_expired_text``). Also the end of a wait the caller was
+        # told was queued (test_subagent_queue_max_wait.py).
+        "<expired>",
     }
 )
 _CAPACITY_WORDS = ("GB", "memory available", "low memory", "posture", "concurrency", "capacity")
@@ -196,6 +212,9 @@ def test_every_refusal_the_spawn_gate_can_return_is_accounted_for() -> None:
             for target in node.targets:
                 if isinstance(target, ast.Attribute) and target.attr == "error":
                     texts |= _text_shapes(node.value)
+                elif ast.unparse(target) == "_error":  # what ``error=_error`` can be
+                    texts |= _text_shapes(node.value)
+    texts.remove("<_error>")
     assert texts == _REFUSAL_TEXTS
     for text in texts:
         assert not any(word in text for word in _CAPACITY_WORDS), text
@@ -212,6 +231,7 @@ def test_every_outcome_on_the_spawn_path_is_accounted_for() -> None:
         *sorted((root / "subagent_parts").glob("*.py")),
     ]:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            outcomes |= _assigned_outcome(node)
             if not isinstance(node, ast.Call):
                 continue
             kw = {k.arg: k.value for k in node.keywords}

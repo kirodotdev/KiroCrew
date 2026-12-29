@@ -28,9 +28,7 @@ from kiro_crew.messaging import privacy_mode
 from kiro_crew.slack import handler as h
 
 
-# ──────────────────────────────────────────────────────────────────────
 # privacy modifiers
-# ──────────────────────────────────────────────────────────────────────
 class TestSharedPrivacyDelegation:
     """The Slack names are wrappers over ``messaging.privacy_mode``, and the two
     LRU dicts are the SAME objects.
@@ -224,9 +222,7 @@ class TestPrivacyModifiers:
         assert "a" not in h._titled_threads
 
 
-# ──────────────────────────────────────────────────────────────────────
 # maybe_route_linked_thread
-# ──────────────────────────────────────────────────────────────────────
 class TestRouteLinkedThread:
     @pytest.mark.asyncio
     async def test_no_dashboard_state(self, slack):
@@ -255,6 +251,20 @@ class TestRouteLinkedThread:
         assert await h.maybe_route_linked_thread("!yolo on", "t1", "U1", "C1", slack, "t1") is False
 
     @pytest.mark.asyncio
+    async def test_bot_command_falls_through_to_its_refusal(self, slack, owner, monkeypatch):
+        # ``!bot`` has no slash equivalent, but a linked thread must still answer it
+        # natively (it refuses there) instead of delivering it to the chat as a message.
+        slot = MagicMock(key="slot-1", running=True)
+        state = MagicMock()
+        state.get_linked_slot.return_value = slot
+        monkeypatch.setattr(h, "_dashboard_state", state)
+        for command in ("!bot x", "!BOT x"):
+            assert (
+                await h.maybe_route_linked_thread(command, "t1", "U1", "C1", slack, "t1") is False
+            )
+        slot.queue_append.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_running_slot_queues_message(self, slack, owner, monkeypatch):
         slot = MagicMock(key="slot-1", running=True)
         state = MagicMock()
@@ -267,6 +277,7 @@ class TestRouteLinkedThread:
             meta=ANY,
             directive_user_origin=True,
             directive_channel_origin=True,
+            source_channels=("C1",),
         )
         slot.append.assert_called_once()
         state.push_slots_update.assert_called_once()

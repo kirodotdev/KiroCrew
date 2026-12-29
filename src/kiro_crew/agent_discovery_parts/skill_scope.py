@@ -14,7 +14,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_discovery_parts.agent_roster import list_agents
 from kiro_crew.agent_discovery_parts.spec_fields import (
@@ -32,6 +32,9 @@ from kiro_crew.agent_discovery_parts.spec_reads import (
 from kiro_crew.agent_discovery_parts.spec_snapshot import parsed_agent_specs
 from kiro_crew.agent_files import KIROCREW_DEFAULT_AGENT_NAMES, WORKER_AGENT_FILENAME
 from kiro_crew.config.paths import project_agents_dir
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kiro_crew.skills import SkillsLoader
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.agent_discovery")
@@ -53,6 +56,36 @@ SkillScopeResolutionError.__module__ = "kiro_crew.agent_discovery"
 #: dispatcher and sees what it sees. Built from the default-agent set so a name added
 #: there gets the catalog in ``skill_search`` as it does in the startup directory.
 WHOLE_CATALOG_TEMPLATES = KIROCREW_DEFAULT_AGENT_NAMES | {Path(WORKER_AGENT_FILENAME).stem}
+
+
+def is_whole_catalog_template(agent: str | None) -> bool:
+    """Whether *agent* sees the whole catalog while it maps no skill.
+
+    A template in :data:`WHOLE_CATALOG_TEMPLATES`, or a crew's private copy of one:
+    the dashboard forks a template on a crew's first definition edit and names the
+    copy after the crew (``default.json``, ``default-2.json``), so the copy's name
+    says nothing and only its lineage (``agent_state``) says it is the default
+    agent. A copy that maps skills keeps its mapping like any agent, and a custom
+    agent with no lineage to one of these templates is not widened. The lineage is
+    read leniently: an unreadable sidecar answers ``False``, the narrower scope.
+    """
+    if not agent:
+        return False
+    if agent in WHOLE_CATALOG_TEMPLATES:
+        return True
+    from kiro_crew import agent_state
+
+    seen: set[str] = set()
+    name = agent
+    while name and name not in seen:
+        seen.add(name)
+        fork = agent_state.get_fork_info(name)
+        if fork is None:
+            return False
+        name = fork["forked_from"]
+        if name in WHOLE_CATALOG_TEMPLATES:
+            return True
+    return False
 
 
 def skill_search_refusal(spec: dict[str, Any]) -> str | None:
@@ -187,6 +220,8 @@ def agent_skill_globs(
     strict: bool = False,
     inherit_defaults: bool = False,
     session_key: str = "",
+    member_id: str | None = None,
+    skills: SkillsLoader | None = None,
 ) -> list[str]:
     """Return fnmatch globs for the skills mapped to *agent*, or ``[]``.
 
@@ -202,7 +237,14 @@ def agent_skill_globs(
     snapshot for user-level agents; the selected path anchors relative skill URIs.
     Project agents keep precedence over the user-level pin.
     The crewmate conductor and worker resolve from the crewmate folder; *session_key*
-    names the worker's crewmate (``mate_worker.mate_service_scope_spec``).
+    names the worker's crewmate (``mate_worker.mate_service_scope_spec``), or
+    *member_id* does for a worker whose session is not opened yet.
+    *skills* is the loader whose catalog serves the session's ``skill_search``. With
+    it, the scope of a spec read from the agents directories also takes
+    ``agent_sdk.named_skill_allows.with_named_skill_allows``, which reads that
+    catalog. The session scope readers pass the loader their caller gives them.
+    The startup skill directory passes none, so the named allows add nothing to
+    that directory.
     """
     if not agent:
         return []
@@ -210,7 +252,11 @@ def agent_skill_globs(
 
     data: dict[str, Any] | None
     path: Path | None
-    mate = mate_service_scope_spec(agent, session_key) if agents_dir is None else None
+    mate = (
+        mate_service_scope_spec(agent, session_key, member_id=member_id)
+        if agents_dir is None
+        else None
+    )
     if mate is not None:
         data, path = mate
         if data is None:
@@ -261,6 +307,8 @@ def agent_skill_globs(
             if fallback is not None:
                 data, path = fallback
     if path is None:
+        # By name alone: a built-in template may not be written yet, while a
+        # private copy whose file is gone has no scope to resolve.
         if strict and agent not in WHOLE_CATALOG_TEMPLATES:
             raise SkillScopeResolutionError(f"Cannot resolve skill scope for agent {agent!r}")
         return []
@@ -269,15 +317,24 @@ def agent_skill_globs(
         for uri in skill_resource_uris(data or {})
         if (g := expand_skill_uri(uri, path, project_dir=project_dir))
     ]
+    # An unmapped whole-catalog template, a private copy included, sees the whole
+    # catalog: it inherits no trees, and a named allow must not narrow it to one skill.
+    whole_catalog = not globs and is_whole_catalog_template(agent)
     if (
         not globs
         and inherit_defaults
-        and agent not in WHOLE_CATALOG_TEMPLATES
+        and not whole_catalog
         and data is not None
         and can_inherit_skills(data)
     ):
-        return inherited_skill_globs(project_dir)
-    return mate_conductor_scope(agent, data or {}, globs, project_dir)
+        globs = inherited_skill_globs(project_dir)
+    else:
+        globs = mate_conductor_scope(agent, data or {}, globs, project_dir)
+    if skills is not None and data is not None and not whole_catalog:
+        from kiro_crew.agent_sdk.named_skill_allows import with_named_skill_allows
+
+        return with_named_skill_allows(agent, data, globs, project_dir, skills)
+    return globs
 
 
 def served_provider_label(provider: object) -> str | None:
@@ -299,6 +356,31 @@ def served_provider_label(provider: object) -> str | None:
         return None
 
 
+#: A skill whose detail lives in a second skill, and that second skill. ``living-ui``
+#: sends an author to ``living-ui-blocks`` for its helper code, which a crewmate
+#: with no file tool reads only by key, so a scope that maps the first maps both.
+_COMPANION_SKILLS = {"living-ui": "living-ui-blocks"}
+
+
+def with_companion_skills(globs: list[str]) -> list[str]:
+    """*globs* plus the companion of every skill a glob names by its ``SKILL.md``.
+
+    A glob keeps the separator it was written with: a home-relative mapping on
+    Windows expands with ``\\``, so both separators are matched, and the
+    companion is spelled with the one the glob used.
+    """
+    out = list(globs)
+    for glob in globs:
+        for skill, companion in _COMPANION_SKILLS.items():
+            for sep in ("/", "\\"):
+                tail = f"{sep}{skill}{sep}SKILL.md"
+                if glob.endswith(tail):
+                    extra = f"{glob[: -len(tail)]}{sep}{companion}{sep}SKILL.md"
+                    if extra not in out:
+                        out.append(extra)
+    return out
+
+
 # This is called on the discovery/expansion worker, never on the event loop.
 def session_skill_globs(
     session_key: str,
@@ -306,22 +388,28 @@ def session_skill_globs(
     *,
     project_dir: str | Path | None = None,
     provider_type: str | None = None,
+    skills: SkillsLoader | None = None,
 ) -> list[str] | None:
     """Use a member's bound template, not its dashboard display alias.
 
     An unmapped custom agent's inherited skill trees count only when
     *provider_type* names kiro-cli, the same rule as
     ``context._skills_injection_plan``. Callers pass the served harness
-    (:func:`served_provider_label`); ``None`` grants no inherited trees.
+    (:func:`served_provider_label`), and ``None`` grants no inherited trees.
+    Unlike that plan, the scope can also hold the skills of ``~/.kiro/skills`` and a
+    trusted workspace's ``.kiro/skills`` that a custom agent's own ``permissions``
+    allow by name (``agent_sdk.named_skill_allows.with_named_skill_allows``).
+    *skills* is the loader whose catalog serves the session's ``skill_search``. Only
+    a call that passes it adds those skills.
     """
     from kiro_crew.execution_context import read_session_execution
 
     execution = read_session_execution(session_key) if session_key else None
     template = execution.template_id if execution and execution.template_id else fallback_agent
-    from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+    from kiro_crew.context import label_inherits_kiro_defaults
     from kiro_crew.skill_scope_pin import pinned_skill_globs
 
-    inherit = provider_type == PROVIDER_ACP
+    inherit = label_inherits_kiro_defaults(provider_type)
     pinned = pinned_skill_globs(
         session_key, project_dir=project_dir, strict=True, inherit_defaults=inherit
     )
@@ -334,6 +422,39 @@ def session_skill_globs(
             strict=True,
             inherit_defaults=inherit,
             session_key=session_key,
+            skills=skills,
         )
     )
-    return None if template in WHOLE_CATALOG_TEMPLATES and not mapped else mapped
+    if not mapped and is_whole_catalog_template(template):
+        return None
+    return with_companion_skills(mapped)
+
+
+def child_skill_globs(
+    template: str,
+    member_id: str | None,
+    *,
+    project_dir: str | Path | None = None,
+    provider_type: str | None = None,
+    skills: SkillsLoader | None = None,
+) -> list[str] | None:
+    """:func:`session_skill_globs` for a session that is not opened yet.
+
+    The scope a child running *template* on *member_id*'s record will have, read by
+    the same rule: a Bot's worker from that Bot's merged kit, any other template from
+    its own spec. A newborn holds no pin, so none is consulted. *skills* adds the
+    named allows as it does there.
+    """
+    from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+
+    mapped = agent_skill_globs(
+        template,
+        project_dir=project_dir,
+        strict=True,
+        inherit_defaults=provider_type == PROVIDER_ACP,
+        member_id=member_id,
+        skills=skills,
+    )
+    if not mapped and is_whole_catalog_template(template):
+        return None
+    return with_companion_skills(mapped)

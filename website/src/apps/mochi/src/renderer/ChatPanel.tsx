@@ -31,6 +31,7 @@ import { usePointerMotion } from '../../../../hooks/usePointerMotion'
 import type { ChatMessage } from '../shared/types'
 import { applyTheme, type ThemeId } from '../shared/themes'
 import { formatShortcut } from '../shared/shortcut'
+import { ConfirmDangerDialog } from './ConfirmDangerDialog'
 import { ContextMenu } from './ContextMenu'
 
 import { api } from '../mochiApi'
@@ -111,6 +112,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   // each keystroke survives a pointer resting over the menu.
   const cmdPointerMoved = usePointerMotion(input.startsWith('/'))
   const [editingTs, setEditingTs] = useState<string | null>(null)
+  // The server id (`meta.mid`) of the row `editingTs` names, when it has one. Set with it.
+  const editingMidRef = useRef<string | undefined>(undefined)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const [screenshot, setScreenshot] = useState<string | null>(null)
   const [ssDisplay, setSsDisplay] = useState<string | null>(null)
@@ -205,7 +208,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const [gatewayMsg, setGatewayMsg] = useState<string>('')
   // In cloud-desktop mode, assume connecting on startup until WS connects
   const [cloudAutoConnecting, setCloudAutoConnecting] = useState(false)
-  const [actionLoading, setActionLoading] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const wasNearBottomRef = useRef(true)
@@ -276,6 +278,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   }, []) // mount once — uses refs for latest state
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // An edit sent to the gateway that has not been answered yet.
+  const editPendingRef = useRef(false)
+  // The same, for rendering: Cancel is hidden while the edit is pending.
+  const [editPending, setEditPending] = useState(false)
   // Enter sends here, so the guard has to own the key: it also covers WebKit, where
   // the keydown committing an IME candidate reports the native flag as false.
   const ime = useImeGuard()
@@ -758,6 +764,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
   const handleSend = async () => {
     const typed = input.trim()
     if (!typed && !screenshot && attachments.length === 0) return
+    // An edit keeps its draft in the composer until the gateway answers, so a
+    // second press there would send the same edit twice.
+    if (editPendingRef.current) return
     // Clear any prior refusal banner on EVERY send attempt, not just the plain
     // `sendText` path: the edit-resend and slash-command branches below return
     // without touching it, so a red ErrorNotice from an earlier refused send
@@ -765,8 +774,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
     setSendError('')
     // Attachment references are appended HERE, not kept in the composer.
     const text = composeMessage(input, attachments)
-    setInput('')
-    setAttachments([])
     // Re-measure rather than only clearing the inline height: an explicit height
     // set while the box was multi-line otherwise survived the clear, so the box
     // stayed tall after sending.
@@ -775,66 +782,82 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
     // Edit-resend: if we have a pending edit timestamp, use the edit-resend API
     if (editingTs && !text.startsWith('/')) {
       const editTsStr = editingTs
-      setEditingTs(null)
       setIsWaiting(true)
-      // Remove messages from the edited point onward in local state. This is
-      // display-only until the next mount re-reads the gateway, which rebuilds
-      // the authoritative transcript either way — so a refusal does NOT restore
-      // the slice: a fallback send that was actually delivered (an `unknown`
-      // transport outcome) must keep its post-send state, and re-adding the
-      // edited-from rows there would duplicate a turn the gateway already ran
-      // (GPT F3). The composer draft, which the gateway never saw on a definite
-      // refusal, is the only thing worth handing back.
+      // Nothing changes on screen until the gateway answers: the transcript,
+      // the edit mode and the draft stay as they are, and no other message
+      // can be picked meanwhile. A refusal leaves edit mode with the draft
+      // kept. Once taken, the rows shown at submit time are cut (a reply that
+      // already streamed in is kept) and the composer is cleared of what was
+      // sent, leaving anything the user typed meanwhile.
       const editTsNum = parseInt(editTsStr)
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
-        return idx >= 0 ? prev.slice(0, idx) : prev
-      })
-      setAllHistory(prev => {
-        const idx = prev.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
-        return idx >= 0 ? prev.slice(0, idx) : prev
-      })
-      setTimeout(() => {
-        scrollerRef.current?.scrollTo({ top: scrollerRef.current!.scrollHeight, behavior: 'smooth' })
-      }, 50)
-      wasNearBottomRef.current = true
-      const result = await api?.editResend?.(text, editTsStr)
-      if (!result?.ok) {
+      const cutFrom = (rows: ChatMessage[]) => {
+        const idx = rows.findIndex(m => m.role === 'user' && m.timestamp === editTsNum)
+        return idx >= 0 ? rows.slice(idx).map(m => m.id) : []
+      }
+      const cut = new Set([...cutFrom(messages), ...cutFrom(allHistory)])
+      const sentInput = input
+      const sentAttachments = attachments
+      const clearSent = () => {
+        setInput(prev => (prev === sentInput ? '' : prev))
+        // By entry: a file added while the edit was pending stays for the next send.
+        setAttachments(prev => prev.filter(a => !sentAttachments.includes(a)))
+        setEditingTs(prev => (prev === editTsStr ? null : prev))
+      }
+      editPendingRef.current = true
+      setEditPending(true)
+      try {
+        const result = await api?.editResend?.(text, editTsStr, editingMidRef.current)
+        if (result?.ok) {
+          clearSent()
+          setMessages(prev => prev.filter(m => !cut.has(m.id)))
+          setAllHistory(prev => prev.filter(m => !cut.has(m.id)))
+          setTimeout(() => {
+            scrollerRef.current?.scrollTo({ top: scrollerRef.current!.scrollHeight, behavior: 'smooth' })
+          }, 50)
+          wasNearBottomRef.current = true
+          return
+        }
+        if (result?.refused) {
+          // The gateway refused the edit and ran nothing: a plain send would
+          // run a turn the user did not ask for. A rotated chat that cannot
+          // place this row refuses it for good, so the draft stays as a plain
+          // message to send; a busy one keeps the edit to retry once its reply ends.
+          setIsWaiting(false)
+          setTurnActive(false)
+          if (result.code === 'rewind_rotated_chat') {
+            setEditingTs(null)
+            setSendError(i18nT('apps.mochi.chat.edit_unavailable'))
+          } else {
+            setSendError(i18nT('pages.chatPage.send_failed_with_error', { error: result.message || '' }))
+          }
+          return
+        }
         // Fallback: send as a normal message. `sendMessage` echoes the turn
         // itself (and retracts that echo on a definite refusal), so nothing is
-        // added locally here. A definite refusal REJECTS this call (a
-        // rebound/busy slot, a 403); the composer was already cleared above, so
-        // without a catch the typed text is lost and the spinner sticks. Mirror
-        // `sendText`'s recovery: hand the draft back and show the gateway reason.
-        // A transport failure (fetch rejected) also lands here, but there the
-        // draft is deliberately NOT restored (see the catch) — the send may have
-        // run, and re-filling the composer would invite a double-executed turn.
-        setIsWaiting(true)
+        // added locally here. A definite refusal (a rebound/busy slot, a 403)
+        // ran nothing, so the composer keeps the edit and the reason shows. A
+        // transport failure may have run the turn, so the composer is cleared
+        // as on success: re-filling it would invite a double-executed turn.
         try {
           await api?.sendMessage?.(text, screenshot || undefined)
+          clearSent()
         } catch (err) {
           setIsWaiting(false)
           setTurnActive(false)
-          // Restore the draft ONLY for a DEFINITE refusal (nothing was sent):
           // `isDefiniteRefusal` is true for ANY `SendRefusedError`/tagged slot
           // refusal — including a non-2xx whose body is not JSON (an aiohttp 500
-          // or proxy 502 page), where the reason is `undefined`. The earlier
-          // `slotRefusalReason(err) !== undefined` test wrongly dropped the
-          // draft on exactly that ordinary failure (a reason-less definite
-          // refusal) because it cannot tell a reason-less refusal from a
-          // transport error. A transport rejection is NOT a definite refusal:
-          // it keeps its optimistic echo (the text stays visible in the
-          // transcript), so re-filling the composer would invite a re-send that
-          // executes an already-run, side-effecting turn a SECOND time — leave
-          // it cleared there.
-          if (isDefiniteRefusal(err)) {
-            setInput((prev) => (prev ? prev : text))
-          }
+          // or proxy 502 page), where the reason is `undefined`.
+          if (!isDefiniteRefusal(err)) clearSent()
           setSendError(sendFailureMessage(err))
         }
+      } finally {
+        editPendingRef.current = false
+        setEditPending(false)
       }
       return
     }
+    setInput('')
+    setAttachments([])
     // Clear edit mode for slash commands
     setEditingTs(null)
 
@@ -985,34 +1008,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
       {/* Reset confirmation dialog */}
       {showResetConfirm && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 1000,
-          background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          <div style={{
-            background: 'var(--bg-elevated)', borderRadius: 10, padding: '16px 20px', width: 240,
-            border: '1px solid var(--border)', boxShadow: '0 8px 24px var(--shadow)',
-          }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>{i18nT('apps.mochi.reset.title', { name: petName })}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 16, lineHeight: 1.4 }}>
-              {i18nT('apps.mochi.reset.desc', { name: petName })}
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowResetConfirm(false)} style={{
-                background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--text)', fontSize: 12, cursor: 'pointer',
-              }}>{i18nT('apps.mochi.reset.cancel')}</button>
-              <button disabled={actionLoading} onClick={async () => {
-                setActionLoading(true)
-                try { await api?.resetMochi?.(); setMessages([]); setAllHistory([]) } finally { setActionLoading(false); setShowResetConfirm(false) }
-              }} style={{
-                background: 'var(--danger)', border: 'none', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--danger-fg, #fff)', fontSize: 12, fontWeight: 600,
-                cursor: actionLoading ? 'wait' : 'pointer', opacity: actionLoading ? 0.6 : 1,
-              }}>{actionLoading ? '...' : i18nT('apps.mochi.reset.confirm')}</button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDangerDialog
+          title={i18nT('apps.mochi.reset.title', { name: petName })}
+          desc={i18nT('apps.mochi.reset.desc', { name: petName })}
+          cancelLabel={i18nT('apps.mochi.reset.cancel')}
+          confirmLabel={i18nT('apps.mochi.reset.confirm')}
+          failed={i18nT('apps.mochi.reset.failed', { name: petName })}
+          run={async () => {
+            const outcome = await api?.resetMochi?.()
+            if (outcome === 'owner_only') return { text: i18nT('apps.mochi.reset.owner_only', { name: petName }), closeOnly: i18nT('apps.mochi.watchPanel.close') }
+            if (outcome === 'history_kept') return { text: i18nT('apps.mochi.reset.history_kept') }
+            setMessages([]); setAllHistory([])
+            return undefined
+          }}
+          onClose={() => setShowResetConfirm(false)}
+        />
       )}
 
       {/* Context menu */}
@@ -1052,34 +1062,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
 
       {/* Clear chat confirmation */}
       {showClearConfirm && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 1000,
-          background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          <div style={{
-            background: 'var(--bg-elevated)', borderRadius: 10, padding: '16px 20px', width: 240,
-            border: '1px solid var(--border)', boxShadow: '0 8px 24px var(--shadow)',
-          }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>{i18nT('apps.mochi.deleteHistory.title')}</div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 16, lineHeight: 1.4 }}>
-              {i18nT('apps.mochi.deleteHistory.desc', { name: petName })}
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setShowClearConfirm(false)} style={{
-                background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--text)', fontSize: 12, cursor: 'pointer',
-              }}>{i18nT('apps.mochi.clear.cancel')}</button>
-              <button disabled={actionLoading} onClick={async () => {
-                setActionLoading(true)
-                try { await api?.deleteHistory?.(); setMessages([]); setAllHistory([]) } finally { setActionLoading(false); setShowClearConfirm(false) }
-              }} style={{
-                background: 'var(--danger)', border: 'none', borderRadius: 6,
-                padding: '5px 12px', color: 'var(--danger-fg, #fff)', fontSize: 12, fontWeight: 600,
-                cursor: actionLoading ? 'wait' : 'pointer', opacity: actionLoading ? 0.6 : 1,
-              }}>{actionLoading ? '...' : i18nT('apps.mochi.deleteHistory.confirm')}</button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDangerDialog
+          title={i18nT('apps.mochi.deleteHistory.title')}
+          desc={i18nT('apps.mochi.deleteHistory.desc', { name: petName })}
+          cancelLabel={i18nT('apps.mochi.clear.cancel')}
+          confirmLabel={i18nT('apps.mochi.deleteHistory.confirm')}
+          failed={i18nT('apps.mochi.deleteHistory.failed')}
+          run={async () => {
+            await api?.deleteHistory?.()
+            setMessages([]); setAllHistory([])
+            return undefined
+          }}
+          onClose={() => setShowClearConfirm(false)}
+        />
       )}
 
 
@@ -1130,11 +1125,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
               animate={!msg.id.startsWith('hist-')}
               onApproval={handleApproval}
               onEdit={(content) => {
+                // The pending edit owns the composer until the gateway answers.
+                if (editPendingRef.current) return
                 api?.stopGeneration?.() // no-op when idle, avoids stale closure issue
                 setIsWaiting(false)
                 setTurnActive(false)
                 setStreaming('')
                 setInput(content)
+                const mid = (msg as { meta?: { mid?: unknown } }).meta?.mid
+                editingMidRef.current = typeof mid === 'string' && mid ? mid : undefined
                 setEditingTs(msg.timestamp ? String(msg.timestamp) : null)
                 setTimeout(() => {
                   if (inputRef.current) {
@@ -1366,14 +1365,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({ onToggleWatch, watchPanelV
           <span style={{ fontSize: 11, color: 'var(--accent)', fontWeight: 500, flex: 1 }}>
             {i18nT('apps.mochi.chat.edit_mode')}
           </span>
-          <button onClick={() => { setEditingTs(null); setInput('') }} style={{
+          {!editPending && <button onClick={() => { setEditingTs(null); setInput('') }} style={{
             background: 'none', border: 'none', color: 'var(--danger)',
             fontSize: 11, cursor: 'pointer', padding: '2px 6px', borderRadius: 4,
             fontWeight: 500, transition: 'opacity 0.15s',
           }}
             onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.7')}
             onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
-          >{i18nT('apps.mochi.chat.edit_cancel')}</button>
+          >{i18nT('apps.mochi.chat.edit_cancel')}</button>}
         </div>
       )}
 

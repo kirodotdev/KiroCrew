@@ -494,12 +494,15 @@ def test_revoked_store_locks_the_file_down_to_its_owner(tmp_path, monkeypatch) -
     from kiro_crew.dashboard import token_auth as token_auth_mod
 
     locked: list[tuple[str, int]] = []
+    test_thread = threading.get_ident()
     real_restrict = platform_compat.restrict_to_owner
 
     def _spy(path, **_kw) -> None:
         # Record the size at lockdown time: the nonce list must not be sitting
-        # in the file yet (see the ordering assertion below).
-        locked.append((str(path), os.path.getsize(str(path))))
+        # in the file yet (see the ordering assertion below). This thread only:
+        # the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            locked.append((str(path), os.path.getsize(str(path))))
         real_restrict(path)
 
     monkeypatch.setattr(token_auth_mod.platform_compat, "restrict_to_owner", _spy)
@@ -520,8 +523,9 @@ def test_revoked_store_locks_the_file_down_to_its_owner(tmp_path, monkeypatch) -
         "lockdown replaces the DACL rather than setting it at create time, so "
         "the nonces would sit under the parent-inherited DACL until it landed"
     )
-    assert locked_path.startswith(
-        str(state_path)
+    # The store's own temp, beside the state file under a random name.
+    assert os.path.dirname(locked_path) == str(
+        state_path.parent
     ), f"locked down {locked_path}, which is not the store's own temp file"
 
     # The store still works, and on POSIX the resulting mode is observable.
@@ -531,6 +535,41 @@ def test_revoked_store_locks_the_file_down_to_its_owner(tmp_path, monkeypatch) -
         # in st_mode (files report 0o666) — that path is covered by
         # test_platform_compat_owner_only::TestRestrictToOwner.
         assert (state_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_a_revocation_is_on_disk_with_its_folder_entry_when_revoke_returns(
+    tmp_path, monkeypatch
+) -> None:
+    """A logout's record is synced before its rename, and the folder entry naming it after.
+
+    Each sync records the synced object's ``(st_dev, st_ino)`` and what the store's path
+    names at that moment, so a sync of any other file does not count and the order is pinned.
+    """
+    import stat
+
+    from kiro_crew import platform_compat
+
+    state_path = tmp_path / "token_revoked_nonces.json"
+    real_fsync = os.fsync
+    synced: list[tuple[bool, int, int, tuple[int, int] | None]] = []
+
+    def _fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        named = os.stat(state_path) if state_path.exists() else None
+        named_id = (named.st_dev, named.st_ino) if named else None
+        synced.append((stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino, named_id))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _fsync)
+    store = RevokedNonceStore(state_path=state_path)
+    assert store.revoke("nonce-durable", 4102444800.0) is True  # 2100-01-01: never expires here
+
+    written, folder = state_path.stat(), tmp_path.stat()
+    assert (False, written.st_dev, written.st_ino, None) in synced  # before the rename
+    if not platform_compat.IS_WINDOWS:  # Windows has no folder to sync.
+        renamed = (written.st_dev, written.st_ino)
+        assert (True, folder.st_dev, folder.st_ino, renamed) in synced  # after the rename
+    assert RevokedNonceStore(state_path=state_path).is_revoked("nonce-durable") is True
 
 
 def test_revoked_store_evicts_expired_entry() -> None:
@@ -566,8 +605,11 @@ def test_is_revoked_answers_while_a_denylist_write_is_stuck(tmp_path, monkeypatc
     real_restrict = platform_compat.restrict_to_owner
 
     def _stuck_lockdown(path, **_kw) -> None:
-        in_write.set()
-        release.wait(default_timeout())
+        # This store's files only: revoke runs on worker threads, and the SEL
+        # writer thread re-locks its non-empty log on every append.
+        if os.path.dirname(str(path)) == str(tmp_path):
+            in_write.set()
+            release.wait(default_timeout())
         real_restrict(path)
 
     monkeypatch.setattr(token_auth_mod.platform_compat, "restrict_to_owner", _stuck_lockdown)

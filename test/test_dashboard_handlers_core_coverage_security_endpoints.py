@@ -155,7 +155,7 @@ class TestSelEndpoints:
     @pytest.mark.asyncio
     async def test_verify_reports_intact_chain(self, fake_sel) -> None:
         fake_sel.verify_integrity.return_value = _SelVerification(7, 7, True, "")
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body == {
             "total": 7,
             "valid": 7,
@@ -168,7 +168,7 @@ class TestSelEndpoints:
     @pytest.mark.asyncio
     async def test_verify_reports_tampering(self, fake_sel) -> None:
         fake_sel.verify_integrity.return_value = _SelVerification(7, 5, True, "")
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["integrity"] == "compromised"
         assert body["tampered"] == 2
 
@@ -178,7 +178,7 @@ class TestSelEndpoints:
         fake_sel.verify_integrity.return_value = _SelVerification(
             7, 7, False, "segment directory refused to pin (planted link?)"
         )
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["integrity"] == "unverifiable"
         assert "refused" in body["detail"]
 
@@ -187,7 +187,7 @@ class TestSelEndpoints:
         """The writer's lost-batch counter is surfaced next to the chain verdict."""
         fake_sel.verify_integrity.return_value = _SelVerification(7, 7, True, "")
         fake_sel.dropped_events = 4
-        body = json.loads((await core_mod.api_sel_verify(_req())).body)
+        body = json.loads((await core_mod.api_sel_verify(self._owner_req())).body)
         assert body["dropped_events"] == 4
 
 
@@ -209,7 +209,9 @@ class TestSecurityStats:
                 }
             ),
         )
-        body = json.loads((await core_mod.api_security_stats(_req())).body)
+        body = json.loads(
+            (await core_mod.api_security_stats(_req(app=TestSelEndpoints._OWNER_APP))).body
+        )
         assert body == {
             "denied_commands": 42,
             "suspicious_patterns": 3,
@@ -225,7 +227,9 @@ class TestSecurityStats:
             AsyncMock(side_effect=OSError("unreadable")),
         )
         monkeypatch.setattr(core_mod, "posture_counts_async", AsyncMock(return_value={}))
-        body = json.loads((await core_mod.api_security_stats(_req())).body)
+        body = json.loads(
+            (await core_mod.api_security_stats(_req(app=TestSelEndpoints._OWNER_APP))).body
+        )
         assert body["denied_commands"] == 0
         assert body["suspicious_patterns"] is None
 
@@ -319,13 +323,17 @@ class TestLocalToken:
         row = fake_sel.log_api_access.call_args.kwargs
         assert row["operation"] == "token.local"
         assert row["outcome"] == "success"
-        assert row["resources"] == "token-issued"
+        assert row["resources"].startswith("token-issued basis=")
 
     @pytest.mark.asyncio
-    async def test_an_app_backend_mint_is_refused_and_attributed_to_the_app(
+    async def test_an_app_backend_mint_is_attributed_to_the_app(
         self, monkeypatch, fake_sel
     ) -> None:
-        """No token is signed for an app backend; the app's name reaches the audit row."""
+        """The owning app's name reaches the audit row, not the response or the token.
+
+        The token carries no ``app`` claim because the owner-dashboard check refuses an
+        app-scoped token.
+        """
         from kiro_crew import member_memory_auth as auth
 
         peer_pid = 4242
@@ -355,13 +363,15 @@ class TestLocalToken:
                 headers={"X-Local-Secret": "right"},
             )
         )
-        assert resp.status == 403
-        assert json.loads(resp.body)["code"] == "member_owner_token_refused"
-        assert minted == {}
+        assert resp.status == 200
+        body = json.loads(resp.body)
+        assert body == {"token": "issued-value", "expires_in": core_mod.MAX_SESSION_TTL_SECS}
+        assert minted["owner"] == "owner-1"
+        assert minted["extra"] == {"owner_mint": "1"}
         row = fake_sel.log_api_access.call_args.kwargs
         assert row["operation"] == "token.local"
-        assert row["outcome"] == "denied"
-        assert row["resources"] == "app-backend-refused app=demo-app"
+        assert row["outcome"] == "success"
+        assert row["resources"] == "token-issued app=demo-app basis=spawned-app"
 
     @pytest.mark.asyncio
     async def test_unix_peer_match_with_valid_secret_issues_a_token(
@@ -788,9 +798,13 @@ class TestAppSecretExchange:
     @pytest.mark.asyncio
     async def test_valid_secret_mints_an_app_scoped_credential(self, app_sel, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.dashboard.token_auth.validate_app_secret", lambda *_a: True)
+        # The install the secret names is still this App's when the token is minted.
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.app_crew_api_token.still_this_install", lambda *_a: True
+        )
         seen: dict = {}
 
-        def _generate(name, app=None):
+        def _generate(name, app=None, iat_floor=0.0):
             seen.update({"name": name, "app": app})
             return "app-scoped-value"
 

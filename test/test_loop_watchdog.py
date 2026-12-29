@@ -188,6 +188,55 @@ def test_beat_re_pets_armed_timer() -> None:
         wd.stop()
 
 
+def test_the_exit_comes_later_while_apps_start() -> None:
+    """An app's ``on_startup`` may block the loop for longer than the budget. Ended for it,
+    the gateway would end at every start."""
+    longer = _EXIT_BUDGET + loop_watchdog.APP_START_GRACE_SECS
+    wd, arms, _cancels = _make_armed(exit_after=_EXIT_BUDGET)
+    wd.start()
+    try:
+        with wd.while_an_app_starts():
+            with wd.while_an_app_starts():
+                wd.beat()
+            wd.beat()
+        wd.beat()
+        assert arms == [_EXIT_BUDGET] + [longer] * 5 + [_EXIT_BUDGET] * 2
+    finally:
+        wd.stop()
+    with wd.while_an_app_starts():
+        pass
+    assert len(arms) == 8, "a stopped watchdog arms nothing"
+
+
+def test_the_managed_exit_comes_later_while_an_app_starts() -> None:
+    """There the daemon thread makes the exit, at the budget in force for the silence."""
+    clock, exits = _Clock(), []
+    wd = LoopStallWatchdog(
+        stall_after=30.0,
+        exit_after=90.0,
+        now=clock,
+        dump=lambda: None,
+        arm_later=lambda _t: None,
+        cancel_later=lambda: None,
+        exit_now=lambda: exits.append(clock.t),
+        log=logging.getLogger("test.loop_watchdog"),
+    )
+    wd._later_active = True
+
+    def _silent_for(seconds: float) -> None:
+        for _poll in range(int(seconds // 5)):
+            clock.advance(5.0)
+            wd.check()
+
+    with wd.while_an_app_starts():
+        _silent_for(300.0)
+        assert exits == []
+    _silent_for(85.0)
+    assert exits == []
+    _silent_for(5.0)
+    assert len(exits) == 1
+
+
 def test_stop_cancels_armed_timer() -> None:
     wd, arms, cancels = _make_armed(exit_after=25.0)
     wd.start()
@@ -263,15 +312,16 @@ def test_start_stop_thread_lifecycle() -> None:
     assert wd.is_running() is False
 
 
-# ---------------------------------------------------------------------------
 # Stall enrichment stage (journal-only capture; dump file is a crash sentinel
 # that only faulthandler may write into — see crash_dump_store._is_header_only)
-# ---------------------------------------------------------------------------
 
 
 # ── A paging loop thread defers the exit ─────────────────────────────────────
 
 _MANAGED_BUDGET = 90.0
+# A paging deferral moves the daemon thread's exit one budget out and the
+# kernel backstop one budget behind that.
+_MANAGED_BACKSTOP = 2 * _MANAGED_BUDGET
 
 
 class _PagingFixture:
@@ -333,7 +383,7 @@ def test_a_paging_loop_thread_re_arms_the_exit_and_says_so_once() -> None:
         fx.poll_at(10.0)  # the baseline
         fx.poll_at(15.0, add_faults=40)
         fx.poll_at(20.0, add_faults=12)
-        assert fx.arms == [_MANAGED_BUDGET, _MANAGED_BUDGET]
+        assert fx.arms == [_MANAGED_BACKSTOP, _MANAGED_BACKSTOP]
         assert fx.fault_reads[-1] == threading.get_native_id()
         assert len(fx.paging_lines()) == 1
         assert "40 major faults" in fx.paging_lines()[0]
@@ -348,7 +398,7 @@ def test_paging_before_the_first_beat_still_defers_the_exit() -> None:
     try:
         fx.poll_at(10.0)  # the baseline
         fx.poll_at(15.0, add_faults=40)  # also crosses enrich_after
-        assert fx.arms == [_MANAGED_BUDGET]
+        assert fx.arms == [_MANAGED_BACKSTOP]
         assert fx.fault_reads[-1] == threading.get_native_id()
         assert len(fx.paging_lines()) == 1
         assert f"loop thread {threading.get_ident():#x} is at" in "\n".join(fx.handler.messages)
@@ -393,7 +443,7 @@ def test_an_unreadable_fault_count_never_defers_the_exit() -> None:
         fx.wd.stop()
 
 
-def test_the_desktop_budget_is_left_to_the_desktop_liveness_probe() -> None:
+def test_paging_defers_nothing_on_the_desktop_budget() -> None:
     """A budget below ``stall_after`` is the desktop class: no deferral."""
     fx = _PagingFixture(exit_after=_EXIT_BUDGET)
     try:
@@ -428,7 +478,7 @@ def test_a_beat_ends_the_paging_episode() -> None:
         fx.poll_at(10.0, add_faults=3)  # first counted poll after the beat: baseline only
         assert fx.arms == []
         fx.poll_at(15.0, add_faults=3)
-        assert fx.arms == [_MANAGED_BUDGET]
+        assert fx.arms == [_MANAGED_BACKSTOP]
         assert len(fx.paging_lines()) == 2
     finally:
         fx.wd.stop()
@@ -445,7 +495,8 @@ def test_a_beat_during_the_fault_read_keeps_its_full_deadline(
         fx.poll_at(105.0)
         fx.on_fault_read = fx.wd.beat
         fx.poll_at(115.0, add_faults=5)  # would otherwise arm the 5s remainder
-        assert fx.arms == [_MANAGED_BUDGET]
+        # The beat's backstop: one budget late, capped at the 30s grace.
+        assert fx.arms == [_MANAGED_BUDGET + 30.0]
         assert fx.paging_lines() == []  # nothing was deferred, so nothing says so
     finally:
         fx.wd.stop()
@@ -602,7 +653,7 @@ def test_macos_pressure_and_rising_pageins_defers_and_says_so_once() -> None:
         fx.poll_at(10.0)  # baseline
         fx.poll_at(15.0, add_pageins=40)
         fx.poll_at(20.0, add_pageins=12)
-        assert fx.arms == [_MANAGED_BUDGET, _MANAGED_BUDGET]
+        assert fx.arms == [_MANAGED_BACKSTOP, _MANAGED_BACKSTOP]
         assert len(fx.paging_lines()) == 1
         line = fx.paging_lines()[0]
         assert "40 page-ins" in line
@@ -921,10 +972,8 @@ def test_enrichment_names_the_native_callback_the_loop_is_stuck_in() -> None:
     assert dump_file.written == []
 
 
-# ---------------------------------------------------------------------------
 # A suspend is not a stall: the daemon thread reads the monotonic clock beside
 # a suspend-inclusive one and reports a resume; the alarm is the one decider
-# ---------------------------------------------------------------------------
 
 
 class _SuspendFixture:

@@ -14,6 +14,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
@@ -23,10 +24,32 @@ from kiro_crew.platform.governance_parts.matching import (
     _DENY_MATCHERS,
     _MATCHERS,
     _ORDINAL_SCALES,
+    _WINDOWS_PATHS,
+    _expand,
+    _Marker,
+    _path_allowed,
     _url_host,
 )
 
 logger = logging.getLogger("kiro_crew.platform.governance")
+
+
+#: A one-character ``[...]`` class (``[1]``): it equals that character, so it is
+#: almost always a folder name with brackets, not a class. The escapes ``[[]``,
+#: ``[]]``, ``[*]``, ``[?]`` and the negations ``[!``/``[^`` are left out.
+_ONE_CHAR_CLASS = re.compile(r"\[[^\[\]!^*?\\/]\]")
+
+
+def _names_bracket_folder(pattern: str) -> bool:
+    """Whether a path entry holds a one-character ``[...]`` class such as ``app[1]``.
+
+    The matcher reads ``app[1]`` as ``app`` plus a class holding ``1``, so the entry
+    never meets a folder spelled ``app[1]``. Read from the pattern alone: profile
+    loading runs on the event loop and must not wait on the file system.
+    shortcut: a class of two or more characters (``build[dev]``) is not flagged; a
+    disk check off the loop would catch it.
+    """
+    return _ONE_CHAR_CLASS.search(pattern) is not None
 
 
 # ScopedRuleset modes.
@@ -160,6 +183,10 @@ class ScopedRuleset:
                 "(Rule 1: allow beats deny); put hard bounds in policy, not a profile deny",
                 len(deny),
             )
+        # Only the list the engine reads: ``permits`` never consults ``allow``
+        # in deny mode, and an allow-mode ``deny`` is already reported above.
+        listed, live = ("allow", allow) if mode == MODE_ALLOW else ("deny", deny)
+        effect = "refuses" if mode == MODE_ALLOW else "permits"
         # The ``host`` matcher tests an EXTRACTED host (``_url_host``), never the
         # URL an operator fetched, so an entry carrying a character no host can
         # contain never matches any item.  Warn rather than raise: a dead deny
@@ -168,10 +195,6 @@ class ScopedRuleset:
         # outright would instead turn one stale entry into a boot failure on
         # upgrade for a policy that loads today.
         if matcher == "host":
-            # Only the list the engine reads: ``permits`` never consults ``allow``
-            # in deny mode, and an allow-mode ``deny`` is already reported above.
-            listed, live = ("allow", allow) if mode == MODE_ALLOW else ("deny", deny)
-            effect = "refuses" if mode == MODE_ALLOW else "permits"
             for index, pattern in enumerate(live):
                 # Each reason is a character or shape a host cannot carry, read off the
                 # pattern itself.  Round-tripping ``_url_host`` is no test: it cuts a
@@ -208,18 +231,57 @@ class ScopedRuleset:
                 )
                 args: Tuple[object, ...] = (scope, listed, index, why, effect)
                 logger.warning(reason, *args)
+        # A Windows gateway gives every local item a drive (``_norm_item`` runs
+        # ``abspath``) and never normalizes a pattern, so an entry rooted by one
+        # separator (``/data/**``) meets no path on a drive letter.  It can still
+        # meet a share (``/**`` against ``\\server\share\x``) or a remote-workspace
+        # path, so the warning says what it misses, not that it is dead.
+        if matcher == "path" and _WINDOWS_PATHS:
+            for index, pattern in enumerate(live):
+                expanded = _expand(pattern)
+                if expanded[:1] not in ("/", "\\") or expanded[1:2] in ("/", "\\"):
+                    continue
+                logger.warning(
+                    "scope %r uses matcher=path and %s[%d] is rooted without a drive, so "
+                    "on this Windows gateway it meets no path on a drive letter (only a "
+                    "share or a remote-workspace path), and the scope %s the local path "
+                    "it names",
+                    scope,
+                    listed,
+                    index,
+                    effect,
+                )
+        # ``[`` opens an fnmatch class, so an entry naming a real folder with
+        # brackets in its name meets nothing under it. Warn, naming the escape.
+        if matcher == "path":
+            for index, pattern in enumerate(live):
+                if "[" in pattern and _names_bracket_folder(pattern):
+                    logger.warning(
+                        "scope %r uses matcher=path and %s[%d] holds a '[...]' that is read "
+                        "as a character class, so if it names a folder whose name holds "
+                        "those brackets it does not meet it, and the scope %s that path; "
+                        "write '[[]' for a literal '[' (app[[]1] for app[1])",
+                        scope,
+                        listed,
+                        index,
+                        effect,
+                    )
         return ScopedRuleset(mode=mode, allow=allow, deny=deny, matcher=matcher)
 
     def permits(self, item: str) -> Decision:
         """Rule 1 — within a single level."""
         match = _MATCHERS[self.matcher]
         if self.mode == MODE_ALLOW:
-            ok = any(match(item, pat) for pat in self.allow)
-            return Decision(
-                ok,
-                f"{item!r} {'in' if ok else 'not in'} allow-set",
-                rule="rule1-allow",
-            )
+            if self.matcher == "path":
+                # Every reading of a Windows ``%VAR%`` item must be covered.
+                ok = _path_allowed(item, self.allow)
+            else:
+                ok = any(match(item, pat) for pat in self.allow)
+            reason = f"{item!r} {'in' if ok else 'not in'} allow-set"
+            if not ok and isinstance(item, _Marker):
+                # A marker names no real target, so its own refusal says why.
+                reason = item.refusal
+            return Decision(ok, reason, rule="rule1-allow")
         # deny mode: permitted unless explicitly denied.
         match = _DENY_MATCHERS.get(self.matcher, match)
         hit = next((pat for pat in self.deny if match(item, pat)), None)

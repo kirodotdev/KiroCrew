@@ -3,8 +3,8 @@ title: Channel card catalog — one validated, redacted card spec rendered to Sl
 status: partial
 author: kseam
 created: 2026-11-10
-last-audited: 2026-11-14
-audited-at: 1d08e941b3
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr:
 implementation-prs: [35974]
 tracking-issues: []
@@ -492,8 +492,9 @@ and Discord renderers. This is the first card drawn on three platforms. Exit:
 goldens for `build_options_blocks`, `options_card` and
 `build_option_components`. Each label keeps today's fit: the Slack
 `options_button_label` cut with "…" is `Fit.MARKED`, and the Discord
-80-character cut is `Fit.CUT(80)`. Blocked on open question 4, because
-the Slack card's "Choose several…" overflow menu is not in the v1 element set.
+80-character cut is `Fit.CUT(80)`. The Slack card's "Choose several…" control
+is a plain button that opens the multi-select modal, so it fits the v1
+`Button`.
 
 **Phase 4: approval cards.** One `approval_card` builder with a required
 identity serves `slack/renderer.py`, `handler_runtime/approvals.py`, the
@@ -532,7 +533,7 @@ those cards are no longer answerable.
   `security_posture_sinks_delivery.py`, "Channel cards"
   (`messaging/cards/render.py`), because the renderer becomes an egress
   redaction site. Phase 1 redacts only through `display_safe_for`, which the
-  registry's call check does not count, so it adds none (see Phase 1). That file is watched by Sensitive Change Review. Later
+  registry's call check does not count, so it adds none (see Phase 1). Later
   phases edit only the wording of the rows whose redaction call moves into the
   renderer ("Slack code-channel posts", the `slack/blocks.py` and
   `slack/format.py` rows, "Teams rendered message text"). No row is removed,
@@ -620,10 +621,11 @@ declared `Fit.CUT`.
    `content` plus button rows, as the Discord renderer does today, and keep
    the flag. Embeds would need a posture decision of their own.
 4. **Add `Select` (and an overflow menu) to the element set?** The agent
-   picker, approval picker and OPTIONS overflow need them. Recommendation: yes,
+   picker and approval picker need them. Recommendation: yes,
    in Phase 3, with the same rule as `Button`: gateway-owned action id, and
    option values that are lookup keys.
-5. **One Sensitive Change Review edit in Phase 1.** Is one new row in
+5. **One posture-registry row, in the first phase whose renderer calls a
+   redactor directly.** Is one new row in
    `security_posture_sinks_delivery.py` acceptable, plus row wording updates
    as surfaces move? Without that row the renderer would be an unregistered
    egress site.

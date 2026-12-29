@@ -135,14 +135,11 @@ def test_the_shipped_disabled_false_still_hoists_and_tokens():
     assert _env(array[0])[STUB_SESSION_TOKEN_ENV] == "tok-1"
 
 
-def test_the_shipped_manifest_entry_shape_is_hoistable():
-    import json
-    from pathlib import Path
+def test_the_frozen_copy_entry_shape_is_hoistable():
+    """The entry a record that never adopted still carries, as its pin row froze it."""
+    from wheel_copy_limit_sources import deleted_copies
 
-    import kiro_crew
-
-    manifest = Path(kiro_crew.__file__).parent / "apps" / "builtins" / "mochi" / "app.json"
-    entry = json.loads(manifest.read_text(encoding="utf-8"))["mcpServers"]["mochi"]
+    entry = deleted_copies()["mochi"]["mcpServers"]["mochi"]
     _, array = _hoist(_agents(dict(entry)), {APP: PINNED})
 
     assert [e["name"] for e in array] == [APP]
@@ -155,3 +152,23 @@ def test_a_real_restriction_on_the_entry_still_blocks_the_hoist():
 
     assert array == []
     assert out_agents is agents
+
+
+def test_the_tokened_launch_carries_the_gateway_policy_markers(monkeypatch):
+    """Under a cc/strict tier the engine's env has no markers, so the launch carries them."""
+    from kiro_crew.platform import policy_distribution as pd
+
+    spec_entry = {**PINNED, "env": {pd.POLICY_CACHE_ONLY_ENV: "0"}}
+    _, array = _hoist(_agents(spec_entry), {APP: PINNED})
+    assert pd.POLICY_CACHE_ONLY_ENV not in _env(array[0])
+
+    monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+    monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 600)
+    _, array = _hoist(_agents(spec_entry), {APP: PINNED})
+
+    env = _env(array[0])
+    assert env[pd.POLICY_CACHE_ONLY_ENV] == "1"
+    assert env[pd.POLICY_MAX_AGE_ENV] == "600"
+    assert env[STUB_SESSION_TOKEN_ENV] == "tok-1"
+    # The registered launch is untouched: the markers are this session's only.
+    assert PINNED["env"] == {"PYTHONPATH": "/crew/site-packages", "KIROCREW_HOME": "/crew/home"}

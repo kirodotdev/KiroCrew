@@ -5,10 +5,11 @@ import { pickFromDropdown } from './helpers/dropdown'
 // (SchedulePage). The create/edit form is a slide-out panel opened via "Add
 // Job" rendering JobForm in vertical layout: Name is a labelled <input> and
 // Message a <textarea> (no placeholders), so anchor on their helper spans.
-// Submit is "Create"; pause/resume/delete are per-row panel actions
-// (delete via an arm→"Delete?" state machine on the same in-row button).
+// Submit is "Create"; pause/resume/delete live in each row's ⋯ menu, and
+// Delete asks in a confirm dialog before it removes the job.
 
 type Page = import('@playwright/test').Page
+type Locator = import('@playwright/test').Locator
 
 // Vertical-layout fields have no placeholders — anchor on their unique helper text.
 const nameField = (page: Page) => page.locator('span:has-text("A short label for this job") ~ input')
@@ -16,6 +17,15 @@ const msgField = (page: Page) => page.locator('span:has-text("The prompt or task
 // The schedule-kind dropdown, addressed by its accessible name. Its rows read
 // "Every interval" / "Weekly schedule" / "Cron expression".
 const pickSchedMode = (page: Page, label: string) => pickFromDropdown(page, 'Schedule', label)
+
+// Delete from the row's ⋯ menu, then confirm in the dialog. The menu and the
+// dialog render in portals at the document root, so only the trigger is
+// row-scoped.
+const deleteRow = async (page: Page, row: Locator) => {
+  await row.getByRole('button', { name: /^actions$/i }).click()
+  await page.getByRole('menuitem', { name: /^delete$/i }).click()
+  await page.getByRole('button', { name: /^delete job$/i }).click()
+}
 
 const openForm = async (page: Page) => {
   await page.getByRole('button', { name: /add job/i }).click()
@@ -72,9 +82,8 @@ test.describe('Schedule (Cron) Page E2E Tests', () => {
     const row = page.getByRole('row').filter({ hasText: jobName })
     await expect(row).toBeVisible({ timeout: 5000 })
     await expect(page.getByText('Run E2E tests every hour').first()).toBeVisible()
-    // Cleanup: row-scoped arm→"Delete?" delete (see 'deletes a cron job').
-    await row.getByRole('button', { name: /^delete$/i }).click()
-    await row.getByRole('button', { name: /^delete\?$/i }).click()
+    // Cleanup: delete through the row's menu (see 'deletes a cron job').
+    await deleteRow(page, row)
     await expect(page.getByRole('cell', { name: jobName })).toHaveCount(0, { timeout: 5000 })
   })
 
@@ -91,8 +100,7 @@ test.describe('Schedule (Cron) Page E2E Tests', () => {
     const row = page.getByRole('row').filter({ hasText: jobName })
     await expect(row).toBeVisible({ timeout: 5000 })
     // Cleanup: don't leave a live Mon/Fri 09:00 job armed on the gateway.
-    await row.getByRole('button', { name: /^delete$/i }).click()
-    await row.getByRole('button', { name: /^delete\?$/i }).click()
+    await deleteRow(page, row)
     await expect(page.getByRole('cell', { name: jobName })).toHaveCount(0, { timeout: 5000 })
   })
 
@@ -125,9 +133,8 @@ test.describe('Schedule (Cron) Page E2E Tests', () => {
     await pauseVia(/^resume$/i)
     await expect(row.getByRole('button', { name: /^run$/i })).toBeEnabled({ timeout: 5000 })
 
-    // Cleanup: row-scoped arm→"Delete?" delete.
-    await row.getByRole('button', { name: /^delete$/i }).click()
-    await row.getByRole('button', { name: /^delete\?$/i }).click()
+    // Cleanup: delete through the row's menu.
+    await deleteRow(page, row)
     await expect(page.getByRole('cell', { name: jobName })).toHaveCount(0, { timeout: 5000 })
   })
 
@@ -144,11 +151,9 @@ test.describe('Schedule (Cron) Page E2E Tests', () => {
     const row = page.getByRole('row').filter({ hasText: jobName })
     await expect(row).toBeVisible({ timeout: 5000 })
 
-    // Delete is a two-click arm→confirm on the same in-row button: the first
-    // click re-labels "Delete"→"Delete?" (self-explanatory on touch, #4120), the
-    // second commits (see SchedulePage confirmDeleteId). Scope clicks to this row.
-    await row.getByRole('button', { name: /^delete$/i }).click()
-    await row.getByRole('button', { name: /^delete\?$/i }).click()
+    // Delete is the last item in the row's ⋯ menu; it opens a confirm dialog
+    // whose "Delete job" button commits.
+    await deleteRow(page, row)
     await expect(page.getByRole('cell', { name: jobName })).toHaveCount(0, { timeout: 5000 })
   })
 

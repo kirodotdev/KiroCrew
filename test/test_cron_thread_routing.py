@@ -485,10 +485,6 @@ class TestSubagentDoneCancelsBeforeRelease:
         p1, p2 = self._patches()
         with (
             patch("kiro_crew.slack.gateway.stream_and_collect", new_callable=AsyncMock, return_value="ok"),
-            # gateway renders through the shared Slack pipeline now, so this is
-            # the one seam to stub -- patching to_slack_mrkdwn/split_message
-            # individually does not intercept anything.
-            patch("kiro_crew.slack.gateway.render_for_slack", return_value=["ok"]),
             p1, p2,
         ):
             await subagent_done(info)
@@ -704,6 +700,7 @@ class TestCronCallbackDashboardChat:
             "Cron: test-job",
             "cron output",
             meta={"job_id": "j1", "result_ts": job.last_result_ts},
+            waits_on_person=False,
         )
 
     @pytest.mark.usefixtures("_reset_surface_registry")

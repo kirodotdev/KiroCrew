@@ -15,6 +15,11 @@ from collections.abc import Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    external_turn_active,
+    external_turn_refusal,
+)
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.messaging.link import is_channel_session_key
@@ -70,6 +75,8 @@ async def _recognize_session(
     operation: str,
     *,
     blocks_persisted_mode: Callable[[str], bool],
+    memory_route: bool = False,
+    memory_write: bool = False,
 ) -> web.Response | None:
     """Session-recognition gate shared by the lessons and memory routes.
 
@@ -88,6 +95,13 @@ async def _recognize_session(
     (``missing_session_key`` / ``unknown_session`` on the 400s,
     ``restricted_session`` on the 403), so clients dispatch on the
     identifier rather than the prose.
+
+    ``memory_route`` is passed only by the lesson, recall and memory routes: a key
+    recognized only through its binding to a Bot's own store is recognized for them
+    alone, and every other caller answers it ``unknown_session``, as on main.
+
+    ``memory_write`` marks a route that changes memory: it is refused while the session
+    runs a turn a webhook message opened (``external_turns``).
     """
     if not sk:
         _sel().log_api_access(
@@ -113,6 +127,15 @@ async def _recognize_session(
             resources="dashboard_ui",
         )
         return None
+    if memory_write and external_turn_active(state, sk):
+        _sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources=EXTERNAL_TURN_CODE,
+        )
+        return external_turn_refusal()
     slot_name = sk.split(":", 1)[-1] if ":" in sk else sk
     is_subagent = sk.startswith("subagent:")
     # A child needs its live owner; neither a colliding dashboard slot nor a
@@ -122,16 +145,39 @@ async def _recognize_session(
     # Headless callers have no slot. A namespace only selects this lookup:
     # recognition still requires the FULL key's live owner. Dashboard/archive
     # callers keep their persisted-mode check even if a provider remains alive.
-    # Dedicated children use SessionManager; shared children own runtime handles
-    # through SubagentManager. Neither a saved run nor its parent's PID suffices.
-    # Private proof/store authorization and restricted-mode gates stay separate.
+    # Dedicated children, workflow workers and Task Runner steps
+    # (``taskrunner:<run id>:task<N>``) use SessionManager; shared children own
+    # runtime handles through SubagentManager. Neither a saved run nor its
+    # parent's PID suffices. Private proof/store authorization and
+    # restricted-mode gates stay separate.
     sessions = getattr(state, "sessions", None)
     subagents = getattr(state, "subagents", None)
     in_live_session = (
-        sk.startswith(("subagent:", "wf:", "wf-pool:", "wf-unpooled:", "wf-worker:", "wf-author:"))
+        sk.startswith(
+            (
+                "subagent:",
+                "wf:",
+                "wf-pool:",
+                "wf-unpooled:",
+                "wf-worker:",
+                "wf-author:",
+                "taskrunner:",
+            )
+        )
         and sessions is not None
         and sessions.has_session(sk) is True
     ) or (subagents is not None and subagents.has_live_shared_session(sk) is True)
+    # A Bot's terminal chat runs in its own process, so no live session here owns
+    # its ``cli_chat:<run>`` key; the run's binding to the Bot's store stands for it.
+    if memory_route and not in_live_session and sk.startswith("cli_chat:"):
+        from kiro_crew.context import store_of_session
+        from kiro_crew.memory_stores import named_store_or_empty
+
+        try:
+            run_store = await asyncio.to_thread(store_of_session, None, sk)
+        except (OSError, ValueError):
+            run_store = ""
+        in_live_session = bool(named_store_or_empty(run_store))
     if in_live_session:
         refusal = await _headless_mode_refusal(state, sk, operation, blocks_persisted_mode)
         if refusal is not None:
@@ -161,7 +207,7 @@ async def _recognize_session(
     # live-slot policy check (Slack is the only channel with that concept),
     # so widening the namespace does not widen memory writes to ephemeral
     # sessions.
-    is_channel_ns = is_channel_session_key(sk) or bool(SLACK_THREAD_TS_RE.match(sk))
+    is_channel_ns = is_channel_session_key(sk) or bool(SLACK_THREAD_TS_RE.fullmatch(sk))
     # Only consult the on-disk JSONL when the cheaper in-memory checks all
     # fail. ``_probe_persisted_session()`` performs synchronous filesystem
     # I/O (path resolution plus a bounded metadata head read), so it runs
@@ -176,6 +222,15 @@ async def _recognize_session(
             exists, persisted_mode = False, None
         else:
             exists, persisted_mode = await asyncio.to_thread(_probe_persisted_session, slot_name)
+        if not exists and sk.startswith("cron:") and ":" in slot_name:
+            # A stateless run (``cron:<job>:<run>``) or a sequence step
+            # (``cron:<job>:<agent>``) still holds a colon after the strip, which
+            # the probe above refuses. Its transcript is the full key's stem,
+            # ``cron_<job>_<run>.jsonl``: probe that one name. Recognition only;
+            # the store is still the job's own (``member_request_scope``).
+            from ._shared import _probe_full_key_transcript
+
+            exists, persisted_mode = await asyncio.to_thread(_probe_full_key_transcript, sk)
         if not exists:
             # Slot may have been evicted from memory (idle sweep,
             # gateway restart) while the MCP subprocess keeps its

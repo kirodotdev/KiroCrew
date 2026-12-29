@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -47,8 +48,26 @@ def _fail(msg: str, code: int = 2) -> NoReturn:
     raise SystemExit(code)
 
 
+def _which(name: str) -> str | None:
+    """shutil.which, except that on Windows only PATH's absolute entries are asked.
+
+    Windows' shutil.which tries the current directory before PATH, so a same-named
+    file in the folder the script runs from would be started instead.
+    """
+    if os.name != "nt":
+        return shutil.which(name)
+    exts = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(entry):
+            for ext in exts:
+                candidate = os.path.join(entry, name + ext)
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
 def _probe_node() -> str:
-    node = shutil.which("node")
+    node = _which("node")
     if not node:
         _fail(
             "node not found on PATH. Install Node.js (https://nodejs.org) — the "
@@ -64,14 +83,35 @@ def _probe_playwright(project: Path) -> None:
     ).is_dir():
         _fail(
             f"playwright is not installed under {project}/node_modules. "
-            "Install it in the project first:\n"
-            "  npm i -D playwright && npx playwright install chromium\n"
+            "Install it in the project first, running each command on its own:\n"
+            "  npm i -D playwright\n"
+            "  npx playwright install chromium\n"
             "(this skill never installs packages on its own)"
         )
 
 
+def _run_driver(argv: list[str], *, cwd: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run the driver with captured UTF-8 output, bounded by *timeout* on Windows too.
+
+    On a timeout, Windows' ``subprocess.run`` kills only the direct child, then waits
+    with no bound while a descendant still holds the pipes (the ``node.exe`` behind a
+    ``node.cmd`` launcher, a process the scenario started).
+    ``platform_compat.run_killing_tree_on_timeout`` ends the whole tree and re-raises
+    the same ``TimeoutExpired``. Run with no ``kiro_crew`` importable, this is plain
+    ``subprocess.run``.
+    """
+    try:
+        # Imported here, not at the top: a standalone run has no kiro_crew.
+        from kiro_crew import platform_compat
+
+        run = getattr(platform_compat, "run_killing_tree_on_timeout", subprocess.run)
+    except ImportError:
+        run = subprocess.run
+    return run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+
+
 def _ffmpeg() -> str | None:
-    return shutil.which("ffmpeg")
+    return _which("ffmpeg")
 
 
 def _convert(ffmpeg: str, webm: Path, out_dir: Path, name: str) -> tuple[Path, Path]:
@@ -140,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     node = _probe_node()
     _probe_playwright(project)
 
-    out_dir = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="browser-rec-"))
+    # Resolved like the RECORDED path it must contain, or a temp root that resolve()
+    # spells differently (an 8.3 TEMP, a symlinked TMPDIR) fails that containment check.
+    out_dir = Path(args.out or tempfile.mkdtemp(prefix="browser-rec-")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = {
@@ -161,13 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg_path = f.name
 
     try:
-        proc = subprocess.run(
-            [node, str(DRIVER), cfg_path],
-            cwd=str(project),
-            capture_output=True,
-            text=True, encoding="utf-8",
-            timeout=600,
-        )
+        proc = _run_driver([node, str(DRIVER), cfg_path], cwd=str(project), timeout=600)
     finally:
         Path(cfg_path).unlink(missing_ok=True)
     sys.stderr.write(proc.stderr)

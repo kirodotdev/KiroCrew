@@ -34,28 +34,47 @@ run, so non-ASCII would UnicodeEncodeError on Windows cp1252 pipes.
 
 from __future__ import annotations
 
+import builtins
+import codecs
+import contextlib
+import errno
 import gc
 import importlib
+import io
+import os
+import select
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, NoReturn, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
-# can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
-# the standard library only (each asserted by a test) and `version_line` needs nothing beyond
-# the package itself (`kiro_crew.__init__` imports only the standard library), so
+# can safely make at import time. dep_sync, desktop_stdio, pythonpath_anchor and
+# stdlib_shadow import the standard library only (each asserted by a test) and
+# `version_line` needs nothing beyond the package itself (`kiro_crew.__init__` imports only the standard library), so
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
+from kiro_crew.inherited_signal_ignores import kept_across_exec, release_inherited_ignores
+from kiro_crew.pythonpath_anchor import anchor_pythonpath
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
+_CMDLINE = "/proc/self/cmdline"
 _T = TypeVar("_T")
 
 
 def _import_cli() -> Callable[[], None]:
-    """Import the real CLI entry (separated so tests can stub the failure)."""
+    """Import what runs this command line (separated so tests can stub the failure).
+
+    A plain gateway start comes from its own module, without the other commands.
+    """
+    if sys.argv[1:2] == ["gateway"]:
+        from kiro_crew.gateway_entry import slim_gateway
+
+        gateway = slim_gateway(sys.argv[1:])
+        if gateway is not None:
+            return gateway
     from kiro_crew.cli import main as cli_main
 
     return cli_main
@@ -111,23 +130,106 @@ def _self_heal(missing: str) -> bool:
     return rc == 0
 
 
+def reexec_in_utf8_mode() -> None:
+    """Restart this interpreter in Python UTF-8 mode under a legacy POSIX locale.
+
+    CPython decodes argv, file names and the environment with the locale codec
+    it saw at startup, so the ``PYTHONUTF8=1`` that ``ensure_utf8_console()``
+    sets reaches only children and exec successors. A restart already runs in
+    UTF-8 mode (``reexec_python_module``); this gives the first lifetime the
+    same mode. ``C``, ``POSIX`` and unset locales already get UTF-8 mode from
+    CPython (PEP 540) and macOS file names are always UTF-8, so only a named
+    non-UTF-8 codeset on another POSIX system (Linux in practice) takes the
+    exec, which keeps the PID. Windows never takes it (see the ``execv``
+    divergence above). A stdio MCP server (``mcp-<name>``) never takes it: the
+    package import may already have answered its first requests on stdin
+    (``kiro_crew.mcp_relay_first``), and its gateway starts it with
+    ``PYTHONUTF8=1``. ``PYTHONUTF8=1`` already in
+    the environment ends it, so it cannot loop. An explicit ``-X utf8=0`` or
+    ``PYTHONUTF8=0`` is overridden; a restart already overrides
+    ``PYTHONUTF8=0``. Prints nothing; a failed exec, or an argv this codec
+    cannot hand back, leaves this process running as it was started.
+    """
+    if os.name == "nt" or sys.flags.utf8_mode or getattr(sys, "frozen", False):
+        return
+    if not sys.executable or sys.argv[1:2] and sys.argv[1].startswith("mcp-"):
+        return
+    if codecs.lookup(sys.getfilesystemencoding()).name == "utf-8":
+        return
+    if os.environ.get("PYTHONUTF8") == "1":
+        return
+    os.environ["PYTHONUTF8"] = "1"
+    try:
+        argv = [os.fsencode(sys.executable), b"-X", b"utf8", *_argv_bytes()]
+        with kept_across_exec():
+            os.execv(sys.executable, argv)
+    except (OSError, UnicodeError):
+        return
+
+
+def _argv_bytes() -> list[bytes]:
+    """This process's arguments after the interpreter, as the bytes it was given.
+
+    Read from ``/proc/self/cmdline``, not ``sys.orig_argv``: under a codec such
+    as EUC-JP some byte sequences decode to text that does not encode back. A
+    read that does not give one entry per ``sys.orig_argv`` argument is not
+    used. Raises ``UnicodeError`` when the fallback cannot encode an argument.
+    """
+    expected = len(sys.orig_argv) - 1
+    try:
+        with open(_CMDLINE, "rb") as cmdline:
+            raw = cmdline.read()
+    except OSError:
+        raw = b""
+    if raw.endswith(b"\0"):
+        args = raw[:-1].split(b"\0")[1:]
+        if len(args) == expected:
+            return args
+    return [os.fsencode(arg) for arg in sys.orig_argv[1:]]
+
+
+def prepare_gateway_imports() -> None:
+    """Make this process's imports the gateway's: from the boot image, with no cyclic GC.
+
+    The gateway's import graph is about 150,000 objects that all survive, and the cyclic
+    collector spends 0.2 s of a start in gen-2 passes over them. The start turns GC back
+    on, after freezing that heap, once the saved chats are back
+    (slack/gateway_runtime/saved_chats_barrier.py). The boot image also drops docstrings,
+    which the gateway never reads (kiro_crew.docstring_drop).
+    """
+    gc.disable()
+    from kiro_crew.boot_image import install
+
+    install()
+
+
 def main() -> None:
     """Import the real CLI, self-healing a stale editable install once."""
+    # Before anything below can spawn (the self-heal runs pip): a SIGTERM
+    # ignore this process inherited must not reach its children.
+    release_inherited_ignores()
+    # Before anything reads argv or the environment: under a legacy locale the
+    # process restarts itself in UTF-8 mode here.
+    reexec_in_utf8_mode()
+    # Before anything changes directory or spawns: a child started elsewhere must
+    # find what a relative PYTHONPATH named here.
+    anchor_pythonpath()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()
     # A stdlib name resolving from the launch directory, PYTHONPATH or a
     # site-packages tree is refused here, before `--version` and before the
-    # CLI import: the shadow is already loaded (`kiro_crew.__init__` imports
-    # asyncio), so nothing later can be trusted to fail in a readable way.
+    # CLI import: nothing that loads it can be trusted to fail in a readable way.
     refuse_if_stdlib_shadowed()
+    if sys.argv[1:2] == ["gateway"]:
+        prepare_gateway_imports()
     # Fast-path for bare `--version`: skip importing `kiro_crew.cli` (~250ms
     # of module-scope imports `--version` never uses) on the console-script
     # path. Mirrored by the `__main__` guard for `python -m`; only the bare
     # form fast-paths so `artifact show --version N` keeps its argparse
     # semantics.
     if len(sys.argv) == 2 and sys.argv[1] == "--version":
-        print(version_line())
+        run_cli(lambda: print(version_line()))
         return
     # The stdio MCP servers the gateway launches skip the full CLI import
     # (kiro_crew.mcp_entry; its module scope is stdlib-only). slim_server
@@ -140,14 +242,131 @@ def main() -> None:
     if server is not None:
         server()
         return
-    if sys.argv[1:2] == ["gateway"]:
-        # The gateway's import graph is ~150k objects, and the cyclic collector
-        # spends ~0.2 s of it in gen-2 passes over objects that all survive.
-        # Boot turns GC back on, after freezing that heap, once its socket is
-        # bound (slack/gateway_runtime/service_boot.py, run()).
-        gc.disable()
+    # The CLI import below reads KIROCREW_PORT with int(); imported late, as slim starts need none.
+    from kiro_crew.port_env import refuse_unusable_port
+
+    run_cli(refuse_unusable_port)
     cli_main = _load_healing(_import_cli)
-    cli_main()
+    run_cli(cli_main)
+
+
+def run_cli(cli_main: Callable[[], None]) -> None:
+    """Run *cli_main*; a write to a stream whose reader has gone ends it quietly with status 141."""
+    if sys.stdout is None:
+        if sys.platform == "win32":  # pythonw: no stdout, so no reader to leave
+            cli_main()
+        else:
+            _run_with_stdout_closed(cli_main)
+        return
+    try:
+        try:
+            cli_main()
+        except SystemExit:
+            sys.stdout.flush()
+            _spare_exit_a_gone_stderr()
+            raise
+        sys.stdout.flush()
+        _spare_exit_a_gone_stderr()
+    except OSError as exc:
+        if not _reader_gone(exc):
+            raise
+        if not _reader_left(sys.stdout):
+            if not _spare_exit_a_gone_stderr():
+                raise
+            raise SystemExit(141) from None
+        # The Python docs' SIGPIPE recipe, no signal handler: stdout's buffer drains to os.devnull.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        try:
+            if isinstance(exc.__context__, SystemExit) and isinstance(exc.__context__.code, str):
+                print(exc.__context__.code, file=sys.stderr)  # as the exit would have shown it
+            if sys.stderr is not None:
+                sys.stderr.flush()
+        except OSError as err:
+            if _reader_gone(err):  # its reader may have left too (2>&1)
+                _spare_exit_a_gone_stderr()
+        os.close(devnull)
+        raise SystemExit(141) from None  # 128 + SIGPIPE (a literal: Windows has no signal.SIGPIPE)
+
+
+class _ClosedStdout(io.TextIOBase):
+    """Stands in for a stdout closed before the start, and notes whether anything was printed."""
+
+    lost = False
+
+    @property
+    def buffer(self) -> _ClosedStdout:
+        return self  # bytes are lost just as text is
+
+    def write(self, data: str | bytes) -> int:
+        self.lost = self.lost or bool(data)
+        return len(data)
+
+
+def _refuse_to_ask(prompt: object = "") -> NoReturn:
+    """``input`` while stdout is closed: nobody saw the question, so no answer is read."""
+    raise SystemExit("kirocrew: stdout is closed, so the question cannot be shown")
+
+
+def _run_with_stdout_closed(cli_main: Callable[[], None]) -> None:
+    """Run *cli_main* under ``>&-``: a success that lost its output ends with status 1."""
+    stdout = _ClosedStdout()
+    sys.stdout = stdout
+    ask = builtins.input
+    builtins.input = _refuse_to_ask
+    try:
+        run_cli(cli_main)
+    except SystemExit as exc:
+        if not stdout.lost or exc.code not in (None, 0):
+            raise
+    finally:
+        sys.stdout = None  # type: ignore[assignment]  # as CPython set it
+        builtins.input = ask
+    if stdout.lost:
+        raise SystemExit("kirocrew: stdout is closed, so the output was lost")
+
+
+def _spare_exit_a_gone_stderr() -> bool:
+    """Point stderr at os.devnull if its reader left, and say if so.
+
+    CPython flushes stderr as it exits, and replaces the exit status with 120 when that fails."""
+    if not _reader_left(sys.stderr):
+        return False
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, sys.stderr.fileno())
+    os.close(devnull)
+    return True
+
+
+def _reader_gone(exc: OSError) -> bool:
+    # Windows reports a write to a pipe its reader closed as EINVAL, naming no file.
+    return isinstance(exc, BrokenPipeError) or (
+        sys.platform == "win32" and exc.errno == errno.EINVAL and exc.filename is None
+    )
+
+
+def _reader_left(stream: TextIO) -> bool:
+    # A write to another pipe breaks alike, so ask the stream: its flush hands a reader still there
+    # what is buffered, and fails too if it left, else poll() tells. Windows' EINVAL is a catch-all,
+    # so there a no-byte write tells (a reader still there may take it as the end; we are ending).
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            import _winapi
+
+            with contextlib.suppress(OSError):
+                stream.flush()
+                if stream is not sys.stdout:  # stderr: delivered, or nothing left to fail at exit
+                    return False
+            _winapi.WriteFile(msvcrt.get_osfhandle(stream.fileno()), b"")
+            return False
+        stream.flush()
+        poller = select.poll()
+        poller.register(stream, select.POLLOUT)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:  # the stream has no fd
+        return isinstance(exc, OSError) and _reader_gone(exc)
+    return any(ev & (select.POLLERR | select.POLLHUP) for _, ev in poller.poll(0))
 
 
 def _load_healing(load: Callable[[], _T]) -> _T:
@@ -156,10 +375,16 @@ def _load_healing(load: Callable[[], _T]) -> _T:
         return load()
     except ModuleNotFoundError as exc:
         if not _self_heal(exc.name or str(exc)):
+            # A heal that ran printed dep-sync's own lines first, and a refusal or
+            # the held-script timeout among them names the step that fits its case:
+            # a venv rebuild for a Python floor, a stop before the reinstall while
+            # the console script is held. This line defers to such a step, and
+            # names the reinstall only for a failure that names none.
             print(
                 f"kirocrew: cannot start - {exc}.\n"
                 "Your installed dependencies are older than your checkout. "
-                "Fix with: pip install -e <path to your Kiro Crew checkout>",
+                "Fix with the step a dep-sync line above names; with none named, "
+                "stop the gateway and run: pip install -e <path to your Kiro Crew checkout>",
                 file=sys.stderr,
             )
             raise SystemExit(1) from exc

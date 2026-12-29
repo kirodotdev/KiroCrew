@@ -124,29 +124,38 @@ class TestBuiltinAppRegistries:
 
 
 class TestComputerUseReadOnlyAutoApprove:
-    def test_a_non_computer_use_title_never_auto_approves(self):
-        assert _cu_read_only_auto_approve("execute_bash") is False
-        assert _cu_read_only_auto_approve("") is False
+    @pytest.fixture(autouse=True)
+    def _computer_use_on(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.computer_use.enable_state.is_enabled", lambda: True)
 
-    def test_enable_state_probe_failure_fails_closed(self, monkeypatch):
-        monkeypatch.setattr(hooks_mod, "computer_use_action_from_title", lambda name: "get_state")
-        monkeypatch.setattr(
-            hooks_mod, "computer_use_action_classes", lambda action: (hooks_mod.CU_CLASS_OBSERVE,)
+    @pytest.mark.parametrize(
+        ("tool", "server", "trusted", "expected"),
+        [
+            ("computer_get_state", "kirocrew-computer", True, True),
+            ("computer_list_apps", "kirocrew-computer", True, True),
+            ("computer_click", "kirocrew-computer", True, False),
+            ("computer_end_turn", "kirocrew-computer", True, False),
+            ("computer_brand_new", "kirocrew-computer", True, False),
+            ("computer_get_state", "kirocrew-computer", False, False),
+            ("computer_get_state", "other-computer", True, False),
+            ("computer_get_state", "", True, False),
+            ("", "kirocrew-computer", True, False),
+        ],
+    )
+    def test_only_a_trusted_observation_identity(self, tool, server, trusted, expected):
+        assert _cu_read_only_auto_approve(tool, server, mcp_identity_trusted=trusted) is expected
+
+    @pytest.mark.parametrize("probe", [False, RuntimeError("keystone unreadable")])
+    def test_a_feature_that_is_off_or_unreadable_fails_closed(self, monkeypatch, probe):
+        def is_enabled():
+            if isinstance(probe, Exception):
+                raise probe
+            return probe
+
+        monkeypatch.setattr("kiro_crew.computer_use.enable_state.is_enabled", is_enabled)
+        assert not _cu_read_only_auto_approve(
+            "computer_get_state", "kirocrew-computer", mcp_identity_trusted=True
         )
-        import kiro_crew.computer_use as cu
-
-        class _Boom:
-            @staticmethod
-            def is_enabled():
-                raise RuntimeError("keystone unreadable")
-
-        monkeypatch.setattr(cu, "enable_state", _Boom, raising=False)
-        assert _cu_read_only_auto_approve("mcp__kirocrew-computer__computer_get_state") is False
-
-    def test_a_mutating_action_is_not_read_only(self, monkeypatch):
-        monkeypatch.setattr(hooks_mod, "computer_use_action_from_title", lambda name: "click")
-        monkeypatch.setattr(hooks_mod, "computer_use_action_classes", lambda action: ("mutate",))
-        assert _cu_read_only_auto_approve("mcp__kirocrew-computer__computer_click") is False
 
 
 # ── script hook dataclasses ──
@@ -351,7 +360,9 @@ class TestScriptHookGovernance:
     @pytest.mark.asyncio
     async def test_a_denied_hook_never_spawns_a_subprocess(self, monkeypatch):
         monkeypatch.setattr(
-            hooks_mod, "_script_hooks_capability_denied", lambda sk: "capability disabled"
+            hooks_mod,
+            "_script_hooks_capability_denied",
+            lambda sk, agent="", spec_origin="", command=None: "capability disabled",
         )
 
         def _no_spawn(*a, **k):  # pragma: no cover - must not be reached
@@ -367,7 +378,11 @@ class TestScriptHookGovernance:
 
     @pytest.mark.asyncio
     async def test_the_deny_audit_never_breaks_the_caller(self, monkeypatch):
-        monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk: "nope")
+        monkeypatch.setattr(
+            hooks_mod,
+            "_script_hooks_capability_denied",
+            lambda sk, agent="", spec_origin="", command=None: "nope",
+        )
         import kiro_crew.sel as sel_mod
 
         class _Sel:
@@ -384,7 +399,7 @@ class TestScriptHookGovernance:
         monkeypatch.setattr(
             hooks_mod,
             "_script_hooks_capability_denied",
-            lambda sk: seen.append(sk) or "denied",
+            lambda sk, agent="", spec_origin="", command=None: seen.append(sk) or "denied",
         )
         await run_script_hook(ScriptHook(id="h1", command="x"), "", {"session_key": "slot:9"})
         await run_script_hook(
@@ -472,6 +487,22 @@ class TestFireDispatch:
         recorder.clear()
         await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="execute_bash")
         assert [h.name for h, _c, _e in recorder] == ["all-tools"]
+
+    @pytest.mark.asyncio
+    async def test_a_tool_matcher_takes_pipe_separated_alternatives(self, tmp_path, recorder):
+        store = ScriptHookStore(tmp_path)
+        store.create(
+            {
+                "name": "write-or-shell",
+                "command": "true",
+                "event": HOOK_EVENT_PRE_TOOL_USE,
+                "matcher": "fs_write|execute_bash",
+            }
+        )
+        for tool, fired in (("execute_bash", True), ("fs_write", True), ("fs_read", False)):
+            recorder.clear()
+            await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name=tool)
+            assert bool(recorder) is fired, tool
 
     @pytest.mark.asyncio
     async def test_post_tool_use_uses_the_tool_matcher_too(self, tmp_path, recorder):
@@ -706,28 +737,6 @@ class TestReadOnlyKindAutoApprove:
     def test_a_read_only_kind_auto_approves(self, kind):
         got = HookManager().on_tool_call("some_tool", tool_kind=kind)
         assert got.action == TOOL_AUTO_APPROVE
-
-    def test_a_computer_use_observation_never_reaches_its_own_gate(self, monkeypatch):
-        """Documents that the computer-use observation branch is unreachable.
-
-        ``on_tool_call`` returns ``auto_approve`` for every kind in
-        ``_READ_ONLY_TOOL_KINDS`` one branch earlier, so the follow-up condition
-        ``kind in _READ_ONLY_TOOL_KINDS and _cu_read_only_auto_approve(...)``
-        can never be evaluated -- and with it the keystone computer-use
-        enable-state check it carries. Asserted so the dead branch is visible
-        rather than silently trusted.
-        """
-        consulted: list[str] = []
-        monkeypatch.setattr(
-            hooks_mod,
-            "_cu_read_only_auto_approve",
-            lambda name: consulted.append(name) or True,
-        )
-        got = HookManager().on_tool_call(
-            "mcp__kirocrew-computer__computer_get_state", tool_kind="read"
-        )
-        assert got.action == TOOL_AUTO_APPROVE
-        assert consulted == []
 
     def test_a_mutating_kind_falls_through_to_interactive_approval(self):
         assert HookManager().on_tool_call("some_tool", tool_kind="edit").action == TOOL_ALLOW

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { render, fireEvent, waitFor, within, act, cleanup } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -152,6 +152,23 @@ describe('Blocked link chip', () => {
     await waitFor(() => expect(stale()).toBe(true))
     queryClient.setQueryData(['redaction-allowed-hosts'], { workspaces: { default: ['reviews.corp.example'] } })
     expect(stale()).toBe(false)
+    fireEvent.click(getByTestId('blocked-link-undo'))
+    await waitFor(() => expect(stale()).toBe(true))
+  })
+
+  it("reads the bell's briefs again after Allow and after Undo, since they carry the blocked links", async () => {
+    vi.spyOn(api, 'redactionAllowHost').mockResolvedValue({ ok: true, workspace: 'default' })
+    vi.spyOn(api, 'redactionRevokeHost').mockResolvedValue({ ok: true, removed: true })
+    const brief = ['notifications', 'inbox', 'approval:a1']
+    onTestFinished(() => queryClient.removeQueries({ queryKey: brief }))
+    queryClient.setQueryData(brief, { items: [] })
+    const stale = () => queryClient.getQueryState(brief)?.isInvalidated
+    const { getByTestId } = render(<MarkdownRenderer content={addr('reviews.corp.example')} blockedLinks={[link()]} slotKey="s1" />)
+    fireEvent.click(getByTestId('blocked-link-inspect'))
+    fireEvent.click(getByTestId('blocked-link-allow'))
+    fireEvent.click(getByTestId('blocked-link-allow-confirmed'))
+    await waitFor(() => expect(stale()).toBe(true))
+    queryClient.setQueryData(brief, { items: [] })
     fireEvent.click(getByTestId('blocked-link-undo'))
     await waitFor(() => expect(stale()).toBe(true))
   })
@@ -397,6 +414,29 @@ describe('Blocked link chip', () => {
       fireEvent.click(within(entries()[1]).getByTestId('blocked-link-undo'))
       await waitFor(() => expect(within(card()).getAllByTestId('blocked-link-allow')).toHaveLength(4))
       expectCardListsHostRecords(card(), records, host)
+    })
+
+    it('never commits a card with no Allow left before the pressed entry shows Undo (#39501)', async () => {
+      vi.spyOn(api, 'redactionAllowHost').mockResolvedValue({ ok: true, workspace: 'default' })
+      const { getAllByTestId, getByTestId } = render(
+        <MarkdownRenderer content={content} blockedLinks={records} slotKey="s1" messageTs="2026-10-07T07:30:00Z" />,
+      )
+      fireEvent.click(getAllByTestId('blocked-link-inspect')[0])
+      const card = () => getByTestId('blocked-link-card')
+      const entries = () => within(card()).getAllByTestId('blocked-link-entry')
+      // The shared hold is an external store and can render ahead of the
+      // entry's own state; every committed DOM must have Allow or Undo.
+      let torn = 0
+      const mo = new MutationObserver(() => {
+        const c = document.querySelector('[data-testid="blocked-link-card"]')
+        if (c && !c.querySelector('[data-testid="blocked-link-allow"]') && !c.querySelector('[data-testid="blocked-link-undo"]')) torn++
+      })
+      mo.observe(document.body, { subtree: true, childList: true, attributes: true })
+      fireEvent.click(within(entries()[1]).getByTestId('blocked-link-allow'))
+      fireEvent.click(within(entries()[1]).getByTestId('blocked-link-allow-confirmed'))
+      await waitFor(() => expect(within(card()).queryAllByTestId('blocked-link-undo')).toHaveLength(1))
+      mo.disconnect()
+      expect(torn).toBe(0)
     })
 
     it('keeps Allowed and Undo under the pressed entry across closing and reopening the card of a reply with no message time (#18675)', async () => {

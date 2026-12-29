@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { pathBasename } from '../../utils/pathBasename'
+import { displayBasename } from '../../utils/pathBasename'
 import { getDocumentPanelTabs, type DocumentPanelTarget } from './documentPanelTabRegistry'
 
 /**
@@ -48,13 +48,12 @@ export function DocumentPanelTabs({
   }
   const tabs = getDocumentPanelTabs().filter(t => {
     if (!t.requiresApp) return true
-    const app = apps.find(a => a.name === t.requiresApp) as { enabled?: boolean; unavailable?: unknown } | undefined
-    return !!app?.enabled && !app.unavailable
+    return !!apps.find(a => a.name === t.requiresApp)?.enabled
   })
   const current = tabs.find(t => t.id === selected)
   const docActive = active && !current
   const doc = typeof children === 'function' ? children(docActive) : children
-  const docName = target.kind === 'file' ? pathBasename(target.path) || target.path : target.slug
+  const docName = target.kind === 'file' ? displayBasename(target.path) || target.path : target.slug
   const tabCls = (on: boolean) =>
     `px-2 h-[26px] rounded-md text-[12px] border-none cursor-pointer transition-colors truncate max-w-[200px] ${
       on ? 'text-accent bg-accent-subtle' : 'text-muted hover:text-text hover:bg-bg-hover bg-transparent'

@@ -1,13 +1,13 @@
 /**
  * DiscoverySearchBar — the shared search chrome of the provider-discovery
- * modals (SkillBrowserModal, McpBrowserModal): combobox input with clear
+ * surfaces (SkillBrowserModal, McpBrowse): combobox input with clear
  * button, the providers/result-count meta line, and the three pre-result
  * placeholder states (short query, loading, empty). Before a search the
  * short-query state heads the featured list when the modal has one.
  *
- * Extracted so the two modals share one implementation instead of a byte
+ * Extracted so the two surfaces share one implementation instead of a byte
  * clone (jscpd runs at a 0% duplication threshold in CI). Behavior lives in
- * the modals — this renders their state.
+ * the surfaces — this renders their state.
  */
 import { forwardRef } from 'react'
 import { Search, Loader2, X } from 'lucide-react'
@@ -77,8 +77,6 @@ export const DiscoverySearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
               being searched: the "Popular …" heading carries that state. */}
           <span>{providers.length > 0 && debouncedQuery.length >= 2 ? i18nT('components.discoverySearchBar.searching_2', { name: fmtList(providers, { style: 'narrow' }) }) : '\u00A0'}</span>
           {debouncedQuery.length >= 2 && !isLoading && (
-            /* This plural base is also used by file-explorer's SearchPanel — keep the
-               key alive (or re-home it) if this component is ever removed. */
             <span>{i18nT('components.discoverySearchBar.result', { count: resultCount })}</span>
           )}
         </div>
@@ -132,4 +130,27 @@ export function DiscoveryStates({ debouncedQuery, isLoading, resultCount, noun, 
     return <DiscoveryPlaceholder>{i18nT('components.discoverySearchBar.no')} {noun} {i18nT('components.discoverySearchBar.found_for_query', { query: debouncedQuery })}</DiscoveryPlaceholder>
   }
   return null
+}
+
+/** One provider leg of a discovery search, as both discover endpoints report it. */
+export interface DiscoveryProviderOutcome {
+  name: string
+  /** Display label for the provider; absent on gateways that predate it. */
+  display_name?: string
+  status: string
+  /** The provider's reason, scrubbed server-side. Set only when it said why it could not search. */
+  message?: string
+}
+
+/** One line per provider that could not search, naming it and, when it said, why.
+ *  A provider that answered with zero rows is not here: that is an empty result. */
+export function providerFailureLines(outcomes: DiscoveryProviderOutcome[]): string[] {
+  return outcomes
+    .filter(o => o.status !== 'ok')
+    .map(o => {
+      const provider = o.display_name || o.name
+      return o.message
+        ? i18nT('components.discoverySearchBar.provider_could_not_search', { provider, reason: o.message })
+        : i18nT('components.discoverySearchBar.provider_did_not_answer', { provider })
+    })
 }

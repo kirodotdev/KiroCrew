@@ -3,8 +3,10 @@
 The directive applier (:mod:`kiro_crew.dashboard.session_directive_apply`)
 refuses these directives on a turn no person sent. The per-turn prompt guidance
 (:mod:`kiro_crew.context_assembly.turn`) reads the same gate, so it never offers
-a tool the applier will refuse. Prompt building must not import the dashboard
-package, so the gate lives here, and the dashboard re-exports these objects.
+a tool the applier will refuse, and ``build_message`` binds that paragraph in its
+own send-once slot, so a turn the gate refuses leaves the rest of the rules'
+digest unchanged. Prompt building must not import the dashboard package, so the
+gate lives here, and the dashboard re-exports these objects.
 """
 
 from __future__ import annotations
@@ -18,10 +20,10 @@ USER_SURFACE_DIRECTIVES = frozenset(
     {"set_project", "reset_conversation", "chat_tag", "chat_rename"}
 )
 
-#: The provenance gate's set: the user-surface directives plus ``suggest_followup``,
-#: whose surface gate alone only asks whether a tab exists -- which a cron or
-#: sub-agent turn riding a user's slot satisfies.
-USER_ORIGIN_DIRECTIVES = USER_SURFACE_DIRECTIVES | frozenset({"suggest_followup"})
+#: The provenance gate's set: the user-surface directives plus ``suggest_followup``
+#: and ``section_marker``, whose surface gate alone only asks whether a tab exists
+#: -- which a cron or sub-agent turn riding a user's slot satisfies.
+USER_ORIGIN_DIRECTIVES = USER_SURFACE_DIRECTIVES | frozenset({"suggest_followup", "section_marker"})
 
 
 def has_user_surface(session_key: str) -> bool:

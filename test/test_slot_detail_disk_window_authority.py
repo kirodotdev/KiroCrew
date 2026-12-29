@@ -11,6 +11,7 @@ test reads a real saved transcript instead.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -118,7 +119,7 @@ class TestContentDisagreement:
         slot.append("user", "q1")
         slot.append("assistant", "first reply")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         slot.messages[-1]["content"] = "SELECTED VARIANT"
         slot.messages[-1]["ts"] = "2026-09-01T00:09:59Z"
 

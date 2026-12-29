@@ -42,9 +42,7 @@ def test_good_script_validates() -> None:
     assert res.meta == {"name": "ok", "description": "d"}
 
 
-# --------------------------------------------------------------------------- #
 # B1 — no imports / no dangerous builtins
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -84,9 +82,7 @@ def test_b1_forbidden_builtins_rejected(name: str) -> None:
     assert any(name in e for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # B2 — no dunder access + adversarial escape corpus
-# --------------------------------------------------------------------------- #
 
 ADVERSARIAL_CORPUS = [
     "x = ().__class__",
@@ -131,9 +127,7 @@ def test_b2_deeply_nested_expression_rejected_not_raised() -> None:
     assert any("too deep" in e for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # B3 (static half) — determinism modules cannot be imported
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("mod", ["time", "random", "uuid", "datetime", "secrets"])
@@ -149,9 +143,7 @@ def test_b3_safe_builtins_exclude_nondeterminism_and_io() -> None:
         assert forbidden not in SAFE_BUILTINS
 
 
-# --------------------------------------------------------------------------- #
 # Exception types are usable (try/except / raise) + undefined-name lint
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -213,9 +205,7 @@ def test_module_level_helper_is_allowed() -> None:
     assert validate(script).ok, validate(script).errors
 
 
-# --------------------------------------------------------------------------- #
 # Authoring shape
-# --------------------------------------------------------------------------- #
 
 
 def test_meta_must_be_pure_literal() -> None:
@@ -287,14 +277,12 @@ def test_syntax_error_is_reported_not_raised() -> None:
     assert any("syntax" in e.lower() for e in res.errors)
 
 
-# --------------------------------------------------------------------------- #
 # GATE group B (DSL-contract half) — two authoring-bug classes that shipped
 # runtime crashes in generated scripts (see the core-group bug thread):
 #   * awaiting a SYNCHRONOUS ctx method (ctx.phase/log/nudge) → "can't await NoneType"
 #   * dereferencing an awaited nullable ctx result inline → "'NoneType' has no
 #     attribute 'get'" / "not subscriptable" when the agent returns None
 # validate() must reject both statically so authoring regenerates before launch.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("method", ["phase", "log", "nudge"])

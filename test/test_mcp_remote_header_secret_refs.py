@@ -17,9 +17,16 @@ import pytest
 from kiro_crew.acp import mcp_ref_guard
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.mcp_ref_guard import warn_remote_header_secret_refs
+from kiro_crew.acp.mcp_relay_launch import relay_elements
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV
 from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+)
 from kiro_crew.mcp_gateway.secret_uri import (
     header_secret_refs,
     remote_header_secret_ref_error,
@@ -72,7 +79,11 @@ class TestTheSessionWarning:
             )
         assert found == ["remote ('x-api-key')"]
         assert omitted == 0
-        records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        records = [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
         assert len(records) == 1
         text = records[0].getMessage()
         assert "remote" in text and "x-api-key" in text
@@ -98,6 +109,32 @@ class TestTheSessionWarning:
             0,
         )
 
+    @pytest.mark.parametrize(
+        ("backend", "hidden"),
+        [
+            (ACP_BACKEND_DEEPSEEK, ()),
+            (ACP_BACKEND_CODEX, {("remote", "gone")}),
+        ],
+    )
+    def test_a_server_behind_the_relay_is_judged_too(self, backend, hidden):
+        headers = [{"name": "x-api-key", "value": "secret://MY_TOKEN"}]
+        direct = {"type": "http", "name": "remote", "url": _REMOTE["url"], "headers": headers}
+        wire = relay_elements([direct], backend=backend, hidden_tools=hidden)
+        assert "url" not in wire[0]  # the relay is what the harness starts
+        assert warn_remote_header_secret_refs({}, wire, backend=backend, agent="k") == (
+            ["remote ('x-api-key')"],
+            0,
+        )
+
+    @pytest.mark.parametrize("options", ["", "{", "[]", '{"hide": ["gone"]}', None])
+    def test_a_local_server_behind_the_relay_has_no_headers(self, options):
+        env = [{"name": RELAY_OPTIONS_ENV, "value": options}]
+        wire = [{"name": "local", "command": "python", "args": [], "env": env}]
+        assert warn_remote_header_secret_refs({}, wire, backend=ACP_BACKEND_CODEX, agent="k") == (
+            [],
+            0,
+        )
+
     def test_kas_is_not_told_a_header_it_never_receives(self):
         spec = {"mcpServers": {"remote": dict(_REMOTE)}}
         assert warn_remote_header_secret_refs(spec, [], backend=ACP_BACKEND_KAS, agent="k") == (
@@ -111,7 +148,7 @@ class TestTheSessionWarning:
             assert warn_remote_header_secret_refs(
                 spec, [], backend=ACP_BACKEND_KIRO, agent="k"
             ) == ([], 0)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
 
     @pytest.mark.parametrize("spec", [None, [], {"mcpServers": []}, {"mcpServers": {"r": "x"}}])
     def test_a_malformed_spec_yields_nothing(self, spec):
@@ -141,7 +178,8 @@ class TestTheSessionWarning:
             )
         assert len(found) + omitted == 40
         assert omitted > 0
-        assert f"(+{omitted} more servers)" in caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        assert f"(+{omitted} more servers)" in record.getMessage()
 
 
 class TestTheReport:

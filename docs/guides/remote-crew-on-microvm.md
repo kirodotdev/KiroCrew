@@ -44,7 +44,7 @@ Add a top-level `"microvm"` object to `~/.kiro/crew/cloud.json`.
 | `base_image_arn` | yes | the AWS-managed MicroVM **base** image your crew's image is built on. Not a finished image: see below. List what your region offers with `aws lambda-microvms list-managed-microvm-images`, and paste the `imageArn` verbatim -- the account field is the literal `aws` and the separator before the name is a colon |
 | `build_role_arn` | yes | `ImageBuildRoleArn` from the stack above. The role Lambda assumes to run the build |
 | `recipe_bucket` | yes | `RecipeBucketName` from the stack above. Where the recipe zip goes for the build role to read |
-| `bundle_dir` | yes, on the build path | the crew bundle `packaging.build` produced. The **same** directory the Fargate lane builds its crew layer from; this lane zips it instead of running `docker build` over it. Ignored when you pin a prebuilt image, which is the only case with nothing to build |
+| `bundle_dir` | yes, on the build path | the crew bundle `kirocrew crew-bundle build` produced. The **same** directory the Fargate lane builds its crew layer from; this lane zips it instead of running `docker build` over it. Ignored when you pin a prebuilt image, which is the only case with nothing to build |
 | `image_identifier`, `image_version` | no | a **prebuilt** image to launch instead of building one, if you manage images yourself. Both or neither: an identifier with no version means "newest at call time", so a build landing mid-launch would retarget your launch onto an image nobody chose |
 | `kms_key_id` | yes | `LaneKmsKeyArn` from the stack above. The key your crew's per-crew control secret is encrypted under. Required rather than defaulted: that secret is what authenticates your gateway to your crew, and a key you hold is the only one you can revoke |
 | `activation_role_arn` | yes | `HybridActivationRoleArn` from the stack above. Required: `ssm:CreateActivation` refuses the call without a role, so a block that omits it is a lane whose every launch fails at its first AWS call. Either the ARN or the bare role name works — the lane reduces an ARN to the name the API wants, because `iamRole`'s own pattern has no colon in it |
@@ -100,7 +100,7 @@ lane launches that instead, skipping the build entirely.
 byte-for-byte the build context `docker build` gets when the Fargate lane builds a
 crew layer. The same Dockerfile, read from disk rather than copied; the same
 required bundle members (`manifest.json`, `agent.json`, `mcp.json`, `skills/`); the
-same bundle digest, from `packaging.build`'s own function. So a change to the crew
+same bundle digest, from the bundle builder's own function. So a change to the crew
 layer reaches both lanes at once, and this lane cannot end up building last
 month's.
 

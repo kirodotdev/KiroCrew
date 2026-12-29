@@ -90,9 +90,9 @@ def test_held_out_beginner_wording_reaches_its_place(query: str, lang: str, targ
     assert d["ambiguous"] is False, _ids(d)
 
 
-def test_sending_a_picture_names_the_desktop_menu_row_and_the_touch_picker() -> None:
+def test_sending_a_picture_names_the_plus_menu_and_its_upload_row() -> None:
     d = ui_index.find_ui("How do I send a picture?", "en")
-    assert set(_ids(d)[:2]) == {"composer.add-menu.upload", "composer.attach-files"}
+    assert _ids(d)[0] == "composer.add-menu.upload", _ids(d)
 
 
 # ------------------------------------------------------------ contrastive pairs

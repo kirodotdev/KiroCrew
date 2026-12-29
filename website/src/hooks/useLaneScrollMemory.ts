@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Row-anchored scroll memory for the ChatSidebar session lane.
@@ -49,6 +50,7 @@ const SETTLE_FRAMES = 12
 export function _resetLaneScrollMemory(): void {
   anchors.clear()
 }
+registerModuleStateReset(_resetLaneScrollMemory)
 
 /** Test-only: read what the lane recorded. */
 export function _laneScrollAnchor(key: string): Anchor | undefined {
@@ -137,11 +139,17 @@ export function useLaneScrollMemory(
     // and is taken out of the document instead (SessionsSidebarChrome), which
     // drops the lane's scroll offset. Restore again each time the lane comes
     // back on screen.
-    let shown = el.clientHeight > 0
+    // Unknown until the observer's first delivery, which reports the lane as it
+    // mounted: reading `clientHeight` here would force a layout of the page
+    // inside the commit that mounts the sidebar. A lane that mounts detached
+    // gets no first delivery (it has no size), so its first visible delivery
+    // must restore too; for a lane that mounted visible that is one redundant
+    // restore of the same anchor.
+    let shown: boolean | null = null
     const ro = typeof ResizeObserver === 'function'
       ? new ResizeObserver(() => {
         const now = el.isConnected && el.clientHeight > 0
-        if (now && !shown) restore()
+        if (now && shown !== true) restore()
         shown = now
       })
       : null

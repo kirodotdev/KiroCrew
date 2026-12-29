@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ShortcutsModal, {
@@ -11,6 +11,12 @@ import ShortcutsModal, {
   GlobalHotkeyRow,
 } from './ShortcutsModal'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
+import { shortcutLabel } from '../hooks/useKeyboardShortcuts'
+import { api } from '../api/client'
+import { loadKeyboardLayout } from '../lib/shortcutRegistry'
+import { ShortcutsPanel } from '../pages/settings/ShortcutsPanel'
+import { renderWithProviders } from '../test/helpers'
+import { attachReport, buildErrorReport, consumeChatHandoff, installSoftNavigate, __resetNavSeamForTests } from '../utils/errorReport'
 
 function renderWithQuery(ui: React.ReactElement) {
   const client = new QueryClient({
@@ -191,6 +197,97 @@ describe('ShortcutsModal & subcomponents', () => {
     expect(ids).toContain('edit-last-message')
     expect(ids).not.toContain('list-indent')
     expect(ids).not.toContain('list-outdent')
+  })
+
+  it('lists no key that stops the running turn: Stop is the button alone', () => {
+    const ids = groupShortcuts('actions', true).map(s => s.id)
+    expect(ids).not.toContain('stop-turn')
+    expect(groupShortcuts('actions', true).map(s => shortcutLabel(s))).not.toContain('Stop generation')
+  })
+
+  it('lists the Split View shortcut only when Split View is enabled', () => {
+    expect(groupShortcuts('actions', true).map(s => s.id)).not.toContain('split-view')
+    expect(groupShortcuts('actions', true, { splitViewEnabled: false }).map(s => s.id)).not.toContain('split-view')
+    const enabled = groupShortcuts('actions', true, { splitViewEnabled: true })
+    const entry = enabled.find(s => s.id === 'split-view')
+    expect(entry).toBeDefined()
+    expect(shortcutLabel(entry!)).toBe('Enter split view')
+  })
+
+  it.each([
+    { session_grid: false, types: 'd', listed: false },
+    { session_grid: true, types: 'd', listed: true },
+    { session_grid: true, types: 'в', listed: false },
+  ])('lists the split key only while it works: $session_grid, $types', async ({ session_grid, types, listed }) => {
+    const getLayoutMap = async () => new Map([['KeyD', types]])
+    Object.defineProperty(navigator, 'keyboard', { configurable: true, value: { getLayoutMap } })
+    onTestFinished(() => { Reflect.deleteProperty(navigator, 'keyboard') })
+    await loadKeyboardLayout()
+    const client = new QueryClient()
+    client.setQueryData(['dashboardConfig'], { session_grid })
+    for (const list of [<ShortcutsPanel />, <ShortcutsModal onClose={vi.fn()} />]) {
+      const { unmount } = renderWithProviders(<QueryClientProvider client={client}>{list}</QueryClientProvider>)
+      const row = screen.queryByText('Enter split view')?.parentElement
+      expect(row?.querySelector('[data-testid="shortcut-combo"]')?.textContent).toBe(listed ? 'Ctrl+D' : undefined)
+      unmount()
+    }
+  })
+
+  it('says so in both lists when the Split View setting cannot be read', async () => {
+    const read = vi.spyOn(api, 'dashboardConfig')
+    onTestFinished(() => read.mockRestore())
+    for (const list of [<ShortcutsPanel />, <ShortcutsModal onClose={vi.fn()} />]) {
+      read.mockRejectedValue(new Error('config read failed'))
+      const { unmount, queryClient } = renderWithProviders(list)
+      const notice = await screen.findByTestId('split-view-read-error')
+      expect(notice).toHaveTextContent("Split View's shortcut is not listed here")
+      // Settings alone hands off: the window can stand over an unsaved draft.
+      expect(notice.querySelectorAll('button')).toHaveLength(list.type === ShortcutsPanel ? 2 : 1)
+      expect(screen.queryByText('Enter split view')).toBeNull()
+      expect(screen.getByText('Search all chats')).toBeInTheDocument()
+      read.mockResolvedValue({ session_grid: true })
+      fireEvent.click(screen.getByText('Try again'))
+      expect(await screen.findByText('Enter split view')).toBeInTheDocument()
+      expect(screen.queryByTestId('split-view-read-error')).toBeNull()
+      // With an answer held, a later failure takes nothing away and says nothing.
+      read.mockRejectedValue(new Error('config read failed'))
+      await act(() => queryClient.refetchQueries({ queryKey: ['dashboardConfig'] }))
+      expect(queryClient.getQueryState(['dashboardConfig'])?.status).toBe('error')
+      expect(screen.getByText('Enter split view')).toBeInTheDocument()
+      expect(screen.queryByTestId('split-view-read-error')).toBeNull()
+      unmount()
+    }
+  })
+
+  it('keeps the failed read status and message for Ask the agent while Try again reads', async () => {
+    installSoftNavigate(vi.fn())
+    onTestFinished(() => {
+      consumeChatHandoff()
+      __resetNavSeamForTests()
+    })
+    const err = attachReport(new Error('config read failed'), buildErrorReport({
+      source: 'api',
+      status: 503,
+      message: 'config read failed',
+      endpoint: '/api/config',
+    }))
+    const read = vi.spyOn(api, 'dashboardConfig').mockRejectedValueOnce(err)
+    onTestFinished(() => read.mockRestore())
+    const { queryClient } = renderWithProviders(<ShortcutsPanel />)
+    await screen.findByTestId('split-view-read-error')
+
+    let resolveRetry!: (value: { session_grid?: boolean }) => void
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveRetry = resolve }))
+    fireEvent.click(screen.getByText('Try again'))
+    // While the retry runs with no cached data, React Query has cleared `error`.
+    expect(queryClient.getQueryState(['dashboardConfig'])?.error).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the agent' }))
+    const staged = consumeChatHandoff()
+    expect(staged).toContain('config read failed')
+    expect(staged).toContain('503')
+
+    resolveRetry({ session_grid: true })
+    expect(await screen.findByText('Enter split view')).toBeInTheDocument()
   })
 
   it('handles Escape key: clears search input first, then closes modal', () => {

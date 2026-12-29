@@ -10,6 +10,7 @@ Supports both exact paths and path parameters (e.g. /tasks/{task_id}/comments).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -18,9 +19,23 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.apps import boot_start
 from kiro_crew.apps.context import AppContext
-from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
+from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
+from kiro_crew.apps.module_loader import import_off_loop, load_app_module, unload_app_modules
 from kiro_crew.sel import sel
+
+#: The code of the 502 that answers for an app route handler that raised.
+ROUTE_FAILED = "app_route_failed"
+
+
+class RouteFailed(web.Response):
+    """Core's own 502 for an app route handler that raised (:data:`ROUTE_FAILED`).
+
+    Its type, never its body, tells it from an app's own answer: an app may answer the
+    same code itself (``apps.owner_action_calls`` reads a raised ``perform`` handler as an
+    end nobody knows, and an app's own answer as the app's)."""
+
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +159,7 @@ class RouteRegistry:
         self._app = app
         self._routes: dict[str, list[_RegisteredRoute]] = {}  # app_name -> routes
         self._contexts: dict[str, AppContext] = {}  # app_name -> context
-        self._catch_all_registered = False
+        self._catch_all: web.AbstractResource | None = None
 
     @property
     def http_app(self) -> web.Application:
@@ -160,10 +175,10 @@ class RouteRegistry:
 
     def ensure_catch_all(self) -> None:
         """Register the catch-all route on the aiohttp app (idempotent)."""
-        if self._catch_all_registered:
+        if self._catch_all is not None:
             return
-        self._app.router.add_route("*", "/api/apps/{app_name}/{path:.*}", self.dispatch)
-        self._catch_all_registered = True
+        route = self._app.router.add_route("*", "/api/apps/{app_name}/{path:.*}", self.dispatch)
+        self._catch_all = route.resource
         logger.info("Route Registry catch-all registered")
 
     async def register_app_routes(
@@ -179,7 +194,7 @@ class RouteRegistry:
         Sets health_status to degraded on failure.
         """
         try:
-            register_fn = load_app_module(app_name, app_dir, hook_path)
+            register_fn = await import_off_loop(load_app_module, app_name, app_dir, hook_path)
         except (ImportError, ValueError) as exc:
             logger.error("Failed to load route module for app %s: %s", app_name, exc)
             ctx.health.mark_degraded(f"Route module load failed: {exc}")
@@ -227,6 +242,18 @@ class RouteRegistry:
             if rr.has_params:
                 rr.compiled, rr.param_names = _compile_pattern(path)
 
+            core_route = self._core_route_answering(app_name, method, path)
+            if core_route:
+                logger.warning(
+                    "App %s route %s /api/apps/%s%s is answered by the gateway's own route %s "
+                    "first, so the app's handler is not reached at that path",
+                    app_name,
+                    method,
+                    app_name,
+                    path,
+                    core_route,
+                )
+
             registered.append(rr)
             descriptions.append(f"{method} /api/apps/{app_name}{path}")
 
@@ -241,6 +268,28 @@ class RouteRegistry:
             descriptions,
         )
         return descriptions
+
+    def _core_route_answering(self, app_name: str, method: str, path: str) -> str | None:
+        """The core route aiohttp answers ``method`` on this app route with, if any.
+
+        Core mounts its own routes in an app's namespace before the catch-all
+        (``manifest.CORE_APP_ROUTE_SEGMENTS``) and aiohttp tries them in that order, so
+        an app route one of them also matches is not reached at its path for that method.
+        Only a path under a reserved first segment can be one; a ``{param}`` stands for
+        one segment.
+        """
+        if path.split("/", 2)[1] not in CORE_APP_ROUTE_SEGMENTS:
+            return None
+        target = f"/api/apps/{app_name}" + _PARAM_RE.sub("x", path)
+        for resource in self._app.router.resources():
+            if resource is self._catch_all:
+                break
+            info = resource.get_info()
+            pattern = info.get("pattern")
+            matched = pattern.fullmatch(target) if pattern else info.get("path") == target
+            if matched and any(route.method in (method, "*") for route in resource):
+                return resource.canonical
+        return None
 
     def deregister_app_routes(self, app_name: str) -> None:
         """Remove all routes for an app from internal table + unload modules."""
@@ -265,6 +314,27 @@ class RouteRegistry:
             r.method == method and r.path == path and not r.has_params
             for r in self._routes.get(app_name, ())
         )
+
+    async def call_owner_action(self, app_name: str, path: str, request: Any) -> web.Response:
+        """Run *app_name*'s exact ``POST`` route at *path* for core's owner action call.
+
+        *request* is core's own call object (``apps.owner_action_calls.OwnerActionCall``),
+        never a network request. Only the app's own registered route answers, behind the
+        same exception boundary as :meth:`dispatch`.
+        """
+        path = path if path.startswith("/") else f"/{path}"
+        ctx = self._contexts.get(app_name)
+        route = next(
+            (
+                r
+                for r in self._routes.get(app_name, ())
+                if r.method == "POST" and r.path == path and not r.has_params
+            ),
+            None,
+        )
+        if route is None or ctx is None:
+            return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+        return await self._call_handler(app_name, route, request, ctx)
 
     async def _call_handler(
         self,
@@ -296,14 +366,17 @@ class RouteRegistry:
                 exc,
             )
             logger.debug("App %s route %s traceback", app_name, route_name, exc_info=True)
-            return web.json_response(
-                {
-                    "error": "app route failed",
-                    "code": "app_route_failed",
-                    "app": app_name,
-                    "route": route_name,
-                },
+            return RouteFailed(
+                text=json.dumps(
+                    {
+                        "error": "app route failed",
+                        "code": ROUTE_FAILED,
+                        "app": app_name,
+                        "route": route_name,
+                    }
+                ),
                 status=502,
+                content_type="application/json",
             )
 
     async def dispatch(self, request: web.Request) -> web.Response:
@@ -311,11 +384,15 @@ class RouteRegistry:
 
         Supports both exact paths and path parameters.
         Matching priority: exact match first, then pattern match.
+        A request for an app that has not started starts it and waits for its routes.
         """
         app_name = request.match_info.get("app_name", "")
         path = "/" + request.match_info.get("path", "")
         method = request.method
 
+        starting = await boot_start.start_or_refuse(app_name, backend=False)
+        if starting is not None:
+            return starting
         app_routes = self._routes.get(app_name)
         if not app_routes:
             sel().log_api_access(

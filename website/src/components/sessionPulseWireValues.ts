@@ -1,7 +1,7 @@
 /**
  * Aperture wire values for the session-pulse survey (SessionPulseSurveyCard.tsx).
  *
- * PROTOCOL VALUES ONLY, same category as `apps/issue-radar/lib/wireValues.ts`:
+ * PROTOCOL VALUES ONLY, same category as `pages/hookEventWireValues.ts`:
  * `ratingOptions` are the `responseValue`s Aperture's registered form template
  * (category=KiroCrew, name=SessionFeedback, version=1.0.1) expects verbatim — // brand-ok: registered category id
  * `_customer_responses` in `feedback.py` sends the selected value straight

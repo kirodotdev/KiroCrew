@@ -18,6 +18,7 @@ is refused rather than followed on every platform.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import stat
@@ -75,7 +76,8 @@ async def test_directory_upload_refuses_a_non_owner(tmp_path: Path, mock_sel) ->
             form = aiohttp.FormData()
             form.add_field("file", b"planted", filename="rules.md", content_type="text/plain")
             resp = await client.post(
-                f"/api/directory-upload?dir={steering}",
+                "/api/directory-upload",
+                params={"dir": str(steering)},
                 data=form,
                 headers={"X-Test-User": "U0NONOWNER"},
             )
@@ -124,7 +126,7 @@ async def _upload(
 ) -> aiohttp.ClientResponse:
     form = aiohttp.FormData()
     form.add_field("file", content, filename=filename, content_type="text/plain")
-    return await client.post(f"/api/directory-upload?dir={directory}", data=form)
+    return await client.post("/api/directory-upload", params={"dir": directory}, data=form)
 
 
 async def _upload_raw_filename(
@@ -147,7 +149,8 @@ async def _upload_raw_filename(
         + f"\r\n--{boundary}--\r\n".encode()
     )
     return await client.post(
-        f"/api/directory-upload?dir={directory}",
+        "/api/directory-upload",
+        params={"dir": directory},
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
@@ -306,7 +309,9 @@ async def test_name_collision_is_refused_even_when_overwrite_is_requested(
     form = aiohttp.FormData()
     form.add_field("file", b"replacement", filename="report.txt", content_type="text/plain")
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}&overwrite=1", data=form)
+        resp = await client.post(
+            "/api/directory-upload", params={"dir": str(tmp_path), "overwrite": "1"}, data=form
+        )
         assert resp.status == 409, await resp.text()
         body = await resp.json()
     assert body["code"] == "name_collision"
@@ -434,7 +439,8 @@ async def test_empty_filename_is_rejected_as_invalid_filename(
     ).encode()
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={tmp_path}",
+            "/api/directory-upload",
+            params={"dir": str(tmp_path)},
             data=body,
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
@@ -469,8 +475,8 @@ async def test_windows_only_names_upload_on_posix(tmp_path: Path, mock_sel, file
     platform_compat.IS_WINDOWS, reason="the trailing-dot name rule applies on Windows"
 )
 async def test_trailing_dot_is_not_a_name_refusal_on_posix(tmp_path: Path, mock_sel) -> None:
-    """On POSIX ``notes.`` passes the name rule; its empty suffix is then
-    refused by the extension allowlist, like any extension-less name."""
+    """On POSIX ``notes.`` passes the name rule and is created like any other
+    file name."""
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload_raw_filename(
             client,
@@ -478,36 +484,42 @@ async def test_trailing_dot_is_not_a_name_refusal_on_posix(tmp_path: Path, mock_
             content=b"payload",
             filename="notes.",
         )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert not any(tmp_path.iterdir())
+        assert resp.status == 200, await resp.text()
+    assert (tmp_path / "notes.").read_bytes() == b"payload"
 
 
 @pytest.mark.asyncio
-async def test_unsupported_extension_is_rejected_before_any_write(tmp_path: Path, mock_sel) -> None:
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("payload.exe", b"MZ\x90\x00"),
+        ("Makefile", b"all:\n\techo hi\n"),
+        (".gitignore", b"node_modules/\n"),
+        ("fix.patch", b"--- a/x\n+++ b/x\n"),
+        ("deck.key", b"PK\x03\x04"),
+    ],
+    ids=[".exe", "Makefile", ".gitignore", ".patch", ".key"],
+)
+async def test_any_file_type_is_created_without_an_exec_bit(
+    tmp_path: Path, mock_sel, filename: str, content: bytes
+) -> None:
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await _upload(
-            client, directory=str(tmp_path), content=b"MZ\x90\x00", filename="payload.exe"
-        )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert not any(tmp_path.iterdir())
+        resp = await _upload(client, directory=str(tmp_path), content=content, filename=filename)
+        assert resp.status == 200, await resp.text()
+    created = tmp_path / filename
+    assert created.read_bytes() == content
+    if not platform_compat.IS_WINDOWS:
+        assert created.stat().st_mode & 0o111 == 0
 
 
 @pytest.mark.asyncio
-async def test_iwork_document_refusal_names_the_export_remedy(tmp_path: Path, mock_sel) -> None:
+async def test_new_msg_file_is_created_with_a_text_body(tmp_path: Path, mock_sel) -> None:
+    """A ``.msg`` lands without a format check: the Files panel's "New file"
+    posts one empty line, and a ROS message definition is plain text."""
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await _upload(
-            client, directory=str(tmp_path), content=b"PK\x03\x04", filename="deck.key"
-        )
-        assert resp.status == 400, await resp.text()
-        body = await resp.json()
-    assert body["code"] == "unsupported_file_type"
-    assert body["error"].startswith("Unsupported file type: .key.")
-    assert "File > Export To" in body["error"]
-    assert not any(tmp_path.iterdir())
+        resp = await _upload(client, directory=str(tmp_path), content=b"\n", filename="Pose.msg")
+        assert resp.status == 200, await resp.text()
+    assert (tmp_path / "Pose.msg").read_bytes() == b"\n"
 
 
 @pytest.mark.asyncio
@@ -535,7 +547,7 @@ async def test_content_signature_mismatch_is_rejected(tmp_path: Path, mock_sel) 
             filename="fake.png",
             content_type="image/png",
         )
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}", data=form)
+        resp = await client.post("/api/directory-upload", params={"dir": str(tmp_path)}, data=form)
         assert resp.status == 400, await resp.text()
         body = await resp.json()
     assert body["code"] == "content_signature_mismatch"
@@ -547,7 +559,8 @@ async def test_non_multipart_request_is_rejected_with_coded_400(tmp_path: Path, 
     """Malformed upload requests are rejected before aiohttp parses multipart."""
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={tmp_path}",
+            "/api/directory-upload",
+            params={"dir": str(tmp_path)},
             json={"file": "not multipart"},
         )
         assert resp.status == 400, await resp.text()
@@ -589,9 +602,16 @@ async def test_sensitive_directory_is_rejected(tmp_path: Path, mock_sel, monkeyp
     not depend on this host's actual home-directory layout."""
     sensitive_dir = tmp_path / "sensitive"
     sensitive_dir.mkdir()
+
+    def flagged(p: str) -> bool:
+        return os.path.realpath(p) == os.path.realpath(str(sensitive_dir))
+
+    monkeypatch.setattr("kiro_crew.hooks.is_sensitive_path", flagged)
+    # The route asks the gate a second time to tell a match from a stall; the
+    # stand-in answers that reading as a confirmed match too.
     monkeypatch.setattr(
-        "kiro_crew.hooks.is_sensitive_path",
-        lambda p: os.path.realpath(p) == os.path.realpath(str(sensitive_dir)),
+        "kiro_crew.hooks.sensitive_path_refusal",
+        lambda p: "sensitive path (test stand-in)" if flagged(p) else None,
     )
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload(
@@ -649,7 +669,8 @@ async def test_path_traversal_in_filename_lands_inside_target_dir(tmp_path: Path
     ).encode("utf-8")
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={target_dir}",
+            "/api/directory-upload",
+            params={"dir": str(target_dir)},
             data=body,
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
@@ -1143,7 +1164,7 @@ async def test_no_file_part_is_rejected(tmp_path: Path, mock_sel) -> None:
     async with TestClient(TestServer(_make_app())) as client:
         form = aiohttp.FormData()
         form.add_field("not_file", b"x", filename="not_file.txt", content_type="text/plain")
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}", data=form)
+        resp = await client.post("/api/directory-upload", params={"dir": str(tmp_path)}, data=form)
         assert resp.status == 400, await resp.text()
         body = await resp.json()
     assert body["code"] == "missing_required_fields"
@@ -1203,4 +1224,23 @@ async def test_a_multipart_type_with_no_boundary_is_a_400(tmp_path: Path, mock_s
         )
         assert resp.status == 400, await resp.text()
         assert (await resp.json())["code"] == "not_multipart"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_part_header_the_reader_cannot_parse_is_a_400(tmp_path: Path, mock_sel) -> None:
+    """aiohttp parses a part's headers in ``reader.next()``; a NUL in one is the client's."""
+    body = (
+        b'--xyz\r\nContent-Disposition: form-data; name="file"; filename="a\x00b.txt"\r\n'
+        b"\r\nhello\r\n--xyz--\r\n"
+    )
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post(
+            f"/api/directory-upload?dir={quote(str(tmp_path))}",
+            data=body,
+            headers={"Content-Type": "multipart/form-data; boundary=xyz"},
+        )
+        text = await resp.text()
+    assert resp.status == 400, text
+    assert json.loads(text)["code"] == "invalid_multipart"
     assert list(tmp_path.iterdir()) == []

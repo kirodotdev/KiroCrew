@@ -12,6 +12,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 
+import git_repo_templates
 import pytest
 from builtin_adoption_helpers import (
     NAME,
@@ -26,8 +27,10 @@ from config_pending_helpers import make_config_json_pending
 
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_apply as apply_mod
-from kiro_crew.apps import manager
+from kiro_crew.apps import manager, protected_app_state
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_ledger
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
+from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.loader import _invalidate_config_cache, config_local_path
 from kiro_crew.sandbox import SandboxUnavailableError
@@ -36,6 +39,8 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 pytestmark = [requires_git, pytest.mark.asyncio]
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
 
 class _HardKill(BaseException):
@@ -63,8 +68,8 @@ def audit(monkeypatch):
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch, audit):
-    w = build_world(tmp_path, monkeypatch)
+def world(tmp_path, monkeypatch, audit, repo_templates):
+    w = build_world(tmp_path, monkeypatch, templates=repo_templates)
     write_builtin_record()
     _invalidate_config_cache()
     return w
@@ -164,10 +169,10 @@ async def test_no_nav_is_recorded_for_a_record_from_another_repository(world):
 
 
 async def test_a_fresh_install_registers_the_built_in_then_adopts_like_an_upgrade(
-    tmp_path, monkeypatch, audit
+    tmp_path, monkeypatch, audit, repo_templates
 ):
     """Row 18: a host that never had the app gets the built-in, then the same move."""
-    world = build_world(tmp_path, monkeypatch)
+    world = build_world(tmp_path, monkeypatch, templates=repo_templates)
     _invalidate_config_cache()
     monkeypatch.setattr(manager, "discover_builtin_apps", lambda: [_shipped_definition(world)])
     manager.register_builtin_apps()
@@ -181,9 +186,7 @@ async def test_a_fresh_install_registers_the_built_in_then_adopts_like_an_upgrad
     assert audit.outcomes() == ["staged", "applied"]
 
 
-# --------------------------------------------------------------------------- #
 # Row 15: preservation; row 9: permission parity
-# --------------------------------------------------------------------------- #
 
 
 async def test_adoption_preserves_data_secret_grants_and_the_enabled_flag(world):
@@ -235,9 +238,9 @@ async def test_an_approved_set_narrower_than_the_pin_is_widening(world):
     ],
 )
 async def test_a_widening_manifest_is_refused_with_nothing_mutated(
-    tmp_path, monkeypatch, audit, overrides
+    tmp_path, monkeypatch, audit, overrides, repo_templates
 ):
-    build_world(tmp_path, monkeypatch, **overrides)
+    build_world(tmp_path, monkeypatch, templates=repo_templates, **overrides)
     write_builtin_record()
     home = manager.config_dir()
     await _stage()
@@ -253,9 +256,7 @@ async def test_a_widening_manifest_is_refused_with_nothing_mutated(
     )
 
 
-# --------------------------------------------------------------------------- #
 # Row 10: the grant mutation shape
-# --------------------------------------------------------------------------- #
 
 
 async def test_the_grant_writes_three_keys_and_the_marker_in_one_write(world, monkeypatch):
@@ -330,9 +331,30 @@ async def test_a_failed_swap_rolls_back_exactly_what_the_grant_added(world, monk
     assert audit.outcomes()[-2:] == ["rolled_back", "apply_failed"]
 
 
-# --------------------------------------------------------------------------- #
 # Rows 7 and 8: transient and deterministic failures
-# --------------------------------------------------------------------------- #
+
+
+async def test_a_swap_that_fails_after_its_record_keeps_the_grant_the_app_runs_on(
+    world, monkeypatch
+):
+    await _stage()
+    real_data_dir = manager.app_data_dir
+
+    def data_dir(name):
+        if name == NAME and not manager.builtin_owns_installed(NAME):
+            monkeypatch.setattr(manager, "app_data_dir", real_data_dir)
+            raise OSError("no space left")
+        return real_data_dir(name)
+
+    monkeypatch.setattr(manager, "app_data_dir", data_dir)
+    assert await _boot() == {NAME: "applied"}
+    assert manager.app_data_dir is real_data_dir, "the late step failed"
+    assert not manager.builtin_owns_installed(NAME)
+    agent = agent_section(world.home)
+    assert NAME in agent["apps_trusted"]
+    assert agent["apps_trusted_repositories"][NAME] == REPOSITORY
+    assert agent["apps_builtin_adoption"][NAME]["state"] == "adopted"
+    assert read_ledger(NAME).state == "adopted"
 
 
 async def test_offline_backs_off_deterministically_and_leaves_the_built_in(world, audit):
@@ -513,9 +535,9 @@ async def test_an_overlay_owned_trust_key_blocks_then_adopts_once_removed(world)
     ],
 )
 async def test_a_deterministic_tree_refusal_is_never_retried(
-    tmp_path, monkeypatch, audit, overrides, code
+    tmp_path, monkeypatch, audit, overrides, code, repo_templates
 ):
-    world = build_world(tmp_path, monkeypatch, **overrides)
+    world = build_world(tmp_path, monkeypatch, templates=repo_templates, **overrides)
     write_builtin_record()
     assert await _stage() == {NAME: "blocked"}
     assert read_ledger(NAME).reason == code
@@ -540,9 +562,7 @@ async def test_a_new_pin_commit_resets_the_ledger(world, monkeypatch, tmp_path):
     assert read_ledger(NAME).commit == "e" * 40 and read_ledger(NAME).attempts == 1
 
 
-# --------------------------------------------------------------------------- #
 # Row 17: tampering between STAGE and APPLY
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_staged_tree_tampered_before_apply_is_never_swapped_in(world):
@@ -614,9 +634,7 @@ async def test_a_fresh_host_below_the_pin_seam_level_never_fetches(world, monkey
     assert await _boot() == {}, "a pin this build can never run reports nothing at boot"
 
 
-# --------------------------------------------------------------------------- #
 # Row 11: crash windows
-# --------------------------------------------------------------------------- #
 
 
 async def _crash_after_the_grant(monkeypatch) -> None:
@@ -769,21 +787,22 @@ async def test_a_kill_before_the_retired_tree_goes_finalizes_and_is_swept_after(
     from kiro_crew.apps import manager_adopt, manager_records
 
     await _stage()
-    real_remove = manager._remove_any_shape
+    real_remove = manager._remove_tree
 
-    def killed_at_the_retired_tree(path):
-        if "-update-old-" in path.name:
+    def killed_at_the_retired_tree(pin):
+        if "-update-old-" in pin.path.name:
             raise _HardKill
-        real_remove(path)
+        real_remove(pin)
 
     with monkeypatch.context() as kill:
-        kill.setattr(manager, "_remove_any_shape", killed_at_the_retired_tree)
+        kill.setattr(manager, "_remove_tree", killed_at_the_retired_tree)
         kill.setattr(manager_records._UpdateMarker, "__exit__", lambda *_a: None)
         with pytest.raises(_HardKill):
             await _boot()
     # This process stands in for the killed one: give its leftovers a pid that is gone.
     root = manager.apps_dir()
-    for leftover in [*root.iterdir(), *manager._update_marker_dir(NAME).iterdir()]:
+    stage = root / UPDATE_STAGING_DIRNAME
+    for leftover in [*stage.iterdir(), *manager._update_marker_dir(NAME).iterdir()]:
         if f"{os.getpid()}-" in leftover.name:
             leftover.rename(
                 leftover.with_name(
@@ -797,7 +816,12 @@ async def test_a_kill_before_the_retired_tree_goes_finalizes_and_is_swept_after(
     assert await _boot() == {NAME: "finalized"}
     assert manager._retired_trees(NAME), "no retired tree is deleted before the listener"
     await manager.sweep_interrupted_updates()
-    assert sorted(p.name for p in root.iterdir() if p.name.startswith(f".{NAME}-")) == []
+    assert (
+        sorted(
+            p.name for p in (*root.iterdir(), *stage.iterdir()) if p.name.startswith(f".{NAME}-")
+        )
+        == []
+    )
     assert (manager.app_dir(NAME) / "data" / "store.txt").read_text(encoding="utf-8") == "kept"
     assert manager.uninstall_app(NAME).ok
     assert adoption.builtin_released(NAME), "an uninstalled adopted app stays released"
@@ -830,13 +854,16 @@ async def test_an_uninstall_after_a_killed_update_is_released_at_the_next_boot(w
 def _simulate_kill_mid_swap(world, *, partial: bool) -> None:
     """The state ``update_app`` leaves when killed after moving the old tree aside."""
     dest = manager.app_dir(NAME)
-    retired = dest.parent / f"{manager._update_retired_tree_prefix(NAME)}999-deadbeef"
+    retired = (
+        ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}999-deadbeef"
+    )
     tmp_data = dest.parent / f".{NAME}-data-tmp"
     (dest / "data").rename(tmp_data)
     (dest / ".app_secret").rename(dest.parent / f".{NAME}-secret-tmp")
     dest.rename(retired)
     manager._update_marker_dir(NAME).mkdir()
     (manager._update_marker_dir(NAME) / "999-deadbeef").touch()
+    protected_app_state.write_update_stem(NAME, "999-deadbeef")  # what update_app records
     if partial:
         dest.mkdir()
         (dest / "app.json").write_text("{}", encoding="utf-8")
@@ -869,7 +896,8 @@ async def test_an_ambiguous_mid_swap_state_is_left_untouched_and_nothing_registe
     await write_grant_and_marker(NAME, adoption_pin(NAME), plan=GrantPlan(write=True))
     _simulate_kill_mid_swap(world, partial=False)
     dest = manager.app_dir(NAME)
-    second = dest.parent / f"{manager._update_retired_tree_prefix(NAME)}998-deadbeef"
+    # The recorded stem's ``out`` tree beside its ``old`` one: two candidates.
+    second = ensure_update_staging_dir() / f"{manager._update_tree_prefix(NAME, 'out')}999-deadbeef"
     second.mkdir()
     (second / "installed.json").write_text("{}", encoding="utf-8")
     assert await _boot() == {}
@@ -956,13 +984,13 @@ def test_the_gateway_s_own_files_do_not_hold_the_swap(world):
 
 
 async def test_what_the_pinned_tree_ships_beside_the_manifest_does_not_hold_the_swap(
-    tmp_path, monkeypatch, audit
+    tmp_path, monkeypatch, audit, repo_templates
 ):
     """An app that renders ``agents/`` and ``prompts/`` from its own package beside
     ``app.json`` adopts when its pinned tree ships both: the swap replaces them, as
     an update does, and only what nothing ships holds it."""
     shipped = {"agents/deck.json": "{}", "prompts/deck.md": "pinned"}
-    build_world(tmp_path, monkeypatch, tree_files=shipped)
+    build_world(tmp_path, monkeypatch, tree_files=shipped, templates=repo_templates)
     write_builtin_record()
     _invalidate_config_cache()
     dest = manager.app_dir(NAME)
@@ -979,9 +1007,7 @@ async def test_what_the_pinned_tree_ships_beside_the_manifest_does_not_hold_the_
     assert (dest / "data" / "notes.txt").read_text(encoding="utf-8") == "mine"
 
 
-# --------------------------------------------------------------------------- #
 # Rows 5, 12 and 16: uninstall sticks, shadowing apps, idempotence
-# --------------------------------------------------------------------------- #
 
 
 async def test_uninstall_after_adoption_sticks_across_a_reboot(world, monkeypatch):
@@ -1066,9 +1092,7 @@ async def test_nothing_happens_with_an_empty_pin_table(tmp_path, monkeypatch, au
     assert manager.builtin_owns_installed(NAME)
 
 
-# --------------------------------------------------------------------------- #
 # Row 24: audit shape
-# --------------------------------------------------------------------------- #
 
 
 async def test_every_audit_row_has_the_exact_shape_and_no_url(world, audit):

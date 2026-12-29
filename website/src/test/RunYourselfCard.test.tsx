@@ -3,7 +3,7 @@ import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
 import RunYourselfCard, { runYourselfSummary, RUN_YOURSELF_SUMMARY_MAX } from '../components/RunYourselfCard'
-import EditableCodeBlock from '../components/EditableCodeBlock'
+import RunnableCodeBlock from '../components/RunnableCodeBlock'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { RUN_IN_TERMINAL_RESULT_FALLBACK_MS } from '../utils/fenceShell'
@@ -180,12 +180,12 @@ describe('RunYourselfCard', () => {
   })
 
   it('is what a closed ```run-yourself fence renders as in an assistant turn', () => {
-    renderWithProviders(<EditableCodeBlock code={INSTALL} lang="run-yourself" complete={true} runYourselfCard />)
+    renderWithProviders(<RunnableCodeBlock code={INSTALL} lang="run-yourself" complete={true} runYourselfCard />)
     expect(screen.getByTestId('run-yourself-card')).toBeInTheDocument()
   })
 
   it('stays a plain code block on any other surface', () => {
-    renderWithProviders(<EditableCodeBlock code={INSTALL} lang="run-yourself" complete={true} />)
+    renderWithProviders(<RunnableCodeBlock code={INSTALL} lang="run-yourself" complete={true} />)
     expect(screen.queryByTestId('run-yourself-card')).not.toBeInTheDocument()
   })
 
@@ -207,7 +207,7 @@ describe('RunYourselfCard', () => {
   })
 
   it('streams as a plain block until the fence closes', () => {
-    renderWithProviders(<EditableCodeBlock code="curl" lang="run-yourself" complete={false} runYourselfCard />)
+    renderWithProviders(<RunnableCodeBlock code="curl" lang="run-yourself" complete={false} runYourselfCard />)
     expect(screen.queryByTestId('run-yourself-card')).not.toBeInTheDocument()
   })
 })

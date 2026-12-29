@@ -14,6 +14,11 @@ const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewBoard: vi.fn(), sessio
 vi.mock('../../../api/client', () => ({ api }))
 vi.mock('../../../hooks/usePanelTabs', () => ({ openPanelView: vi.fn() }))
 
+vi.mock('../../../components/crew/WorkerGuidanceChip', () => ({
+  WorkerGuidanceChip: ({ conductor }: { conductor: string }) => <button data-testid="guidance-placement">{conductor}</button>,
+  ItemGuidanceChip: () => null,
+}))
+
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import type { WorkBoardItem } from '../../../api/crewBoard'
 
@@ -59,6 +64,18 @@ describe('Conductor mode Status on a long run', () => {
   })
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
 
+  it.each(['root-1', null, 'child-1'])('shows guidance in Overview only when viewing its root (%s)', async viewing => {
+    api.crewBoard.mockResolvedValue({ conductor: null, items: [], take_over_available: false })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><Provider store={createTestStore({ dashboard: { slots: [] } } as never)}><ConductorModeCrewPanel root="root-1" viewing={viewing} active /></Provider></QueryClientProvider>)
+    const overview = await screen.findByTestId('conductor-mode-overview')
+    if (!viewing || viewing === 'root-1') {
+      expect(within(overview).getByTestId('guidance-placement')).toHaveTextContent('root-1')
+    } else {
+      expect(screen.queryByTestId('guidance-placement')).toBeNull()
+    }
+  })
+
   it('shows the whole goal, the whole Done when and the latest change with its age', async () => {
     await renderPanel(GOAL)
     expect(screen.getByTestId('conductor-mode-goal')).toHaveTextContent('Make the main session reply as fast as the CLI or faster on the same engine, with the same security bar the CLI holds today.')
@@ -92,6 +109,23 @@ describe('Conductor mode Status on a long run', () => {
     expect(row.textContent).not.toMatch(/\bnow\b/)
     expect(row).toHaveTextContent('29m')
     expect(within(screen.getByTestId('conductor-mode-milestones-done')).getByText('2 done').closest('summary')?.textContent).toBe('2 done')
+  })
+
+  it('moves an accepted milestone whose session works again out of the done fold, labelled only In progress', async () => {
+    // A comment on a doc the milestone made wakes its session after the accept.
+    api.crewBoard.mockResolvedValue({
+      conductor: { schema: 1, slot_key: 'root-1', goal: 'Ship it. Done when: merged.', round: 1, depth: 0, parent_item: null, created_at: '' },
+      conductor_alive: 'idle', items: [ITEM({ title: 'Woken again', alive: 'running' }), ITEM({ item_id: 'it_b', title: 'Still done' })], take_over_available: false,
+      run: { settled: '', open: 0, accepted: 2, not_done: 0, at_limit: false },
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><Provider store={createTestStore({ dashboard: { slots: [] } } as never)}><ConductorModeCrewPanel root="root-1" viewing="root-1" active /></Provider></QueryClientProvider>)
+    const title = await screen.findByText('Woken again')
+    const row = title.closest('[data-testid="conductor-mode-milestone"]')!
+    expect(row).toHaveAttribute('data-state', 'running')
+    expect(row.closest('[data-testid="conductor-mode-milestones-done"]')).toBeNull()
+    expect(row).toHaveTextContent('In progress')
+    expect(row.textContent).not.toContain('Merged.')
   })
 
   it('counts running milestones in the Recap instead of repeating their titles', async () => {

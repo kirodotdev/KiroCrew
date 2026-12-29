@@ -144,6 +144,13 @@ METHOD_SESSION_LOAD = "session/load"
 #: step: it parks ``paused`` with ``stopInitiator: 'user'`` while parallel
 #: siblings keep running (kiro-agent ``beginUserStopScope``).
 METHOD_SESSION_CANCEL = "session/cancel"
+#: ACP's session option write. On a step's session it changes the model or the
+#: effort level the step's next turn runs on; the answer lists the session's
+#: options as they now stand (``configOptions``).
+METHOD_SESSION_SET_CONFIG_OPTION = "session/set_config_option"
+#: The ``configId`` of a Kiro Agent session's model and of its effort level.
+CONFIG_ID_MODEL = "model"
+CONFIG_ID_EFFORT = "effortLevel"
 
 #: KAS's ceiling on a repeat's effective iteration budget (``MAX_REPEAT_ITERATIONS``).
 MAX_REPEAT_ITERATIONS = 1000
@@ -291,8 +298,6 @@ def node_path(value: Any) -> tuple[str, ...]:
     return _str_list(value)
 
 
-_node_path = node_path
-
 #: The runtime path segment of a repeat's iteration ``n`` is ``iter-<n>``
 #: (0-based), not the wrapper's own ``<repeatId>#<n>`` id.
 ITERATION_SEGMENT_PREFIX = "iter-"
@@ -339,7 +344,7 @@ def parse_attention(value: Any) -> tuple[Attention, ...]:
                 kind=kind,
                 node_id=node_id,
                 session_id=as_str(item.get("sessionId")),
-                node_path=_node_path(item.get("nodePath")),
+                node_path=node_path(item.get("nodePath")),
                 since=as_str(item.get("since")),
                 tool_call_id=as_str(item.get("toolCallId")),
             )
@@ -1000,20 +1005,30 @@ class RunControls:
 
 
 def attention_kind(
-    status: str, attention: tuple[Attention, ...], pause_reason: str | None
+    status: str,
+    attention: tuple[Attention, ...],
+    pause_reason: str | None,
+    *,
+    held_ask: str | None = None,
 ) -> str | None:
     """Why a live run needs a person, or None when it does not (the IDE's rule).
 
-    A step waiting on an approval or on an answer always does. So does a run
+    A step waiting on an approval or on an answer always does, and so does an
+    ask the router holds for a person on the run (*held_ask*: ``input`` for a
+    step's question, ``approval`` for a plan handoff or a step's permission
+    request), which Kiro Agent's row does not always list. So does a run
     paused for any reason other than the person's own pause or stop: an
     exhausted loop, a transient error, spent retries, a restart, an unknown
-    park. *pause_reason* is :func:`classify_pause`'s ``reason``.
+    park. A wait for an answer reads as ``input`` even beside an approval.
+    *pause_reason* is :func:`classify_pause`'s ``reason``.
     """
     if status in TERMINAL_RUN_STATUSES:
         return None
-    if any(item.kind == ATTENTION_QUESTION for item in attention):
+    if held_ask == ATTENTION_KIND_INPUT or any(
+        item.kind == ATTENTION_QUESTION for item in attention
+    ):
         return ATTENTION_KIND_INPUT
-    if attention:
+    if attention or held_ask == ATTENTION_KIND_APPROVAL:
         return ATTENTION_KIND_APPROVAL
     if status == STATUS_PAUSED and pause_reason != PAUSE_USER:
         if pause_reason == PAUSE_PLAN_APPROVAL:
@@ -1030,6 +1045,7 @@ def run_controls(
     pause_pending: bool,
     attention: tuple[Attention, ...],
     pause_reason: str | None = None,
+    held_ask: str | None = None,
 ) -> RunControls:
     """The controls a run in *status* offers.
 
@@ -1045,6 +1061,8 @@ def run_controls(
 
     *pause_reason* (:func:`classify_pause`'s ``reason``) decides whether a
     paused run with no wait still needs someone: everything but ``user`` does.
+    *held_ask*: an ask the router holds for a person on the run
+    (:func:`attention_kind`).
     """
     if status in TERMINAL_RUN_STATUSES:
         return RunControls(
@@ -1055,7 +1073,7 @@ def run_controls(
             can_delete=True,
             needs_attention=False,
         )
-    kind = attention_kind(status, attention, pause_reason)
+    kind = attention_kind(status, attention, pause_reason, held_ask=held_ask)
     questions = [item for item in attention if item.kind == ATTENTION_QUESTION]
     openable = any(
         item.session_id for item in (attention if status == STATUS_PAUSED else questions)

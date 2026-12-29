@@ -43,6 +43,9 @@ from kiro_crew import sel as _sel_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
+from kiro_crew.dashboard.handlers.telemetry_folder_spend import _with_folder_spend_per_view
+from kiro_crew.dashboard.handlers.telemetry_gauge_cycle import newest_cycle
+from kiro_crew.dashboard.handlers.telemetry_percentile_range import clipped
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
     TimeWindow,
@@ -61,6 +64,7 @@ from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.hooks import validate_file_path
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.metrics import kiro_export
+from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT
 from kiro_crew.metrics.provider import (
     TELEMETRY_ENV_VAR,
     _held_consent,
@@ -246,14 +250,11 @@ class _TelemetryState(NamedTuple):
     # also have been turned on explicitly. True when unresolvable, the disclosure
     # direction.
     export_permitted: bool = True
-    # Turning recording on would also export somewhere the privacy notice does
-    # not name, so the config route refuses that write (409). The built-in Kiro
+    # Turning recording on would also export to an operator destination, so the
+    # config route refuses that write (409). The built-in Kiro
     # destination does not count (``kiro_export.egress_needs_written_opt_in``).
     # True when unresolvable, the refusal direction.
     enable_refused: bool = True
-    # Off only by a written false older builds put in every new config
-    # (``kiro_export.off_offer_due``). False when unreadable: no offer.
-    off_offer: bool = False
 
 
 def _telemetry_cfg() -> _TelemetryState:
@@ -277,7 +278,6 @@ def _telemetry_cfg() -> _TelemetryState:
     retention_days = 0
     export_permitted = True
     enable_refused = True
-    off_offer = False
     directory = config_dir() / "metrics"
     try:
         full_cfg = KiroCrewConfig.load()
@@ -285,7 +285,6 @@ def _telemetry_cfg() -> _TelemetryState:
         # An unparseable config file holds consent as unknown: no recorder is
         # built, but a live one keeps running. Report what this process records.
         held = _held_consent(full_cfg, bool(cfg.enabled))
-        off_offer = kiro_export.off_offer_due(full_cfg)
         live_recording, live_exporting = live_recorder_state()
         enabled = live_recording if held is None else bool(held)
         retention_days = max(0, int(getattr(cfg, "retention_days", 0) or 0))
@@ -354,7 +353,6 @@ def _telemetry_cfg() -> _TelemetryState:
         destinations,
         export_permitted,
         enable_refused,
-        off_offer,
     )
 
 
@@ -558,6 +556,7 @@ class _Hist:
                 "sum": 0.0,
                 "min": None,
                 "max": None,
+                "bounded": True,  # every point carried a finite min <= max
                 "buckets": [0] * len(bc_f) if bc_f else [],
                 "bounds": list(key),
                 "outcomes": {},
@@ -585,6 +584,7 @@ class _Hist:
             g["min"] = mn if g["min"] is None else min(g["min"], mn)
         if mx is not None:
             g["max"] = mx if g["max"] is None else max(g["max"], mx)
+        g["bounded"] = g["bounded"] and mn is not None and mx is not None and mn <= mx
         if bc_f:
             if not g["buckets"]:
                 g["buckets"] = [0] * len(bc_f)
@@ -677,8 +677,8 @@ class _Hist:
         return {
             "count": cnt,
             "mean_ms": round(float(g["sum"]) / cnt, 1) if cnt else 0.0,
-            "p50_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 1),
-            "p90_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 1),
+            "p50_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 1),
+            "p90_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 1),
             "min_ms": round(g["min"], 1) if g["min"] is not None else 0.0,
             "max_ms": round(g["max"], 1) if g["max"] is not None else 0.0,
             # >0 means the window straddles a bucket-boundary change and only the
@@ -833,7 +833,9 @@ def _iter_metric_points(
 ) -> Iterator[tuple[str, dict[str, Any], str, str, str, dict[str, Any]]]:
     """Yield ``(name, data point, shard day, shard pid, identity, data block)``.
 
-    Every ``kirocrew.*`` data point is yielded; the name filter is load-bearing
+    Every ``kirocrew.*`` data point is yielded except a name in
+    ``product_metrics.HELD_FROM_EXPORT``: this route answers a Shared Crew
+    teammate too, so a held name stays on disk only. The name filter is load-bearing
     rather than defensive. One meter carries all three namespaces the recorder
     accepts — ``kirocrew.*``, ``gen_ai.*`` and ``app.<app_id>.*``
     (``metrics/schema.py``) — so points from every one of them reach this shard.
@@ -904,6 +906,8 @@ def _iter_metric_points(
                     name = metric.get("name")
                     if not isinstance(name, str) or not name.startswith("kirocrew."):
                         continue
+                    if name in HELD_FROM_EXPORT:
+                        continue
                     data = metric.get("data")
                     if not isinstance(data, dict):
                         continue
@@ -922,14 +926,14 @@ def _daily_series(daily: dict[str, dict[str, _Hist]]) -> list[dict[str, Any]]:
     """Per-day startup percentiles (cold p50/p90, warm p50), oldest day first."""
     out: list[dict[str, Any]] = []
     for day in sorted(daily):
-        c, w = daily[day]["cold"], daily[day]["warm"]
+        c, w = daily[day]["cold"].stats(), daily[day]["warm"].stats()
         out.append(
             {
                 "date": day,
-                "count": c.count + w.count,
-                "cold_p50_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.50), 1),
-                "cold_p90_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.90), 1),
-                "warm_p50_ms": round(_pct_from_buckets(w.buckets, w.bounds, 0.50), 1),
+                "count": c["count"] + w["count"],
+                "cold_p50_ms": c["p50_ms"],
+                "cold_p90_ms": c["p90_ms"],
+                "warm_p50_ms": w["p50_ms"],
             }
         )
     return out
@@ -1024,8 +1028,8 @@ def _amount_stats(
         "unit": unit,
         "total": round(float(g["sum"]), 6),
         "mean": round(float(g["sum"]) / cnt, 6) if cnt else 0.0,
-        "p50": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 6),
-        "p90": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 6),
+        "p50": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 6),
+        "p90": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 6),
         "min": round(g["min"], 6) if g["min"] is not None else 0.0,
         "max": round(g["max"], 6) if g["max"] is not None else 0.0,
         # Same disclosure the duration surfaces make: >0 means the window
@@ -1170,18 +1174,19 @@ def _gauge_series(
     out: list[dict[str, Any]] = []
     for name in sorted(other_gauge):
         samples = other_gauge[name]
+        current = newest_cycle(samples)
         pids = {pid for pid, _ in samples}
         if len(pids) <= 1:
             # One process in the window (the common case): same shape as before.
             latest = next((v for (_, k), v in samples.items() if k == ""), None)
-            by_attr = {k: round(v[1], 3) for (_, k), v in samples.items() if k}
+            by_attr = {k: round(v[1], 3) for (_, k), v in current.items() if k}
             headline = (
                 latest[1] if latest is not None else max(samples.values(), key=lambda t: t[0])[1]
             )
         else:
             # Concurrent processes exported this gauge. The headline is the
             # newest process's reading (after a restart that is the live one),
-            # and by_attr carries every process's own newest sample under a
+            # and by_attr carries every process's own newest cycle under a
             # pid= key so no process masquerades as another.
             newest_pid = max(
                 pids,
@@ -1200,7 +1205,7 @@ def _gauge_series(
                 )[1]
             )
             by_attr = {}
-            for (pid, k), v in sorted(samples.items()):
+            for (pid, k), v in sorted(current.items()):
                 sig = f"pid={pid or 'unknown'}" + (f",{k}" if k else "")
                 by_attr[sig] = round(v[1], 3)
         out.append(
@@ -1562,6 +1567,7 @@ async def api_telemetry_startup(request: web.Request) -> web.Response:
         cost = await _with_conversation_titles(request, cost)
         if isinstance(cost.get("usd"), dict):
             cost = {**cost, "usd": await _with_conversation_titles(request, cost["usd"])}
+        cost = await _with_folder_spend_per_view(request, cost)
     # Built while every chain that gave an outcome is held: a tightened one is dropped.
     return await respond_with_session_outcomes(
         request,
@@ -1846,6 +1852,8 @@ async def _with_conversation_titles(request: web.Request, cost: dict[str, Any]) 
             safe, _ = redact_exfiltration_urls(title)
             safe, _ = redact_credentials(safe)
             row = {**row, "title": safe}
+            if get_slot(str(row["slot"])) is None:
+                row["closed"] = True  # no open chat has it, so the page does not link it
         rows.append(row)
     return {**cost, "conversations": rows}
 
@@ -1881,7 +1889,7 @@ async def api_beacon_status(request: web.Request) -> web.Response:
     ``config.local.json`` entry, which deep-merges OVER ``config.json`` at load —
     the toggle writes the base file, so an overlay entry would otherwise let the
     switch snap back with no explanation (the CLI reports this same case; see
-    ``cli_commands._telemetry``). ``governance_override`` reports the third and
+    ``cli_commands_telemetry._telemetry``). ``governance_override`` reports the third and
     strongest case: an enterprise ceiling pinning ``capabilities.telemetry`` off,
     where the PATCH route itself returns 403 — so the panel must disable the
     control AND say who pinned it, since this is the one the user cannot lift.
@@ -1898,21 +1906,19 @@ async def api_beacon_status(request: web.Request) -> web.Response:
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
         enabled = cfg.telemetry.beacon_enabled
         endpoint = cfg.telemetry.beacon_endpoint
-        acked = cfg.dashboard.privacy_acked
         overlay_override = await asyncio.to_thread(_telemetry_overlay_pins, "beacon_enabled")
     except Exception:
         # A diagnostic must never 500: an unreadable config is exactly when the
         # user wants to see this panel. Fail toward "off" so the UI never claims
         # telemetry is on when we cannot prove it.
         logger.debug("beacon config load failed; reporting disabled", exc_info=True)
-        enabled, endpoint, acked = False, "", False
+        enabled, endpoint = False, ""
 
     info = await asyncio.to_thread(
         beacon.status,
         endpoint,
         enabled=enabled,
         app_version=__version__,
-        acked=acked,
     )
     return web.json_response(
         {
@@ -1988,9 +1994,6 @@ async def api_collection_status(request: web.Request) -> web.Response:
             "export_permitted": state.export_permitted,
             # Whether the switch's ENABLE direction is refused (409) here.
             "enable_refused": state.enable_refused,
-            # Off only by a written false older builds put in every new config:
-            # the Privacy chapter's off form offers Turn on once.
-            "off_offer": state.off_offer,
             "otlp_destinations": [dict(row) for row in state.otlp_destinations],
             "metrics_dir": str(state.directory),
         }

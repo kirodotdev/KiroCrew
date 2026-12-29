@@ -19,6 +19,7 @@ import pytest
 from conftest import make_dir_link
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import resources as doctor_resources
+from kiro_crew.taskq import store as taskq_store
 
 
 class TestManagedServicePolicyDoctor:
@@ -28,6 +29,9 @@ class TestManagedServicePolicyDoctor:
         _floor_monkeypatch.setattr(cli_doctor.service_controller, "stale_unit_notes", lambda: [])
         _floor_monkeypatch.setattr(
             cli_doctor.service_controller, "restart_policy_notes", lambda: []
+        )
+        _floor_monkeypatch.setattr(
+            cli_doctor.service_controller, "two_scope_unit_note", lambda: None
         )
 
     def test_no_service_is_silent(self, monkeypatch, capsys):
@@ -92,6 +96,26 @@ class TestManagedServicePolicyDoctor:
         cli_doctor._doctor_managed_service_policy(issues)
         assert f"restart:     ⚠️  {note}" in capsys.readouterr().out
         assert issues == []
+
+    def test_a_unit_in_both_systemd_scopes_is_an_issue_with_the_cleanup(self, monkeypatch, capsys):
+        note = (
+            "kirocrew.service is installed in both systemd scopes ...:\n"
+            "systemctl --user stop kirocrew.service\n"
+            "systemctl --user disable kirocrew.service\n"
+            "mv -i /home/t/.config/systemd/user/kirocrew.service /home/t/kirocrew.service.user-unit.bak\n"
+            "systemctl --user daemon-reload"
+        )
+        monkeypatch.setattr(
+            cli_doctor.service_controller, "installed_service_has_managed_marker", lambda: True
+        )
+        monkeypatch.setattr(cli_doctor.service_controller, "two_scope_unit_note", lambda: note)
+        issues: list[str] = []
+        cli_doctor._doctor_managed_service_policy(issues)
+        out = capsys.readouterr().out
+        assert "scopes:      ⚠️  kirocrew.service is installed in both systemd scopes" in out
+        assert "               systemctl --user stop kirocrew.service\n" in out
+        assert "               systemctl --user daemon-reload\n" in out
+        assert issues == ["managed service unit is installed in both systemd scopes"]
 
 
 class TestFixHint:
@@ -584,6 +608,16 @@ class TestUnresolvedMcpRefs:
         assert "codex has no mirror" in out
         assert "@kirocrew-core" in out
 
+    def test_pi_explains_how_the_spec_servers_reach_it(self, monkeypatch, capsys):
+        self._arrange(monkeypatch, [("pi", ["@review"], False)])
+        cli_doctor._doctor_unresolved_mcp_refs()
+        out = " ".join(capsys.readouterr().out.split())
+        assert "pi needs a live session to check: '@review'" in out
+        assert "hands Pi the agent spec's own MCP servers" in out
+        assert "pooled broker stubs and Crew-owned Connections" in out
+        assert "a pattern Pi cannot match withholds its server" in out
+        assert "Pi may load the same name from its own mcp.json" in out
+
     def test_the_no_mirror_verdict_claims_only_what_the_wire_proves(self, monkeypatch, capsys):
         """The static half hedges exactly as the runtime line does, on every backend.
 
@@ -772,17 +806,31 @@ class TestBackendAbilityCardRows:
     def _cfg(self, backend: str):
         return SimpleNamespace(agent=SimpleNamespace(acp_backend=backend))
 
-    def test_the_section_reports_the_install_and_the_cross_harness_cost(self, capsys):
-        """What the section claims to answer, and nothing wider."""
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+    @staticmethod
+    def _declare_whole_server(monkeypatch, *backends):
+        """*backends* as harnesses with no per-tool channel, which no shipped one is."""
+        from dataclasses import replace
 
+        from kiro_crew.agent_sdk import backend_mcp_ability as mod
+
+        real = mod.ability_for
+
+        def ability(backend):
+            shipped = real(backend)
+            return (
+                replace(shipped, per_tool_deny="whole-server") if backend in backends else shipped
+            )
+
+        monkeypatch.setattr(mod, "ability_for", ability)
+
+    def test_the_section_reports_the_install_and_the_cross_harness_cost(self, monkeypatch, capsys):
+        """What the section claims to answer, and nothing wider."""
+        self._declare_whole_server(monkeypatch, "goose")
         cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
         out = capsys.readouterr().out
         assert "mcp ability:" in out
         assert cli_doctor._backend_policy_label("claude") in out
-        for backend, declared in PROJECTIONS.items():
-            if declared.per_tool_deny is PerToolDeny.WHOLE_SERVER:
-                assert cli_doctor._backend_policy_label(backend) in out, backend
+        assert cli_doctor._backend_policy_label("goose") in out
 
     def test_only_the_harness_in_use_gets_a_row(self, capsys):
         """One card, for the install being diagnosed, and none for the rest."""
@@ -819,61 +867,39 @@ class TestBackendAbilityCardRows:
 
     def test_the_in_use_row_states_the_declared_reach(self, capsys):
         """The line the maintainer's ruling turned into a row."""
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+        from kiro_crew.acp_backends import selectable_backend_values
+        from kiro_crew.providers.mirrors import PROJECTIONS
 
-        declared = sorted(
-            backend
-            for backend, projection in PROJECTIONS.items()
-            if projection.per_tool_deny is PerToolDeny.WHOLE_SERVER
-        )
-        assert declared, "no harness declares the whole-server reach any more"
-        for backend in declared:
+        for backend in selectable_backend_values():
+            reach = PROJECTIONS[backend].per_tool_deny
             cli_doctor._doctor_backend_ability_cards(self._cfg(backend))
-            out = capsys.readouterr().out
-            label = cli_doctor._backend_policy_label(backend)
-            row = next(
-                line for line in out.splitlines() if line.strip().startswith(f"{label} (in use):")
-            )
-            assert "per-tool deny: 'whole-server'" in row, backend
+            label = f"{cli_doctor._backend_policy_label(backend)} (in use):"
+            lines = capsys.readouterr().out.splitlines()
+            row = next(line for line in lines if line.strip().startswith(label))
+            stated = "per-tool deny: " in row
+            assert stated is (reach is not None), backend
+            assert reach is None or f"per-tool deny: '{reach.value}'" in row, backend
 
-    def test_the_whole_server_reach_says_what_it_costs_once(self, capsys):
-        """The consequence a reader cannot recover from the declared value alone."""
+    def test_the_whole_server_reach_says_what_it_costs_once(self, monkeypatch, capsys):
+        """The consequence a reader cannot recover from the declared value alone, and only
+        for the harnesses that have it: every shipped one switches off the tool alone."""
         import re as _re
 
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
+        from kiro_crew.acp_backends import selectable_backend_values
 
-        declared = sorted(
-            b for b, p in PROJECTIONS.items() if p.per_tool_deny is PerToolDeny.WHOLE_SERVER
-        )
-        assert declared, "no harness declares the whole-server reach any more"
         cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
-        out = capsys.readouterr().out
-        flat = " ".join(out.split())
+        assert "withholds the whole server" not in " ".join(capsys.readouterr().out.split())
+
+        self._declare_whole_server(monkeypatch, "goose", "copilot")
+        cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
+        flat = " ".join(capsys.readouterr().out.split())
         assert "where that server is kirocrew-core" in flat
         assert flat.count("kirocrew-core") == 1, "one sentence, not one per harness"
         named = _re.search(r"On (.+?), switching a single MCP tool off", flat)
         assert named, flat
-        for backend in declared:
-            assert cli_doctor._backend_policy_label(backend) in named.group(1), backend
-
-    def test_a_harness_whose_tool_off_costs_one_tool_is_not_named_in_the_caveat(self, capsys):
-        """The sentence holds for the reach it describes, and for no other."""
-        import re as _re
-
-        from kiro_crew.providers.mirrors import PROJECTIONS, PerToolDeny
-
-        spared = sorted(
-            b
-            for b, p in PROJECTIONS.items()
-            if p.per_tool_deny in (PerToolDeny.SETTINGS_FILE, PerToolDeny.PER_CALL)
-        )
-        assert spared, "no harness keeps a tool-off per tool any more"
-        cli_doctor._doctor_backend_ability_cards(self._cfg("claude"))
-        out = capsys.readouterr().out
-        named = _re.search(r"On (.+?), switching a single MCP tool off", " ".join(out.split()))
-        assert named, out
-        for backend in spared:
-            assert cli_doctor._backend_policy_label(backend) not in named.group(1), backend
+        for backend in selectable_backend_values():
+            label = cli_doctor._backend_policy_label(backend)
+            assert (label in named.group(1).split(", ")) is (backend in ("goose", "copilot")), label
 
     def test_a_withhold_is_named_by_the_key_the_spec_spells(self, capsys):
         """The reader is holding the agent file, so the row names its own keys."""
@@ -890,9 +916,9 @@ class TestBackendAbilityCardRows:
 
     def test_a_harness_in_use_that_loses_nothing_still_gets_its_row(self, capsys):
         """Silence is wrong for the harness in USE, however good its answer is."""
-        cli_doctor._doctor_backend_ability_cards(self._cfg(""))
+        cli_doctor._doctor_backend_ability_cards(self._cfg("kas"))
         out = capsys.readouterr().out
-        assert "(in use): projection: 'native'" in out
+        assert "kas (in use): projection:" in out
 
     def test_the_row_never_moves_doctors_exit_code(self):
         """It takes no ``issues`` list, so it structurally cannot append one."""
@@ -993,18 +1019,18 @@ class TestSelectedBackendProjectionRow:
         assert "Tracked at:" in out
 
     def test_the_deny_reach_is_stated_once_in_the_report(self, capsys):
-        """The consequence of a whole-server reach is this report's, not this ROW's.
+        """How a tool stays off is this report's, not this ROW's.
 
         ``_doctor_backend_ability_cards`` states the reach; the selected-harness row
         states only its kind's gap, so one field never gets two readings. Driven on the
-        shipped goose declaration, which carries `whole-server`.
+        shipped goose declaration, which carries `relay`.
         """
         cli_doctor._doctor_selected_backend_projection(self._cfg("goose"))
         assert capsys.readouterr().out == ""
 
         cli_doctor._doctor_backend_ability_cards(self._cfg("goose"))
         out = capsys.readouterr().out
-        assert out.count("per-tool deny: 'whole-server'") == 1, out
+        assert out.count("per-tool deny: 'relay'") == 1, out
 
     def test_the_shipped_tables_hold_exactly_the_declared_no_channel_backends(self):
         """The row's own subject, read off the SHIPPED tables rather than a stub.
@@ -1292,7 +1318,10 @@ class TestRuntimeTmpfs:
         # Names added after the facade split live on the family module only.
         monkeypatch.setattr(doctor_resources, "_measured_tmp_roots", lambda: list(usage_by_root))
         # The real roots are host directories; never scan them from a test.
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (0, False))
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda root, *m: (0, False), raising=False
+        )
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "ext4")
         return ["pre-existing"]
 
     def test_healthy_roots_pass(self, monkeypatch, capsys) -> None:
@@ -1387,7 +1416,7 @@ class TestRuntimeTmpfs:
 
     def test_low_root_names_leftover_test_homes(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (47, False))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (47, False))
         cli_doctor._doctor_runtime_tmpfs(issues)
         out = capsys.readouterr().out
         assert "/tmp: ⚠" in out and "low on inodes" in out
@@ -1397,7 +1426,7 @@ class TestRuntimeTmpfs:
 
     def test_capped_test_home_count_says_at_least(self, monkeypatch, capsys) -> None:
         issues = self._arrange(monkeypatch, {"/tmp": (86.0, 2.0, 20000, 0)})
-        monkeypatch.setattr(doctor_resources, "_kirocrew_test_homes", lambda root: (3, True))
+        monkeypatch.setattr(doctor_resources, "_top_level_dirs_holding", lambda r, *m: (3, True))
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert "at least 3 top-level dirs" in capsys.readouterr().out
 
@@ -1406,8 +1435,8 @@ class TestRuntimeTmpfs:
         scanned: list[str] = []
         monkeypatch.setattr(
             doctor_resources,
-            "_kirocrew_test_homes",
-            lambda root: scanned.append(root) or (0, False),
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (0, False),
         )
         cli_doctor._doctor_runtime_tmpfs(issues)
         assert scanned == []
@@ -1417,17 +1446,87 @@ class TestRuntimeTmpfs:
             (tmp_path / name / ".cache" / "kirocrew").mkdir(parents=True)
         (tmp_path / "plain-dir" / ".cache").mkdir(parents=True)
         (tmp_path / "a-file").write_text("x")
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path)) == (2, False)
+        assert self._test_homes(str(tmp_path)) == (2, False)
 
     def test_test_homes_scan_stops_at_the_cap(self, monkeypatch, tmp_path) -> None:
         for i in range(5):
             (tmp_path / f"home{i}" / ".cache" / "kirocrew").mkdir(parents=True)
         monkeypatch.setattr(doctor_resources, "_TEST_HOME_SCAN_CAP", 3)
-        count, capped = doctor_resources._kirocrew_test_homes(str(tmp_path))
+        count, capped = self._test_homes(str(tmp_path))
         assert capped and count == 3
 
     def test_test_homes_unreadable_root_counts_zero(self, tmp_path) -> None:
-        assert doctor_resources._kirocrew_test_homes(str(tmp_path / "absent")) == (0, False)
+        assert self._test_homes(str(tmp_path / "absent")) == (0, False)
+
+    @staticmethod
+    def _test_homes(root: str) -> tuple[int, bool]:
+        return doctor_resources._top_level_dirs_holding(root, doctor_resources._TEST_HOME_MARKER)
+
+    def test_tmpfs_root_names_checkouts_and_venvs(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        markers: list[tuple] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: markers.append(m) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out
+        assert "2 top-level dirs here look like git checkouts or virtual environments" in out
+        assert "held in RAM" in out and "$KIROCREW_SCRATCH" in out
+        assert markers == [((".git",), ("pyvenv.cfg",))]
+        assert issues == ["pre-existing"]
+
+    def test_low_tmpfs_root_names_checkouts_before_other_entries(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (3.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        monkeypatch.setattr(
+            doctor_resources, "_top_level_dirs_holding", lambda r, *m: (5, True), raising=False
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        line = "at least 5 top-level dirs here look like git checkouts"
+        assert line in out
+        assert out.index(line) < out.index("Other entries belong to other applications")
+        assert len(issues) == 2
+
+    def test_tmpfs_root_without_checkouts_prints_nothing_more(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        monkeypatch.setattr(taskq_store, "_linux_mount_type", lambda path: "tmpfs")
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        out = capsys.readouterr().out
+        assert "/tmp: ✅" in out and "git checkouts" not in out
+        assert issues == ["pre-existing"]
+
+    def test_disk_backed_root_is_not_scanned_for_checkouts(self, monkeypatch, capsys) -> None:
+        issues = self._arrange(monkeypatch, {"/tmp": (60.0, 90.0, 500000, 0)})
+        scanned: list[str] = []
+        monkeypatch.setattr(
+            doctor_resources,
+            "_top_level_dirs_holding",
+            lambda root, *m: scanned.append(root) or (2, False),
+            raising=False,
+        )
+        cli_doctor._doctor_runtime_tmpfs(issues)
+        assert scanned == []
+        assert "git checkouts" not in capsys.readouterr().out
+
+    def test_dirs_holding_counts_clones_worktrees_and_venvs(self, tmp_path) -> None:
+        (tmp_path / "clone" / ".git").mkdir(parents=True)
+        (tmp_path / "worktree").mkdir()
+        (tmp_path / "worktree" / ".git").write_text("gitdir: /elsewhere\n")
+        (tmp_path / "venv").mkdir()
+        (tmp_path / "venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (tmp_path / "plain-dir").mkdir()
+        (tmp_path / "a-file").write_text("x")
+        if os.name != "nt":
+            # A Windows junction is a directory to DirEntry; the section runs on Linux only.
+            os.symlink(tmp_path / "clone", tmp_path / "link-to-clone")
+        found = doctor_resources._top_level_dirs_holding(str(tmp_path), (".git",), ("pyvenv.cfg",))
+        assert found == (3, False)
 
     def test_usage_reads_statvfs_and_counts_sandbox_entries(self, monkeypatch, tmp_path) -> None:
         # Only the sandbox launcher's own mount-source dirs count; a foreign
@@ -1439,6 +1538,11 @@ class TestRuntimeTmpfs:
         # reads the four fields below.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=50, f_files=2000, f_favail=200)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         free_space_pct, free_inode_pct, free_inodes, tmp_entries = cli_doctor._tmpfs_usage(
             str(tmp_path)
         )
@@ -1453,6 +1557,11 @@ class TestRuntimeTmpfs:
         # trip the absolute floor.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=900, f_files=0, f_favail=0)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         usage = cli_doctor._tmpfs_usage(str(tmp_path))
         assert usage is not None
         _, free_inode_pct, free_inodes, _ = usage

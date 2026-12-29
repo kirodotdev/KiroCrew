@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -6,8 +7,13 @@ const {
   DEFAULT_GATEWAY_WAIT_MS,
   LOCAL_GATEWAY_WAIT_MS,
   gatewayWaitTimeoutMs,
+  isConnectionRefused,
   waitForGateway,
+  FIRST_LOAD_READY_WAIT_MS,
+  waitWhileGatewayStarts,
   describeGatewayFailure,
+  describeSpawnedGatewayTimeout,
+  isLiveSpawnedTimeout,
   tailLines,
   readLogTail,
   rotateLaunchLog,
@@ -21,6 +27,7 @@ const os = require("node:os");
 function harness({
   checkBackend,
   getFailure = () => null,
+  completeFailure,
   isWindowAlive = () => true,
   maxWaitMs = 30_000,
   pollIntervalMs = 500,
@@ -30,6 +37,7 @@ function harness({
   const p = waitForGateway({
     checkBackend,
     getFailure,
+    completeFailure,
     isWindowAlive,
     onStatus: (m) => statuses.push(m),
     now: () => t,
@@ -55,6 +63,38 @@ test("waitForGateway resolves after a few unhealthy polls", async () => {
   });
   await p;
   assert.strictEqual(n, 3);
+});
+
+test("a fast poll sends the waiting line when it changes, once a second at most", async () => {
+  let polls = 0;
+  const { p, statuses } = harness({
+    checkBackend: () => (++polls <= 25 ? Promise.reject(new Error("not yet")) : Promise.resolve()),
+    maxWaitMs: 120_000,
+    pollIntervalMs: 100,
+  });
+  await p;
+  assert.strictEqual(polls, 26);
+  assert.deepStrictEqual(statuses, [
+    "Waiting for gateway… 0s of 120s",
+    "Waiting for gateway… 1s of 120s",
+    "Waiting for gateway… 2s of 120s",
+    "Waiting for gateway… 3s of 120s",
+    "Connected ✓",
+  ]);
+});
+
+test("isConnectionRefused: true only when every address dialed refused", () => {
+  const failure = (code) => Object.assign(new Error(String(code)), { code });
+  assert.strictEqual(isConnectionRefused(failure("ECONNREFUSED")), true);
+  assert.strictEqual(isConnectionRefused(
+    new AggregateError([failure("ECONNREFUSED"), failure("ECONNREFUSED")]),
+  ), true);
+  assert.strictEqual(isConnectionRefused(
+    Object.assign(new AggregateError([failure("ETIMEDOUT"), failure("ECONNREFUSED")]), { code: "ECONNREFUSED" }),
+  ), false);
+  for (const other of [failure("ECONNRESET"), new Error("status 503"), undefined, null]) {
+    assert.strictEqual(isConnectionRefused(other), false);
+  }
 });
 
 test("a local cold start stays on the splash past the ordinary deadline", async () => {
@@ -85,13 +125,13 @@ test("gateway wait policy extends only the primary local gateway", () => {
 });
 
 test("the supervisor extends the deadline only for a gateway it spawned", () => {
-  const supervisor = fs.readFileSync(
+  const supervisor = readSource(
     path.join(__dirname, "..", "gateway-supervisor.js"),
     "utf8",
   );
   assert.match(
     supervisor,
-    /watchSpawn: watchSpawn && gatewayOwnership === "spawned"/,
+    /const ownChild = watchSpawn && gatewayOwnership === "spawned";[\s\S]*?gatewayWaitTimeoutMs\(\{\s*watchSpawn: ownChild,/,
   );
 });
 
@@ -112,6 +152,27 @@ test("waitForGateway fails fast when the spawned gateway exited (no health polli
   // port toward the 30s timeout.
   assert.strictEqual(polls, 0);
 });
+
+for (const [name, completeFailure, expected] of [
+  ["the completed record is what it reports", async (record) => ({ error: `${record.code} explained` }), /1 explained/],
+  ["a completion that fails leaves the record as it was", async () => { throw new Error("no lsof"); }, /exited on launch \(code 1\)/],
+]) {
+  test(`waitForGateway asks for the full failure record once: ${name}`, async () => {
+    const asked = [];
+    const { p } = harness({
+      checkBackend: () => Promise.reject(new Error("dead port")),
+      getFailure: () => ({ code: 1, signal: null }),
+      completeFailure: (record) => { asked.push(record.code); return completeFailure(record); },
+    });
+    await assert.rejects(p, (e) => {
+      assert.strictEqual(e.kind, "failed");
+      assert.match(e.message, expected);
+      assert.strictEqual(e.message, describeGatewayFailure(e.failure));
+      return true;
+    });
+    assert.deepStrictEqual(asked, [1]);
+  });
+}
 
 test("waitForGateway checks the failure flag before the timeout", async () => {
   const { p } = harness({
@@ -708,7 +769,7 @@ test("rotateLaunchLog renames the log aside when it is over the cap", () => {
     const prev = path.join(dir, "gateway-launch.previous.log");
     assert.strictEqual(out.previousPath, prev);
     assert.strictEqual(fs.existsSync(file), false, "current log renamed away");
-    assert.strictEqual(fs.readFileSync(prev, "utf8"), "A".repeat(2048));
+    assert.strictEqual(readSource(prev, "utf8"), "A".repeat(2048));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -722,7 +783,7 @@ test("rotateLaunchLog overwrites an existing previous generation (two files, not
   try {
     const out = rotateLaunchLog(file, { fs, capBytes: 1024 });
     assert.strictEqual(out.rotated, true);
-    assert.strictEqual(fs.readFileSync(prev, "utf8"), "new".repeat(1024));
+    assert.strictEqual(readSource(prev, "utf8"), "new".repeat(1024));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -735,7 +796,7 @@ test("rotateLaunchLog leaves a log under the cap untouched", () => {
     const out = rotateLaunchLog(file, { fs, capBytes: 10 * 1024 * 1024 });
     assert.strictEqual(out.rotated, false);
     assert.strictEqual(fs.existsSync(file), true);
-    assert.strictEqual(fs.readFileSync(file, "utf8"), "short log\n");
+    assert.strictEqual(readSource(file, "utf8"), "short log\n");
     assert.strictEqual(fs.existsSync(path.join(dir, "gateway-launch.previous.log")), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -756,3 +817,90 @@ test("rotateLaunchLog is a no-op on first launch when the file does not exist", 
   }
 }
 );
+
+// A long first launch counts toward a named deadline, and a timeout on the
+// app's own live child names that child instead of asking for a new gateway.
+test("the wait status names the deadline it counts toward", async () => {
+  const { p, statuses } = harness({
+    checkBackend: () => Promise.reject(new Error("not yet")),
+    maxWaitMs: 30_000,
+  });
+  await assert.rejects(p, (e) => e.kind === "timeout" && e.waitedMs === 30_000);
+  assert.strictEqual(statuses[0], "Waiting for gateway… 0s of 30s");
+  assert.ok(statuses.includes("Waiting for gateway… 30s of 30s"));
+});
+
+test("a spawned gateway that never answered is not sent to 'kirocrew gateway'", () => {
+  const msg = describeSpawnedGatewayTimeout(30_000);
+  assert.match(msg, /started its gateway, but it did not answer within 30 seconds/);
+  assert.match(msg, /Retry to keep waiting/);
+  assert.doesNotMatch(msg, /kirocrew gateway/);
+});
+
+test("only a timeout on our own still-running child gets the not-answering dialog", () => {
+  const live = { exitCode: null, signalCode: null };
+  const base = { error: { kind: "timeout" }, ownTarget: true, ownership: "spawned", child: live };
+  assert.strictEqual(isLiveSpawnedTimeout(base), true);
+  assert.strictEqual(isLiveSpawnedTimeout({ ...base, error: { kind: "failed" } }), false);
+  assert.strictEqual(isLiveSpawnedTimeout({ ...base, ownTarget: false }), false);
+  for (const ownership of ["none", "reused-local", "reused-service"]) {
+    assert.strictEqual(isLiveSpawnedTimeout({ ...base, ownership }), false, ownership);
+  }
+  assert.strictEqual(isLiveSpawnedTimeout({ ...base, child: null }), false);
+  assert.strictEqual(isLiveSpawnedTimeout({ ...base, child: { exitCode: 1, signalCode: null } }), false);
+  assert.strictEqual(isLiveSpawnedTimeout({ ...base, child: { exitCode: null, signalCode: "SIGKILL" } }), false);
+  const supervisor = readSource(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
+  assert.match(supervisor, /isLiveSpawnedTimeout\(\{\s*error,\s*ownTarget: targetBackendUrl === BACKEND_URL,\s*ownership: gatewayOwnership,\s*child: gatewayProcess,\s*\}\)\) \{[\s\S]{0,400}message = describeSpawnedGatewayTimeout\(error\.waitedMs\)/);
+});
+
+// Readiness readings in order (the last one repeats), on the same fake clock as
+// harness(): the timer advances the clock by the requested delay.
+function startsHarness(readings) {
+  let t = 0;
+  const seen = [];
+  const p = waitWhileGatewayStarts({
+    readiness: async () => {
+      const reading = readings.length > 1 ? readings.shift() : readings[0];
+      seen.push(reading);
+      return reading;
+    },
+    now: () => t,
+    setTimeoutFn: (fn, ms) => { t += ms; queueMicrotask(fn); },
+  });
+  return { p, seen };
+}
+
+test("waitWhileGatewayStarts returns at once unless the gateway says it is starting", async () => {
+  for (const reading of ["ready", "page-ready", "shutting-down", "unknown"]) {
+    const { p, seen } = startsHarness([reading]);
+    assert.deepStrictEqual(await p, { readiness: reading, waitedMs: 0 }, reading);
+    assert.deepStrictEqual(seen, [reading]);
+  }
+});
+
+test("waitWhileGatewayStarts polls a starting gateway until it is ready", async () => {
+  const { p, seen } = startsHarness(["starting", "starting", "ready"]);
+  assert.deepStrictEqual(await p, { readiness: "ready", waitedMs: 100 });
+  assert.deepStrictEqual(seen, ["starting", "starting", "ready"]);
+});
+
+test("waitWhileGatewayStarts ends as soon as a page can show the saved chats", async () => {
+  const { p, seen } = startsHarness(["starting", "page-ready", "ready"]);
+  assert.deepStrictEqual(await p, { readiness: "page-ready", waitedMs: 50 });
+  assert.deepStrictEqual(seen, ["starting", "page-ready"]);
+});
+
+test("waitWhileGatewayStarts stops at its deadline when the gateway stays starting", async () => {
+  const { p, seen } = startsHarness(["starting"]);
+  assert.deepStrictEqual(await p, { readiness: "starting", waitedMs: FIRST_LOAD_READY_WAIT_MS });
+  assert.strictEqual(seen.length, FIRST_LOAD_READY_WAIT_MS / 50 + 1);
+});
+
+test("the launch waits for readiness only after an upgrade cache clear", () => {
+  const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
+  assert.match(main, /\.then\(async \(response\) => classifyFirstLoadReadiness\(response\.status,/);
+  assert.match(
+    main,
+    /const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n      \}\);\n      if \(!cleared\) return;\n      early\?\.abandon\("the page's caches were cleared"\);\n      const \{ readiness, waitedMs \} = await waitWhileGatewayStarts\(\{\n        readiness: \(\) => fetch\(BACKEND_URL \+ "\/api\/ready"/,
+  );
+});

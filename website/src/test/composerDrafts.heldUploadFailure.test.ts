@@ -28,7 +28,7 @@ function renderLifecycle(initial: string, wrapper?: typeof StrictMode) {
       inputRef: ref(''), setInput: vi.fn(), consumedPrefillRef: ref(null), foregroundCreateId: null,
       foregroundCreateIdRef: ref(null), lastCreatedActivationRef: ref(null),
       knowledgeFetchRef: ref({ clearResults: vi.fn() }), raisePrefillHint: vi.fn(), setPrefillHint: vi.fn(),
-      setActionError: vi.fn(), updateHistoryQuery: vi.fn(),
+      setActionError: vi.fn(),
     } as never)
   }, { initialProps: { activeSlot: initial }, wrapper })
   return { ...hook, setUploadError }

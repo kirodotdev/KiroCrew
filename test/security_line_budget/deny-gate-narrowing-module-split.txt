@@ -1,0 +1,11 @@
++27
+Splitting the deny gate under the 1,600-line working target: the shipped-row narrowings of
+its regex tier (the s3 download reading, the nc file-redirect scope and the inert file-body
+search, each run on a shipped row only, and the SEL mechanism a granted exception is audited
+under) moved out of `deny_gate.py` into a new module `deny_gate_narrowing.py`. The moved
+definitions are net-neutral (they left one module and entered another unchanged), so this
+delta is the overhead the split adds to the package: the new module's docstring and imports,
+the import block `deny_gate.py` reads the four moved functions back through, less the two
+blank lines the cut left, and the package's foot import, which names the new module beside
+the other owners that read its `_submodule` resolver and is wrapped one name per line. Deny
+behaviour is unchanged: this is a pure move, it adds and removes no rule.

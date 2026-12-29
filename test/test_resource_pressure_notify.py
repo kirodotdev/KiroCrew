@@ -25,6 +25,11 @@ from kiro_crew.notifications.resource_pressure import (
     SUSTAINED_TIGHT_SECS,
     ResourcePressureNotifier,
 )
+from kiro_crew.platform_compat import (
+    MEMORY_PRESSURE_CRITICAL,
+    MEMORY_PRESSURE_NORMAL,
+    MEMORY_PRESSURE_WARN,
+)
 from kiro_crew.resource_status import (
     POSTURE_AMPLE,
     POSTURE_CRITICAL,
@@ -54,7 +59,9 @@ def notes() -> list[dict[str, Any]]:
 @pytest.fixture
 def notifier(notes: list[dict[str, Any]]) -> ResourcePressureNotifier:
     bus = NotificationBus(sink=notes.append)
-    return ResourcePressureNotifier(bus)
+    # No sharing hint: these cases pin the note bodies themselves, and the hint
+    # follows the runner's config (test_resource_pressure_sharing_hint.py covers it).
+    return ResourcePressureNotifier(bus, sharing_hint_fn=lambda: None)
 
 
 class TestChannel:
@@ -472,3 +479,73 @@ class TestNoteShape:
     def test_missing_load_signal_is_omitted_from_the_body(self, notifier, notes) -> None:
         notifier.observe(_status(POSTURE_CRITICAL, load=None), now=0.0)
         assert "load" not in notes[0]["body"]
+
+
+class TestTheMacosLevelDecidesTheNotes:
+    """Available memory reads low on a small Mac that is not short of memory, so the
+    kernel's own level decides the notes there, and the figure keeps every gate."""
+
+    @staticmethod
+    def _mac(gb: float, level: int | None) -> ResourceStatus:
+        posture = resource_status._classify(gb, 4.0, 2.0)
+        return replace(_status(posture, gb=gb), memory_pressure_level=level)
+
+    @pytest.mark.parametrize("level", [MEMORY_PRESSURE_NORMAL, MEMORY_PRESSURE_WARN])
+    @pytest.mark.parametrize("gb", [3.5, 1.5])
+    def test_a_low_figure_below_critical_pressure_rings_nothing(
+        self, notifier, notes, gb: float, level: int
+    ) -> None:
+        for now in (0.0, SUSTAINED_TIGHT_SECS, 2 * SUSTAINED_TIGHT_SECS):
+            notifier.observe(self._mac(gb, level), now)
+        assert notes == []
+
+    @pytest.mark.parametrize("gb", [12.0, 3.5, 1.5])
+    def test_sustained_critical_pressure_rings_and_names_the_level(
+        self, notifier, notes, gb: float
+    ) -> None:
+        pressed = self._mac(gb, MEMORY_PRESSURE_CRITICAL)
+        notifier.observe(pressed, 0.0)
+        assert notes == []
+        notifier.observe(pressed, SUSTAINED_TIGHT_SECS)
+        notifier.observe(self._mac(gb, MEMORY_PRESSURE_WARN), SUSTAINED_TIGHT_SECS + 30)
+        assert [n["title"] for n in notes] == [
+            "Host memory tight for 10 minutes",
+            "Host memory pressure resolved",
+        ]
+        assert "critical memory pressure (tight for ~10 minutes" in notes[0]["body"]
+        assert [n["posture"] for n in notes] == [POSTURE_TIGHT, POSTURE_AMPLE]
+        assert not any("GB" in n["body"] for n in notes)
+
+    def test_no_swap_room_rings_critical_at_once_with_no_figure(self, notifier, notes) -> None:
+        pressed = replace(self._mac(12.0, MEMORY_PRESSURE_CRITICAL), swap_headroom_bytes=0)
+        notifier.observe(pressed, 0.0)
+        assert [n["title"] for n in notes] == ["Host memory critically low"]
+        assert notes[0]["priority"] == "critical" and "GB" not in notes[0]["body"]
+
+    def test_an_unreadable_level_leaves_the_figure_deciding(self, notifier, notes) -> None:
+        notifier.observe(self._mac(1.5, None), 0.0)
+        assert "1.5 GB" in notes[0]["body"]
+
+    def test_a_tier_switched_off_stays_off(self, notifier, notes) -> None:
+        pressed = replace(self._mac(3.5, MEMORY_PRESSURE_CRITICAL), pressure_gb=0.0)
+        for now in (0.0, SUSTAINED_TIGHT_SECS):
+            notifier.observe(pressed, now)
+        assert notes == []
+
+    def test_a_tier_switched_off_mid_episode_claims_no_recovery(self, notifier, notes) -> None:
+        pressed = self._mac(3.5, MEMORY_PRESSURE_CRITICAL)
+        for now in (0.0, SUSTAINED_TIGHT_SECS):
+            notifier.observe(pressed, now)
+        notifier.observe(replace(pressed, pressure_gb=0.0), SUSTAINED_TIGHT_SECS + 30)
+        assert [n["title"] for n in notes] == ["Host memory tight for 10 minutes"]
+
+    @pytest.mark.parametrize(
+        "level", [MEMORY_PRESSURE_NORMAL, MEMORY_PRESSURE_WARN, MEMORY_PRESSURE_CRITICAL]
+    )
+    def test_the_guard_and_the_conductor_wake_keep_the_figure(self, notifier, level: int) -> None:
+        low, ample = self._mac(1.5, level), self._mac(12.0, level)
+        assert notifier.guard_trigger(low) == "critical"
+        assert notifier.guard_trigger(ample) is None
+        clear = (POSTURE_AMPLE, "")
+        assert resource_pressure.combined_posture(low, clear)[0] == POSTURE_CRITICAL
+        assert resource_pressure.combined_posture(ample, clear)[0] == POSTURE_AMPLE

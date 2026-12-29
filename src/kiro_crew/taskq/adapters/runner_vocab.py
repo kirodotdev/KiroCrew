@@ -14,6 +14,7 @@ refusal names the facade as its ``__module__``: a traceback renders a raised cla
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..lanes import SYSTEM_LANE, lane_key_for
@@ -114,6 +115,10 @@ OWNER_TASKRUNNER = "taskrunner"
 OWNER_WORKFLOW = "workflow"
 
 
+#: ``<run>[:task<N>][~<N>]``: a run id is a spec stem plus a suffix, so it may hold ``:`` or ``~``.
+_TASKRUNNER_ROW = re.compile(r"(?P<run>(?!~).+?)(?::task\d+)?(?:~\d+)?")
+
+
 def owner_of(task_id: str) -> tuple[str, str] | None:
     """``(owner, run_id)`` for a runner row id, else None.
 
@@ -125,8 +130,8 @@ def owner_of(task_id: str) -> tuple[str, str] | None:
     """
     if task_id.startswith(TASKRUNNER_ID_PREFIX):
         rest = task_id[len(TASKRUNNER_ID_PREFIX) :]
-        run_id = rest.split(":", 1)[0].split("~", 1)[0]
-        return (OWNER_TASKRUNNER, run_id) if run_id else None
+        match = _TASKRUNNER_ROW.fullmatch(rest)
+        return (OWNER_TASKRUNNER, match["run"]) if match else None
     if task_id.startswith(WORKFLOW_ID_PREFIX):
         rest = task_id[len(WORKFLOW_ID_PREFIX) :]
         run_id = rest.rsplit(":", 1)[0] if ":" in rest else rest.split("~", 1)[0]

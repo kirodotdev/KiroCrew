@@ -1,7 +1,7 @@
 """opencode takes reasoning effort through its per-model ``effort`` config option.
 
 ``test/fixtures/acp_frames/opencode/effort-live.jsonl`` is one live ``opencode acp``
-1.19.1 session against a local OpenAI-compatible stub: a reasoning model offered
+1.19.6 session against a local OpenAI-compatible stub: a reasoning model offered
 low, medium, high and default, two writes that read back, a refused level the model does not
 offer, and a switch to a model with no variants and back. Every test here reads the
 capture rather than a hand-written option, so the membership rests on the harness's
@@ -171,7 +171,7 @@ async def test_a_live_set_model_follows_the_option_and_re_applies_the_level(tmp_
         wire.append(JsonRpcMessage.from_dict(answer))
         return len(sent)
 
-    async def _read_message(timeout=None):
+    async def _read_message(timeout=None, *, check_cancel=True):
         return wire.pop(0) if wire else None
 
     client._send_request = _send_request

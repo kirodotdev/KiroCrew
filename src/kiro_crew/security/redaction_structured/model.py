@@ -39,6 +39,19 @@ LABEL_BEATS_RULES = frozenset({"git.object_name"})
 TAIL_ALL = "all"
 TAIL_B64RUN = "b64run"
 TAIL_ENCRUN = "encrun"
+# ``line`` covers the rest of the line a held header, cookie or command-line value is
+# on, up to its CR or LF (``headers._held``).
+TAIL_LINE = "line"
+# ``string`` covers the rest of a held JSON string value, up to the quote that closes it.
+TAIL_STRING = "string"
+# ``stringline`` covers the rest of a value the decoded reading holds, up to the quote that
+# closes its string or a line break as that reading reads one (CR, LF, ``\n``, ``\r``,
+# ``\u000a``, ``\u000d``); ``stringline2`` and ``stringline3`` that of a value a reading one
+# and two levels further down holds (``engine._NESTED_MAX``), each to its own level's end.
+TAIL_STRING_LINE = "stringline"
+STRING_LINE_TAILS = (TAIL_STRING_LINE, TAIL_STRING_LINE + "2", TAIL_STRING_LINE + "3")
+#: The drops of a value replaced at its hold bound, each read for a private-key BEGIN.
+HELD_TAILS = frozenset({TAIL_LINE, TAIL_STRING, *STRING_LINE_TAILS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +70,10 @@ class Hit:
     # (a URL parameter is decided from its URL's start); -1 when it is ``start``. A
     # stream keeps this position uncommitted until the hit itself is committed.
     anchor: int = -1
+    # The quote a Secret's mask is written between, as a JSON string at its level (``"``,
+    # ``\\"``, ...; empty: the bare tag), and where that spelling starts in the text.
+    quote: str = ""
+    quote_at: int = -1
 
     def rank_key(self) -> tuple[int, int, int, str]:
         """Ascending sort key: higher tier, more certain detector, longer span, lower id."""

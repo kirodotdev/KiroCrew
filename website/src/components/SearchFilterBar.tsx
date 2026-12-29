@@ -1,4 +1,4 @@
-import { forwardRef, type ComponentProps, type ReactNode } from 'react'
+import { forwardRef, useId, type ComponentProps, type ReactNode } from 'react'
 import { ListFilter, Search, X } from 'lucide-react'
 
 import { Glass } from './Glass'
@@ -176,7 +176,7 @@ export interface FilterChipPause {
  *  `label` is the caller's — the sidebar appends its window and count, the
  *  roster its counts — so one recipe carries whatever a list has to say about
  *  the filter without knowing what it is. */
-export function FilterChip({ label, color, aggregate, clearLabel, onClear, pause, testId, gradient }: {
+export function FilterChip({ label, color, aggregate, clearLabel, onClear, pause, pausedLabel, testId, gradient }: {
   label: string
   /** The filter's colour token, e.g. `var(--accent)` or `var(--warn)`; omit for an aggregate chip. */
   color?: string
@@ -186,11 +186,25 @@ export function FilterChip({ label, color, aggregate, clearLabel, onClear, pause
   clearLabel: string
   onClear: () => void
   pause?: FilterChipPause
+  /** WHY the filter is lifted, when the person did not lift it themselves (the
+   *  sidebar's chips while a search is typed: "Paused while searching"). The chip
+   *  wears the same paused look as `pause.paused`, so the row has one look for
+   *  "set but not narrowing", and the reason goes where the look alone cannot
+   *  say it: ahead of the click's action in the tooltip, and as an
+   *  `aria-describedby` text for focus (a native tooltip never shows on focus).
+   *  The accessible names stay the clicks' meanings. Omit it for a pause the
+   *  person chose: that pause needs no explaining. */
+  pausedLabel?: string
   testId?: string
   /** Paint the chip in the Crew Mode gradient (`styles/crew-mode.css`) instead of `color`. */
   gradient?: boolean
 }) {
-  const paused = !!pause?.paused
+  const pausedId = useId()
+  const paused = !!pause?.paused || !!pausedLabel
+  const describedBy = pausedLabel ? pausedId : undefined
+  const reason = pausedLabel && <span id={pausedId} className="sr-only">{pausedLabel}</span>
+  // The reason goes ahead of the action, so the hover text still says what a click does.
+  const withReason = (action: string) => (pausedLabel ? `${pausedLabel} · ${action}` : action)
   const chipCls = cn(
     // The gradient fill would hide a dashed border, so a paused Crew Mode chip
     // dims and draws its dash in the gradient's own text colour instead.
@@ -203,23 +217,26 @@ export function FilterChip({ label, color, aggregate, clearLabel, onClear, pause
   )
   const tinted = !gradient && !aggregate && !!color
   if (pause) {
+    const personPaused = pause.paused
     // The hint covers this chip's own body (inset-0), so a wrapped row never
     // shows it over a neighbouring chip.
     return (
-      <span className={cn(chipCls, 'max-w-full min-w-0', paused && !gradient && 'opacity-70')} style={tinted ? { background: `color-mix(in srgb, ${color} 10%, transparent)`, color, borderWidth: 1, borderColor: `color-mix(in srgb, ${color} 30%, transparent)` } : undefined} data-testid={testId} data-paused={paused ? '' : undefined}>
+      <span className={cn(chipCls, 'max-w-full min-w-0', paused && !gradient && 'opacity-70')} style={tinted ? { background: `color-mix(in srgb, ${color} 10%, transparent)`, color, borderWidth: 1, borderColor: `color-mix(in srgb, ${color} 30%, transparent)` } : undefined} data-testid={testId} data-paused={personPaused ? '' : undefined}>
+        {reason}
         <button
           type="button"
           className="relative flex min-w-0 cursor-pointer after:pointer-events-none after:absolute after:inset-0 after:hidden after:items-center after:justify-center after:rounded-full after:bg-bg-elevated after:text-text after:font-medium after:content-[attr(data-hint)] hover:after:flex focus-visible:after:flex"
           onClick={pause.onToggle}
-          aria-pressed={paused}
+          aria-pressed={personPaused}
           aria-label={pause.pauseLabel}
-          title={paused ? pause.resumeLabel : pause.pauseLabel}
-          data-hint={paused ? pause.resumeHint : pause.pauseHint}
+          aria-describedby={describedBy}
+          title={withReason(personPaused ? pause.resumeLabel : pause.pauseLabel)}
+          data-hint={personPaused ? pause.resumeHint : pause.pauseHint}
           data-testid={testId ? `${testId}-toggle` : undefined}
         >
           <span className="truncate">
             {label}
-            {paused && <span data-chip-state="">{` · ${pause.pausedText}`}</span>}
+            {personPaused && <span data-chip-state="">{` · ${pause.pausedText}`}</span>}
           </span>
         </button>
         <button
@@ -238,13 +255,15 @@ export function FilterChip({ label, color, aggregate, clearLabel, onClear, pause
   return (
     <button
       type="button"
-      className={cn(chipCls, 'cursor-pointer')}
+      className={cn(chipCls, 'cursor-pointer', paused && !gradient && 'opacity-70')}
       style={tinted ? { background: `color-mix(in srgb, ${color} 10%, transparent)`, color, borderWidth: 1, borderColor: `color-mix(in srgb, ${color} 30%, transparent)` } : undefined}
       onClick={onClear}
-      title={clearLabel}
+      title={withReason(clearLabel)}
       aria-label={clearLabel}
+      aria-describedby={describedBy}
       data-testid={testId}
     >
+      {reason}
       {aggregate ? <span className="truncate">{label}</span> : label}
       <X size={11} className="shrink-0" />
     </button>

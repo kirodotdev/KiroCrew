@@ -63,6 +63,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { registerModuleStateReset } from "../../lib/moduleStateReset";
 
 /** The elements a pane can be: a box, an inline wrapper, or the control itself. */
 export type GlassHostTag = "div" | "span" | "button";
@@ -190,6 +191,7 @@ function displacementMapFor(width: number, height: number, radius: number, band:
 export function resetDisplacementMapCache(): void {
   mapCache.clear();
 }
+registerModuleStateReset(resetDisplacementMapCache);
 
 function buildDisplacementMap(width: number, height: number, radius: number, band: number): string {
   const fit = Math.min(1, MAP_MAX / Math.max(width, height));

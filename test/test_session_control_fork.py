@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_once_helpers import without_once_fields
 
+from kiro_crew.agent_files import WORKER_AGENT_FILENAME
 from kiro_crew.dashboard import chat_fork, create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
@@ -36,9 +39,9 @@ from kiro_crew.validation import SESSION_FORK_SCHEMA, ValidationError, validate_
 
 
 @pytest.fixture(autouse=True)
-def _enabled(monkeypatch):
+def _enabled(_floor_monkeypatch):
     """Default every test to the shipped (enabled) state without reading config."""
-    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    _floor_monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
 
 
 @pytest.fixture(autouse=True)
@@ -51,10 +54,10 @@ def _fresh_create_budget():
 
 
 @pytest.fixture(autouse=True)
-def _quiet_sel(monkeypatch):
+def _quiet_sel(_floor_monkeypatch):
     """The fork core writes SEL rows synchronously; keep them out of the test home."""
-    monkeypatch.setattr(chat_fork, "sel", lambda: MagicMock())
-    monkeypatch.setattr(sc, "sel", lambda: MagicMock())
+    _floor_monkeypatch.setattr(chat_fork, "sel", lambda: MagicMock())
+    _floor_monkeypatch.setattr(sc, "sel", lambda: MagicMock())
 
 
 def _key(slot) -> str:
@@ -312,6 +315,18 @@ def test_an_agent_fork_keeps_the_sources_color(tmp_path):
     assert state.get_slot(result["target"]).color_index == 4
 
 
+def test_an_agent_fork_of_a_worker_keeps_its_trigger_list(tmp_path):
+    """A worker splitting its own work keeps the skills its conductor listed for it,
+    as the Fork button's child does (``test_fork_keeps_worker_trigger_list.py``)."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1", agent=Path(WORKER_AGENT_FILENAME).stem)
+    caller.trigger_skills = ("pr-procedure",)
+
+    result = _fork(state, caller)
+
+    assert state.get_slot(result["target"]).trigger_skills == ("pr-procedure",)
+
+
 def test_an_unknown_folder_refuses_the_whole_fork(tmp_path):
     state = _make_state(tmp_path)
     caller = _seed(state, "chat-1")
@@ -338,9 +353,9 @@ def test_the_child_takes_the_callers_posture_and_nothing_narrower(tmp_path):
     assert not getattr(child, "_trust_scope", "")
 
 
-def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
-    """A conductor card's "Trust this crew member" covers that member's own tools
-    only (``trust_carries``), so a fork it opens starts without it."""
+def test_a_card_scoped_trust_is_carried_into_a_fork(tmp_path):
+    """A crew member trusted from its conductor's card starts the sessions it opens
+    trusted (``trust_carries``), and the fork's Trust is its own."""
     state = _make_state(tmp_path)
     caller = _seed(state, "chat-1")
     caller._trust = True
@@ -348,7 +363,7 @@ def test_a_card_scoped_trust_is_not_carried_into_a_fork(tmp_path):
 
     child = state.get_slot(_fork(state, caller)["target"])
 
-    assert child._trust is False
+    assert child._trust is True
     assert getattr(child, "_trust_card_scoped", False) is False
 
 
@@ -690,6 +705,7 @@ def test_the_human_fork_route_still_reports_its_full_body(tmp_path, monkeypatch)
         "key",
         "title",
         "messages",
+        "openers_omitted",
         "prompt",
         "folder_id",
         "pinned",
@@ -826,12 +842,12 @@ class TestTheTool:
         _, dash = _tool({}, _OK)
         (post,) = dash.requests
         assert post.path == "/api/session-control/fork"
-        assert post.body == {"source": "", "title": ""}
+        assert without_once_fields(post.body) == {"source": "", "title": ""}
         assert post.session_key == "dashboard:chat-1-100"
 
     def test_source_title_and_fork_point_are_forwarded(self):
         _, dash = _tool({"source": "chat-2", "title": "cluster 3", "at_message_index": 7}, _OK)
-        assert dash.requests[-1].body == {
+        assert without_once_fields(dash.requests[-1].body) == {
             "source": "chat-2",
             "title": "cluster 3",
             "at_message_index": 7,

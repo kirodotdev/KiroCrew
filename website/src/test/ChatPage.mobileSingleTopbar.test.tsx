@@ -23,10 +23,10 @@ import { render, act, screen, fireEvent, within, cleanup } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { sseSlots, sseConnected } from '../store/dashboardSlice'
-import { setActiveSlot } from '../store/chatSlice'
+import { resumeFromHistory, setActiveSlot } from '../store/chatSlice'
 import { MobileNavRailContext, type MobileNavRailOptions } from '../components/MobileNavRailContext'
 
 vi.mock('framer-motion', async (importOriginal) => {
@@ -59,7 +59,6 @@ vi.mock('../pages/chat/ChatSettings', () => ({
   loadChatConfig: () => ({ contentWidth: 'compact' }),
   CONTENT_WIDTH: { compact: { messages: '800px', input: '816px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } },
 }))
-vi.mock('../hooks/usePanelState', () => ({ usePanelState: () => ({ isOpen: false, openPanel: vi.fn(), closePanel: vi.fn() }), useDiffPanel: () => ({ isOpen: false, filePath: '', original: '', modified: '', openDiff: vi.fn(), closeDiff: vi.fn() }) }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
@@ -97,6 +96,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 
 /** The shell's side of the hand-off: the two slot elements, as `App.tsx`
  *  renders them on the phone chat route. Appended to `document.body` so the
@@ -116,12 +116,12 @@ const railSpy = vi.fn((opts: MobileNavRailOptions) => (
   </nav>
 ))
 
-function renderChat({ rail = true }: { rail?: boolean } = {}) {
+function renderChat({ rail = true, open = true }: { rail?: boolean; open?: boolean } = {}) {
   const store = createTestStore()
   act(() => {
     store.dispatch(sseConnected())
     store.dispatch(sseSlots([{ key: 'slot-0', title: 'Liquid Glass Library Recap' }] as never))
-    store.dispatch(setActiveSlot('slot-0'))
+    if (open) store.dispatch(setActiveSlot('slot-0'))
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(
@@ -129,7 +129,7 @@ function renderChat({ rail = true }: { rail?: boolean } = {}) {
       <Provider store={store}>
         <ThemeProvider>
           <MobileNavRailContext.Provider value={rail ? railSpy : null}>
-            <MemoryRouter initialEntries={['/chat?sid=slot-0']}>
+            <MemoryRouter initialEntries={[open ? '/chat?sid=slot-0' : '/chat']}>
               <Routes><Route path="/chat/:slug?" element={<ChatPage />} /></Routes>
             </MemoryRouter>
           </MobileNavRailContext.Provider>
@@ -146,6 +146,7 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 })
     localStorage.clear()
     railSpy.mockClear()
+    vi.mocked(api.resumeChatSlot).mockReset()
   })
   afterEach(() => {
     cleanup()
@@ -173,6 +174,8 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     // Rename and Auto-title keep a touch home: both are items of that menu.
     fireEvent.pointerDown(menu, { button: 0, ctrlKey: false })
     fireEvent.click(menu)
+    // Both sit in that menu's Title submenu.
+    await openSessionSubmenu('session-menu-title')
     expect(await screen.findByRole('menuitem', { name: /Rename/ })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: /^Regenerate title/ })).toBeInTheDocument()
     // Pop out is NOT here: the bar's trailing ⋯ menu is the phone's window
@@ -189,6 +192,22 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     // (an empty chat renders the welcome view and no transcript at all, which
     // is also spacer-free).
     expect(document.querySelector('.chat-container > .h-16')).toBeNull()
+  })
+
+  it('names a closed session that opens with no chat open in the bar, where its title stays', () => {
+    vi.mocked(api.resumeChatSlot).mockReturnValue(new Promise(() => {}))
+    const { slot, trail } = mountShellSlots()
+    const store = renderChat({ open: false })
+    act(() => { void store.dispatch(resumeFromHistory({ key: 'dashboard_chat-9-900', title: 'Closed plan' })) })
+    const title = within(slot).getByTestId('mobile-topbar-title')
+    expect(title).toHaveTextContent('Closed plan')
+    expect(screen.getAllByText('Closed plan')).toHaveLength(1)
+    // Its menu and the ⋯ menu are held, and drawn faint; the way to the sessions list is not.
+    const more = within(trail).getByTestId('mobile-topbar-more')
+    expect([title, more].map(el => el.closest('[inert]') !== null)).toEqual([true, true])
+    expect([title.querySelector('svg')!, more].map(el => el.classList.contains('opacity-30'))).toEqual([true, true])
+    expect(within(title).getByText('Closed plan').closest('.opacity-30')).toBeNull()
+    expect(within(slot).getByTestId('mobile-topbar-sessions-toggle').closest('[inert], .opacity-30')).toBeNull()
   })
 
   it('puts the overflow menu after the bell and carries pop-out + activity panel in it', async () => {

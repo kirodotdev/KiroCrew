@@ -3,9 +3,9 @@ title: One reroute-first ask policy for every crew kind
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-15
-last-audited: 2026-11-15
-audited-at: 0fc6bc69d6
-doc-pr: null
+last-audited: 2026-11-19
+audited-at: fc89562d69
+doc-pr: 37623
 implementation-prs: [37609]
 tracking-issues: [37606]
 supersedes: []
@@ -119,7 +119,8 @@ state, two batches per host, no Bot lessons). The rule-text causes were:
 
 1. **Reroute first.** When a step is blocked or fails, take another allowed
    path. Example in the text: a refused push to a protected branch goes to a
-   feature branch and a pull request.
+   feature branch and a pull request, or to the repository's own review tool
+   where it uses one instead.
 2. **Act on a clear best option** and report what you did.
 3. **The five ask cases**, stated once: (a) credentials, a sign-in or a
    permission only the person can grant; (b) spending money or credits past
@@ -142,8 +143,10 @@ allowed path before `blocked` or `question`, and set `needs_human` only for
 
 ### 5.2 Where it is read
 
-Every CRITICAL RULES variant carries `ASK_CORE`. The four kinds carry it again
-at agent rank, so neither a lesson nor a session line can outrank it:
+Every CRITICAL RULES variant carries `ASK_CORE`, or points at the copy in the
+session's own agent prompt when the same build sends it there or the harness's
+record holds it. The four kinds carry it at agent rank, so neither a lesson nor
+a session line can outrank it:
 
 | kind | seam | text |
 |---|---|---|

@@ -14,14 +14,23 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from kiro_crew.config.loader import config_dir
+from kiro_crew.dashboard.theme_css_layout import (  # noqa: F401 -- re-exported
+    _THEME_OVERLAY_MAX_ZINDEX,
+    _css_bad_token,
+    _css_comment_spans,
+    _css_external_image_set,
+    _css_strip_comments,
+    _decode_css_escapes,
+    _overrides_layout_violation,
+)
 from kiro_crew.hooks import safe_read_file_bytes_nolink
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.slugs import slug_hash_fallback
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, wide_bom_reason
 
 # ── Custom Themes — validation & parsing core ──
 
@@ -102,6 +111,9 @@ _THEME_CSS_VARS = (
     "--term-fg",
     "--term-cursor",
     "--term-selection",
+    # The lit top/bottom band of the Liquid Glass panes. Optional: omitted keeps
+    # the polarity default from liquid-glass.css.
+    "--glass-band-plain",
 )
 
 
@@ -267,7 +279,6 @@ def _safe_theme_slug(slug: str) -> str | None:
 # containment check so nothing resolves outside the theme directory.
 
 _THEME_MANIFEST_NAME = "theme.json"
-# variables.json may live at the top level or under styles/ (relative POSIX).
 _THEME_VARIABLES_REL = ("variables.json", "styles/variables.json")
 # VCS/meta files tolerated (not counted, not rejected, not copied into the store)
 # so a cloned repo or a folder carrying LICENSE validates cleanly.
@@ -308,6 +319,9 @@ _THEME_MAX_FONTS = 6
 # is proportional.
 _THEME_FONT_ROLES = frozenset({"sans", "mono"})
 _THEME_FONT_DEFAULT_ROLE = "sans"
+# theme.json `settingsTiles`: the Settings icon tiles keep the fixed system hues
+# (the default, first) or take the pack's palette roles (buildCustomThemeCss).
+_THEME_SETTINGS_TILES = ("fixed", "palette")
 # Font tokens a pack must NOT declare in overrides.css. Declaring them there
 # lands the font on <body>, below where the Font Family preference is applied,
 # which silently swallows the user's Mono/System choice. The supported route is
@@ -381,26 +395,21 @@ _THEME_CSS_DENY_RE = re.compile(
 # just the minimal decode needed so the known evasion families can't hide the
 # tokens.
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", re.DOTALL)
 
 
-def _decode_css_escapes(s: str) -> str:
-    """Decode CSS escape sequences (``\\75`` → ``u``, ``\\.`` → the char) as a
-    browser tokenizer would, so the denylist sees the real tokens."""
-    def _repl(m: "re.Match[str]") -> str:
-        if m.group(1) is not None:
-            try:
-                return chr(int(m.group(1), 16))
-            except (ValueError, OverflowError):
-                return ""
-        return m.group(2) or ""
-    return _CSS_ESCAPE_RE.sub(_repl, s)
-
-
-def _css_denylist_normalize(s: str) -> str:
+def _css_denylist_normalize(s: str) -> tuple[str, str]:
     """Strip comments + decode escapes — the two browser-tokenizer steps a pack
-    could exploit to hide a denylisted token (external url(), expression(), …)."""
-    return _decode_css_escapes(_CSS_COMMENT_RE.sub("", s))
+    could exploit to hide a denylisted token (external url(), expression(), …).
+
+    Two readings, and the denylist runs on both. The string-aware strip is what
+    the browser reads: a quoted ``/*`` opens no comment, so it cannot swallow the
+    text up to a later real comment and hide an escaped token there. The plain
+    regex strip is the older, wider reading and stays as a second pass, so
+    nothing it refused passes now."""
+    return (
+        _decode_css_escapes(_css_strip_comments(s, "")),
+        _decode_css_escapes(_CSS_COMMENT_RE.sub("", s)),
+    )
 
 
 _THEME_CSS_FORBIDDEN = ("iframe", "script", "[data-auth]", ".token", ".credential", "#app-root")
@@ -434,7 +443,6 @@ _THEME_OVERLAY_ANIMATIONS = frozenset({"continuous", "once", "none"})
 _THEME_OVERLAY_TRIGGER_RE = re.compile(r"^(continuous|activate|idle-[0-9]{1,3}s)$")
 _THEME_OVERLAY_DEFAULT_POSITION = "fullscreen"
 _THEME_OVERLAY_DEFAULT_ZINDEX = 40
-_THEME_OVERLAY_MAX_ZINDEX = 9999
 _THEME_OVERLAY_DEFAULT_ANIMATION = "continuous"
 _THEME_OVERLAY_DEFAULT_TRIGGER = "continuous"
 # "behind" paints under the nav/chat/panels; it must be click-through because
@@ -506,6 +514,25 @@ _THEME_AUDIO_SRC_RE = re.compile(r"^(?:audio/)?([a-z0-9_-]{1,64}\.(?:mp3|ogg|wav
 def _installed_theme_dir(slug: str) -> Path:
     """Directory for an *installed* theme: ``_themes_dir()/<slug>/``."""
     return _themes_dir() / slug
+
+
+#: Packs that ship with Kiro Crew, read-only, under ``kiro_crew/official_themes/<slug>/``.
+_OFFICIAL_THEMES_DIR = Path(__file__).resolve().parent.parent / "official_themes"
+_OFFICIAL_THEME_SLUGS = ("kiro-christmas", "kiro-new-year")
+
+
+def _theme_pack_dir(slug: str) -> Path:
+    """Directory to READ a pack from: the person's own copy, else the official one.
+
+    A pack installed under an official slug wins, so installing one keeps working
+    and deleting it brings the official pack back. Their copy counts when it has a
+    manifest, as in the theme list, so a half-deleted one does not. Writes use
+    :func:`_installed_theme_dir`, never this.
+    """
+    own = _installed_theme_dir(slug)
+    if slug in _OFFICIAL_THEME_SLUGS and not (own / _THEME_MANIFEST_NAME).is_file():
+        return _OFFICIAL_THEMES_DIR / slug
+    return own
 
 
 def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:
@@ -587,16 +614,47 @@ def _classify_theme_file(rel: str) -> tuple[str | None, int]:
     return None, 0
 
 
-# overrides.css layout denylist (§4.2/§5.1). Decorative full-bleed pseudo-
-# elements are exempt from the interaction/viewport-cover rejections — this is
-# the decorative-scanline idiom (``body::before,body::after{position:fixed;
-# inset:0;pointer-events:none}``), inert decoration that MUST still validate.
-_THEME_DECORATIVE_PSEUDO = frozenset(
-    {"body::before", "body::after", "body:before", "body:after"}
+_THEME_LAYOUT_HINT = (
+    "a pack may hold theme.json, variables.json, readme.md, persona.md (level 2) and "
+    "the folders styles/, styles/fonts/ (level 1), branding/ (level 1), loader/ "
+    "(level 1), overlays/, topbar/ and audio/ (level 2); see the theme-pack-authoring skill"
 )
-_CSS_ZERO_VALUES = frozenset(
-    {"0", "0px", "0rem", "0em", "0%", "0vh", "0vw", "0vmin", "0vmax"}
-)
+# The folders the optional manifest declaration checks read.
+_DECL_DIRS = frozenset({"overlays", "topbar", "loader", "audio"})
+
+
+def _refused_entry(rel: str, is_dir: bool) -> str:
+    """The problem line for an unexpected pack entry, with where it belongs."""
+    where = _theme_entry_hint(rel, is_dir)
+    kind = "directory" if is_dir else "file"
+    return f"unexpected {kind} in theme: '{rel}'" + (f" ({where})" if where else "")
+
+
+def _theme_entry_hint(rel: str, is_dir: bool) -> str:
+    """Say where a refused pack entry belongs, or ``""`` when no folder fits or it is there."""
+    leaf = rel.rsplit("/", 1)[-1]
+    ext = leaf.rsplit(".", 1)[-1] if "." in leaf else ""
+    where = ""
+    if is_dir:
+        if leaf in ("sounds", "sound", "sfx", "music"):
+            where = "sounds go in audio/ (level 2)"
+        elif leaf in ("assets", "html"):
+            where = "HTML overlays go in overlays/ and images in branding/ or loader/"
+        elif leaf == "fonts":
+            where = "fonts go in styles/fonts/ (level 1)"
+    elif rel.startswith("topbar/"):
+        where = "topbar/ holds only dark.html and light.html"
+    elif ext in ("mp3", "ogg", "wav"):
+        where = "sounds go in audio/ (level 2)"
+    elif ext == "html":
+        where = "HTML overlays go in overlays/ (level 2)"
+    elif ext in ("woff2", "ttf"):
+        where = "fonts go in styles/fonts/ (level 1)"
+    elif leaf.startswith("loader."):
+        where = "loader art goes in loader/ (level 1)"
+    elif rel.startswith("branding/"):
+        where = "branding/ holds logo, favicon, wordmark, welcome, splash and preview images"
+    return "" if f" in {rel.rpartition('/')[0]}/ " in where else where
 
 
 def _css_skip_string(text: str, i: int) -> int:
@@ -673,10 +731,11 @@ def _css_read_block_body(text: str, i: int) -> tuple[str, int]:
 
 
 def _scan_css_blocks(text: str):
-    """Yield ``(prelude, body)`` for each top-level ``{...}`` block in ``text``.
+    """Yield ``(prelude, body, body_start)`` for each top-level ``{...}`` block.
 
     ``prelude`` is the raw text since the previous block/brace; ``body`` is the
-    raw block content. String/url/comment-stripped text is expected; braces
+    raw block content, which starts at offset ``body_start`` of ``text``.
+    String/url/comment-stripped text is expected; braces
     inside strings or ``url()`` are ignored so splitting happens on real
     top-level braces only.
     """
@@ -693,9 +752,10 @@ def _scan_css_blocks(text: str):
             continue
         if c == "{":
             prelude = text[prelude_start:i]
-            body, i = _css_read_block_body(text, i + 1)
+            body_start = i + 1
+            body, i = _css_read_block_body(text, body_start)
             prelude_start = i
-            yield prelude, body
+            yield prelude, body, body_start
             continue
         if c == "}":
             # Stray/unbalanced close brace — reset the prelude and move on.
@@ -764,11 +824,14 @@ def _css_split_top_level(text: str, sep: str) -> list[str]:
 
 
 def _iter_css_rules(text: str):
-    """Yield ``(selectors, decls)`` for each flat CSS rule in ``text``.
+    """Yield ``(selectors, decls, offset, head)`` for each flat CSS rule in ``text``.
 
     Comments are stripped first. ``selectors`` is the comma-split, lowercased
     selector group; ``decls`` is a list of ``(prop, value)`` with prop
     lowercased and value lowered + stripped of a trailing ``!important``.
+    ``head`` is the rule's own selector text, without a ``;``-ended statement
+    (``@charset "x";``) before it, and ``offset`` is where ``head`` starts in
+    the comment-stripped text (``_css_line_of`` turns it into a line of ``text``).
 
     The tokenizer is a string-aware state machine: it splits on real top-level
     braces only, treating ``{``/``}``/``;`` inside quoted strings and ``url()``
@@ -776,82 +839,118 @@ def _iter_css_rules(text: str):
     truncate a rule, and legit values containing braces are not false-rejected.
     At-rule groups whose body contains nested rules (``@media``) are flattened:
     their inner rules are yielded and the group prelude itself is not, so a
-    consumer only ever sees leaf rules.
+    consumer only ever sees leaf rules. A style rule that nests rules (CSS
+    Nesting) yields its own declarations, then each inner rule under the
+    selector the browser resolves it to.
     """
-    stripped = _CSS_COMMENT_RE.sub(" ", text)
+    stripped = _css_strip_comments(text)
     yield from _iter_css_rules_level(stripped)
 
 
-def _iter_css_rules_level(text: str):
-    for prelude, body in _scan_css_blocks(text):
-        if _css_has_top_level_brace(body):
-            # At-rule group (e.g. @media): recurse into its nested rules and do
-            # not emit the group prelude, so a consumer only sees leaf rules.
-            yield from _iter_css_rules_level(body)
+# `! important` with whitespace between the two tokens is valid CSS priority.
+_CSS_IMPORTANT_RE = re.compile(r"!\s*important\s*$")
+
+
+def _css_parse_decls(body: str) -> list[tuple[str, str]]:
+    decls: list[tuple[str, str]] = []
+    for chunk in _css_split_top_level(body, ";"):
+        if ":" not in chunk:
             continue
-        selectors = [s.strip().lower() for s in _css_split_top_level(prelude, ",") if s.strip()]
+        prop, _, val = chunk.partition(":")
+        prop = prop.strip().lower()
+        val = _CSS_IMPORTANT_RE.sub("", val.strip().lower()).strip()
+        if prop and val:
+            decls.append((prop, val))
+    return decls
+
+
+def _css_own_decls(body: str) -> list[tuple[str, str]]:
+    """The declarations of a block that also holds blocks: the text outside them."""
+    own: list[str] = []
+    pos = 0
+    for _inner_prelude, inner_body, inner_start in _scan_css_blocks(body):
+        own.append(";".join(_css_split_top_level(body[pos:inner_start - 1], ";")[:-1]))
+        pos = inner_start + len(inner_body) + 1
+    own.append(body[pos:])
+    return _css_parse_decls(";".join(own))
+
+
+# Caps on what nested selectors resolve to: each level multiplies the list (comma
+# lists) and copies the parent once per `&`, so both the count and the total text
+# would otherwise grow per level past what a 100 KB file should cost. No legit
+# pack comes near either cap.
+_CSS_NESTED_SELECTOR_CAP = 256
+_CSS_NESTED_SELECTOR_TEXT_CAP = 16 * 1024
+
+
+class _CssNestingTooWide(ValueError):
+    """Nested selectors resolved past ``_CSS_NESTED_SELECTOR_CAP`` or its text cap."""
+
+
+def _css_resolve_nested(parents: list[str] | None, selectors: list[str]) -> list[str]:
+    """A CSS Nesting selector as the browser reads it: ``&`` is the parent, and an
+    inner selector without ``&`` is a descendant of it (``.x`` → ``parent .x``)."""
+    if not parents:
+        return selectors
+    if len(parents) * len(selectors) > _CSS_NESTED_SELECTOR_CAP:
+        raise _CssNestingTooWide("overrides.css nests selector lists too deeply")
+    # Projected size before any string is built.
+    total = sum(
+        len(s) + s.count("&") * (len(p) - 1) if "&" in s else len(p) + 1 + len(s)
+        for p in parents
+        for s in selectors
+    )
+    if total > _CSS_NESTED_SELECTOR_TEXT_CAP:
+        raise _CssNestingTooWide("overrides.css nests selector lists too deeply")
+    return [s.replace("&", p) if "&" in s else f"{p} {s}" for p in parents for s in selectors]
+
+
+def _iter_css_rules_level(text: str, base: int = 0, parents: list[str] | None = None):
+    for prelude, body, body_start in _scan_css_blocks(text):
+        head = _css_split_top_level(prelude, ";")[-1].lstrip()
+        offset = base + body_start - 1 - len(head)
+        nested = _css_has_top_level_brace(body)
+        if head.startswith("@"):
+            if parents:
+                # A conditional group straight inside a style rule holds the
+                # parent's own declarations (`.x { @media … { display:none } }`),
+                # beside any rules it nests.
+                yield parents, (_css_own_decls(body) if nested else _css_parse_decls(body)), offset, head
+            if nested:
+                # At-rule group (e.g. @media): recurse into its nested rules and do
+                # not emit the group prelude, so a consumer only sees leaf rules.
+                yield from _iter_css_rules_level(body, base + body_start, parents)
+            elif not parents:
+                at_sel = [s.strip().lower() for s in _css_split_top_level(head, ",") if s.strip()]
+                yield at_sel, _css_parse_decls(body), offset, head
+            continue
+        selectors = [s.strip().lower() for s in _css_split_top_level(head, ",") if s.strip()]
+        selectors = _css_resolve_nested(parents, selectors)
         if not selectors:
             continue
-        decls: list[tuple[str, str]] = []
-        for chunk in _css_split_top_level(body, ";"):
-            if ":" not in chunk:
-                continue
-            prop, _, val = chunk.partition(":")
-            prop = prop.strip().lower()
-            val = val.strip().lower()
-            if val.endswith("!important"):
-                val = val[: -len("!important")].strip()
-            if prop and val:
-                decls.append((prop, val))
-        yield selectors, decls
+        if not nested:
+            yield selectors, _css_parse_decls(body), offset, head
+            continue
+        # CSS Nesting: a style rule holding rules is still a style rule, and the
+        # browser applies its OWN declarations (the text outside the inner
+        # blocks) as well as the inner rules. Check both.
+        yield selectors, _css_own_decls(body), offset, head
+        yield from _iter_css_rules_level(body, base + body_start, selectors)
 
 
-def _css_len_ge(val: str, unit: str, threshold: float) -> bool:
-    """True if ``val`` is ``<n><unit>`` with ``n >= threshold`` (e.g. 50vw)."""
-    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)" + unit, val.strip())
-    return m is not None and float(m.group(1)) >= threshold
+def _refusal_excerpt(s: str) -> str:
+    """Pack text quoted in a refusal: one line, at most 80 characters."""
+    s = " ".join(s.split())
+    return s if len(s) <= 80 else s[:77] + "..."
 
 
-def _overrides_layout_violation(
-    selectors: list[str], decls: list[tuple[str, str]]
-) -> str | None:
-    """Return an error if a single overrides.css rule breaks the layout denylist.
-
-    A rule whose selector group is ENTIRELY decorative pseudo-elements
-    (``body::before`` / ``body::after``) is exempt from the pointer-events:none
-    and viewport-covering position:fixed rejections.
-    """
-    decorative = all(s in _THEME_DECORATIVE_PSEUDO for s in selectors)
-    d: dict[str, str] = {}
-    for prop, val in decls:
-        d[prop] = val  # last-wins within a block, mirroring the CSS cascade
-    if "z-index" in d:
-        m = re.search(r"-?[0-9]+", d["z-index"])
-        if m and int(m.group(0)) > _THEME_OVERLAY_MAX_ZINDEX:
-            return f"overrides.css sets z-index above {_THEME_OVERLAY_MAX_ZINDEX}"
-    if d.get("display") == "none":
-        return "overrides.css uses display:none (hides functional elements)"
-    if d.get("pointer-events") == "none" and not decorative:
-        return "overrides.css uses pointer-events:none on a non-decorative selector"
-    if d.get("position") == "fixed":
-        covers = False
-        if "inset" in d and all(tok in _CSS_ZERO_VALUES for tok in d["inset"].split()):
-            covers = True
-        elif all(k in d and d[k] in _CSS_ZERO_VALUES for k in ("top", "right", "bottom", "left")):
-            covers = True
-        elif _css_len_ge(d.get("width", ""), "vw", 50):
-            covers = True
-        elif _css_len_ge(d.get("height", ""), "vh", 50):
-            covers = True
-        # A viewport-covering fixed layer is only permitted as an INERT decorative
-        # pseudo-element — i.e. decorative AND pointer-events:none (the scanline
-        # idiom). A decorative body::before/::after WITHOUT pointer-events:none
-        # would be a full-viewport CLICK-INTERCEPTOR in the main (non-sandboxed,
-        # non-consent-gated) document — the UI-redress vector the exemption must
-        # not open. Non-decorative viewport-covering fixed stays rejected too.
-        if covers and not (decorative and d.get("pointer-events") == "none"):
-            return "overrides.css uses a viewport-covering position:fixed rule"
-    return None
+def _css_line_of(text: str, offset: int) -> int:
+    """1-based line of ``text`` at ``offset`` of ``_css_strip_comments(text)``."""
+    for start, end in _css_comment_spans(text):
+        if start >= offset:
+            break
+        offset += end - start - 1  # the comment was replaced by one space
+    return text.count("\n", 0, offset) + 1
 
 
 def _overrides_font_violation(
@@ -925,25 +1024,48 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
     the pin, so the preference is protected either way; refusing the *install* is
     what keeps the manifest the single route for new packs.
     """
-    if _THEME_CSS_DENY_RE.search(text) or _THEME_CSS_DENY_RE.search(
-        _css_denylist_normalize(text)
-    ):
+    m = _THEME_CSS_DENY_RE.search(text)
+    if m:
+        line = text.count("\n", 0, m.start()) + 1
+        found = _refusal_excerpt(m.group(0))
+        return f"overrides.css uses a forbidden pattern on line {line}: {found}"
+    m = next(
+        filter(None, (_THEME_CSS_DENY_RE.search(n) for n in _css_denylist_normalize(text))),
+        None,
+    )
+    if m:
         return (
-            "overrides.css uses a forbidden pattern (@import / external url() / "
-            "expression() / javascript: / -moz-binding)"
+            "overrides.css uses a forbidden pattern written with CSS comments or "
+            f"escapes: {_refusal_excerpt(m.group(0))}"
+        )
+    # String boundaries are read on the raw (comment-stripped) text, so an escaped
+    # quote cannot move them; a function name written with escapes is refused.
+    stripped = _css_strip_comments(text)
+    bad = _css_bad_token(stripped)
+    if bad:
+        return f"overrides.css holds {bad}; the browser would read it differently"
+    image_found = _css_external_image_set(stripped)
+    if image_found:
+        return (
+            "overrides.css loads an image through image-set() it cannot check: "
+            f"{_refusal_excerpt(image_found)}"
         )
     low = text.lower()
     for sel in _THEME_CSS_FORBIDDEN:
-        if sel in low:
-            return f"overrides.css targets a forbidden selector: {sel}"
-    for selectors, decls in _iter_css_rules(text):
-        violation = _overrides_layout_violation(selectors, decls)
-        if violation:
-            return violation
-        if enforce_font_pins:
-            violation = _overrides_font_violation(selectors, decls)
+        at = low.find(sel)
+        if at != -1:
+            line = low.count("\n", 0, at) + 1
+            return f"overrides.css targets a forbidden selector on line {line}: {sel}"
+    try:
+        for selectors, decls, offset, head in _iter_css_rules(text):
+            violation = _overrides_layout_violation(selectors, decls)
+            if not violation and enforce_font_pins:
+                violation = _overrides_font_violation(selectors, decls)
             if violation:
-                return violation
+                rule = _refusal_excerpt(head)
+                return f"{violation}, in '{rule}' on line {_css_line_of(text, offset)}"
+    except _CssNestingTooWide as exc:
+        return str(exc)
     return None
 
 
@@ -953,12 +1075,29 @@ def _validate_overlay_html(text: str, name: str) -> str | None:
     Defense-in-depth only — the runtime CSP + sandboxed iframe are the real
     control (see the _THEME_HTML_DENY_RE note). Rejects the obvious mistakes.
     """
-    if _THEME_HTML_DENY_RE.search(text):
-        return (
-            f"'{name}' uses a forbidden pattern (external <script src>, fetch/XHR "
-            "to a URL, or cookie/localStorage/sessionStorage access)"
-        )
+    m = _THEME_HTML_DENY_RE.search(text)
+    if m:
+        line = text.count("\n", 0, m.start()) + 1
+        return f"'{name}' uses a forbidden pattern on line {line}: {_refusal_excerpt(m.group(0))}"
     return None
+
+
+def _read_pack_text(entry: Path, rel: str, *, installing: bool) -> tuple[str, str | None]:
+    """A pack text file as ``(text, error)``; *error* is set only when installing.
+
+    A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>`` writes
+    UTF-16LE with a mark) decodes as UTF-8 into text with a NUL after every
+    character, which the content validators then judge on its wording. An
+    install is refused naming the file and the encoding instead. A pack that
+    is already installed keeps loading on read, so the refusal is opt-in like
+    the other install-only rules (see ``_validate_theme_dir``).
+    """
+    raw = entry.read_bytes()
+    reason = wide_bom_reason(raw) if installing else None
+    # ``read_text`` translated CRLF and a lone CR to LF, which the persona length
+    # cap counted; keep that so a pack that fit the cap still does.
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return text, (f"{rel}: {reason}" if reason is not None else None)
 
 
 def _validate_persona(text: str) -> str | None:
@@ -1051,7 +1190,7 @@ def _validate_overlay_decls(manifest: dict[str, Any], theme_dir: Path) -> str | 
         if rel != f"overlays/{oid}.html":
             return f"overlay '{oid}' 'src' must be overlays/{oid}.html"
         pos = entry.get("position", _THEME_OVERLAY_DEFAULT_POSITION)
-        if pos not in _THEME_OVERLAY_POSITIONS:
+        if not isinstance(pos, str) or pos not in _THEME_OVERLAY_POSITIONS:
             return f"overlay '{oid}' has invalid position: {pos!r}"
         z = entry.get("zIndex", _THEME_OVERLAY_DEFAULT_ZINDEX)
         if not isinstance(z, int) or isinstance(z, bool) or not (0 <= z <= _THEME_OVERLAY_MAX_ZINDEX):
@@ -1065,7 +1204,7 @@ def _validate_overlay_decls(manifest: dict[str, Any], theme_dir: Path) -> str | 
         if layer == "behind" and pe:
             return f"overlay '{oid}' on the behind layer must not set pointerEvents"
         anim = entry.get("animation", _THEME_OVERLAY_DEFAULT_ANIMATION)
-        if anim not in _THEME_OVERLAY_ANIMATIONS:
+        if not isinstance(anim, str) or anim not in _THEME_OVERLAY_ANIMATIONS:
             return f"overlay '{oid}' has invalid animation: {anim!r}"
         trig = entry.get("trigger", _THEME_OVERLAY_DEFAULT_TRIGGER)
         if not isinstance(trig, str) or not _THEME_OVERLAY_TRIGGER_RE.fullmatch(trig):
@@ -1267,13 +1406,56 @@ def _validate_theme_dir(
     per-value CSS sanitisation match editor-created themes.
 
     ``installing`` marks the install path, where a pack may still be REFUSED
-    for pinning the UI font in ``overrides.css``, or for a ``fonts`` entry
-    declaring an unrecognised ``role``. This function also runs when an
-    already-installed pack is re-read (the theme-detail route), and a pack
-    that predates either rule must keep loading there — so both layers are
-    opt-in rather than applied to every read. See ``_validate_overrides_css``
+    for pinning the UI font in ``overrides.css``, for a ``fonts`` entry
+    declaring an unrecognised ``role``, or for a text file saved as UTF-16 or
+    UTF-32. This function also runs when an already-installed pack is re-read
+    (the theme-detail route), and a pack that predates any of these rules must
+    keep loading there — so each layer is opt-in rather than applied to every
+    read. See ``_validate_overrides_css``
     and ``_theme_asset_descriptor``.
+
+    Layout problems (a missing ``formatVersion``, a refused folder or file, a
+    missing ``variables.json``) do not stop the walk: every one found is
+    reported in the same error, joined with ``"; "``, so an author fixes the
+    pack in one pass.
     """
+    problems: list[str] = []
+    summary, err = _check_theme_dir(path, installing=installing, problems=problems)
+    if err:
+        problems.append(err)
+    if problems:
+        if any(p.startswith("unexpected ") for p in problems):
+            problems.append(_THEME_LAYOUT_HINT)
+        return None, "; ".join(dict.fromkeys(problems))
+    return summary, None
+
+
+def _check_pack_file_content(entry: Path, rel: str, category: str, installing: bool) -> str | None:
+    """Run the security-sensitive content check for one classified pack file."""
+    if category in ("overrides", "overlay", "topbar", "persona"):
+        text, c_err = _read_pack_text(entry, rel, installing=installing)
+        if c_err:
+            return c_err
+        if category == "overrides":
+            return _validate_overrides_css(text, enforce_font_pins=installing)
+        if category == "persona":
+            return _validate_persona(text)
+        return _validate_overlay_html(text, rel)
+    if category in ("audio", "audio_ambient"):
+        try:
+            with entry.open("rb") as fh:
+                head = fh.read(16)
+        except OSError:
+            return f"cannot read '{rel}'"
+        if not _sniff_audio(head):
+            return f"'{rel}' is not a valid audio file"
+    return None
+
+
+def _check_theme_dir(
+    path: Path, *, installing: bool, problems: list[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run ``_validate_theme_dir``'s checks, appending layout problems to ``problems``."""
     if not path.is_dir() or is_link_or_junction(path):
         return None, "theme path is not a directory"
     root = path.resolve()
@@ -1293,33 +1475,40 @@ def _validate_theme_dir(
     # supported one is a forward-incompatible pack.
     fmt = manifest.get("formatVersion")
     if not isinstance(fmt, int) or isinstance(fmt, bool):
-        return None, (
+        problems.append(
             f'theme.json must declare "formatVersion" '
             f"(integer; current version is {_THEME_FORMAT_VERSION})"
         )
-    if fmt > _THEME_FORMAT_VERSION:
+    elif fmt > _THEME_FORMAT_VERSION:
         return None, (
             f"this pack requires a newer version of Kiro Crew "
             f"(pack formatVersion {fmt}, supported {_THEME_FORMAT_VERSION})"
         )
-    if fmt < 1:
-        return None, 'theme.json "formatVersion" must be a positive integer (>= 1)'
+    elif fmt < 1:
+        problems.append('theme.json "formatVersion" must be a positive integer (>= 1)')
     level = manifest.get("level", 0)
     if (
         not isinstance(level, int)
         or isinstance(level, bool)
         or not (0 <= level <= _THEME_MAX_LEVEL)
     ):
-        return None, f"theme.json 'level' must be 0, 1, or 2 (got {level!r})"
+        problems.append(f"theme.json 'level' must be 0, 1, or 2 (got {level!r})")
+        # Walk as the top level, so only the bad value is reported, not every tier gate.
+        level = _THEME_MAX_LEVEL
     name = manifest.get("name", "")
     if not isinstance(name, str) or not name.strip():
-        return None, "theme.json 'name' is required"
+        problems.append("theme.json 'name' is required")
     emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
     if not isinstance(emoji, str):
-        return None, "theme.json 'emoji' must be a string"
+        problems.append("theme.json 'emoji' must be a string")
+    # Refused at install only, like a bad font role below: the read path keeps an
+    # unknown value loading and treats it as "fixed" (`api_theme_detail`).
+    tiles = manifest.get("settingsTiles", _THEME_SETTINGS_TILES[0])
+    if installing and not (isinstance(tiles, str) and tiles in _THEME_SETTINGS_TILES):
+        problems.append(f"theme.json 'settingsTiles' must be 'fixed' or 'palette' (got {tiles!r})")
     loader_err = _validate_loader_icons(manifest, level)
     if loader_err:
-        return None, loader_err
+        problems.append(loader_err)
 
     # Font role: reject an unrecognised value at INSTALL time only. The read
     # path (`_theme_asset_descriptor`, which this function also feeds when an
@@ -1351,7 +1540,7 @@ def _validate_theme_dir(
                     continue
                 fam = f.get("family")
                 fam_label = fam if isinstance(fam, str) and fam else "<unnamed>"
-                return None, (
+                problems.append(
                     f"font entry '{fam_label}' has role {role!r}; "
                     "valid roles are 'sans' and 'mono'"
                 )
@@ -1366,6 +1555,9 @@ def _validate_theme_dir(
     entries = 0
     fonts = 0
     overlays = 0
+    content_err: str | None = None
+    # Refused folders: their contents are not reported again, one by one.
+    refused: list[str] = []
     for entry in _walk_theme_entries(path):
         rel = entry.relative_to(path).as_posix().lower()
         top = rel.split("/", 1)[0]
@@ -1374,6 +1566,9 @@ def _validate_theme_dir(
         entries += 1
         if entries > max_entries:
             return None, f"too many files in theme (max {max_entries})"
+        # Counted above, so a refused folder cannot outrun the entry cap.
+        if any(rel.startswith(f"{d}/") for d in refused):
+            continue
         if is_link_or_junction(entry):
             return None, f"symlinks are not allowed: {entry.name}"
         try:
@@ -1382,80 +1577,47 @@ def _validate_theme_dir(
             return None, "path escapes theme directory"
         if entry.is_dir():
             if rel not in _THEME_ALLOWED_DIRS:
-                return None, f"unexpected directory in theme: '{rel}'"
-            if _THEME_ALLOWED_DIRS[rel] > level:
-                return None, (
+                refused.append(rel)
+                problems.append(_refused_entry(rel, True))
+            elif _THEME_ALLOWED_DIRS[rel] > level:
+                refused.append(rel)
+                problems.append(
                     f"'{rel}/' requires level {_THEME_ALLOWED_DIRS[rel]}; "
                     f"theme declares level {level}"
                 )
             continue
         category, min_level = _classify_theme_file(rel)
         if category is None:
-            return None, f"unexpected file in theme: '{rel}'"
+            problems.append(_refused_entry(rel, False))
+            continue
         if min_level > level:
-            return None, f"'{rel}' is a Level {min_level} asset; theme declares level {level}"
+            problems.append(f"'{rel}' is a Level {min_level} asset; theme declares level {level}")
+            continue
         cap = _THEME_FILE_CAPS.get(category, _THEME_MAX_FILE_BYTES)
         try:
             sz = entry.stat().st_size
         except OSError:
-            return None, f"cannot stat '{rel}'"
+            content_err = content_err or f"cannot stat '{rel}'"
+            continue
         if sz > cap:
-            return None, f"'{rel}' too large (max {cap} bytes)"
+            content_err = content_err or f"'{rel}' too large (max {cap} bytes)"
+            continue
         total += sz
         if category == "font":
             fonts += 1
             if fonts > _THEME_MAX_FONTS:
-                return None, f"too many fonts (max {_THEME_MAX_FONTS})"
+                content_err = content_err or f"too many fonts (max {_THEME_MAX_FONTS})"
         elif category == "overlay":
             overlays += 1
             if overlays > _THEME_MAX_OVERLAYS:
-                return None, f"too many overlays (max {_THEME_MAX_OVERLAYS})"
-        # Security-sensitive content checks.
-        if category == "overrides":
-            c_err = _validate_overrides_css(
-                entry.read_text(encoding="utf-8", errors="replace"),
-                enforce_font_pins=installing,
-            )
-            if c_err:
-                return None, c_err
-        elif category in ("overlay", "topbar"):
-            c_err = _validate_overlay_html(
-                entry.read_text(encoding="utf-8", errors="replace"), rel
-            )
-            if c_err:
-                return None, c_err
-        elif category == "persona":
-            c_err = _validate_persona(entry.read_text(encoding="utf-8", errors="replace"))
-            if c_err:
-                return None, c_err
-        elif category in ("audio", "audio_ambient"):
-            try:
-                with entry.open("rb") as fh:
-                    head = fh.read(16)
-            except OSError:
-                return None, f"cannot read '{rel}'"
-            if not _sniff_audio(head):
-                return None, f"'{rel}' is not a valid audio file"
+                content_err = content_err or f"too many overlays (max {_THEME_MAX_OVERLAYS})"
+        # Only the first content error is kept; the walk goes on for layout problems.
+        if content_err is None:
+            content_err = _check_pack_file_content(entry, rel, category, installing)
     if total > max_total:
-        return None, f"theme too large (max {max_total} bytes total)"
-
-    # OPTIONAL manifest declarations (§3.1/§3.3). Each returns None when its key
-    # is absent, so a pack that declares nothing (e.g. the bikini sample) keeps
-    # validating purely from its on-disk layout.
-    ov_err = _validate_overlay_decls(manifest, path)
-    if ov_err:
-        return None, ov_err
-    tb_err = _validate_topbar_decls(manifest, path)
-    if tb_err:
-        return None, tb_err
-    li_err = _validate_loader_images(path)
-    if li_err:
-        return None, li_err
-    _audio_desc, au_err = _validate_audio_manifest(path)
-    if au_err:
-        return None, au_err
-
-    # Variables (required at every level) — reuse the colour-data validator.
+        content_err = content_err or f"theme too large (max {max_total} bytes total)"
+    # Variables (required at every level), looked up before the declaration
+    # checks so a missing file is reported beside the walk's problems.
     var_path: Path | None = None
     for var_rel in _THEME_VARIABLES_REL:
         cand = path / var_rel
@@ -1463,21 +1625,49 @@ def _validate_theme_dir(
             var_path = cand
             break
     if var_path is None:
-        return None, "missing variables.json (top-level or under styles/)"
-    variables, err = _read_json_file(var_path, _THEME_FILE_CAPS["variables"])
-    if err:
-        return None, err
-    if not isinstance(variables, dict):
-        return None, "variables.json must be a JSON object"
-    theme_data = {
-        "name": name.strip()[:_THEME_NAME_MAX_LEN],
-        "emoji": emoji,
-        "dark": variables.get("dark", {}),
-        "light": variables.get("light", {}),
-    }
-    data_err = _validate_theme_data(theme_data)
-    if data_err:
-        return None, data_err
+        problems.append("missing variables.json (top-level or under styles/)")
+    if content_err:
+        problems.append(content_err)
+
+    # OPTIONAL manifest declarations (§3.1/§3.3). Each returns None when its key
+    # is absent, so a pack that declares nothing (e.g. the bikini sample) keeps
+    # validating purely from its on-disk layout. Skipped when the walk refused a
+    # folder they read or failed a content check: they would read unchecked files.
+    if not content_err and not {d.split("/")[0] for d in refused} & _DECL_DIRS:
+        problems.extend(
+            e
+            for e in (
+                _validate_overlay_decls(manifest, path),
+                _validate_topbar_decls(manifest, path),
+                _validate_loader_images(path),
+                _validate_audio_manifest(path)[1],
+            )
+            if e
+        )
+
+    # Variables — reuse the colour-data validator. A bad name or emoji is
+    # already listed, so a stand-in keeps it from hiding the colour errors.
+    # Not read after a content error: the file may be past its size cap.
+    theme_data: dict[str, Any] = {}
+    if var_path is not None and not content_err:
+        variables, err = _read_json_file(var_path, _THEME_FILE_CAPS["variables"])
+        if err:
+            problems.append(err)
+        elif not isinstance(variables, dict):
+            problems.append("variables.json must be a JSON object")
+        else:
+            theme_data = {
+                "name": (name.strip() if isinstance(name, str) else "")[:_THEME_NAME_MAX_LEN]
+                or "pack",
+                "emoji": emoji if isinstance(emoji, str) else "",
+                "dark": variables.get("dark", {}),
+                "light": variables.get("light", {}),
+            }
+            data_err = _validate_theme_data(theme_data)
+            if data_err:
+                problems.append(data_err)
+    if problems or not theme_data:
+        return None, None
 
     identity = _theme_identity_source(manifest)
     slug = _slugify_theme_name(identity)
@@ -1723,9 +1913,13 @@ def _theme_asset_descriptor(
             _pbytes = safe_read_file_bytes_nolink(
                 str(persona_path), within_root=str(theme_dir)
             )
+            # A UTF-16/UTF-32 file never reaches here from an install (refused
+            # by _read_pack_text); one placed on disk by hand is not surfaced.
+            # Line endings fold as the injector's safe_read_file folds them, so
+            # the consent hash covers the text that is injected.
             _ptext = (
-                _pbytes.decode("utf-8", errors="replace")
-                if _pbytes is not None
+                _pbytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+                if _pbytes is not None and wide_bom_reason(_pbytes) is None
                 else None
             )
             if _ptext is not None and _validate_persona(_ptext) is None:
@@ -1777,14 +1971,19 @@ def _resolve_theme_asset(slug: str, subpath: str) -> tuple[Path | None, str | No
 
     Returns ``(path, None)`` for an existing regular file inside the theme dir,
     or ``(None, error)``. Rejects unsafe slugs, absolute/`..` paths, symlinks,
-    and anything resolving outside the theme directory.
+    and anything resolving outside the theme directory. A subpath that names a
+    root, a drive or a UNC share on either platform is refused before any
+    filesystem call, by the rule the dist resolver's ``_is_anchored`` applies:
+    on Windows, resolving a UNC subpath would already reach for that share.
     """
     safe = _safe_theme_slug(slug)
     if not safe:
         return None, "invalid theme slug"
+    if subpath.startswith(("/", "\\")) or PureWindowsPath(subpath).anchor:
+        return None, "invalid path"
     if not subpath or subpath.startswith("/") or ".." in subpath.split("/"):
         return None, "invalid path"
-    base = _installed_theme_dir(safe).resolve()
+    base = _theme_pack_dir(safe).resolve()
     if not base.is_dir():
         return None, "not found"
     target = (base / subpath).resolve()

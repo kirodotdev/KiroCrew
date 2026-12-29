@@ -6,9 +6,10 @@ import { agentSwitchFailureMessage } from '../utils/agentSwitchFeedback'
 import ErrorNotice from './ErrorNotice'
 import { Toggle } from './ui'
 
-/** The on/off switches a Claude session's model may advertise, each keyed by its
- *  selection-capabilities field: `ultracode`, and `fast` (Fast mode). */
-export type SessionSwitch = 'ultracode' | 'fast'
+/** The switches a Claude session may offer, each keyed by its
+ *  selection-capabilities field: `ultracode` and `fast` (Fast mode), which its
+ *  model advertises, and `auto_mode`, which only turns off. */
+export type SessionSwitch = 'ultracode' | 'fast' | 'auto_mode'
 
 const SWITCHES: Record<SessionSwitch, {
   write: (slot: string, enabled: boolean) => Promise<boolean>
@@ -17,6 +18,9 @@ const SWITCHES: Record<SessionSwitch, {
   /** The hint of a switch its harness says cannot be turned on, given the
    *  harness's reason (`""` when it gives none). */
   blockedHint?: (reason: string) => string
+  /** The hint of a switch that reads off and cannot be turned back on: such a
+   *  switch is drawn disabled whenever it reads off. */
+  offHint?: () => string
 }> = {
   ultracode: {
     write: (slot, enabled) => api.chatSlotUltracode(slot, enabled).then(r => r.ultracode),
@@ -31,16 +35,26 @@ const SWITCHES: Record<SessionSwitch, {
       ? i18nT('components.fastModeToggle.unavailable', { reason })
       : i18nT('components.fastModeToggle.unavailable_no_reason')),
   },
+  auto_mode: {
+    // The switch only turns off: once the move is answered it reads off, drawn
+    // disabled, until the session restarts.
+    write: slot => api.chatSlotLeaveAutoMode(slot).then(r => r.auto_mode === true),
+    label: () => i18nT('components.autoModeToggle.label'),
+    hint: () => i18nT('components.autoModeToggle.hint'),
+    offHint: () => i18nT('components.autoModeToggle.hint_off'),
+  },
 }
 
 /** One of the Claude session's switches, under the effort slider in the model
  *  picker. The caller renders it only while the slot's selection-capabilities
  *  read carries the switch's field, which it does only while the session's model
- *  advertises the option. A write answers the value the session reads back, and
- *  that value replaces the cached one. A switch that reads off while its harness
- *  says it cannot be turned on (`unavailable`, the harness's reason) is drawn
- *  disabled, its hint row naming the reason; one that reads on stays writable,
- *  so it can always be turned off. */
+ *  advertises the option (`auto_mode`: while it reads on, and off once turned off
+ *  until the session restarts). A write answers the value the session reads back,
+ *  and that value replaces the cached one. A switch that reads off while its
+ *  harness says it cannot be turned on (`unavailable`, the harness's reason), or
+ *  one that cannot be turned back on (`auto_mode`), is drawn disabled, its hint
+ *  row saying why; one that reads on stays writable, so it can always be turned
+ *  off. */
 export default function SessionSwitchToggle({ slot, option, enabled, unavailable }: { slot: string; option: SessionSwitch; enabled: boolean; unavailable?: string }) {
   const queryClient = useQueryClient()
   const hintId = useId()
@@ -57,7 +71,9 @@ export default function SessionSwitchToggle({ slot, option, enabled, unavailable
     },
   })
   const label = spec.label()
-  const blockedHint = typeof unavailable === 'string' && !enabled && spec.blockedHint ? spec.blockedHint(unavailable) : null
+  const blockedHint = enabled ? null
+    : typeof unavailable === 'string' && spec.blockedHint ? spec.blockedHint(unavailable)
+    : spec.offHint ? spec.offHint() : null
   return (
     <div className="shrink-0 border-t border-border px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">

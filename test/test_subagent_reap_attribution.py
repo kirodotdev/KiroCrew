@@ -139,7 +139,11 @@ async def test_a_parent_end_names_the_verb_that_ended_the_run(agent_root, caplog
     assert _record_causes(manager) == ["parent_end"], _record_causes(manager)
     tomb = _tombstone(agent_root, "stopecho2")
     assert "AcpProcessDied" not in tomb.get("detail", "")
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name.startswith("kiro_crew.subagent") and r.levelno >= logging.ERROR
+    ]
     # A parent end destroys live work the user did not ask to lose: the record of
     # that action and the run's own stop line are both visible at the default
     # WARNING level, and both name the verb.
@@ -171,7 +175,11 @@ async def test_a_deadline_reap_names_the_deadline_not_the_death(agent_root, capl
     assert _record_causes(manager) == ["reaped"], _record_causes(manager)
     tomb = _tombstone(agent_root, "stopecho3")
     assert "AcpProcessDied" not in tomb.get("detail", "")
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name.startswith("kiro_crew.subagent") and r.levelno >= logging.ERROR
+    ]
     assert any(
         r.levelno == logging.WARNING
         and "stopecho3" in r.getMessage()

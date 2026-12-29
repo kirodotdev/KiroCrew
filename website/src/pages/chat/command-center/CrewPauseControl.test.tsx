@@ -8,7 +8,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 import { api } from '../../../api/client'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
-import { CrewRowAttention } from '../../chat-sidebar/CrewRowCounts'
+import { leadTurnRunning } from './ConductorModeCrewPanel'
+import { CrewRowAttention } from '../../../components/crew/CrewRowCounts'
 
 const answer = vi.hoisted(() => ({ value: true }))
 vi.mock('../../../components/ConfirmDialog', () => ({
@@ -63,6 +64,12 @@ describe('CrewPauseRow', () => {
     expect(screen.getByTestId('crew-pause-summary').textContent).toBe('Lead working')
     fireEvent.click(screen.getByTestId('crew-pause-all'))
     await waitFor(() => expect(api.crewPause).toHaveBeenCalledWith('r'))
+  })
+
+  it('counts a lead whose own message waits in fair admission as not working', () => {
+    expect(leadTurnRunning([{ key: 'r', running: true }], 'r')).toBe(true)
+    expect(leadTurnRunning([{ key: 'r', running: true, admission_queued: true }], 'r')).toBe(false)
+    expect(leadTurnRunning([], 'r')).toBe(false)
   })
 
   it('is not drawn when nothing runs and nothing is paused', () => {

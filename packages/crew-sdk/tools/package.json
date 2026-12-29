@@ -1,0 +1,10 @@
+{
+  "name": "kiro-crew-sdk-tools",
+  "private": true,
+  "description": "Pinned generators for the Crew API clients. Not published.",
+  "type": "module",
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
+    "typescript": "5.9.3"
+  }
+}

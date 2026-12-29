@@ -1,4 +1,4 @@
-"""A Shared Crew teammate passes every owner gate except the Terminal's.
+"""A Shared Crew teammate passes every owner gate but the owner-only rules'.
 
 The rule lives in one place (``shared_crew.teammate_access``, read by
 ``source_providers.is_owner_dashboard_request``), so these tests pin the predicate
@@ -25,7 +25,7 @@ from chat_test_helpers import _make_state
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 from token_auth_helpers import clear_nonces  # noqa: F401 -- the autouse fixture registers by import
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
@@ -231,6 +231,7 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
     [
         ("POST", "/api/webhooks/tokens"),
         ("DELETE", "/api/webhooks/tokens/t1"),
+        ("POST", "/api/webhooks/tokens/t1/rotate"),
         ("POST", "/api/apps/register"),
         ("POST", "/api/apps/notes/token"),
         ("GET", "/api/secrets"),
@@ -240,8 +241,6 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
         ("POST", "/api/relay-viewer/token"),
         ("PUT", "/api/slack/config"),
         ("POST", "/api/telegram/config"),
-        ("POST", "/api/channels"),
-        ("DELETE", "/api/channels/c1"),
         ("POST", "/api/channels/whatsapp/qr/start"),
         ("POST", "/api/instances/i1/connect"),
         ("POST", "/api/instances/i1/refresh-token"),
@@ -268,14 +267,41 @@ def test_a_teammate_reads_and_uses_a_channel(method: str, path: str) -> None:
     assert is_owner_dashboard_request(_request("relay", path, method))
 
 
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_a_teammate_creates_a_multi_agent_channel_and_never_deletes_one(who: str) -> None:
+    """A multi-agent channel holds no token, so making one is no channel connection's
+    write. Deleting one deletes its transcript, which nothing restores."""
+    assert is_owner_dashboard_request(_request(who, "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request("other", "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request(who, "/api/channels/c1", "DELETE"))
+    assert is_owner_dashboard_request(_request("owner", "/api/channels/c1", "DELETE"))
+
+
+@pytest.mark.parametrize("method", ["PUT", "POST", "DELETE"])
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_turning_remote_access_off_stays_the_owners(who: str, method: str) -> None:
+    """Turning it back on takes the host machine, so a teammate could shut every
+    person out of the Crew and not undo it."""
+    assert not is_owner_dashboard_request(_request(who, "/api/remote-control", method))
+    assert is_owner_dashboard_request(_request("owner", "/api/remote-control", method))
+
+
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_a_teammate_reads_the_remote_access_state(who: str) -> None:
+    assert is_owner_dashboard_request(_request(who, "/api/remote-control", "GET"))
+
+
 @pytest.mark.parametrize(
     "key",
     [
         "dashboard.shared_crew.ssm",
+        "dashboard.shared_crew.ssm_port",
+        "dashboard.entry_port",
         "dashboard.shared_crew.tailnet_direct",
         "dashboard.tailscale.trust_identity",
         "dashboard.tailscale.allowed_logins",
         "tunnel.relay_enabled",
+        "instances.enabled",
         "slack.allowed_users",
         "telegram.accounts.main.allowed_user_ids",
         "webex.allow_group_rooms",
@@ -311,8 +337,28 @@ def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        (
+            "dashboard.shared_crew.ssm",
+            True,
+            "only the Crew owner can change who may reach this Crew",
+        ),
+        (
+            "dashboard.shared_crew.ssm_port",
+            5476,
+            "only the Crew owner can change who may reach this Crew",
+        ),
+        ("dashboard.entry_port", 5476, "only the Crew owner can change who may reach this Crew"),
+        ("instances.enabled", True, "only the Crew owner can manage remote crews"),
+        ("agent.sandbox", "off", "only the Crew owner can change this security setting"),
+    ],
+)
 @pytest.mark.parametrize("who", TEAMMATES)
-async def test_a_teammate_cannot_patch_an_admission_key(state, who: str) -> None:
+async def test_a_teammate_cannot_patch_an_owner_only_key(
+    state, who: str, key: str, value, message: str
+) -> None:
     from kiro_crew.dashboard.handlers import core
 
     @web.middleware
@@ -324,12 +370,41 @@ async def test_a_teammate_cannot_patch_an_admission_key(state, who: str) -> None
     app["state"] = state
     app.router.add_patch("/api/config/kirocrew", core.api_kirocrew_config_patch)
     async with TestClient(TestServer(app)) as client:
-        resp = await client.patch(
-            "/api/config/kirocrew", json={"path": "dashboard.shared_crew.ssm", "value": True}
-        )
+        resp = await client.patch("/api/config/kirocrew", json={"path": key, "value": value})
         body = await resp.json()
     assert resp.status == 403, body
     assert body["code"] == "owner_only"
+    assert body["error"] == message
+
+
+@pytest.mark.asyncio
+async def test_the_machine_owner_cannot_patch_the_entry_listener(
+    state, monkeypatch, tmp_path
+) -> None:
+    """The config route has no rule for it: the config file or `kirocrew config set` sets it."""
+    from kiro_crew.dashboard.handlers import core
+
+    saved = tmp_path / "config.json"
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: saved)
+
+    @web.middleware
+    async def as_owner(request, handler):
+        _publish(request, "owner")
+        return await handler(request)
+
+    app = web.Application(middlewares=[as_owner])
+    app["state"] = state
+    app.router.add_patch("/api/config/kirocrew", core.api_kirocrew_config_patch)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.patch(
+            "/api/config/kirocrew", json={"path": "dashboard.entry_port", "value": 8443}
+        )
+        body = await resp.json()
+    assert resp.status == 400, body
+    assert body == {"error": "field not editable: dashboard.entry_port"}
+    assert not saved.exists() or "entry_port" not in json.loads(saved.read_text()).get(
+        "dashboard", {}
+    )
 
 
 @pytest.mark.parametrize("who", ["tailscale", "tailscale_serve"])
@@ -433,7 +508,13 @@ async def test_a_teammate_reads_the_owners_bot_roster(state, who: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["trust", "trust_reads", "normal"])
-async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) -> None:
+async def test_an_ssm_guest_sets_a_sessions_approval_mode(
+    state, sel_log, mode, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it again at each fence.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     async with TestClient(TestServer(_app(state, "ssm"))) as client:
         resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": SLOT})
@@ -444,7 +525,15 @@ async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) 
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log) -> None:
+async def test_an_ssm_guest_turns_yolo_on_and_off(
+    state, sel_log, monkeypatch, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it at the grant write.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.safety_override import safety_override
 
     async with TestClient(TestServer(_app(state, "ssm"))) as client:
@@ -460,7 +549,13 @@ async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_grants_trust_from_an_approval_card(state, sel_log) -> None:
+async def test_an_ssm_guest_grants_trust_from_an_approval_card(
+    state, sel_log, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the card's answer asks it again.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     slot.append("user", "run it", "msg msg-u")
     fut = asyncio.get_running_loop().create_future()

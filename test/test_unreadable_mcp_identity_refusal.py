@@ -155,7 +155,11 @@ async def test_the_refusal_steers_the_reason_before_the_reject_and_names_the_che
     assert "refused by the Kiro Crew gateway" in notice
     assert "NOT a user action" in notice
     assert "Do not retry it unchanged" in notice
-    assert trace[1] == ("response", 61, _REJECT)
+    # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+    kind, rid, body = trace[1]
+    body = dict(body)
+    assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+    assert (kind, rid, body) == ("response", 61, _REJECT)
 
     # The operator's log and the audit name the check that fired.
     reason = _SCENARIOS[scenario][2]
@@ -299,7 +303,7 @@ class _SteeringProvider:
     def __init__(self) -> None:
         self.trace: list[tuple[str, Any]] = []
 
-    async def steer(self, notice: str) -> bool:
+    async def steer(self, notice: str, *, origin: str = "user") -> bool:
         self.trace.append(("steer", notice))
         return True
 

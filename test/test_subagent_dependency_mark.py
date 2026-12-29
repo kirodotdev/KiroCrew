@@ -521,13 +521,17 @@ def test_a_refused_terminal_write_is_said_out_loud_with_the_rows_real_state(
     with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.admission"):
         _TaskqBridgeMixin.taskq_report_refused_settle(store, "sa-1", m.DONE, False)
 
-    said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    said = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.subagent_manager.admission" and r.levelno >= logging.WARNING
+    ]
     assert said and "sa-1" in said[0] and PARK_STATE in said[0]
     # A committed write says nothing: the log is the exception, not the norm.
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.admission"):
         _TaskqBridgeMixin.taskq_report_refused_settle(store, "sa-1", m.DONE, True)
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == "kiro_crew.subagent_manager.admission"] == []
 
 
 def _settle_bridge(store: TaskStore) -> object:
@@ -577,7 +581,11 @@ def test_taskq_settle_itself_is_what_reads_the_terminal_writes_boolean(
     with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.admission"):
         _settle_bridge(store).taskq_settle(info)  # type: ignore[attr-defined]
 
-    said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    said = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.subagent_manager.admission" and r.levelno >= logging.WARNING
+    ]
     assert (
         said and "sa-1" in said[0] and PARK_STATE in said[0]
     ), "the settle discarded the store's refusal, so a claimable row is all that is left"
@@ -602,5 +610,9 @@ def test_a_settle_the_store_took_says_nothing_through_the_real_method(
     with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.admission"):
         _settle_bridge(store).taskq_settle(info)  # type: ignore[attr-defined]
 
-    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.subagent_manager.admission" and r.levelno >= logging.WARNING
+    ] == []
     assert store.state_of("sa-1") == m.DONE

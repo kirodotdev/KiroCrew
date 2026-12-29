@@ -99,10 +99,41 @@ beforeEach(() => {
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
 describe('one-step sharing', () => {
+  it('says before any press that open chats can restart, even while the status is still read', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockReturnValue(new Promise(() => {}) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [
+        server({ measure_due: false }),
+        server({ name: 'beta-mcp', can_stub: false, cwd_roots: true, measure_due: false }),
+        server({ name: 'gamma-mcp', can_stub: false, cwd_roots: true, in_allowlist: true, measure_due: false }),
+        server({ name: 'delta-mcp', stub: true, in_allowlist: true, cwd_use: null, measure_due: false }),
+        server({ name: 'epsilon-mcp', can_stub: false, cwd_roots: true, cwd_use: 'uses_cwd', measure_due: false }),
+      ],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(launch() as never)
+    mount()
+    const line = M('share_restarts_chats')
+    expect(await screen.findByText(line, {}, { timeout: 5000 })).toBeInTheDocument()
+    // Each control that applies a change, or asks for one, reads the line too.
+    expect(await findRowSwitch()).toHaveAccessibleDescription(line)
+    expect(screen.getByRole('button', { name: rowName('cwd_unanswered_answer', 'delta-mcp') })).toHaveAccessibleDescription(line)
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'gamma-mcp') })).toHaveAccessibleDescription(line)
+    // Not marked, but answered "Keep one per chat": the press can route it again.
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'epsilon-mcp') })).toHaveAccessibleDescription(line)
+    // Neither of the two: the answer is only saved, and restarts nothing.
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'beta-mcp') })).not.toHaveAccessibleDescription()
+    fireEvent.click(screen.getByRole('button', { name: M('enable_all') }))
+    // Chain: servers re-read -> one batched launch read -> the confirm button.
+    const all = await screen.findByRole('button', { name: M('share_all_confirm', { count: 1 }) }, { timeout: 5000 })
+    expect(all).toHaveAccessibleDescription(line)
+  })
+
   it('shares on one press, with no review dialog', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: true }) as never)
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
@@ -223,7 +254,7 @@ describe('one-step sharing', () => {
     expect(within(details).getAllByText('MODE').length).toBe(2)
     expect(details.textContent).not.toContain('MODE=')
     // The Approve button now points at the line that says why.
-    expect(approve.getAttribute('aria-describedby')).toBe(`mcp-row-why-alpha-mcp`)
+    expect(approve.getAttribute('aria-describedby')).toBe('mcp-row-why-alpha-mcp mcp-share-restarts-chats')
     fireEvent.click(approve)
 
     await waitFor(() => expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'pinned-identity'), { timeout: 5000 })
@@ -410,7 +441,7 @@ describe('the page-wide switch', () => {
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server({ can_stub: false })] } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     expect(sharing.getAttribute('aria-checked')).toBe('true')
   })
@@ -433,7 +464,7 @@ describe('the page-wide switch', () => {
     const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockResolvedValue({ ok: true, name: 'alpha-mcp', stub: false } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -473,7 +504,13 @@ describe('the page-wide switch', () => {
   it.each([
     [{ commands: [['/opt/a', '--two']], approved_commands: [['/opt/a', '--one']] }, 'command_changed_hint_command'],
     [
-      { commands: [['/opt/a']], approved_commands: [['/opt/a']], envs: [['MODE=new']], approved_envs: [['MODE=old']] },
+      // The gateway sends a value outside its clear set hidden, as here.
+      {
+        commands: [['/opt/a']],
+        approved_commands: [['/opt/a']],
+        envs: [['MODE=<hidden sha256:00ff00ff>']],
+        approved_envs: [['MODE=<hidden sha256:11aa11aa>']],
+      },
       'command_changed_hint_settings',
     ],
   ])('says in Details what kind of change paused a server, with no env value', async (change, key) => {
@@ -505,7 +542,7 @@ describe('the page-wide switch', () => {
     } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -531,7 +568,7 @@ describe('the page-wide switch', () => {
     } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -552,7 +589,7 @@ describe('the page-wide switch', () => {
       .mockImplementation(async (name: string) => launch({ name }) as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -599,7 +636,7 @@ describe('the page-wide switch', () => {
     const enable = vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ping_ok: true } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
@@ -618,7 +655,7 @@ describe('the page-wide switch', () => {
     } as never)
 
     mount()
-    const sharing = await screen.findByRole('switch', { name: M('hero_title') }, { timeout: 5000 })
+    const sharing = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
     await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
     fireEvent.click(sharing)
     // Named at the decision point, before the press that turns sharing on.
@@ -721,7 +758,23 @@ describe('the launch a share approves', () => {
     ['a direct server', server(), 'why_direct'],
     ['a server marked while sharing is off', server({ stub: true, in_allowlist: true }), 'why_stub_off'],
     ['a credential vendor', server({ name: 'creds-agent', can_stub: false, denylisted: true }), 'why_credentials'],
+    [
+      'a credential vendor that also asks for roots',
+      server({ name: 'creds-agent', can_stub: false, denylisted: true, cwd_roots: true }),
+      'why_credentials',
+    ],
     ['a server with no stdio pipe', server({ can_stub: false, transport: 'http' }), 'why_no_stdio'],
+    ["a server that asks for the chat's session label", server({ can_stub: false, session_label: true }), 'why_session_label'],
+    [
+      'a server that opts into the label and also asks for roots',
+      server({ can_stub: false, cwd_roots: true, session_label: true }),
+      'why_session_label',
+    ],
+    [
+      'a server the edition keeps in each chat that also asks for roots',
+      server({ can_stub: false, cwd_roots: true, edition_per_chat: true }),
+      'why_edition_per_chat',
+    ],
     [
       'a server whose env keeps it per chat',
       server({ stub: true, in_allowlist: true, pooling_blocked_by_env: true }),
@@ -740,12 +793,27 @@ describe('the launch a share approves', () => {
     mount()
     const details = await openDetails(row.name as string)
     expect(within(details).getByText(M(key))).toBeTruthy()
-    if (row.transport === 'http') {
-      // Nothing to run, so nothing is read.
+    if (row.transport === 'http' || row.denylisted) {
+      // No launch the gateway resolves, so nothing is read and nothing fails.
       expect(preview).not.toHaveBeenCalled()
+      expect(within(details).queryByText(M('details_runs_loading'))).toBeNull()
     } else {
       await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
     }
+  })
+
+  it.each([
+    ['a row with Share on while sharing is off', server({ stub: true, in_allowlist: true }), false, 'runs through the gateway, which MCP Apps need'],
+    ['a row with Share off', server(), true, 'Any MCP Apps it has show as plain text until Share is on'],
+  ])('says in Details what %s does with its MCP Apps', async (_label, row, enabled, phrase) => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [row] } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(launch({ name: row.name }) as never)
+
+    mount()
+    const details = await openDetails(row.name as string)
+    await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
+    expect(details.textContent).toContain(phrase)
   })
 
   it('says it could not read the launch when the read fails, and turns nothing on', async () => {
@@ -843,10 +911,11 @@ describe('enable all shareable', () => {
     expect(confirm.tagName).toBe('BUTTON')
     fireEvent.click(confirm)
 
-    // Chain: one stub POST per listed server, sent in turn.
-    await waitFor(() => expect(setStub).toHaveBeenCalledTimes(2), { timeout: 5000 })
-    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true)
-    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true)
+    // Chain: one deferred stub POST per listed server, sent in turn, then one apply.
+    await waitFor(() => expect(api.mcpGatewayApplyStubs).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    expect(setStub).toHaveBeenCalledTimes(2)
+    expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'alpha-mcp-identity', true, undefined, false, true)
+    expect(setStub).toHaveBeenCalledWith('beta-mcp', true, 'beta-mcp-identity', true, undefined, false, true)
   })
 
   it('reports shared and asks nothing when the writes say sharing is already on', async () => {

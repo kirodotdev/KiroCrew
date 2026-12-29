@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         _refresh_forked_templates,
         _require_owner,
         _reserved_binding_names,
+        _sidecar_unverifiable,
         _spec_path_is_safe,
         _spec_stem_on_disk,
         _StaleBinding,
@@ -129,8 +130,20 @@ async def api_agent_fork(request: web.Request) -> web.Response:
             )
 
         # Already this crew's own copy: nothing to fork. Idempotence keeps the
-        # frontend's fork-before-first-edit call safe to repeat.
-        fork = agent_state.get_fork_info(source_name)
+        # frontend's fork-before-first-edit call safe to repeat. Strict: an
+        # unreadable sidecar is not "never forked", and reading it as one would
+        # fork the crew's own copy again and rebind the crew to that new copy.
+        try:
+            fork = agent_state.get_fork_info(source_name, strict=True)
+        except Exception as exc:
+            err = _sidecar_unverifiable(source_name, exc)
+            return web.json_response(
+                {
+                    "error": _lineage_unverifiable_error(source_name, err),
+                    "code": "lineage_unverifiable",
+                },
+                status=409,
+            )
         if fork and fork["private_to"] == crew:
             return web.json_response({"ok": True, "template": source_name, "already_private": True})
 
@@ -316,7 +329,9 @@ async def api_agent_fork(request: web.Request) -> web.Response:
     except Exception:
         logger.warning("post-fork governance refresh failed", exc_info=True)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     return web.json_response(
         {"ok": True, "template": copy_name, "filename": dest.name, "forked_from": source_name}
     )
@@ -684,7 +699,9 @@ async def api_agent_publish(request: web.Request) -> web.Response:
 
         await asyncio.to_thread(_cleanup_superseded)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     result: dict[str, object] = {"ok": True, "template": new_name, "filename": dest.name}
     if publish_warning:
         result["warning"] = publish_warning
@@ -835,5 +852,7 @@ async def api_agent_reset(request: web.Request) -> web.Response:
 
         await asyncio.to_thread(_delete_copy)
     clear_list_agents_cache()
-    state.push_refresh("agents")
+    from kiro_crew.dashboard import agent_folders
+
+    await agent_folders.announce_written(state)
     return web.json_response({"ok": True, "template": origin_name})

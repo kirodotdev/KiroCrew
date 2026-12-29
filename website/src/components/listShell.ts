@@ -22,7 +22,7 @@ export const LIST_SHELL_CLS = 'sidebar sidebar-inner bg-bg-elevated border borde
  *  control baseline the nav rail header and chat title row also sit on. px-2
  *  puts a 28px action button 9px from the card's right edge, matching its 9px
  *  gap to the top. */
-export const LIST_HEADER_CLS = 'flex justify-between items-center px-2 mt-0.5 h-10'
+export const LIST_HEADER_CLS = 'flex justify-between items-center pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10'
 
 /** The panel title inside that header. `sessions-panel-title` is the class the
  *  kiro themes retint (index.css). */
@@ -57,11 +57,6 @@ export const ROW_ACTIVE_CLS = 'text-text-strong bg-accent-subtle'
  * yields to the headline instead of competing with it (11/13/12 sat within 2px
  * of each other and CJK glyphs fill their em box). The boxes need not match
  * each other: each status marker centres on the line it leads, not on the row.
- *
- * A third surface tracks these by copied value: the Notes app's left rail
- * (`apps/md-notebook/constants.ts`, `RAIL_TYPE`) is styled inline and cannot
- * import class strings. Change a size here and update `RAIL_TYPE` in the same
- * commit, or that rail silently diverges.
  */
 export const ROW_META_CLS = 'text-[10px] leading-[12px]'
 export const ROW_TITLE_CLS = 'text-[13px] leading-[20px]'

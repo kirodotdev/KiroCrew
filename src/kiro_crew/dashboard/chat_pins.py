@@ -35,7 +35,9 @@ def _authorize_app_slot(
 ) -> web.Response | None:
     """Deny app tokens access to unscoped or foreign chat slots.
 
-    Dashboard callers have no app claim and retain owner-wide access. App
+    A dashboard session has no app claim and is decided before the handler, by
+    the slot checkpoint (``slot_ownership.PERSON_CHECKPOINT_ROUTES``): only the
+    owner or an admitted teammate reaches this, with owner-wide access. App
     callers receive an indistinguishable 404 so they cannot enumerate slots
     owned by the dashboard or another app (App Kit §5.2 / CWE-204). The denial
     is ``slot_not_found()`` unless ``missing_code`` names the caller's own
@@ -86,6 +88,20 @@ def _redacted_pin(pin: dict) -> dict:
     }
 
 
+def slot_pins(state: DashboardState, slot_key: str, request_app: str) -> list[dict]:
+    """The pins of *slot_key* that *request_app* may see, unredacted, in store order.
+
+    Record-level app ownership: app callers only see pins they created.
+    Legacy records (no origin_app) and dashboard-created records (origin_app="")
+    are visible ONLY to dashboard callers (request_app == ""), who see every pin
+    in slots they own.
+    """
+    pins = [p for p in list(state._chat_pins) if p.get("slot_key") == slot_key]
+    if request_app:
+        pins = [p for p in pins if p.get("origin_app", "") == request_app]
+    return pins
+
+
 async def api_chat_pins_list(request: web.Request) -> web.Response:
     """GET /api/chat/pins?slot=<slot_key> — list pinned messages."""
     state: DashboardState = request.app["state"]
@@ -98,16 +114,7 @@ async def api_chat_pins_list(request: web.Request) -> web.Response:
     denied = _authorize_app_slot(request, state, slot_key, "chat.pins_list")
     if denied is not None:
         return denied
-    request_app = request.get("app", "")
-    pins = [p for p in state._chat_pins if p["slot_key"] == slot_key]
-    # Record-level app ownership: app callers only see pins they created.
-    # Legacy records (no origin_app) and dashboard-created records (origin_app="")
-    # are visible ONLY to dashboard callers (request_app == "").
-    if request_app:
-        pins = [p for p in pins if p.get("origin_app", "") == request_app]
-    else:
-        # Dashboard callers see all pins in slots they own (full owner view).
-        pass
+    pins = slot_pins(state, slot_key, request.get("app", ""))
     # Sort by pinned_at ascending
     pins.sort(key=lambda p: p.get("pinned_at", ""))
     # Re-redact previews at the output boundary (see _redacted_pin).
@@ -308,7 +315,7 @@ async def api_chat_pins_delete(request: web.Request) -> web.Response:
 
 
 async def api_chat_pins_delete_by_query(request: web.Request) -> web.Response:
-    """DELETE /api/chat/pins?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
+    """DELETE /api/chat/pins/by-query?slot=<slot_key>&mid=<mid> — unpin by slot + mid.
 
     Falls back to message_ts matching for legacy compatibility.
     """

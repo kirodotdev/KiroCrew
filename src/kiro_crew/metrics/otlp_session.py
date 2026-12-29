@@ -18,7 +18,12 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew import _ssl_compat
+
+if TYPE_CHECKING:
+    from kiro_crew.platform.interfaces import OtlpDestination
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +65,24 @@ def export_session(supplied: Any, own_only: bool) -> Any:
         # ``trust_env`` stays on for proxy and CA settings.
         session.auth = _url_auth_only
     return session
+
+
+def certificate_file(signal: str) -> str | None:
+    """The ``certificate_file`` for a *signal* (``METRICS``, ``TRACES``) OTLP exporter.
+
+    ``None``, so the exporter reads them itself, when
+    ``OTEL_EXPORTER_OTLP_<signal>_CERTIFICATE`` or ``OTEL_EXPORTER_OTLP_CERTIFICATE``
+    is set; otherwise :func:`kiro_crew._ssl_compat.requests_trust_file`, the CA
+    file the process's ``ssl`` clients load, since the exporter's ``verify=True``
+    would trust only certifi. The exporter trusts that file alone, without the
+    directory or system store ``ssl`` clients may also trust; macOS system trust
+    is left to truststore.
+    """
+    if os.environ.get(f"OTEL_EXPORTER_OTLP_{signal}_CERTIFICATE") or os.environ.get(
+        "OTEL_EXPORTER_OTLP_CERTIFICATE"
+    ):
+        return None
+    return _ssl_compat.requests_trust_file()
 
 
 def _url_auth_only(request: Any) -> Any:
@@ -119,3 +142,30 @@ def session_copy(source: Any) -> Any:
     session.__dict__.update(vars(source))
     session.headers = source.headers.copy()
     return session
+
+
+class _OwnHeadersOnly(dict):
+    """A header map the OTLP exporter uses as given, even when it is empty.
+
+    ``OTLPMetricExporter`` reads ``headers or <the OTEL_EXPORTER_OTLP_*HEADERS
+    variables>``, so an empty dict would fall back to the process-wide value. This
+    one is always truthy, which keeps a destination that declared no headers from
+    being sent another collector's credential. Pinned on the wire by
+    ``test_a_list_entry_never_sends_the_process_wide_otel_headers``.
+    """
+
+    def __bool__(self) -> bool:
+        return True
+
+
+def _destination_headers(dest: "OtlpDestination") -> "tuple[dict[str, str], list[str]]":
+    """*dest*'s export headers, and the ``headers_env`` variables that are unset."""
+    headers: "dict[str, str]" = {}
+    missing: "list[str]" = []
+    for header, var in (getattr(dest, "headers_env", None) or {}).items():
+        value = os.environ.get(str(var), "")
+        if value.strip():
+            headers[str(header)] = value
+        else:
+            missing.append(str(var))
+    return headers, sorted(missing)

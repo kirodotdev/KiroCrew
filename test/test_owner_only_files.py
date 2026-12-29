@@ -27,7 +27,6 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,18 +43,12 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir, ensure_data_home
 
-pytestmark = pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX mode bits")
+pytestmark = [
+    pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX mode bits"),
+    pytest.mark.usefixtures("umask_022"),
+]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.fixture(autouse=True)
-def _umask_022() -> Iterator[None]:
-    previous = os.umask(0o022)
-    try:
-        yield
-    finally:
-        os.umask(previous)
 
 
 @pytest.fixture
@@ -129,6 +122,18 @@ def test_mkdirs_owner_only_creates_every_missing_level_0700(tmp_path: Path) -> N
         assert _mode(tmp_path / level) == 0o700, level
     assert _mode(tmp_path) == 0o755  # an existing directory is not changed
     oof.mkdirs_owner_only(tmp_path / "a" / "b")  # idempotent
+
+
+def test_mkdirs_owner_only_resolves_link_dotdot_like_the_kernel(tmp_path: Path) -> None:
+    """``link/..`` is the link target's parent, so a later open of the path finds it."""
+    (tmp_path / "disk" / "data").mkdir(parents=True)
+    (tmp_path / "backup").mkdir()
+    (tmp_path / "backup" / "current").symlink_to(tmp_path / "disk" / "data")
+    path = tmp_path / "backup" / "current" / ".." / "snapshots"
+    oof.mkdirs_owner_only(path)
+    assert (tmp_path / "disk" / "snapshots").is_dir()
+    assert _mode(tmp_path / "disk" / "snapshots") == 0o700
+    assert not (tmp_path / "backup" / "snapshots").exists()
 
 
 def test_mkdirs_owner_only_refuses_a_file_at_the_name(tmp_path: Path) -> None:
@@ -546,17 +551,6 @@ def test_the_session_search_index_is_owner_only(home: Path) -> None:
         index.close()
 
 
-def test_the_research_campaign_store_is_owner_only(home: Path) -> None:
-    from kiro_crew.apps.builtins.auto_research.campaign import storage
-
-    conn = storage._get_db()
-    try:
-        assert storage.db_path().is_file()
-        assert _readable_by_others(home) == []
-    finally:
-        conn.close()
-
-
 def test_notification_history_is_owner_only(home: Path) -> None:
     from kiro_crew.dashboard.state import _notifications_path, _persist_notification
 
@@ -653,20 +647,6 @@ def test_session_workspace_results_are_owner_only(home: Path) -> None:
 
     assert _readable_by_others(sw.workspace_dir("s1")) == []
     assert _mode(sw.workspace_dir("s1")) == 0o700
-
-
-def test_research_campaign_files_are_owner_only(home: Path) -> None:
-    from kiro_crew.apps.builtins.auto_research.campaign import storage
-
-    campaign = "abcd1234"
-    storage.write_status(campaign, "running")
-    storage.write_guidance(campaign, "focus on X")
-    directory = storage.research_dir() / campaign
-    storage._write_new_cycle_files([(directory / "findings" / "cycle_001.json", "{}")])
-
-    assert _mode(directory / "status.json") == 0o600
-    assert _mode(directory / "guidance.txt") == 0o600
-    assert _readable_by_others(storage.research_dir()) == []
 
 
 def test_heartbeat_queue_and_its_lock_are_owner_only(home: Path) -> None:
@@ -1045,7 +1025,11 @@ def test_a_refused_startup_sweep_logs_once_not_once_per_entry(
     with caplog.at_level(logging.DEBUG):
         oof.tighten_data_home(home)
 
-    assert [r.levelno for r in caplog.records if r.levelno >= logging.WARNING] == [logging.WARNING]
+    assert [
+        r.levelno
+        for r in caplog.records
+        if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == [logging.WARNING]
 
 
 def test_without_a_lock_safe_chmod_a_file_is_left_alone(
@@ -1416,18 +1400,22 @@ def test_the_cli_prologue_never_walks_the_data_home() -> None:
 
 
 @pytest.mark.parametrize(
-    ("entrypoint", "serving"),
-    [("start_dashboard", "await site.start()"), ("start_api_server", "await _start_site(")],
+    ("entrypoint", "kick"),
+    [
+        # Behind the last saved chat, with the rest of what the server starts there.
+        ("start_dashboard", "functools.partial(_start_after_tabs, state)"),
+        ("start_api_server", "_kick_owner_only_sweep(state)"),
+    ],
 )
 def test_both_gateway_entrypoints_kick_the_sweep_once_the_listener_serves(
-    entrypoint: str, serving: str
+    entrypoint: str, kick: str
 ) -> None:
     from kiro_crew.dashboard import server as srv
 
+    assert "_kick_owner_only_sweep(state)" in inspect.getsource(srv._start_after_tabs)
     source = inspect.getsource(getattr(srv, entrypoint))
-    kick = "_kick_owner_only_sweep(state)"
     assert source.count(kick) == 1
-    assert source.index(serving) < source.index(kick)
+    assert source.index("await site.start()") < source.index(kick)
 
 
 def test_the_kick_runs_the_sweep_on_a_worker_thread_as_a_tracked_task(
@@ -1501,4 +1489,6 @@ def test_a_sweep_ended_by_shutdown_logs_no_warning(
         report = oof.tighten_data_home(home, should_stop=lambda: True)
 
     assert report.stopped == oof.SWEEP_STOPPED_FOR_SHUTDOWN
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r for r in caplog.records if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == []

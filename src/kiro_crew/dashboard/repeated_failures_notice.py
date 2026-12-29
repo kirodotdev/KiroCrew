@@ -59,7 +59,7 @@ NOTE_CHANNEL = "system.memory"
 NOTE_KIND = "agent"
 
 #: Where the note links: the Memory page, scrolled to the Repeated failures card.
-NOTE_URL = "/settings/overview?view=memory&focus=failures"
+NOTE_URL = "/settings/memory?focus=failures"
 
 #: The dashboard copy id the bell renders in the reader's language.
 NOTE_COPY_ID = "repeated_failures"
@@ -160,6 +160,7 @@ def deliver_notice(state: Any) -> None:
             url=NOTE_URL,
             channel=NOTE_CHANNEL,
             i18n={"id": NOTE_COPY_ID},
+            waits_on_person=True,
         )
     except Exception:
         logger.warning("could not deliver the repeated-failures note", exc_info=True)

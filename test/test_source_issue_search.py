@@ -548,6 +548,31 @@ async def test_signed_out_github_maps_like_the_single_issue_read(
     assert _mock_source_sel.log_api_access.call_args.kwargs["error"] == "provider_error"
 
 
+@pytest.mark.parametrize(
+    ("provider", "url", "cli", "name"),
+    [
+        ("github", "https://github.com/acme/repo/issues/1", "gh", "GitHub"),
+        ("gitlab", "https://gitlab.com/acme/repo/-/issues/1", "glab", "GitLab"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_missing_cli_says_issues_need_it(monkeypatch, provider, url, cli, name) -> None:
+    monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
+    missing = SourceProviderError("Can't load pull requests: ...", reason="executable_not_found")
+    monkeypatch.setattr(source, "_run_json", AsyncMock(side_effect=missing))
+    monkeypatch.setattr(source, "_run_provider", AsyncMock(side_effect=missing))
+    async with TestClient(TestServer(_app())) as client:
+        for path, body in (
+            ("/api/source/issues", {"provider": provider, "scope": "acme/repo"}),
+            ("/api/source/issue", {"url": url}),
+        ):
+            response = await client.post(path, json=body)
+            error = (await response.json())["error"]
+            assert response.status == 503, path
+            assert error.startswith(f"Showing issues needs the {name} CLI ({cli})."), path
+            assert f"{cli} auth login" in error and "pull requests" not in error, path
+
+
 # ── Invariant 3: the shared redaction path ───────────────────────────────────
 
 

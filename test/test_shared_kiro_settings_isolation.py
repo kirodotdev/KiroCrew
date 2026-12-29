@@ -14,11 +14,8 @@ What remains, and is tested here, is the purge's path resolution.
 
 from __future__ import annotations
 
-import importlib
 import json
 from pathlib import Path
-
-import pytest
 
 import kiro_crew.mcp_cleanup as cleanup_mod
 
@@ -88,11 +85,16 @@ class TestThePurgeResolvesItsPathFromKiroHome:
         assert cleanup_mod.clean_stale_managed_mcp() == ["kirocrew-cron"]
 
 
-@pytest.fixture(autouse=True)
-def _restore_module():
-    """A reload in one test must not leak a rebound module into the next."""
-    yield
-    importlib.reload(cleanup_mod)
+def test_the_module_constants_stay_the_ones_importers_bound():
+    """Nothing here may reload the module: a reload rebinds its constants.
+
+    ``acp.session_mcp`` imported ``CONTROL_PLANE_SERVERS`` once; a reload would
+    hand ``mcp_cleanup`` a fresh tuple and split the two ceilings that must read
+    one object, failing a later test in another file on the same worker.
+    """
+    from kiro_crew.acp import session_mcp
+
+    assert session_mcp.CONTROL_PLANE_SERVERS is cleanup_mod.CONTROL_PLANE_SERVERS
 
 
 class TestTheDeletedProxyEntryIsSweptOnUpgrade:

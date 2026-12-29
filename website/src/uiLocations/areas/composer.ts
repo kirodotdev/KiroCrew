@@ -68,54 +68,36 @@ export const LOCATIONS = {
       ],
     }],
   },
-  // The "+" drop-up (attach.tsx). Drawn only with a mouse at desktop width
-  // (`directFilePicker` is a phone or a touch device); a desktop-width touch
-  // device gets composer.attach-files instead.
+  // The "+" drop-up (attach.tsx), on every device: on touch its upload tile
+  // opens the phone's own picker.
   'composer.add-menu': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
-    // On a desktop with a mouse this "+" is where files are attached: the
-    // touch path's "Attach files" button is not drawn there.
+    // "+" is where files are attached; the hidden file input carries this name.
     aliasKeys: ['components.chatInput.attach_files'],
     terms: {
-      en: ['attach a file', 'add an attachment', 'plus button', 'add to my message'],
-      'zh-CN': ['附件', '添加附件', '加号按钮', '加号菜单'],
+      en: ['attach a file', 'add an attachment', 'attach an image', 'attach a photo', 'plus button', 'add to my message'],
+      'zh-CN': ['附件', '添加附件', '附加图片', '加号按钮', '加号菜单'],
     },
     placements: [{
       surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-      requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'mouse_input' }, SESSION_OPEN, EXPANDED],
+      requires: [SESSION_OPEN, EXPANDED],
     }],
   },
-  // The touch path's attach control (attach.tsx): a file-input label that
-  // stands where "+" is on a phone or a touch device and opens the file picker
-  // directly.
-  'composer.attach-files': {
-    kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
-    terms: {
-      en: ['attach a file', 'add an attachment', 'attach an image', 'attach a photo', 'send a picture', 'send a photo'],
-      'zh-CN': ['附件', '添加附件', '附加图片', '发图片', '发照片'],
-    },
-    placements: [
-      {
-        surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-        requires: [{ kind: 'viewport', value: 'mobile' }, SESSION_OPEN, EXPANDED],
-      },
-      {
-        surface: 'chat', parent: 'page.chat', entry: 'toolbar',
-        requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'touch_input' }, SESSION_OPEN, EXPANDED],
-      },
-    ],
-  },
+  // Named "Photo or file" on touch, where it opens the phone's own picker.
   'composer.add-menu.upload': {
     kind: 'menu-item',
+    label: { from: 'text', key: 'components.chatInput.upload_file' },
+    aliasKeys: ['components.chatInput.upload_photo_or_file'],
     terms: {
       en: ['upload an image to the chat', 'upload an image', 'upload a picture', 'upload a photo', 'send an image', 'attach an image', 'send a picture', 'send a photo'],
       'zh-CN': ['上传图片', '上传照片', '发送图片', '附加图片', '发图片', '发照片'],
     },
     placements: [{ surface: 'chat', parent: 'composer.add-menu', entry: 'menu' }],
   },
-  // Drawn only where screen capture is supported (Electron snip or macOS).
+  // Drawn only with a mouse at desktop width (attach.tsx leaves it out on a
+  // phone or a touch device) and where screen capture is supported (Electron
+  // snip or macOS).
   'composer.add-menu.screenshot': {
     kind: 'menu-item',
     terms: {
@@ -124,11 +106,14 @@ export const LOCATIONS = {
     },
     placements: [{
       surface: 'chat', parent: 'composer.add-menu', entry: 'menu',
-      requires: [{ kind: 'condition', id: 'screen_capture_available' }],
+      requires: [
+        { kind: 'viewport', value: 'desktop' },
+        { kind: 'condition', id: 'mouse_input' },
+        { kind: 'condition', id: 'screen_capture_available' },
+      ],
     }],
   },
-  // The "+" menu's Sketch row. The touch "More actions" item on the main
-  // chat is another host (ChatInput), not marked here.
+  // The "+" menu's Sketch row.
   'composer.add-menu.sketch': {
     kind: 'menu-item',
     label: { from: 'text', key: 'components.chatInput.sketch' },
@@ -261,6 +246,27 @@ export const LOCATIONS = {
     placements: [{
       surface: 'chat', parent: 'composer.automation', entry: 'content',
       requires: [SESSION_OPEN, EXPANDED, { kind: 'condition', id: 'monitor_running' }],
+    }],
+  },
+  // The AWS profile row at the foot of the project picker (ProjectAwsProfileSection),
+  // which the folder button under the message box opens. Its text names the
+  // chat's folder and the bound profile, so the index carries a description.
+  // The folder button's own name is the folder, so it cannot be a quotable
+  // parent step; the condition says how to open the picker instead.
+  'composer.project-aws-profile': {
+    kind: 'button',
+    label: { from: 'description', key: 'uiLocations.description.composer_project_aws_profile' },
+    terms: {
+      en: [
+        'aws profile', 'which aws profile does a chat use', 'aws profile for this project',
+        'aws profile for this chat', 'set an aws profile', 'change the aws profile', 'pick an aws profile',
+        'which aws account', 'aws account for this project', 'aws credentials for a chat',
+      ],
+      'zh-CN': ['AWS 配置文件', 'AWS profile', '这个项目用哪个 AWS profile', '聊天用哪个 AWS 账号', '设置 AWS profile', '切换 AWS 账号'],
+    },
+    placements: [{
+      surface: 'chat', parent: 'page.chat', entry: 'toolbar',
+      requires: [SESSION_OPEN, EXPANDED, { kind: 'condition', id: 'project_aws_profile_shown' }],
     }],
   },
   'composer.approval-mode': {

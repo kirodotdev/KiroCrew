@@ -153,9 +153,7 @@ def _open(state: DashboardState, *, capable: bool, watch=()) -> _FakeWS:
     return ws
 
 
-# --------------------------------------------------------------------------- #
 # Hub: the watch set
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -192,9 +190,7 @@ async def test_only_a_dashboard_user_socket_can_be_capable(rig):
     assert rig.state.set_fold_watch(app, ["A"]) == frozenset(), "a legacy socket keeps no set"
 
 
-# --------------------------------------------------------------------------- #
 # Hub: the fan-out
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -246,9 +242,7 @@ async def test_a_socket_that_closes_while_watching_stops_counting(rig):
     assert rig.publisher.slot_subscription_cells() == WILDCARD
 
 
-# --------------------------------------------------------------------------- #
 # Exporter: wildcard <-> keyed
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -305,9 +299,7 @@ async def test_unsubscribe_bus_drops_every_slot_subscription_and_on_demand(rig):
     assert rig.publisher.slot_subscription_cells() == frozenset(), "the listener is gone"
 
 
-# --------------------------------------------------------------------------- #
 # Real eager folder -> real bus -> real exporter -> real hub
-# --------------------------------------------------------------------------- #
 
 
 async def _report(unit: str, board: str, item: str) -> None:
@@ -346,9 +338,7 @@ async def test_a_legacy_tab_beside_watchers_gets_every_board_and_every_fold(rig)
     assert {f["slot"] for f in on_a.frames()} == {"A"}
 
 
-# --------------------------------------------------------------------------- #
 # A fold names its board by session key; a tab watches by slot key
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

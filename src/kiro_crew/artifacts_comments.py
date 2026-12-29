@@ -21,7 +21,13 @@ from typing import List as _List
 
 from kiro_crew.artifact_store import comments as _threads
 from kiro_crew.artifact_store import records as _records
-from kiro_crew.artifact_store.model import ArtifactComment, ArtifactError
+from kiro_crew.artifact_store.model import (
+    ArtifactComment,
+    ArtifactError,
+    ArtifactReplacedError,
+    CommentParentNotFoundError,
+    CommentsFullError,
+)
 from kiro_crew.artifact_store.rules import _validate_slug
 from kiro_crew.artifacts_disk import MAX_COMMENTS_PER_ARTIFACT, _now_iso
 
@@ -33,26 +39,94 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.artifacts")
 
 
-def list_comments(self: ArtifactStore, slug: str) -> _List["ArtifactComment"]:
-    """Load all comments for an artifact from comments.json sidecar."""
+def _check_generation_locked(store: ArtifactStore, slug: str, expect_created_at: str) -> None:
+    """Raise unless *slug* still holds the artifact created at *expect_created_at*.
+
+    MUST be called with ``store._lock`` held. A missing artifact raises
+    :class:`ArtifactNotFoundError`; one deleted and made again under the slug has
+    another ``created_at`` and raises :class:`ArtifactReplacedError`.
+    """
+    meta = store._load_meta(slug)
+    if meta.created_at != expect_created_at:
+        raise ArtifactReplacedError(
+            f"artifact {slug} was created at {meta.created_at!r}, not "
+            f"{expect_created_at!r}: the artifact under this slug was replaced"
+        )
+
+
+def list_comments(
+    self: ArtifactStore, slug: str, *, expect_created_at: str | None = None
+) -> _List["ArtifactComment"]:
+    """Load all comments for an artifact from comments.json sidecar.
+
+    ``expect_created_at`` names the artifact GENERATION the caller judged, as it
+    does for :meth:`ArtifactStore.update`: under the same lock, a slug that now holds
+    another one, or none, raises instead of returning that one's comments.
+    """
     slug = _validate_slug(slug)
     with self._lock:
+        if expect_created_at is not None:
+            _check_generation_locked(self, slug, expect_created_at)
         return self._load_comments(slug)
 
 
-def add_comment(self: ArtifactStore, slug: str, comment: "ArtifactComment") -> "ArtifactComment":
+def add_comment(
+    self: ArtifactStore,
+    slug: str,
+    comment: "ArtifactComment",
+    *,
+    expect_created_at: str | None = None,
+) -> "ArtifactComment":
     """Persist a new comment to the sidecar store.
 
     Bounded at :data:`MAX_COMMENTS_PER_ARTIFACT` (FIFO). When appending would
     exceed the cap, the OLDEST thread roots (and their replies) are dropped
     as whole threads — never orphaning a reply — until the list fits. The
     just-added comment is always kept.
+
+    ``expect_created_at`` names the artifact GENERATION the caller judged: under
+    the same lock, a slug that now holds another one, or none, raises and writes
+    nothing. With it, a reply (``parent_id`` set) is written only while its parent
+    is still in the list, and hangs on that parent's thread root, taking its id as
+    ``parent_id`` and ``thread_id`` and its status, read under this lock; a parent gone meanwhile raises :class:`CommentParentNotFoundError`.
+
+    A comment carrying ``created_by_grant`` (an app's) never pushes out one without
+    that grant: past the cap, the oldest of that grant's own go, each with its
+    replies only when they are all its own too
+    (:func:`kiro_crew.artifact_store.comments.oldest_own_unit`), and when none can go
+    this raises :class:`CommentsFullError` and writes nothing.
     """
     slug = _validate_slug(slug)
     with self._lock:
+        if expect_created_at is not None:
+            _check_generation_locked(self, slug, expect_created_at)
         comments = self._load_comments(slug)
+        if expect_created_at is not None and comment.parent_id:
+            parent = next((c for c in comments if c.id == comment.parent_id), None)
+            if parent is None:
+                raise CommentParentNotFoundError(f"parent comment not found: {comment.parent_id}")
+            # Threads are one level deep, and the sidebar shows a root's direct
+            # replies only: a reply to a reply hangs on that thread's root.
+            root_id = parent.thread_id or parent.id
+            root = next((c for c in comments if c.id == root_id), parent)
+            comment.parent_id = root.id
+            comment.thread_id = root.id
+            comment.status = root.status
         comments.append(comment)
-        if len(comments) > MAX_COMMENTS_PER_ARTIFACT:
+        if comment.created_by_grant:
+            # An app's comment pushes out only that app's own older ones: never one
+            # a person, an agent or a provider wrote. None of its own can go: refused.
+            while len(comments) > MAX_COMMENTS_PER_ARTIFACT:
+                drop = _threads.oldest_own_unit(
+                    comments, grant=comment.created_by_grant, keep_id=comment.id
+                )
+                if drop is None:
+                    raise CommentsFullError(
+                        f"artifact {slug} holds {MAX_COMMENTS_PER_ARTIFACT} comments "
+                        "and none of this app's own can make room"
+                    )
+                comments = [c for c in comments if c.id not in drop]
+        elif len(comments) > MAX_COMMENTS_PER_ARTIFACT:
             comments = _threads.prune_oldest_threads(
                 comments, keep_id=comment.id, cap=MAX_COMMENTS_PER_ARTIFACT
             )

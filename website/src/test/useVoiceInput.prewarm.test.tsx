@@ -29,15 +29,12 @@ class MockMediaRecorder {
 
 class MockAudioContext {
   createMediaStreamSource() { return { connect() {} } }
-  // Both read methods are stubbed: the level meter reads the time domain for
-  // RMS and the frequency domain for the shader's spectral centroid, and a real
-  // AnalyserNode always exposes both.
+  // The level meter reads the time domain for RMS and onset.
   createAnalyser() {
     return {
       fftSize: 0,
       frequencyBinCount: 16,
       getByteTimeDomainData() {},
-      getByteFrequencyData() {},
       connect() {},
     }
   }
@@ -111,6 +108,20 @@ describe('useVoiceInput mic pre-warming', () => {
     expect(capture).toHaveBeenCalledTimes(1)
     await act(async () => { resolveCapture(streaming ? true : currentStream) })
     expect(stops()).toHaveLength(1)
+  })
+
+  it.each([false, true])('a duplex start leaves a reply playing (streaming=%s)', async streaming => {
+    // The desktop agent's hands-free session listens while a reply is read
+    // aloud; its own barge-in decides when the reply stops.
+    const useVoiceInput = await loadHook()
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    const capture = streaming ? streamStart : getUserMedia
+    const { result } = renderHook(() => useVoiceInput(() => {}, { streaming }))
+
+    await act(async () => { await result.current.start({ duplex: true }) })
+
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(dispatch.mock.calls.filter(([event]) => event.type === 'voice-stop')).toHaveLength(0)
   })
 
   it('prewarm() acquires the mic stream', async () => {

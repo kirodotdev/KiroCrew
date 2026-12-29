@@ -18,11 +18,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import push_guard_helpers
 import pytest
 from installer_test_helpers import run_bounded
+from printed_command_helpers import HOST_SHELLS, run_printed, shell_blocks
 from push_guard_helpers import (
     _INPROCESS_TIMEOUT_S,
     _PG,
@@ -41,6 +43,7 @@ from push_guard_helpers import (
     _run_from,
     _run_push_guard,
     _spy_popen,
+    copy_repo_pair,
 )
 
 from conftest import requires_symlinks
@@ -62,6 +65,12 @@ def _hang_on(monkeypatch, match):
             raise subprocess.TimeoutExpired(argv, timeout)
 
     _spy_popen(monkeypatch, on_wait=hang)
+
+
+def _shown(name: str) -> str:
+    """How a refusal lists a plain path: single-quoted for sh, double-quoted on Windows."""
+    spec = ":(top,literal)" + name
+    return '"{}"'.format(spec) if platform_compat.IS_WINDOWS else shlex.quote(spec)
 
 
 def _staged_list(stderr: str) -> list[bytes]:
@@ -86,9 +95,32 @@ class TestPushGuardIndex:
 
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41, stderr
-        assert "':(top,literal)README.md'   (*)" in stderr
+        assert _shown("README.md") + "   (*)" in stderr
         assert "1 staged path(s) differ from HEAD (0 not in HEAD)" in stderr
         assert "git worktree add" in stderr
+        assert _staged_list(stderr) == [b":(top,literal)README.md"]
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ],
+    )
+    def test_a_callers_pathspec_mode_still_finds_the_staged_file(
+        self, repo_pair, monkeypatch, mode
+    ):
+        """The guard's ``:(top)`` magic is read as a name under the literal mode."""
+        clone_dir, _ = repo_pair
+        _feature(clone_dir)
+        Path(clone_dir, "README.md").write_text("not mine\n")
+        _git(clone_dir, "add", "README.md")
+        monkeypatch.setenv(mode, "1")
+
+        rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
+        assert rc == 41, stderr
         assert _staged_list(stderr) == [b":(top,literal)README.md"]
 
     def test_the_whole_list_remedy_clears_it_from_a_subdirectory(self, repo_pair):
@@ -112,11 +144,113 @@ class TestPushGuardIndex:
         rc, stdout, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 0 and "INDEX MATCHES HEAD" in stdout, stderr
 
+    @pytest.mark.parametrize(
+        "folder",
+        [
+            "my repo",
+            "O'Brien",
+            pytest.param(
+                'say "hi"',
+                marks=pytest.mark.skipif(platform_compat.IS_WINDOWS, reason='no " in a name'),
+            ),
+            "100% sure",
+            "Hey!",
+            "R^D",
+            "R&D",
+            "Grüße 文档",
+        ],
+    )
+    def test_the_whole_list_remedy_runs_as_printed_in_each_shell(
+        self, _repo_pair_template, tmp_path, folder
+    ):
+        """The restore line runs as printed in every shell it is printed for, from a
+        subdirectory, and clears the list. cmd.exe gets no line for a list file whose
+        path holds %, ! or a ", which it would expand or end the quoting on.
+
+        The guard writes UTF-8 here because a console shows its text losslessly, while a
+        Windows pipe would encode it in the ANSI code page and drop the CJK folder name."""
+        clone_dir, _ = copy_repo_pair(_repo_pair_template, tmp_path / folder)
+        old_main = _rev(clone_dir, "HEAD")
+        _overlay(clone_dir)
+        Path(clone_dir, "sub").mkdir()
+        as_a_console_shows_it = {"PYTHONIOENCODING": "utf-8"}
+        for shell in HOST_SHELLS:
+            _git(clone_dir, "checkout", old_main, "--", ".")
+            rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"], as_a_console_shows_it)
+            assert rc == 41, stderr
+            lines = stderr.splitlines()
+            label = lines.index("  To clear them here instead — only when none is yours:")
+            blocks = shell_blocks(lines[label + 1 :])
+            if shell == "cmd" and any(ch in folder for ch in '%!"'):
+                assert sorted(blocks) == ["powershell"], stderr
+                continue
+            assert len(blocks[shell]) == 1, stderr
+            ran = run_printed(shell, blocks[shell][0], Path(clone_dir, "sub"), tmp_path)
+            assert ran.returncode == 0, (shell, blocks[shell][0], ran.stderr)
+            rc, stdout, stderr = _run_push_guard(clone_dir, ["--check-index"])
+            assert rc == 0 and "INDEX MATCHES HEAD" in stdout, (shell, stderr)
+
+    def test_the_whole_list_remedy_has_a_line_per_windows_shell(self, repo_pair, monkeypatch):
+        """On Windows the restore command is printed once for PowerShell, with the call
+        operator, and once for cmd.exe, every word double-quoted."""
+        clone_dir, _ = repo_pair
+        _overlay(clone_dir)
+        real = _PG._quoting
+        on_windows = types.SimpleNamespace(
+            shell_lines=lambda commands, windows: real.shell_lines(commands, True),
+            windows_word=real.windows_word,
+        )
+        rc, _, stderr = _inprocess(
+            monkeypatch, clone_dir, extra_args=["--check-index"], overrides={"_quoting": on_windows}
+        )
+        assert rc == 41, stderr
+        lines = stderr.splitlines()
+        list_file = next(line.split(": ", 1)[1] for line in lines if "Full list" in line)
+        label = lines.index("  To clear them here instead — only when none is yours:")
+        words = ["git", "restore", "--source=HEAD", "--staged", "--worktree"]
+        words += ["--pathspec-from-file=" + list_file, "--pathspec-file-nul"]
+        assert lines[label + 1 : label + 5] == [
+            "In PowerShell:",
+            "    & " + " ".join("'{}'".format(w) for w in words),
+            "In cmd.exe:",
+            "    " + " ".join('"{}"'.format(w) for w in words),
+        ], stderr
+
+    def test_a_listed_path_on_windows_is_quoted_for_both_shells(self, monkeypatch):
+        """Double quotes, which PowerShell and cmd.exe both read; a path either shell
+        would expand or cut there is escaped and named through the list file."""
+        plain = "a b&c^d'e(f),g.txt"
+        unsafe = ["100%.txt", "hey!.txt", "$x.txt", "tick`.txt", 'say "hi".txt', "Grüße.txt"]
+        # os.name is process-wide, so it is restored before pytest reports anything.
+        with monkeypatch.context() as windows:
+            windows.setattr(_PG.os, "name", "nt")
+            shown = {name: _PG._display(name.encode()) for name in [plain, *unsafe]}
+        assert shown[plain] == '":(top,literal){}"'.format(plain)
+        for name in unsafe:
+            assert shown[name] == "{} (escaped; use the list file)".format(ascii(name)), name
+        assert _PG._quoting.windows_word("C:\\dir\\") is None
+
+    @pytest.mark.parametrize("name", ["a b.txt", "O'Brien.txt", "R&D.txt", "R^D.txt", "f(x),y.txt"])
+    def test_a_listed_path_names_its_file_in_each_shell(self, repo_pair, tmp_path, name):
+        """Pasted after ``--``, a listed path names that one file in every shell."""
+        clone_dir, _ = repo_pair
+        Path(clone_dir, name).write_text("x\n")
+        _git(clone_dir, "add", "--", name)
+        rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
+        assert rc == 41, stderr
+        shown = next(line.strip() for line in stderr.splitlines() if line.startswith("    "))
+        Path(clone_dir, "sub").mkdir()
+        for shell in HOST_SHELLS:
+            line = "git diff --cached --name-only -- " + shown
+            ran = run_printed(shell, line, Path(clone_dir, "sub"), tmp_path)
+            assert ran.returncode == 0, (shell, line, ran.stderr)
+            assert ran.stdout.decode().splitlines() == [name], (shell, line, ran.stdout)
+
     def test_a_staged_deletion_with_a_copy_on_disk_is_marked(self, repo_pair):
         clone_dir, _ = repo_pair
         _git(clone_dir, "rm", "-q", "--cached", "README.md")
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
-        assert rc == 41 and "':(top,literal)README.md'   (*)" in stderr, stderr
+        assert rc == 41 and _shown("README.md") + "   (*)" in stderr, stderr
 
     def test_a_staged_gitlink_hidden_by_gitmodules_is_refused(self, repo_pair):
         clone_dir, _ = repo_pair
@@ -302,7 +436,7 @@ class TestPushGuardIndex:
         assert "MATCHES" not in stdout
         assert _staged_list(stderr) == [b":(top,literal)" + name.encode()]
         if name.isprintable():
-            assert shlex.quote(":(top,literal)" + name) in stderr
+            assert _shown(name) in stderr
         else:
             assert "use the list file" in stderr
 
@@ -369,7 +503,7 @@ class TestPushGuardGitFailures:
                 ["--require-single-on-base"],
                 lambda a: "cat-file" in a,
                 "cat-file",
-                "not exactly",
+                "not one commit of",
                 id="head-parents",
             ),
             pytest.param(
@@ -990,8 +1124,8 @@ class TestPushGuardStagedReport:
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41, stderr
         for i in range(5, 30):
-            assert f"':(top,literal)f{i:02}.txt'   (*)" in stderr, i
-        assert "git restore --source=HEAD" not in stderr
+            assert _shown(f"f{i:02}.txt") + "   (*)" in stderr, i
+        assert "To clear them here instead" not in stderr
         assert len(_staged_list(stderr)) == 30
 
     def test_an_unmarked_list_beyond_the_cap_offers_the_clear_command(self, repo_pair):
@@ -1001,7 +1135,7 @@ class TestPushGuardStagedReport:
         _git(clone_dir, "add", "-A")
         rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
         assert rc == 41 and "... and 10 more, none marked (*)" in stderr, stderr
-        assert "git restore --source=HEAD" in stderr
+        assert "To clear them here instead" in stderr
 
     def test_each_refusal_reads_its_own_list(self, repo_pair):
         """Another session's refusal can never rewrite the list a printed remedy reads."""

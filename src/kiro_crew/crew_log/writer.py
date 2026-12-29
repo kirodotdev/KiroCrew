@@ -81,8 +81,10 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final
 
+from kiro_crew.crew_log.writer_failures import _given_up_alone, _is_refusal
 from kiro_crew.crew_log.writer_group import GroupPart, group_run
 from kiro_crew.crew_log.writer_groups import PROCESS_HOLDS
+from kiro_crew.crew_log.writer_limits import DEFAULT_LIMITS, WriterLimits
 from kiro_crew.crew_log.writer_warnings import WarningBudget
 
 if TYPE_CHECKING:  # pragma: no cover -- typing only; the store stays unloaded at import
@@ -93,85 +95,6 @@ _logger = logging.getLogger(__name__)
 #: The ``src`` a loss marker is written under: the gateway decided it, the ACP stream
 #: did not report it.
 _SRC_GATEWAY: Final[str] = "gateway"
-
-
-@dataclass(frozen=True)
-class WriterLimits:
-    """Every bound and pace the writer runs on. One frozen value per writer.
-
-    ``batch_deadline_seconds``: pause before a drain pass, so one pass takes a turn's
-    burst. Fixed, so a producer's worst case on the file is a constant. It is also the
-    group-commit window: consecutive grouped jobs of one unit gathered in it are written
-    with one lock, one ``write()`` and one ``fsync`` (see :class:`GroupPart`). A
-    :meth:`CrewLogWriter.flush` waiter and a shutdown drain skip it.
-
-    ``group_max_entries``: most jobs one group commit takes, which bounds the size of one
-    ``write()``. A unit whose bucket reaches it is drained without waiting out the window.
-
-    ``pending_high_water``: buffered appends past which the backlog is reported once.
-    NOT a cap; it makes a filesystem that stopped keeping up visible in the log.
-
-    ``max_pending_count`` / ``max_pending_bytes``: hard ceilings on the buffer (appends
-    and body bytes), far above the high-water mark. Crossing one is a memory-exhaustion
-    risk, and dropping the newest entries of one buffer beats an OOM that loses every
-    unit's entries uncounted. Overflow is rejected at the TAIL, so queued entries keep
-    their order and the loss is a counted stop rather than a hole in the middle.
-
-    ``write_stall_secs``: how long one write may take before the writer says so. The job
-    is not failed, but nothing else for that unit can proceed.
-
-    ``inline_order_seconds``: how long a synchronous caller waits for an in-flight batch
-    before handing its job over instead of writing inline. Writing beside a claimed
-    batch would reorder the file.
-
-    ``min_shutdown_retry_gap``: floor between shutdown retry passes, so a nearly spent
-    budget is not burned in microseconds against a filesystem that needed a moment.
-
-    ``second_chance_drain_seconds``: budget for the second inline attempt after the
-    timed wait already spent the caller's timeout. Short, so exit is not delayed twice.
-
-    ``retry_backoff_seconds`` / ``retry_backoff_max_seconds``: wait before retrying a
-    failed batch, doubling to the ceiling; sized for transient ENOSPC/EIO. Per UNIT, so
-    one wedged crew log paces only itself.
-
-    ``max_write_attempts``: consecutive failed passes before a unit's batch is DROPPED and
-    counted. Without it a filesystem that never answers holds entries in memory forever
-    and :meth:`CrewLogWriter.flush` / :meth:`CrewLogWriter.drain_for_shutdown` time out.
-
-    ``lanes``: most drain loops running at once, each on its own executor worker. A lane
-    holds one unit at a time and no other lane or inline write touches a held unit, so a
-    unit still has one writer and keeps its order; a slow unit holds one lane, not all.
-    The executor needs at least this many workers to run them side by side.
-    """
-
-    batch_deadline_seconds: float = 0.02
-    group_max_entries: int = 128
-    pending_high_water: int = 4096
-    max_pending_count: int = 100_000
-    max_pending_bytes: int = 256 * 1024 * 1024
-    write_stall_secs: float = 30.0
-    inline_order_seconds: float = 5.0
-    min_shutdown_retry_gap: float = 0.01
-    second_chance_drain_seconds: float = 0.5
-    retry_backoff_seconds: float = 0.05
-    retry_backoff_max_seconds: float = 2.0
-    max_write_attempts: int = 6
-    lanes: int = 4
-
-    def retry_delay(self, attempts: int) -> float:
-        """How long to wait before retry number *attempts* + 1. Seconds.
-
-        The SCHEDULE is one named thing: a retained batch's next attempt is due this
-        long after its last one failed, doubling from ``retry_backoff_seconds`` to
-        ``retry_backoff_max_seconds``.
-        """
-        return min(
-            self.retry_backoff_seconds * 2 ** (max(1, attempts) - 1),
-            self.retry_backoff_max_seconds,
-        )
-
-
-DEFAULT_LIMITS: Final[WriterLimits] = WriterLimits()
 
 
 class JobKind(Enum):
@@ -213,10 +136,10 @@ class _JobPolicy:
 #: A FOLLOW_ON is queued from INSIDE a job on the writer thread, so the inline ordering
 #: wait would wait on its own pass; it never takes the inline path.
 #:
-#: A FOLLOW_ON is lost when its bucket's batch is dropped after the attempt budget, so it
-#: is submitted once more on that drop, behind the loss marker. The REQUEUED copy has the
-#: same policy minus the requeue, which bounds it at one extra attempt against a wedged
-#: disk.
+#: A FOLLOW_ON whose batch is dropped after the attempt budget is submitted once more,
+#: behind the loss marker, as a REQUEUED copy: the same policy minus the requeue, which
+#: bounds it at one extra attempt against a wedged disk. The copy carries the job's
+#: ``on_drop``, so that hook runs once, on the final drop, never on the one that requeues.
 _POLICY: Final[Mapping[JobKind, _JobPolicy]] = {
     JobKind.APPEND: _JobPolicy(exempt_ceiling=False, queue_only=False, requeue_on_drop=False),
     JobKind.OPENING: _JobPolicy(exempt_ceiling=True, queue_only=False, requeue_on_drop=False),
@@ -289,9 +212,11 @@ class WriteJob:
         return cls(run, what, JobKind.OPENING, 0, None, on_drop)
 
     @classmethod
-    def follow_on(cls, run: Callable[[], None], what: str) -> "WriteJob":
+    def follow_on(
+        cls, run: Callable[[], None], what: str, on_drop: Callable[[], None] | None = None
+    ) -> "WriteJob":
         """Work a job queues for a unit from the writer thread. See :data:`_POLICY`."""
-        return cls(run, what, JobKind.FOLLOW_ON, 0, None, None)
+        return cls(run, what, JobKind.FOLLOW_ON, 0, None, on_drop)
 
 
 @dataclass
@@ -369,20 +294,19 @@ class _PendingLoss:
 class WriterStats:
     """What the writer holds and has lost, read in one short lock hold.
 
-    ``dropped`` counts appends given up on after a storage refusal or a spent attempt
-    budget -- the only way an append is abandoned. ``overflowed`` counts appends the
-    buffer rejected at a hard memory ceiling, a DIFFERENT cause (one unit's share:
-    :meth:`CrewLogWriter.overflowed_for`). Reading the two apart is how an operator
-    tells a stuck disk from a saturated one.
+    ``dropped`` counts appends given up on after a storage refusal or a spent attempt budget -- the
+    only way an append is abandoned. ``overflowed`` counts appends the buffer rejected at a hard
+    memory ceiling, a DIFFERENT cause (one unit's share: :meth:`CrewLogWriter.overflowed_for`).
+    Reading the two apart is how an operator tells a stuck disk from a saturated one.
 
-    Every field is a counter the writer keeps, so the read is O(1): producers read these
-    around each record, on the event loop, while the writer may be holding a large
-    backlog. How many units are owed a ``write/dropped`` marker is NOT here -- answering
-    it scans every buffered job, so it is its own read
-    (:meth:`CrewLogWriter.loss_markers_owed`) and part of :class:`DrainReport`.
+    Every field is a counter the writer keeps (``claimed`` sums one per batch in flight), so the
+    read is O(1): producers read these around each record, on the event loop, while the writer may
+    be holding a large backlog. Not here: how many units are owed a ``write/dropped`` marker, which
+    scans every buffered job (:meth:`CrewLogWriter.loss_markers_owed`, :class:`DrainReport`).
     """
 
     buffered: int
+    claimed: int
     peak_buffered: int
     dropped: int
     overflowed: int
@@ -393,46 +317,17 @@ class WriterStats:
 class DrainReport:
     """What :meth:`CrewLogWriter.drain_for_shutdown` achieved.
 
-    ``drained`` is True only when the buffers reached empty AND no batch is still in
-    flight. Both, because a claimed batch is not in the buffer any more: the writer takes
-    a batch out before it writes it, so an empty buffer on its own says nothing about
-    whether those entries reached the file. The other three fields are read after the
-    drain finished, for the report a caller exits on.
+    ``drained`` is True only when the buffers reached empty AND no batch is in flight: the
+    writer takes a batch out of the buffer before writing it. ``claimed`` counts what that
+    batch holds and has not attempted, which a hard exit loses (to within the one write under way);
+    a failed batch handed back shows in both for an instant. The rest is read after the drain.
     """
 
     drained: bool
     buffered: int
+    claimed: int
     loss_markers_owed: int
     batch_in_flight: bool
-
-
-def _is_refusal(failure: type[BaseException]) -> bool:
-    """Whether retrying a *failure* of this type is pointless: it will be refused again.
-
-    A ``CrewLogError`` is a REFUSAL, not a failure: the storage layer declines the entry
-    before any byte is written, so the file is byte-identical and nothing about this
-    process's next attempt is different. Either the entry does not fit the format, in
-    which case the same verdict comes back every time, or ANOTHER PROCESS owns that
-    unit's log -- ownership held for the life of the owning process, which no retry
-    budget outlasts. Retaining either one would spend the whole budget on a verdict that
-    will not change, and hold every later entry of that unit behind it while doing so --
-    turning one refused entry into a stall for the log it is the only casualty of. So a
-    refusal is a loss immediately, counted and named in the log; only an error that MIGHT
-    clear -- an ENOSPC, an EIO, a filesystem that stopped answering, which is what this
-    retention exists for -- is retried.
-
-    A second gateway claiming a session whose writer is alive therefore loses its own
-    entries, visibly, and writes nothing into the owner's file. That is the intended
-    trade: the entries this process cannot write are counted, while the log keeps ONE
-    writer's account of the turn instead of two interleaved ones.
-
-    The errors module is imported here, on the first failure, rather than at the top:
-    it is light, but the package it lives in is the storage layer this module keeps off
-    the boot path.
-    """
-    from kiro_crew.crew_log.errors import CrewLogError
-
-    return issubclass(failure, CrewLogError)
 
 
 def _on_event_loop() -> bool:
@@ -550,12 +445,10 @@ class CrewLogWriter:
         #: gate exists to prevent.
         self._inline: "set[str]" = set()
         #: How many CLAIMED entries each unit still owes: the ones the writer took out of
-        #: ``_pending`` and has not attempted yet. A claimed batch is absent from
-        #: ``_pending``, so a caller asking whether this writer still owes a unit
-        #: anything cannot learn it there. The entry being attempted right NOW is not
-        #: counted, because the only caller that asks is a job of this batch asking about
-        #: its own unit, and a job that counted itself would answer that it must wait for
-        #: itself. Every exit from :meth:`_write_batch` releases what it did not attempt.
+        #: ``_pending`` and has not attempted yet, which :meth:`owes` and the shutdown report
+        #: cannot learn from ``_pending``. The entry being attempted NOW is not counted: its job
+        #: asks :meth:`owes` about its own unit and must not wait for itself; a group commit is,
+        #: while it runs. Every exit from :meth:`_write_batch` releases what it did not attempt.
         self._claimed: "dict[str, int]" = {}
         self._dropped_count = 0
         #: Units whose loss has already been reported, so a wedged disk is named once
@@ -615,6 +508,9 @@ class CrewLogWriter:
         #: How many :meth:`flush` callers are waiting. While any is, the writer skips
         #: the batching pause: a caller that needs the file now must not wait it out.
         self._flush_waiters = 0
+        #: Per thread, the unit whose job is running there and the follow-ons that job
+        #: queued for that same unit (:meth:`_run_continuing`).
+        self._continuing = threading.local()
 
     # -- the interface ---------------------------------------------------------------
 
@@ -647,6 +543,10 @@ class CrewLogWriter:
             on_drop=job.on_drop,
             group=job.group,
         )
+        frame = getattr(self._continuing, "frame", None)
+        if job.kind is JobKind.FOLLOW_ON and frame is not None and frame[0] == unit:
+            frame[1].append(pending)  # it continues the running job (`_run_continuing`)
+            return True
         # The only thread that can notice a write which stopped answering is a
         # PRODUCER: the one that would notice is blocked inside the call. Checked before
         # this entry is handed over, so a stuck write is named while the backlog behind
@@ -674,18 +574,20 @@ class CrewLogWriter:
             inline_key = self._claim_inline(unit)
             if inline_key is not None:
                 try:
-                    failure = self._run_job(pending.run, pending.what)
+                    failure, continued = self._run_continuing(unit, pending)
                     if failure is None:
                         self._finish(pending)
                         self._note_progress(unit)
+                        self._requeue_ahead(unit, continued)
                     elif _is_refusal(failure):
+                        self._requeue_ahead(unit, continued)
                         self._drop(unit, [pending])  # owed like a batch-path refusal's
                         with self._lock:  # so a pass writes the marker
                             lane = self._add_lane_locked() if self._want_lane_locked() else None
                         if lane is not None:
                             self._start_drain(lane)
                     else:
-                        self._retain(unit, [pending])
+                        self._retain(unit, [pending, *continued])
                 finally:
                     self._release_inline(unit, inline_key)
                 return True
@@ -802,10 +704,11 @@ class CrewLogWriter:
         report = self._drain_report(drained)
         if not drained:
             self._log.warning(
-                "session log did not finish writing within %.1fs of shutdown; "
-                "%d append(s) buffered, %d loss marker(s) owed, batch in flight=%s",
+                "session log did not finish writing within %.1fs of shutdown; %d append(s) "
+                "buffered, %d entry(ies) claimed, %d loss marker(s) owed, batch in flight=%s",
                 budget,
                 report.buffered,
+                report.claimed,
                 report.loss_markers_owed,
                 report.batch_in_flight,
             )
@@ -816,6 +719,7 @@ class CrewLogWriter:
         with self._lock:
             return WriterStats(
                 buffered=self._pending_count,
+                claimed=sum(self._claimed.values()),
                 peak_buffered=self._pending_high_water,
                 dropped=self._dropped_count,
                 overflowed=self._overflow_count,
@@ -972,7 +876,7 @@ class CrewLogWriter:
             self._start_drain(lane)
         return True
 
-    def _retain(self, unit: str, jobs: "list[_Pending]") -> None:
+    def _retain(self, unit: str, jobs: "list[_Pending]", *, alone: bool = False) -> None:
         """Put a failed batch back at the FRONT of its unit's bucket.
 
         The front, and the whole remainder rather than the one job that failed, because
@@ -984,7 +888,9 @@ class CrewLogWriter:
 
         Spending the last attempt drops the batch instead. Nothing else can: entries live
         in memory until they are written, so a filesystem that never answers would hold
-        them forever and turn every bounded caller into a timeout.
+        them forever and turn every bounded caller into a timeout. With *alone* (a failure
+        :func:`_given_up_alone` names) it drops the failed job alone; the rest land behind it,
+        and behind its requeued copy when it is a follow-on (:meth:`_drop`).
         """
         with self._lock:
             state = self._retry.setdefault(unit, _RetryState())
@@ -995,41 +901,59 @@ class CrewLogWriter:
                 self._retry.pop(unit, None)
             else:
                 state.not_before = self._clock() + self._retry_delay(state.attempts)
-                self._freeze_locked(unit)
-                self._pending.setdefault(unit, [])[:0] = list(jobs)
-                self._pending_count += len(jobs)
-                self._pending_bytes[unit] = self._pending_bytes.get(unit, 0) + sum(
-                    job.nbytes for job in jobs
-                )
-                # An inline job reaches this without ever passing `_buffer`, so it is
-                # entering the process total for the first time. A claimed job is
-                # already in it and must not be added twice.
-                self._pending_total_bytes += sum(job.nbytes for job in jobs if not job.counted)
-                for job in jobs:
-                    job.counted = True
-                if self._pending_count > self._pending_high_water:
-                    self._pending_high_water = self._pending_count
+                self._prepend_locked(unit, jobs)
                 if not self._draining_for_shutdown and not self._busy_locked():
                     lane = self._add_lane_locked()
         if lane is not None:
             self._start_drain(lane)
+        if spent and alone and len(jobs) > 1:
+            self._retain_without_failure(unit, jobs[1:])
         if spent:
-            self._drop(unit, jobs)
+            self._drop(unit, jobs[:1] if alone else jobs)
 
     def _retain_without_failure(self, unit: str, jobs: "list[_Pending]") -> None:
         """Put *jobs* back at the head without spending their retry budget."""
         with self._lock:
-            self._freeze_locked(unit)
-            self._pending.setdefault(unit, [])[:0] = list(jobs)
-            self._pending_count += len(jobs)
-            self._pending_total_bytes += sum(job.nbytes for job in jobs if not job.counted)
-            for job in jobs:
-                job.counted = True
-            self._pending_bytes[unit] = self._pending_bytes.get(unit, 0) + sum(
-                job.nbytes for job in jobs
-            )
-            if self._pending_count > self._pending_high_water:
-                self._pending_high_water = self._pending_count
+            self._prepend_locked(unit, jobs)
+
+    def _prepend_locked(self, unit: str, jobs: "list[_Pending]") -> None:
+        """Put *jobs* at the FRONT of *unit*'s bucket, in their order, and count them.
+
+        ``_lock`` held. An inline job reaches this without ever passing ``_buffer``, so it
+        enters the process byte total here for the first time; a claimed job is already in
+        it and is not added twice.
+        """
+        self._freeze_locked(unit)
+        self._pending.setdefault(unit, [])[:0] = list(jobs)
+        self._pending_count += len(jobs)
+        self._pending_total_bytes += sum(job.nbytes for job in jobs if not job.counted)
+        for job in jobs:
+            job.counted = True
+        self._pending_bytes[unit] = self._pending_bytes.get(unit, 0) + sum(
+            job.nbytes for job in jobs
+        )
+        if self._pending_count > self._pending_high_water:
+            self._pending_high_water = self._pending_count
+
+    def _requeue_ahead(self, unit: str, jobs: "list[_Pending]") -> None:
+        """Queue *jobs* at the FRONT of *unit*'s bucket, ahead of every job queued after them.
+
+        For a dropped follow-on's requeued copy (:meth:`_drop`) and a job's continuation
+        (:meth:`_run_continuing`). Each was submitted before everything now in the bucket
+        behind it, so queued at the tail it would land after entries that came after it, an
+        order a fold reads as fact. A marker owed for the unit still goes first: a pass writes
+        it ahead of the bucket, and parked debt is taken back here as an append takes it.
+        """
+        if not jobs:
+            return
+        with self._lock:
+            parked = self._parked_loss.pop(unit, None)
+            if parked is not None:
+                self._pending_loss[unit] = parked
+            self._prepend_locked(unit, jobs)
+            lane = self._add_lane_locked() if self._want_lane_locked() else None
+        if lane is not None:
+            self._start_drain(lane)
 
     def _drop(self, unit: str, jobs: "list[_Pending]", *, park: bool = False) -> None:
         """Give up on *jobs* and count them. The one place a record is lost.
@@ -1039,20 +963,19 @@ class CrewLogWriter:
         :meth:`_note_progress` when a write for that unit lands again. Between the two,
         the dropped count is exact.
 
-        A ``FOLLOW_ON`` job in the dropped batch is submitted once more instead of being
-        lost (see :data:`_POLICY`), so it is NEVER ADDED to ``_dropped_count`` at all --
-        rather than added here and taken back out by
-        :meth:`_uncount_one_requeued_drop` a moment later. Adding it and correcting it
-        would rest on no reader seeing the count in between, which holds only while
-        every reader is a caller on this thread: :meth:`stats` is sampled from the
-        metrics reader's own thread, a reader landing in that window sees a count about
-        to be corrected, and an exported counter must not go backwards -- so it cannot
-        un-count, and one requeued job becomes a permanent inflated loss. The per-unit
-        marker debt is still adjusted over there, because that debt is consumed by a
-        later pass of this one thread and no reader samples it.
-
-        Only the count is affected: a follow-on carries no body, so the marker's byte
-        total is exact either way.
+        A ``FOLLOW_ON`` job in the dropped batch is submitted once more instead of being lost
+        (see :data:`_POLICY`), so it is NEVER ADDED to ``_dropped_count`` at all -- rather than
+        added here and taken back out by :meth:`_uncount_one_requeued_drop` a moment later.
+        Adding it and correcting it would rest on no reader seeing the count in between, which
+        holds only while every reader is a caller on this thread: :meth:`stats` is sampled from
+        the metrics reader's own thread, a reader landing in that window sees a count about to
+        be corrected, and an exported counter must not go backwards -- so it cannot un-count,
+        and one requeued job becomes a permanent inflated loss. The per-unit marker debt is
+        still adjusted over there, because that debt is consumed by a later pass of this one
+        thread and no reader samples it. Only the count is affected: a follow-on carries no
+        body, so the marker's byte total is exact. The copies go back at the FRONT of the
+        bucket, in batch order (:meth:`_requeue_ahead`), so a job retained behind one waits
+        for it.
         """
         with self._lock:
             self._pending_total_bytes -= sum(job.nbytes for job in jobs if job.counted)
@@ -1080,11 +1003,15 @@ class CrewLogWriter:
                 len(jobs),
                 unit,
             )
+        copies: "list[_Pending]" = []
         for job in jobs:
             if job.policy.requeue_on_drop:
                 self._uncount_one_requeued_drop(unit)
-                self.submit(unit, WriteJob(job.run, job.what, JobKind.REQUEUED))
-            elif job.on_drop is not None:
+                # The copy's own drop is the final one: it fires the hook.
+                copies.append(_Pending(job.run, job.what, JobKind.REQUEUED, on_drop=job.on_drop))
+        self._requeue_ahead(unit, copies)
+        for job in jobs:
+            if not job.policy.requeue_on_drop and job.on_drop is not None:
                 hook = job.on_drop
                 job.on_drop = None
                 try:
@@ -1307,6 +1234,28 @@ class CrewLogWriter:
 
     # -- running a job ---------------------------------------------------------------
 
+    def _run_continuing(
+        self, unit: str, job: "_Pending"
+    ) -> "tuple[type[BaseException] | None, list[_Pending]]":
+        """Run *job* for *unit*: its failure type (:meth:`_run_job`) and what continues it.
+
+        A ``FOLLOW_ON`` the job submits for its OWN unit continues it -- a late write that
+        moves itself onto its slot's lane (``late_writes.hand_to_carrier``), a carry doing
+        the same (``emit_session._write_carries``). Queued at the tail it would land after
+        jobs submitted after the job, so :meth:`submit` hands it back here, and the caller
+        puts it where the job was, ahead of them, and ends the pass so the next claim takes
+        the unit on its lane. Per thread, and restored on the way out, so a job that writes
+        another unit inline keeps its own.
+        """
+        outer = getattr(self._continuing, "frame", None)
+        frame: "tuple[str, list[_Pending]]" = (unit, [])
+        self._continuing.frame = frame
+        try:
+            failure = self._run_job(job.run, job.what)
+        finally:
+            self._continuing.frame = outer
+        return failure, frame[1]
+
     def _run_job(self, run: Callable[[], None], what: str) -> type[BaseException] | None:
         """Run one storage job. Never raises. Returns the failure's TYPE, or None.
 
@@ -1408,6 +1357,7 @@ class CrewLogWriter:
             return DrainReport(
                 drained=drained,
                 buffered=self._pending_count,
+                claimed=sum(self._claimed.values()),
                 loss_markers_owed=self._owed_loss_markers_locked(),
                 batch_in_flight=self._busy_locked(),
             )
@@ -1838,7 +1788,10 @@ class CrewLogWriter:
                 index += 1
                 unattempted -= 1
                 self._release_claim(unit, 1)
-                failure = self._run_job(job.run, job.what)
+                failure, continued = self._run_continuing(unit, job)
+                # Unclaimed, so never attempted in this pass: each exit below that sees one
+                # puts it back where the job was, ahead of the jobs behind it.
+                jobs[index:index] = continued
                 if failure is None:
                     with self._lock:
                         if job.counted:
@@ -1847,6 +1800,10 @@ class CrewLogWriter:
                     self._finish(job)
                     landed = True
                     loss_marker_landed = loss_marker_landed or job.loss is not None
+                    if continued:
+                        self._note_progress(unit)
+                        self._retain_without_failure(unit, jobs[index:])
+                        return loss_marker_landed
                     continue
                 if _is_refusal(failure):
                     if job.loss is not None:
@@ -1862,11 +1819,19 @@ class CrewLogWriter:
                     # A refusal owes a marker like any other loss: the check cannot tell a
                     # malformed entry from one refused because another process owns this
                     # log, a genuine hole, so marking unconditionally makes that moot.
+                    if job.policy.requeue_on_drop or continued:
+                        # Its requeued copy (`_drop`), or what it continued with, goes back
+                        # ahead of the jobs behind it, which wait for it.
+                        if landed:
+                            self._note_progress(unit)
+                        self._retain_without_failure(unit, jobs[index:])
+                        self._drop(unit, [job])
+                        return loss_marker_landed
                     self._drop(unit, [job])
                     continue
                 if landed:
                     self._note_progress(unit)
-                self._retain(unit, jobs[at:])
+                self._retain(unit, jobs[at:], alone=_given_up_alone(failure))
                 return loss_marker_landed
             self._note_progress(unit)
             return loss_marker_landed

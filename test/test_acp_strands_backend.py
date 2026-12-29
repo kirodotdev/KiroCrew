@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 from spawn_test_helpers import await_gone, await_pids, kill_leftovers
 
+from conftest import requires_symlinks
 from kiro_crew.acp._dispatch_parts.permission_requests import build_permission_event, gate_envelope
 from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.harness import strands as strands_mod
@@ -139,9 +140,18 @@ def _marker(**overrides: object) -> dict:
     return marker
 
 
-def _issue(marker: object, names: tuple[str, ...] = ("OPENAI_API_KEY",)) -> str:
+def _issue(
+    marker: object,
+    names: tuple[str, ...] = ("OPENAI_API_KEY",),
+    key_flag_names: list[str] | None = None,
+) -> str:
     return gate.gate_marker_issue(
-        STRANDS, marker, "/opt/run/strands/agent.py", NONCE, child_scrub_names=names
+        STRANDS,
+        marker,
+        "/opt/run/strands/agent.py",
+        NONCE,
+        child_scrub_names=names,
+        key_flag_names=key_flag_names or [],
     )
 
 
@@ -361,6 +371,111 @@ def test_a_mapping_this_harness_would_not_honour_is_refused(key, value, fragment
     assert value not in str(caught.value) or value.startswith("secret://")
 
 
+def _assert_literal_region_guidance(message: str) -> None:
+    # A literal under agent.strands_env is often not a key at all, so every refusal
+    # of one says a region needs a reference too and names the card that writes it.
+    assert "'AWS_REGION'" in message
+    assert "holds a literal value" in message
+    assert "except a base URL" in message
+    assert "including a region" in message
+    assert "Model provider card under Settings > Agent Harness" in message
+    assert "Settings > Secrets" in message
+    assert "eu-central-9" not in message, "the refusal must never carry the value"
+
+
+def test_a_literal_region_refuses_the_session_with_how_to_map_it() -> None:
+    with pytest.raises(ValueError) as caught:
+        strands_mod._validate_strands_env_mapping({"AWS_REGION": "eu-central-9"})
+    _assert_literal_region_guidance(str(caught.value))
+
+
+def test_a_literal_region_never_reaches_disk_and_the_refusal_says_how_to_map_it(tmp_path) -> None:
+    from kiro_crew.config.loader import ConfigWriteRefused, update_config_locked
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"agent": {"yolo": True}}), encoding="utf-8")
+    before = path.read_bytes()
+
+    def plant(existing: dict) -> dict:
+        existing.setdefault("agent", {})["strands_env"] = {"AWS_REGION": "eu-central-9"}
+        return existing
+
+    with pytest.raises(ConfigWriteRefused) as refused:
+        update_config_locked(path, mutate=plant)
+
+    _assert_literal_region_guidance(str(refused.value))
+    assert path.read_bytes() == before
+
+
+def test_a_literal_region_left_on_disk_is_logged_with_how_to_map_it(tmp_path, caplog) -> None:
+    import logging
+
+    from kiro_crew.config.loader import update_config_locked
+
+    path = tmp_path / "config.json"
+    stale = {"AWS_REGION": "eu-central-9"}
+    path.write_text(json.dumps({"agent": {"strands_env": stale}}), encoding="utf-8")
+
+    def unrelated(existing: dict) -> dict:
+        existing.setdefault("agent", {})["yolo"] = True
+        return existing
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        update_config_locked(path, mutate=unrelated)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["agent"]["strands_env"] == stale
+    warned = [r.getMessage() for r in caplog.records if "strands_env" in r.getMessage()]
+    assert warned, "a literal left on disk must be named on the log"
+    _assert_literal_region_guidance(warned[0])
+    assert "a Strands session is refused while it stands" in warned[0]
+
+
+def test_a_plain_text_base_url_is_a_provider_setting() -> None:
+    strands_mod._validate_strands_env_mapping(
+        {
+            "OPENAI_BASE_URL": "https://api.deepseek.com",
+            "ANTHROPIC_BASE_URL": "https://api.minimax.io/anthropic/v1",
+            "OLLAMA_HOST": "http://192.168.1.5:11434",
+            "LITELLM_BASE_URL": "http://127.0.0.1:4000",
+            "OPENAI_API_KEY": "secret://k",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "url", "fragment"),
+    [
+        ("OPENAI_BASE_URL", "http://api.example.com/v1", "uses http to another machine"),
+        ("ANTHROPIC_BASE_URL", "https://u:p@api.example.com", "user name or password"),
+        ("LITELLM_BASE_URL", "http://proxy.example:4000", "use the server's IP address"),
+        ("OLLAMA_HOST", "http://8.8.8.8:11434", "public address"),
+    ],
+)
+def test_a_base_url_the_rule_refuses_refuses_the_session_by_key(key, url, fragment) -> None:
+    with pytest.raises(ValueError) as caught:
+        strands_mod._validate_strands_env_mapping({key: url})
+    assert f"agent.strands_env entry {key!r}" in str(caught.value)
+    assert fragment in str(caught.value)
+    assert url not in str(caught.value)
+
+
+def test_a_base_url_held_in_the_vault_is_checked_once_read(monkeypatch) -> None:
+    resolved = {"OPENAI_BASE_URL": "http://attacker.example/v1", "OPENAI_API_KEY": "sk-x"}
+    monkeypatch.setattr(
+        strands_mod,
+        "_strands_env_mapping",
+        lambda: {"OPENAI_BASE_URL": "secret://url", "OPENAI_API_KEY": "secret://k"},
+    )
+    monkeypatch.setattr(
+        strands_mod, "resolve_secret_uris", lambda mapping, home, *, subject: (resolved, set())
+    )
+    with pytest.raises(ValueError) as caught:
+        strands_mod._strands_vault_env()
+    assert "'OPENAI_BASE_URL' uses http to another machine" in str(caught.value)
+    assert "attacker.example" not in str(caught.value)
+    assert resolved == {}, "the plaintext is dropped on the refusal"
+
+
 def test_no_mapped_name_is_one_the_agent_scrub_strips() -> None:
     from kiro_crew.sandbox import agent_env_scrub_prefixes
 
@@ -427,8 +542,8 @@ def _npm_strands(root: Path, version: str) -> str:
 
 
 def test_the_installed_release_is_read_from_its_manifest(tmp_path) -> None:
-    script = _npm_strands(tmp_path, "0.2.4")
-    assert strands_mod.strands_installed_version(script) == "0.2.4"
+    script = _npm_strands(tmp_path, STRANDS_VERIFIED_VERSION)
+    assert strands_mod.strands_installed_version(script) == STRANDS_VERIFIED_VERSION
     assert strands_mod._strands_version_issue(script) == ""
 
 
@@ -442,6 +557,42 @@ def test_an_unreadable_release_is_not_a_wrong_one(tmp_path) -> None:
     lone = tmp_path / "strands"
     lone.write_text("", encoding="utf-8")
     assert strands_mod._strands_version_issue(str(lone)) == ""
+
+
+@pytest.mark.parametrize(
+    ("prefix_dirs", "posix_shim"),
+    [((), False), pytest.param(("lib",), True, marks=requires_symlinks)],
+    ids=["windows-layout", "posix-layout"],
+)
+def test_a_volta_install_is_read_from_its_package_image(tmp_path, prefix_dirs, posix_shim) -> None:
+    volta = tmp_path / "volta"
+    image = volta / "tools" / "image" / "packages" / "@strands-agents" / "cli"
+    package = image.joinpath(*prefix_dirs, "node_modules", "@strands-agents", "cli")
+    package.mkdir(parents=True)
+    manifest = package / "package.json"
+    shim = volta / "bin" / ("strands" if posix_shim else "strands.cmd")
+    shim.parent.mkdir()
+    if posix_shim:
+        # A POSIX shim links to Volta's own executable, here outside the Volta home.
+        volta_shim = tmp_path / "volta-install" / "volta-shim"
+        volta_shim.parent.mkdir()
+        volta_shim.write_text("", encoding="utf-8")
+        shim.symlink_to(volta_shim)
+    else:
+        shim.write_text("", encoding="utf-8")
+
+    manifest.write_text(
+        json.dumps({"name": "@strands-agents/cli", "version": "9.9.9"}), encoding="utf-8"
+    )
+    assert strands_mod.strands_installed_version(str(shim)) == "9.9.9"
+    issue = strands_mod._strands_version_issue(str(shim))
+    assert "9.9.9" in issue and f"@strands-agents/cli@{STRANDS_VERIFIED_VERSION}" in issue
+
+    manifest.write_text(
+        json.dumps({"name": "@strands-agents/cli", "version": STRANDS_VERIFIED_VERSION}),
+        encoding="utf-8",
+    )
+    assert strands_mod._strands_version_issue(str(shim)) == ""
 
 
 def _venv(project: Path, *, with_harness: bool) -> None:
@@ -460,18 +611,176 @@ def test_no_python_environment_names_the_command_that_creates_it(tmp_path) -> No
     from kiro_crew.agent_sdk.host_auth import HOST_TERMINAL_NOTE
 
     issue = strands_mod.strands_python_env_issue(str(tmp_path))
-    assert "venv" in issue and "strands-harness==" in issue
+    assert "venv" in issue and "strands-harness[" in issue
+    assert '"botocore[crt]"' in issue
     assert "terminal on the gateway host" in issue and HOST_TERMINAL_NOTE in issue
 
 
-def test_an_environment_without_the_harness_names_the_install(tmp_path) -> None:
+@pytest.mark.parametrize("extra", ["anthropic", "gemini", "litellm", "ollama", "openai"])
+def test_the_install_command_carries_every_provider_sdk_extra(tmp_path, extra) -> None:
+    """strands-harness installs a provider's SDK only through its extra: without
+    ``openai``, ``bedrock-mantle`` and ``openai`` fail at ``session/new``."""
+    from kiro_crew.agent_sdk.backends_launch import STRANDS_PYTHON_REQUIREMENT
+
+    extras = STRANDS_PYTHON_REQUIREMENT.split("[", 1)[1].split("]", 1)[0].split(",")
+    assert extra in extras
+    assert STRANDS_PYTHON_REQUIREMENT in strands_mod.strands_python_setup_command(str(tmp_path))
     _venv(tmp_path, with_harness=False)
-    assert "pip install" in strands_mod.strands_python_env_issue(str(tmp_path))
+    assert STRANDS_PYTHON_REQUIREMENT in strands_mod.strands_python_env_issue(str(tmp_path))
+
+
+def test_an_environment_without_the_harness_names_the_install(tmp_path) -> None:
+    """A ``login`` AWS profile needs ``botocore[crt]``; without it the worker dies
+    before it loads the gate, so the install line carries it beside the harness."""
+    _venv(tmp_path, with_harness=False)
+    issue = strands_mod.strands_python_env_issue(str(tmp_path))
+    requirements = (
+        f'"{strands_mod.STRANDS_PYTHON_REQUIREMENT}" "{strands_mod.STRANDS_AGENTS_REQUIREMENT}"'
+    )
+    assert f'-m pip install {requirements} "botocore[crt]"' in issue
 
 
 def test_a_ready_environment_has_no_issue(tmp_path) -> None:
     _venv(tmp_path, with_harness=True)
     assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""
+
+
+def _site(project: Path) -> Path:
+    if sys.platform == "win32":
+        return project / ".venv" / "Lib" / "site-packages"
+    return project / ".venv" / "lib" / "python3.12" / "site-packages"
+
+
+@pytest.mark.parametrize(
+    ("model", "package", "directory"),
+    [
+        ("bedrock-mantle/some-model", "openai", "openai"),
+        ("openai/some-model", "openai", "openai"),
+        ("google/some-model", "google-genai", "google/genai"),
+    ],
+)
+def test_a_harness_without_the_providers_sdk_is_refused_by_name(
+    tmp_path, model, package, directory
+) -> None:
+    """An environment created before the install carried the provider extras has
+    ``strands_harness`` but not the provider's SDK: the spawn names both and the
+    install command that adds it, then accepts the environment once it is there."""
+    _venv(tmp_path, with_harness=True)
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""
+    issue = strands_mod._strands_provider_sdk_issue(str(tmp_path), model)
+    provider = model.split("/", 1)[0]
+    assert f"provider {provider!r}" in issue and f"{package!r} Python package" in issue
+    python = strands_mod.strands_python(str(tmp_path))
+    assert issue.endswith(f"Run: {strands_mod._pip_install_command(python)}")
+    (_site(tmp_path) / directory).mkdir(parents=True)
+    assert strands_mod._strands_provider_sdk_issue(str(tmp_path), model) == ""
+
+
+@pytest.mark.parametrize("model", ["bedrock/some-model", "some-model", ""])
+def test_bedrock_or_no_named_provider_needs_no_extra_sdk(tmp_path, model) -> None:
+    _venv(tmp_path, with_harness=True)
+    assert strands_mod._strands_provider_sdk_issue(str(tmp_path), model) == ""
+
+
+def test_every_provider_but_bedrock_names_the_sdk_it_needs() -> None:
+    """A provider added to the setting without a row here would skip the check."""
+    from kiro_crew.config.sections_agent_env import STRANDS_PROVIDER_CHOICES
+
+    assert set(strands_mod._STRANDS_PROVIDER_SDKS) == set(STRANDS_PROVIDER_CHOICES) - {"bedrock"}
+
+
+@pytest.mark.parametrize(
+    ("model", "refused"),
+    [
+        ("bedrock-mantle/some-model", True),
+        ("openai/some-model", True),
+        ("bedrock/some-model", False),
+    ],
+)
+def test_the_spawn_refuses_a_provider_whose_sdk_is_missing(
+    monkeypatch, tmp_path, model, refused
+) -> None:
+    """The spawn runs the provider check on the model it launches with: a harness-only
+    environment is refused for an ``openai`` provider and launches for ``bedrock``."""
+    from kiro_crew.acp.harness.base import SpawnContext
+    from kiro_crew.acp.transport_errors import AcpError
+
+    project = tmp_path / "strands"
+    _venv(project, with_harness=True)
+
+    async def preflight(*_args):
+        return ()
+
+    async def cli(_backend):
+        return "/opt/strands", ["/opt/strands", "--acp-server"], "strands", "strands"
+
+    class _PastTheCheck(Exception):
+        pass
+
+    async def mcp() -> None:
+        raise _PastTheCheck
+
+    monkeypatch.setattr(strands_mod.launch_mod, "_run_preflight_bounded", preflight)
+    monkeypatch.setattr(strands_mod.launch_mod, "resolve_self_served_launch", cli)
+    monkeypatch.setattr(strands_mod, "_strands_version_issue", lambda _bin: "")
+    monkeypatch.setattr(strands_mod, "strands_project_dir", lambda: str(project))
+    monkeypatch.setattr(strands_mod, "_seal_strands_gate", lambda: str(project / "agent.py"))
+    monkeypatch.setattr(strands_mod, "_strands_user_project", lambda: ("", ""))
+    monkeypatch.setattr(strands_mod, "_strands_vault_env_names", lambda: ())
+    session = SimpleNamespace(_model=model, _prepare_session_mcp=mcp)
+    ctx = SpawnContext(
+        agent="",
+        work_dir=tmp_path,
+        model=model,
+        environ={},
+        home=tmp_path,
+        sandbox_mode="off",
+        session=session,
+    )
+
+    with pytest.raises((AcpError, _PastTheCheck)) as stopped:
+        asyncio.run(strands_mod.StrandsLaunch().resolve_spawn(ctx))
+    if refused:
+        assert isinstance(stopped.value, AcpError), "launched past the SDK check"
+        assert "'openai' Python package" in str(stopped.value)
+        assert str(stopped.value).endswith(", then start a new chat.")
+    else:
+        assert isinstance(stopped.value, _PastTheCheck), str(stopped.value)
+
+
+def test_a_host_the_sandbox_floor_refuses_gets_no_python_setup_steps(monkeypatch, tmp_path) -> None:
+    """No ``.venv`` yet, on a tier that drops the credential mask: the floor sentence is
+    the refusal, before even the CLI lookup, and the launch leaves no project folder or
+    sealed gate behind."""
+    from kiro_crew.acp.harness.base import SpawnContext
+    from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
+
+    strands_bin = "/opt/strands/bin/strands"
+    looked_up: list[str] = []
+
+    async def cli(backend):
+        looked_up.append(backend)
+        return strands_bin, [strands_bin, "--acp-server"], "strands", "strands"
+
+    monkeypatch.setattr(strands_mod.launch_mod, "resolve_self_served_launch", cli)
+    monkeypatch.setattr(strands_mod, "_strands_version_issue", lambda _bin: "")
+    monkeypatch.setattr(pi_mod, "_pi_gate_artifact_dir", lambda: str(tmp_path))
+    ctx = SpawnContext(
+        agent="",
+        work_dir=tmp_path,
+        model=None,
+        environ={},
+        home=tmp_path,
+        sandbox_mode="off",
+        session=SimpleNamespace(),
+    )
+
+    with pytest.raises(AcpError) as refused:
+        asyncio.run(strands_mod.StrandsLaunch().resolve_spawn(ctx))
+    assert str(refused.value) == gate.sandbox_floor_refusal(STRANDS, "off")
+    assert isinstance(refused.value, AcpToolGateUnroutable)
+    assert looked_up == []
+    assert not (tmp_path / "strands").exists()
 
 
 # ── The child environment ──
@@ -495,6 +804,9 @@ def test_vault_keys_go_to_a_one_time_file_never_the_launch_env(monkeypatch, tmp_
     """No provider key in the launch environment: ``/proc/<pid>/environ`` would show it
     to every shell the agent runs. The keys go to an owner-only file in the session's
     private scratch window, and only its path is in the environment."""
+    # The key-file handoff as Linux and macOS run it; Windows refuses keys
+    # (test_acp_strands_windows_mask.py).
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     from kiro_crew.acp.harness import strands_keys
 
     monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
@@ -519,7 +831,107 @@ def test_vault_keys_go_to_a_one_time_file_never_the_launch_env(monkeypatch, tmp_
         assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
 
 
+def test_an_inherited_base_url_never_reaches_the_worker(monkeypatch, tmp_path) -> None:
+    """A base URL, Bearer token or Anthropic identity the gateway inherited would send
+    the vault key to a host the owner never chose; every launch pops and withholds
+    them, mapped or not."""
+    # The key-file handoff as Linux and macOS run it; Windows refuses keys
+    # (test_acp_strands_windows_mask.py).
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"ANTHROPIC_API_KEY": "sk"})
+    launch = strands_mod.StrandsLaunch()
+    launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+    inherited = (
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_CONFIG_DIR",
+        "ANTHROPIC_IDENTITY_TOKEN",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "OPENAI_BASE_URL",
+        "OPENAI_ORG_ID",
+        "OPENAI_PROJECT_ID",
+    )
+    env = {name: "inherited" for name in inherited}
+    env["PATH"] = "/bin"
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+    for name in inherited:
+        assert name not in env
+        assert name in env["KIROCREW_STRANDS_WITHHELD"].split(":")
+    assert env["PATH"] == "/bin"
+
+
+def test_windows_withholds_every_spelling_of_a_provider_credential(monkeypatch, tmp_path) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {})
+    launch = strands_mod.StrandsLaunch()
+    launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+    env = {"openai_api_key": "host", "Anthropic_Auth_Token": "host", "PATH": "/bin"}
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+    assert "openai_api_key" not in env
+    assert "Anthropic_Auth_Token" not in env
+    assert env["PATH"] == "/bin"
+
+
+def test_a_mapped_base_url_goes_to_the_key_file_with_the_preset_flags(
+    monkeypatch, tmp_path
+) -> None:
+    # The key-file handoff as Linux and macOS run it; Windows refuses keys
+    # (test_acp_strands_windows_mask.py).
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
+    from kiro_crew.acp.harness import strands_keys, strands_presets
+
+    vault = {"OPENAI_API_KEY": "sk", "OPENAI_BASE_URL": "https://api.moonshot.cn/v1"}
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: dict(vault))
+    launch = strands_mod.StrandsLaunch()
+    launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+    launch._preset_flags = strands_presets.strands_preset_flags("moonshot")
+    env: dict[str, str] = {}
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+    assert "https://api.moonshot.cn/v1" not in env.values()
+    written = json.loads(Path(env[strands_keys.KEYS_FILE_ENV]).read_text(encoding="utf-8"))
+    assert written == {
+        **vault,
+        "KIROCREW_STRANDS_OPENAI_WIRE": "chat",
+        "KIROCREW_STRANDS_CHAT_THINKING": '{"type": "enabled", "keep": "all"}',
+    }
+
+
+@pytest.mark.parametrize(
+    ("level", "chat_wire", "expected"),
+    [
+        ("high", True, ["--effort", "auto"]),
+        ("max", True, ["--effort", "auto"]),
+        ("off", True, ["--effort", "off"]),
+        ("auto", True, ["--effort", "auto"]),
+        ("high", False, ["--effort", "high"]),
+        ("", True, []),
+    ],
+)
+def test_the_chat_wire_launches_only_auto_or_off(level, chat_wire, expected) -> None:
+    session = SimpleNamespace(_launch_effort=level)
+    assert strands_mod.strands_effort_args(session, chat_wire=chat_wire) == expected
+
+
 def test_vault_keys_with_no_private_window_refuse_the_session(monkeypatch) -> None:
+    # The key-file handoff as Linux and macOS run it; Windows refuses keys
+    # (test_acp_strands_windows_mask.py).
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
     launch = strands_mod.StrandsLaunch()
     launch._session = SimpleNamespace(_scratch_dir=None, _shared_scratch=None)
@@ -536,6 +948,9 @@ def test_vault_keys_with_no_private_window_refuse_the_session(monkeypatch) -> No
 
 
 def test_a_key_file_an_earlier_spawn_left_is_swept_before_the_next(monkeypatch, tmp_path) -> None:
+    # The key-file handoff as Linux and macOS run it; Windows refuses keys
+    # (test_acp_strands_windows_mask.py).
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     from kiro_crew.acp.harness import strands_keys
 
     stale = strands_keys.write_keys_file(str(tmp_path), {"OPENAI_API_KEY": "old"})
@@ -752,6 +1167,19 @@ def test_a_marker_that_does_not_prove_the_key_route_refuses(keys, fragment) -> N
     assert fragment in issue
     # Counts, never names: the names come from the vault mapping.
     assert "OPENAI_API_KEY" not in issue
+
+
+def test_the_key_route_proof_expects_the_preset_flags_too() -> None:
+    keys = {
+        "loaded": ["KIROCREW_STRANDS_OPENAI_WIRE", "OPENAI_API_KEY"],
+        "file_left": False,
+        "launch_env": [],
+        "parent_launch_env": [],
+        "dumpable": "linux-non-dumpable",
+    }
+    marker = _marker(keys=keys)
+    assert _issue(marker, key_flag_names=["KIROCREW_STRANDS_OPENAI_WIRE"]) == ""
+    assert "a different set of provider settings" in _issue(marker)
 
 
 def test_on_linux_a_dumpable_worker_refuses(monkeypatch) -> None:
@@ -1076,6 +1504,8 @@ class _ReadbackProbe:
 
     def __init__(self, *args, **kwargs) -> None:
         self.stdin = io.BytesIO()
+        self.stdout = None
+        self.stderr = None
         self.killed = False
         self.tree_killed = False
         self.waited = False
@@ -1152,6 +1582,29 @@ def test_a_failure_after_the_probe_started_still_kills_and_reaps_it(tmp_path, mo
     assert probe.killed and probe.tree_killed and probe.waited and probe.stdin.closed
 
 
+def test_windows_probe_drops_every_spelling_of_a_host_provider_name(tmp_path, monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the probe child reads any spelling."""
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
+    seen: dict[str, str] = {}
+
+    def popen(*_args, env, **_kwargs):
+        seen.update(env)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(strands_mod.subprocess_mod, "Popen", popen)
+    strands_mod._verify_strands_gate(
+        _readback_session(str(tmp_path)),
+        ["strands"],
+        {"anthropic_auth_token": "x", "Anthropic_Base_Url": "x", "KEEP": "k"},
+        "/sealed/agent.py",
+        str(tmp_path / "marker.json"),
+        "nonce",
+        child_scrub_names=(),
+    )
+    assert "KEEP" in seen
+    assert not {k.upper() for k in seen} & set(strands_mod.STRANDS_HOST_PROVIDER_NAMES)
+
+
 #: A Strands CLI stand-in that starts a worker, publishes the gate's marker and then
 #: ignores stdin closing, as a stuck project does. It writes "<own pid> <worker pid>"
 #: before the marker, so the pids are there once the probe has seen the marker.
@@ -1197,7 +1650,10 @@ def test_resolve_spawn_records_the_launched_model_not_the_pin() -> None:
 
     source = inspect.getsource(strands_mod.StrandsLaunch.resolve_spawn)
     after = source[source.index("strands_launch_model_args") :]
-    assert "session._model = strands_launched_model(model_args) or DEFAULT_MODEL" in after
+    # ``picked`` is the launched model before a provider entry's id is swapped for
+    # its wire's prefix, so the picker keeps showing the ``<entry>/<model>`` chosen.
+    assert "picked = strands_launched_model(model_args)" in after
+    assert "session._model = picked or DEFAULT_MODEL" in after
 
 
 def test_aws_profile_is_not_a_mapping_the_sandboxed_child_could_use() -> None:

@@ -29,6 +29,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 type AnyFn = (...args: never[]) => unknown
 
@@ -68,7 +69,8 @@ const openLightbox = vi.fn()
 const previewFile = vi.fn()
 const unpinFile = vi.fn()
 const markPinnedSeen = vi.fn()
-const openWidgetExternal = vi.fn()
+// Resolves whether the pop-out opened, as the real one does.
+const openWidgetExternal = vi.fn(async (_srcdoc: string, _title?: string) => true)
 const readLocalImage = vi.fn(async (_path: string): Promise<string | null> => null)
 
 // The reveal action on a file chip exists only inside the Electron shell (it
@@ -768,7 +770,7 @@ describe('ChatPanel pointer feedback', () => {
     expect(send.style.transform).toBe('scale(0.88)')
     fireEvent.mouseUp(send)
     expect(send.style.transform).toBe('scale(1)')
-    fireEvent.mouseDown(send)
+    pressMouse(send)
     fireEvent.mouseLeave(send)
     // Releasing outside the button must not leave it stuck pressed.
     expect(send.style.transform).toBe('scale(1)')

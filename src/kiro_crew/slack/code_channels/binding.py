@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -46,8 +47,17 @@ logger = logging.getLogger(__name__)
 
 
 def live_config(orch: Any | None = None) -> Any | None:
-    """The gateway's live config (reload-aware), or None when it cannot be read."""
+    """The gateway's live config (reload-aware), or None when it cannot be read.
+
+    What ``slack.handler.slack_cfg`` answers. Before the Slack handler is loaded no
+    orchestrator has given it a config, so its other sources are read here without it.
+    """
     try:
+        if "kiro_crew.slack.handler" not in sys.modules:
+            from kiro_crew.config import KiroCrewConfig, live
+
+            cfg = getattr(orch, "_cfg", None)
+            return cfg if cfg is not None else live.snapshot() or KiroCrewConfig.load()
         from kiro_crew.slack.handler import slack_cfg
 
         return slack_cfg(orch)
@@ -63,6 +73,35 @@ def code_channels_on(cfg: Any | None) -> bool:
     granted, not latched). An unreadable config is off.
     """
     return cfg is not None and features.code_channels_enabled(cfg)
+
+
+#: Whether the Conductor-thread runtime Slack needs before dispatch is safe --
+#: worker approval cards, Stop and restart resume in the thread (RFC
+#: ``rfc-slack-thread-conductor.md``, part D, :mod:`.thread_runtime`) -- is built.
+#: While it is False, nothing turns the feature on. Part D builds that runtime,
+#: sets this True and declares ``slack.thread_conductor`` and
+#: ``slack.thread_conductor_public_channels`` (both off by default).
+THREAD_CONDUCTOR_RUNTIME_BUILT = True
+
+
+def thread_conductor_on(cfg: Any | None) -> bool:
+    """The Conductor-thread switch: ``slack.thread_conductor`` is ``True`` AND the
+    runtime it needs is built (:data:`THREAD_CONDUCTOR_RUNTIME_BUILT`).
+
+    Needs no code-channel scope: a Conductor thread runs on the base app. A
+    missing, unreadable or non-boolean value reads as off.
+    """
+    if not THREAD_CONDUCTOR_RUNTIME_BUILT or cfg is None:
+        return False
+    return getattr(getattr(cfg, "slack", None), "thread_conductor", False) is True
+
+
+def thread_public_rooms_on(cfg: Any | None) -> bool:
+    """Whether ``slack.thread_conductor_public_channels`` admits public channels."""
+    if cfg is None:
+        return False
+    slack = getattr(cfg, "slack", None)
+    return getattr(slack, "thread_conductor_public_channels", False) is True
 
 
 @dataclass(frozen=True)
@@ -311,7 +350,12 @@ async def create_bound_session(
                 ""
                 if agent_kind == "template"
                 else await pin_private_agent_store(
-                    state, key, agent, cfg, memory_mode=slot.memory_mode
+                    state,
+                    key,
+                    agent,
+                    cfg,
+                    memory_mode=slot.memory_mode,
+                    created_at=slot.created_at_for_new_record,
                 )
             )
             chosen = await asyncio.to_thread(
@@ -324,7 +368,12 @@ async def create_bound_session(
             )
             slot.agent_kind = chosen.selection_kind
             await _record_explicit_agent_selection(
-                key, slot.agent, chosen, config=cfg, memory_mode=slot.memory_mode
+                key,
+                slot.agent,
+                chosen,
+                config=cfg,
+                memory_mode=slot.memory_mode,
+                created_at=slot.created_at_for_new_record,
             )
             slot.memory_store = assigned_store or bindings.memory_store_name
             _sync_dashboard_slots(state)
@@ -635,7 +684,7 @@ def anchor_owner_by_ts(thread_ts: str | None) -> str | None:
     cc = store()
     if not cc.loaded:
         return None
-    for binding in cc.bindings():
+    for binding in (*cc.bindings(), *cc.thread_bindings()):
         if binding.anchor_ts == thread_ts and binding.session_key:
             return binding.session_key
     return None

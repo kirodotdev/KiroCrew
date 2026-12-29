@@ -16,19 +16,22 @@ Claude Code keeps each subagent's transcript under the session's own directory,
 reads the ids out of the adapter's sentence and answers an ``end_turn`` completion
 when every one of them is a ``tool_use`` in one of those transcripts. An id found
 nowhere there, the parent's own unfinished call included, keeps the error. The read
-is off the event loop and bounded: the newest transcripts first, the tail of each.
+is off the event loop, streams each transcript whole, newest first, stops once every
+id is found, and stops at ``_MAX_SCAN_BYTES`` read in all.
 """
 
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import logging
 import os
+import re
 import stat
 import string
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Iterator
 
 from kiro_crew.acp.types import STOP_REASON_END_TURN, JsonRpcMessage
 from kiro_crew.agent_sdk.claude_transcripts import claude_session_dir
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
 __all__ = [
     "background_agent_tool_calls",
     "incomplete_tool_call_ids",
+    "newest_transcripts",
+    "open_transcript",
     "settle_background_only",
 ]
 
@@ -55,15 +60,22 @@ _INCOMPLETE_TOOL_CALL_LEAD = "Claude ended the turn without returning results fo
 _TOOL_USE_ID_PREFIX = "toolu_"
 _TOOL_USE_ID_CHARS = frozenset(string.ascii_letters + string.digits + "_")
 _ID_SEPARATOR = ", "
-#: The most ids one error is read for. More keeps the error.
-_MAX_IDS = 64
-#: How many ``.jsonl`` files of a session's subagents are listed before the newest
-#: are chosen, and how many of those are read.
+#: How many ``.jsonl`` files of a session's subagents are read, the newest first, and
+#: how many directory entries, files and directories alike, the listing looks at.
 _MAX_LISTED = 1024
-_MAX_TRANSCRIPTS = 64
-#: How much of the end of each transcript is read. A call the error names was asked
-#: for during the turn that just ended, so it sits near the end of its agent's file.
-_TRANSCRIPT_TAIL_BYTES = 1 << 20
+_MAX_WALKED = 16 * _MAX_LISTED
+#: The most bytes read across a session's transcripts for one error. A long-running
+#: agent's call can sit anywhere in its file, so each file is read from its start; an
+#: id not found within this keeps the error. An error naming a call of the turn's own
+#: is never settled, so it reads up to this much before it is raised.
+_MAX_SCAN_BYTES = 256 << 20
+#: The longest row read whole. A longer one is passed over, its bytes still counted.
+_MAX_ROW_BYTES = 16 << 20
+#: Rows worth parsing name a ``tool_use`` block and one of the ids.
+_TOOL_USE_MARK = b'"tool_use"'
+_TOOL_USE_ID_RE = re.compile(rb"toolu_[A-Za-z0-9_]+")
+#: How many ids the settled turn's log line names.
+_LOGGED_IDS = 8
 
 
 def incomplete_tool_call_ids(error: object) -> tuple[str, ...]:
@@ -87,8 +99,7 @@ def incomplete_tool_call_ids(error: object) -> tuple[str, ...]:
     listed = sentence[len(_INCOMPLETE_TOOL_CALL_LEAD) :].split(_ID_SEPARATOR)
     if not all(_is_tool_use_id(call_id) for call_id in listed):
         return ()
-    ids = tuple(dict.fromkeys(listed))
-    return ids if len(ids) <= _MAX_IDS else ()
+    return tuple(dict.fromkeys(listed))
 
 
 def _is_tool_use_id(value: str) -> bool:
@@ -99,12 +110,46 @@ def _is_tool_use_id(value: str) -> bool:
     return bool(rest) and _TOOL_USE_ID_CHARS.issuperset(rest)
 
 
-def _newest_transcripts(directory: Path) -> list[str]:
-    """Up to ``_MAX_TRANSCRIPTS`` regular ``.jsonl`` files under *directory*, newest first."""
-    listed: list[tuple[float, str]] = []
-    for dirpath, _dirnames, filenames in os.walk(directory):
+def _is_real_dir(path: Path) -> bool:
+    """Whether *path* is a directory and not a symlink to one."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def newest_transcripts(
+    session_dir: Path, *, workflow_agents: bool = False
+) -> list[tuple[float, str, int]]:
+    """The ``_MAX_LISTED`` newest regular ``.jsonl`` files under ``<session_dir>/subagents``,
+    each as its mtime, path and size, newest first.
+
+    With *workflow_agents*, only the transcripts of Workflow agents count,
+    ``subagents/workflows/<run>/agent-<id>.jsonl``. The walk then starts at ``workflows``
+    and goes no deeper than a run, so an ordinary subagent's file uses up neither bound.
+
+    No symlink is followed: nothing is listed when the session directory, or one from it
+    down to where the walk starts, is a link, and a linked entry below is passed over. The
+    walk stops after the directory that takes it past ``_MAX_WALKED`` entries.
+    """
+    directory = session_dir / "subagents"
+    if not (_is_real_dir(session_dir) and _is_real_dir(directory)):
+        return []
+    if workflow_agents:
+        directory = directory / "workflows"
+        if not _is_real_dir(directory):
+            return []
+    top = str(directory)
+    listed: list[tuple[float, str, int]] = []
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(top):
+        walked += len(dirnames) + len(filenames)
+        if workflow_agents and dirpath != top:
+            dirnames.clear()
         for name in filenames:
             if not name.endswith(".jsonl"):
+                continue
+            if workflow_agents and (dirpath == top or not name.startswith("agent-")):
                 continue
             path = os.path.join(dirpath, name)
             try:
@@ -112,50 +157,94 @@ def _newest_transcripts(directory: Path) -> list[str]:
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                listed.append((info.st_mtime, path))
-            if len(listed) >= _MAX_LISTED:
-                break
-        if len(listed) >= _MAX_LISTED:
+                listed.append((info.st_mtime, path, info.st_size))
+        if walked >= _MAX_WALKED:
             break
-    listed.sort(reverse=True)
-    return [path for _mtime, path in listed[:_MAX_TRANSCRIPTS]]
+    return heapq.nlargest(_MAX_LISTED, listed)
 
 
-def _tail_lines(path: str) -> list[bytes]:
-    """The whole lines in the last ``_TRANSCRIPT_TAIL_BYTES`` of *path*, or ``[]``.
+def open_transcript(path: str) -> BinaryIO | None:
+    """*path* open for reading, or ``None`` when it cannot be or is no regular file.
 
-    Opened non-blocking and checked to be a regular file, so nothing at the path can
+    Opened non-blocking and without following a symlink, so nothing at the path can
     hold the read.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
-        fd = os.open(path, flags)
+        handle = os.fdopen(os.open(path, flags), "rb")
     except OSError:
-        return []
+        return None
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return []
-        start = max(0, info.st_size - _TRANSCRIPT_TAIL_BYTES)
-        os.lseek(fd, start, os.SEEK_SET)
-        chunks: list[bytes] = []
-        left = _TRANSCRIPT_TAIL_BYTES
-        while left > 0:
-            chunk = os.read(fd, left)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            left -= len(chunk)
+        if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return handle
     except OSError:
-        return []
-    finally:
-        os.close(fd)
-    lines = b"".join(chunks).split(b"\n")
-    # A cut tail starts inside a line.
-    return lines[1:] if start else lines
+        pass
+    handle.close()
+    return None
 
 
-def _tool_use_ids(row: Any) -> Iterable[str]:
+def _whole_rows(handle: BinaryIO, budget: int) -> Iterator[bytes]:
+    """Each newline-ended row of *handle* of at most ``_MAX_ROW_BYTES``, until *budget*
+    bytes are read.
+
+    A longer row is passed over to its end. A row the end of the file or the budget
+    cuts, the one still being written among them, is never yielded.
+    """
+    used = 0
+    long_row = False
+    while used < budget:
+        line = handle.readline(min(_MAX_ROW_BYTES + 1, budget - used))
+        used += len(line)
+        if not line.endswith(b"\n"):
+            if len(line) <= _MAX_ROW_BYTES:
+                return
+            long_row = True
+        elif long_row:
+            long_row = False
+        else:
+            yield line
+
+
+def _scan_transcript(path: str, wanted: dict[bytes, str], found: set[str], budget: int) -> int:
+    """Add to *found* the ids of *wanted* that rows of *path* hold as ``tool_use``.
+
+    Reads the file from its start and stops once every id is found or *budget* bytes
+    are read; returns the bytes read. A file :func:`open_transcript` does not open
+    reads nothing. *wanted* maps each id's bytes to the id.
+    """
+    handle = open_transcript(path)
+    if handle is None:
+        return 0
+    with handle:
+        try:
+            for row in _whole_rows(handle, budget):
+                if _TOOL_USE_MARK not in row:
+                    continue
+                hits = {wanted[m] for m in _TOOL_USE_ID_RE.findall(row) if m in wanted}
+                if hits <= found:
+                    continue
+                try:
+                    parsed = json.loads(row)
+                except (ValueError, RecursionError):
+                    continue
+                found.update(hits.intersection(tool_use_ids(parsed)))
+                if len(found) == len(wanted):
+                    break
+        except OSError:
+            pass
+        try:
+            return handle.tell()
+        except OSError:
+            # How much was read is not known: count the budget spent.
+            return budget
+
+
+def tool_use_ids(row: Any) -> Iterable[str]:
     """The ``tool_use`` ids of one transcript row's message content."""
     message = row.get("message") if isinstance(row, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
@@ -176,21 +265,15 @@ def background_agent_tool_calls(session_id: str, cwd: str, ids: Iterable[str]) -
     Blocking file reads: call it off the event loop. A session directory that cannot
     be spelled, or no subagent transcript, finds nothing.
     """
-    wanted = set(ids)
+    wanted = {call.encode(): call for call in ids}
     session_dir = claude_session_dir(session_id, cwd)
     if not wanted or session_dir is None:
         return frozenset()
     found: set[str] = set()
-    for path in _newest_transcripts(session_dir / "subagents"):
-        for line in _tail_lines(path):
-            if not any(tid.encode() in line for tid in wanted - found):
-                continue
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            found.update(wanted.intersection(_tool_use_ids(row)))
-        if found == wanted:
+    budget = _MAX_SCAN_BYTES
+    for _mtime, path, _size in newest_transcripts(session_dir):
+        budget -= _scan_transcript(path, wanted, found, budget)
+        if len(found) == len(wanted) or budget <= 0:
             break
     return frozenset(found)
 
@@ -211,9 +294,10 @@ async def settle_background_only(client: AcpClient, msg: JsonRpcMessage) -> Json
         return None
     logger.info(
         "claude session %s ended its turn with %d background agent tool call(s) still "
-        "running (%s); the turn is complete",
+        "running (%s%s); the turn is complete",
         session_id,
         len(ids),
-        ", ".join(ids),
+        ", ".join(ids[:_LOGGED_IDS]),
+        ", ..." if len(ids) > _LOGGED_IDS else "",
     )
     return JsonRpcMessage(id=msg.id, result={"stopReason": STOP_REASON_END_TURN})

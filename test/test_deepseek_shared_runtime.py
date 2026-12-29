@@ -14,6 +14,7 @@ through ``harness_for``.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_KIRO,
     METHOD_SESSION_CLOSE,
     METHOD_SESSION_RESUME,
     AcpEvent,
@@ -127,7 +129,7 @@ def launch_seams(monkeypatch, tmp_path):
     monkeypatch.setattr(launch_mod, "resolve_self_served_launch", _launch)
     monkeypatch.setattr(launch_mod, "_run_preflight_bounded", _preflight)
     monkeypatch.setattr(deepseek_mod, "_seal_deepseek_gate_extension", lambda: _SEALED)
-    monkeypatch.setattr(deepseek_mod, "_write_deepseek_gate_patch", lambda _p: _PATCH)
+    monkeypatch.setattr(deepseek_mod, "_write_deepseek_gate_patch", lambda _p, _v="": _PATCH)
     monkeypatch.setattr(deepseek_mod, "_deepseek_vault_env_names", lambda: ("DEEPSEEK_API_KEY",))
     monkeypatch.setattr(agent_scratch, "allocate_scratch", _allocate)
     monkeypatch.setattr(deepseek_mod, "wrap_argv_async", _wrap)
@@ -223,8 +225,12 @@ def test_a_provider_key_mapping_the_harness_would_not_honour_refuses_the_spawn(m
 def test_deepseek_restores_through_the_resume_capability_and_nothing_else():
     assert can_restore_session(ACP_BACKEND_DEEPSEEK, {"sessionCapabilities": {"resume": {}}})
     assert not can_restore_session(ACP_BACKEND_DEEPSEEK, {"loadSession": True})
-    assert can_restore_session(ACP_BACKEND_CODEX, {"loadSession": True})
-    assert not can_restore_session(ACP_BACKEND_CODEX, {"sessionCapabilities": {"resume": {}}})
+    # codex is a member too (its resume is the restore that waits for MCP startup);
+    # kiro-cli is the contrast, read through ``loadSession``.
+    assert can_restore_session(ACP_BACKEND_CODEX, {"sessionCapabilities": {"resume": {}}})
+    assert not can_restore_session(ACP_BACKEND_CODEX, {"loadSession": True})
+    assert can_restore_session(ACP_BACKEND_KIRO, {"loadSession": True})
+    assert not can_restore_session(ACP_BACKEND_KIRO, {"sessionCapabilities": {"resume": {}}})
 
 
 def test_both_drivers_read_the_restore_capability_with_one_function():
@@ -614,6 +620,45 @@ def test_a_resumed_shared_session_is_sent_without_the_server_and_reports_it_fail
     sent = next(params for method, params in plane.sent if method == METHOD_SESSION_RESUME)
     assert "broken-probe" not in [s.get("name") for s in sent["mcpServers"]]
     assert len(rt._mcp_reports()["s-7"]._failed) == 1
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
+def test_each_shared_session_is_told_of_the_servers_stood_in_for_in_it(tmp_path, resume):
+    """dsh holds the start for its servers, so by then each relay has left its note."""
+    from kiro_crew.acp.mcp_relay_note import NOTES_ENV, leave_note, note_path
+    from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV
+
+    why = "left initialize unanswered for 25 seconds"
+    plane = _Plane()
+    rt = _deepseek_runtime(plane, tmp_path)
+    rt._scratch_dir = tmp_path
+    quiet = {"name": "quiet", "type": "stdio", "command": sys.executable, "args": [], "env": []}
+    projected = rt._mirrored_session_mcp
+    left: list[Path | None] = []
+
+    async def mirrored(*args: Any, **kwargs: Any) -> Any:
+        out = await projected(*args, **kwargs)
+        return out._replace(servers=[*out.servers, quiet])
+
+    async def send_and_await(method: str, params: dict, timeout: Any = None) -> dict:
+        for element in params.get("mcpServers") or () if not left else ():
+            if element["name"] == "quiet":
+                env = {pair["name"]: pair["value"] for pair in element["env"]}
+                env[NOTES_ENV] = str(tmp_path)
+                left.append(note_path(env, json.loads(env[RELAY_OPTIONS_ENV])))
+        # The first session's relay writes, also while the second one starts.
+        leave_note(left[0] if left else None, why)
+        return await plane.send_and_await(method, params, timeout)
+
+    rt._mirrored_session_mcp = mirrored
+    rt._send_and_await = send_and_await
+    for sid in ("s-1", "s-2"):
+        kwargs = {"cwd": str(tmp_path), "agent": "kirocrew"}
+        asyncio.run(rt.load_session("", sid, **kwargs) if resume else rt.create_session(**kwargs))
+    reports = rt._mcp_reports()
+    assert reports["s-1"].payload()["failures"] == {"quiet": why}
+    assert reports["s-1"].not_ready()["failed"] == ("quiet",)
+    assert "failed" not in reports["s-2"].not_ready(), "the other chat's server"
 
 
 # ── The audit row a trip writes ──

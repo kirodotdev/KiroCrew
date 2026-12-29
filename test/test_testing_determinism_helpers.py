@@ -751,9 +751,9 @@ class TestAsyncWaitUntil:
         bounds = []
         real_bounded = wait._bounded
 
-        async def recording(awaitable, bound, predicate=None):
+        async def recording(awaitable, bound, settle, predicate=None):
             bounds.append(bound)
-            return await real_bounded(awaitable, bound, predicate)
+            return await real_bounded(awaitable, bound, settle, predicate)
 
         async def never():
             return False
@@ -1676,9 +1676,14 @@ class TestTheFloorsAreOn:
         assert conftest._AUDIT.pid == os.getpid()
 
     def test_the_floor_fixtures_run_for_every_test(self, request):
-        for name in ("_kiro_crew_package_attr_floor", "_report_only_floor_summary"):
-            assert name in request.fixturenames, name
+        assert "_report_only_floor_summary" in request.fixturenames
         conftest = _root_conftest(request)
+        # The package-attribute floor is a floor guard: it runs for this test when the
+        # segment that holds it is one of this test's fixtures.
+        floor = conftest._kiro_crew_package_attr_floor
+        held = [floor in segment for segment in conftest.FLOORS.sealed_segments()]
+        assert held.count(True) == 1
+        assert conftest.FLOOR_SEGMENT_FIXTURES[held.index(True)] in request.fixturenames
         assert request.node.stash.get(conftest._TZ_STATE, None) is not None
         assert request.node.stash.get(conftest._POOL_STATE, None) is not None
 
@@ -1731,6 +1736,97 @@ class TestTheReportOnlyFloors:
             first.result(_JOIN_CEILING_SECS)
             fake._pool.shutdown(wait=True)
         assert conftest._pool_activity() == {}
+
+    def test_teardown_waits_for_each_call_the_test_handed_a_shared_pool(self, monkeypatch):
+        from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
+        floor = sys.modules["conftest_floor_determinism"]
+        calls: list = []
+        monkeypatch.setattr(floor, "_POOL_CALLS", calls)
+        floor._track_pool_calls()  # already installed for this test: records, never twice
+        assert EnqueueOnlyThreadPoolExecutor.submit._floor_records
+        pool = EnqueueOnlyThreadPoolExecutor(max_workers=1)
+        release = threading.Event()
+        waited: list = []
+        real_wait = floor.futures_wait
+
+        def wait_after_release(pending, timeout):
+            # The work ends only once the teardown waits for it.
+            waited.append((list(pending), timeout))
+            release.set()
+            return real_wait(pending, timeout=timeout)
+
+        monkeypatch.setattr(floor, "futures_wait", wait_after_release)
+        try:
+            left = pool.submit(release.wait, _JOIN_CEILING_SECS)
+            assert calls == [left]
+            floor._join_shared_pool_work()
+            assert [pending for pending, _timeout in waited] == [[left]]
+            assert 0 < waited[0][1] <= floor._POOL_JOIN_SECS
+            assert left.done() and calls == []
+            # Nothing left running: nothing is waited for.
+            pool.submit(lambda: None).result(_JOIN_CEILING_SECS)
+            floor._join_shared_pool_work()
+            assert len(waited) == 1
+        finally:
+            release.set()
+            pool.shutdown(wait=True)
+
+    def test_teardown_gives_up_a_call_that_does_not_end_at_its_bound(self, monkeypatch):
+        from concurrent.futures import Future
+
+        floor = sys.modules["conftest_floor_determinism"]
+        wedged: Future = Future()
+        monkeypatch.setattr(floor, "_POOL_CALLS", [wedged])
+        bounds: list = []
+        monkeypatch.setattr(floor, "futures_wait", lambda _pending, timeout: bounds.append(timeout))
+        floor._join_shared_pool_work()
+        assert len(bounds) == 1 and 0 < bounds[0] <= floor._POOL_JOIN_SECS
+        assert not wedged.done() and floor._POOL_CALLS == []
+
+    def test_teardown_also_waits_for_a_call_that_a_waited_call_submits(self, monkeypatch):
+        from concurrent.futures import Future
+
+        floor = sys.modules["conftest_floor_determinism"]
+        builder: Future = Future()
+        work: Future = Future()
+        calls = [builder]
+        monkeypatch.setattr(floor, "_POOL_CALLS", calls)
+        waited: list = []
+
+        def wait(pending, timeout):
+            # The builder hands the pool the real work as it ends, as a cold
+            # ``submit_crew_stream`` does; the work ends when it is waited for.
+            waited.append(list(pending))
+            if builder in pending:
+                calls.append(work)
+                builder.set_result(None)
+            else:
+                work.set_result(None)
+
+        monkeypatch.setattr(floor, "futures_wait", wait)
+        floor._join_shared_pool_work()
+        assert waited == [[builder], [work]] and calls == []
+
+    def test_a_pool_whose_worker_waits_is_idle_whatever_its_idle_tokens_say(
+        self, request, monkeypatch
+    ):
+        from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
+        conftest = _root_conftest(request)
+        fake = types.ModuleType("determinism_probe_executors")
+        fake._recall_pool = EnqueueOnlyThreadPoolExecutor(max_workers=1)
+        monkeypatch.setitem(sys.modules, "kiro_crew.executors", fake)
+        idle = fake._recall_pool._idle_semaphore
+        try:
+            wait.wait_until(lambda: idle._value == 1, describe=lambda: "no parked worker")
+            # The token the parked worker released, taken as a submit takes it when a
+            # busy worker then picks its call up itself.
+            assert idle.acquire(blocking=False)
+            assert idle._value == 0
+            assert conftest._pool_activity() == {}
+        finally:
+            fake._recall_pool.shutdown(wait=True)
 
     def test_the_summary_groups_and_caps_by_floor(self, request, monkeypatch):
         conftest = _root_conftest(request)

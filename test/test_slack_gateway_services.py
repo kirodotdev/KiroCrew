@@ -188,8 +188,15 @@ class TestNotifyNudgeExpired:
             )
             state = MagicMock()
             GatewayOrchestrator._notify_nudge_expired(self._orch(state), loop)
-            _args, _kwargs = state.notify.call_args
-            body = _args[2]
+            if expect_no_action:
+                # A merge needs nothing from the user: a passive payload on the bus.
+                state.notify.assert_not_called()
+                payload = state.notification_bus.push.call_args.args[0]
+                assert payload.priority == "passive"
+                body = payload.body
+            else:
+                state.notification_bus.push.assert_not_called()
+                body = state.notify.call_args.args[2]
             assert ("No action needed" in body) is expect_no_action, (outcome, body)
             if not expect_no_action:
                 assert "reopen" in body.lower(), body
@@ -203,7 +210,10 @@ class TestNotifyNudgeExpired:
         assert "24 of 24" in args[2]
         # Dashboard loops bind on the BARE slot key; the notification must
         # still deep-link, which requires re-qualifying it for _notif_meta.
-        assert kwargs["meta"] == {"slot": "chat-7-1700000000"}
+        assert kwargs["meta"] == {
+            "slot": "chat-7-1700000000",
+            "loop_waits": "chat-7-1700000000",
+        }
 
     def test_channel_loop_gets_no_synthesized_meta(self):
         """A channel key must not be fed to _notif_meta at all.
@@ -211,14 +221,15 @@ class TestNotifyNudgeExpired:
         Its generic ``chan:ts`` split would read the NAMESPACE as the channel
         id — ``slack:1700000000.123456`` became a link to an "archives/slack"
         channel, and a Discord loop got a Slack URL. Asserting only "not a
-        slot" passed on exactly that bogus link, so assert the value exactly.
+        slot" passed on exactly that bogus link, so assert the value exactly: the
+        loop's own key, which names the wait and links nowhere.
         """
         for key in ("slack:1700000000.123456", "discord:kirocrew:direct:42"):
             state = MagicMock()
             loop = self._loop(slot_key=key)
             assert GatewayOrchestrator._notify_nudge_expired(self._orch(state), loop) is True, key
             state.notify.assert_called_once()
-            assert state.notify.call_args.kwargs["meta"] is None, key
+            assert state.notify.call_args.kwargs["meta"] == {"loop_waits": key}, key
 
     def test_no_dashboard_state_is_a_noop(self):
         # A Slack-only host has no dashboard to notify, so nothing was delivered.

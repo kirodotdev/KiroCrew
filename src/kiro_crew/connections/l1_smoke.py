@@ -34,15 +34,20 @@ from pathlib import Path
 from typing import Any, Literal, Sequence, TypedDict
 
 import aiohttp
+from yarl import URL
 
 from kiro_crew.connections.registry import Provider, get_all_registry_providers
 from kiro_crew.connections.tool_aliases import normalized_endpoint
+from kiro_crew.dashboard.urls import is_loopback
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 from kiro_crew.mcp_discovery import (
     MCP_CLIENT_PROTOCOL_VERSION,
     McpServerInfo,
     _needs_authorization,
     downgrade_protocol_version,
+    list_every_page,
     list_servers,
+    listed_tool_names,
     negotiated_protocol_version,
     redact_mcp_error,
 )
@@ -191,6 +196,25 @@ async def _read_capped(response: aiohttp.ClientResponse) -> dict[str, Any]:
     return payload
 
 
+def _smoke_proxy(url: str) -> URL | None:
+    """Keep local endpoints direct and omit proxy credentials from configuration errors."""
+    if is_loopback(URL(url).host or ""):
+        return None
+    try:
+        proxy = resolve_proxy(url)
+    except ProxyUnavailable as exc:
+        raise ValueError(str(exc)) from None
+    if proxy is None:
+        return None
+    try:
+        parsed = URL(proxy)
+        if parsed.scheme in {"http", "https"} and parsed.host:
+            return parsed
+    except ValueError:
+        pass
+    raise ValueError("invalid MCP smoke proxy URL")
+
+
 async def _post(
     session: aiohttp.ClientSession,
     url: str,
@@ -209,23 +233,34 @@ async def _post(
 
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     is_notification = body.get("id") is None
-    async with session.post(
-        url, json=body, headers=headers, allow_redirects=False, timeout=timeout
-    ) as response:
-        if _needs_authorization(response.status, response.headers, headers):
-            raise _McpChallenge(f"provider challenged with HTTP {response.status}")
-        if response.status in (401, 403) and _presents_credential(headers):
-            raise _McpAuthError(f"presented credential refused with HTTP {response.status}")
-        # A tokenless 403 with no ``WWW-Authenticate`` is deliberately NOT
-        # claimed here: a refusal this process cannot attribute to the grant
-        # (edge proxy, geo block) falls through to the generic non-2xx FAIL.
-        accepted = 200 <= response.status < 300 if is_notification else response.status == 200
-        if not accepted:
-            raise _McpCallError(f"provider returned HTTP {response.status}, expected 200")
-        session_id = response.headers.get("Mcp-Session-Id")
-        if is_notification:
-            return {}, session_id
-        return await _read_capped(response), session_id
+    proxy = await _bounded_stat(_smoke_proxy, url, timeout=timeout_seconds)
+    try:
+        async with session.post(
+            url,
+            json=body,
+            headers=headers,
+            allow_redirects=False,
+            timeout=timeout,
+            proxy=proxy,
+        ) as response:
+            if _needs_authorization(response.status, response.headers, headers):
+                raise _McpChallenge(f"provider challenged with HTTP {response.status}")
+            if response.status in (401, 403) and _presents_credential(headers):
+                raise _McpAuthError(f"presented credential refused with HTTP {response.status}")
+            # A tokenless 403 with no ``WWW-Authenticate`` is deliberately NOT
+            # claimed here: a refusal this process cannot attribute to the grant
+            # (edge proxy, geo block) falls through to the generic non-2xx FAIL.
+            accepted = 200 <= response.status < 300 if is_notification else response.status == 200
+            if not accepted:
+                raise _McpCallError(f"provider returned HTTP {response.status}, expected 200")
+            session_id = response.headers.get("Mcp-Session-Id")
+            if is_notification:
+                return {}, session_id
+            return await _read_capped(response), session_id
+    except aiohttp.ClientError:
+        if proxy is None:
+            raise
+        raise _McpCallError("MCP request through proxy failed") from None
 
 
 async def _connect(
@@ -272,17 +307,14 @@ async def _list_tools(
     *,
     timeout_seconds: float,
 ) -> list[str]:
-    data, _ = await _post(
-        session,
-        url,
-        headers,
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        timeout_seconds=timeout_seconds,
-    )
-    tools = _result_payload(data).get("tools", [])
+    async def ask(request: dict[str, Any]) -> dict[str, Any]:
+        return (await _post(session, url, headers, request, timeout_seconds=timeout_seconds))[0]
+
+    data = await list_every_page(ask, timeout_seconds)
+    tools = _result_payload(data).get("tools")
     if not isinstance(tools, list):
         raise _McpCallError("tools/list did not return a list")
-    return [name for tool in tools if isinstance(tool, dict) and (name := tool.get("name", ""))]
+    return listed_tool_names(tools)
 
 
 def _blank_result(provider: Provider, **overrides: Any) -> SmokeResult:

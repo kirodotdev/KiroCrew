@@ -52,11 +52,12 @@ def _create_skill(skills_dir, name, content):
     """Helper to create a skill directory with SKILL.md."""
     skill_dir = skills_dir / name
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(content)
+    (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
 
 
-#: Lost-run bound on one discovery walk of these few-file trees, which takes
-#: milliseconds. It only ends a wedged walk, so it sits far above the loader's
+#: Lost-run bound on one discovery walk of these small trees (up to a few
+#: hundred skills), which takes at most seconds even on a loaded runner. It
+#: only ends a wedged walk, so it sits far above the loader's
 #: own two-second cold-start budget and under half the suite's 120 s timeout.
 _CATALOG_SETTLE_SECS = 30.0
 

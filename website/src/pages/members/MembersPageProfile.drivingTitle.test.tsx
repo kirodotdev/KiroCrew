@@ -9,6 +9,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../../test/helpers'
 import type { ReactNode } from 'react'
 
 const crewWorkerRecap = vi.fn()
@@ -28,9 +30,16 @@ vi.mock('./CrewProfilePanel', () => ({
   default: ({ sessionsBody }: { sessionsBody: ReactNode }) => <div>{sessionsBody}</div>,
 }))
 vi.mock('./CrewNotesTab', () => ({ default: () => null }))
-vi.mock('./CrewGoals', () => ({ default: () => null, useMemberGoals: () => ({}) }))
+vi.mock('./CrewGoals', () => ({ default: () => null, CrewSpendSections: () => null, spendSummary: () => '', useMemberGoals: () => ({}) }))
 vi.mock('./CrewProfileSettings', () => ({ default: () => null }))
 vi.mock('../../components/CrewWakeSection', () => ({ default: () => null }))
+vi.mock('./CrewBotPauseControl', () => ({ default: () => null, CrewBotPausedLine: () => null, }))
+// The page's one pause read (the card's Pause pill, its paused line and the
+// Usage card's Paused since); the store mounted here is empty.
+vi.mock('../chat/command-center/CrewWorkerList', async (orig) => ({
+  ...await orig<typeof import('../chat/command-center/CrewWorkerList')>(),
+  useCrewWorkerSummary: () => ({ rootPaused: false, pausedAt: '' }),
+}))
 
 import { MembersPageProfileCard } from './MembersPageProfile'
 
@@ -38,16 +47,16 @@ type MembersPageProfileCardProps = Parameters<typeof MembersPageProfileCard>[0]
 
 type Slot = { key: string; title: string; created_by: string; mate_root?: string }
 
-function mountCard(slots: Slot[], openSessionGuarded = vi.fn()) {
+function mountCard(slots: Slot[], openSessionGuarded = vi.fn(), openSessionInPanel = vi.fn()) {
   const ref = { current: () => false }
   const member = { name: 'mate', slot_key: 'chat-mate' }
   const props = {
     crewEditing: { profileRegistryQuery: { data: undefined, isError: false } },
-    profileCard: { cardFaceRef: { current: null }, schedGuardRef: ref, schedAtStakeRef: ref, requestCloseProfile: vi.fn() },
+    profileCard: { cardFaceRef: { current: null }, schedGuardRef: ref, schedAtStakeRef: ref, requestCloseProfile: vi.fn(), clearProfileSetting: vi.fn() },
     rosterView: { isRunning: () => false, activeView: member },
     thread: { activeSlot: '', freshStart: { isPending: false }, askFreshStart: vi.fn(), confirmedSlot: '' },
     sidePanel: {
-      profileCardW: 400, activeMemberKey: 'mate', openCrewView: vi.fn(), openSessionGuarded,
+      profileCardW: 400, activeMemberKey: 'mate', openCrewView: vi.fn(), openSessionGuarded, openSessionInPanel,
       drivingSessions: slots,
     },
     schedules: {
@@ -71,8 +80,8 @@ function mountCard(slots: Slot[], openSessionGuarded = vi.fn()) {
     onGoalsDraftChange: vi.fn(),
   } as unknown as MembersPageProfileCardProps
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={qc}><MembersPageProfileCard {...props} /></QueryClientProvider>)
-  return { openSessionGuarded, navigate: props.navigate as unknown as ReturnType<typeof vi.fn> }
+  render(<QueryClientProvider client={qc}><Provider store={createTestStore()}><MembersPageProfileCard {...props} /></Provider></QueryClientProvider>)
+  return { openSessionGuarded, openSessionInPanel, navigate: props.navigate as unknown as ReturnType<typeof vi.fn> }
 }
 
 describe('MembersPageProfileCard Sessions tab rows', () => {
@@ -88,16 +97,12 @@ describe('MembersPageProfileCard Sessions tab rows', () => {
     expect(named.textContent).toContain('Fix the parser')
   })
 
-  it('expands the clicked row in place and never opens the session', async () => {
-    crewWorkerRecap.mockResolvedValue({
-      key: 'chat-named', root: 'mate', title: 'Fix the parser', ledger_item: '', status: '', reason: '',
-      state: '', summary: '', decision: '', pr: null, pr_url: '', artifacts: {}, last_update: '',
-      open_approvals: 0, approvals: [], open_questions: 0, live: true,
-    })
-    const { openSessionGuarded, navigate } = mountCard([{ key: 'chat-named', title: 'Fix the parser', created_by: 'mate', mate_root: 'mate' }])
-    fireEvent.click(await screen.findByTestId('mate-session-toggle'))
-    expect((await screen.findByTestId('mate-recap-empty')).textContent).toBe('No report yet')
-    expect(crewWorkerRecap).toHaveBeenCalledWith('mate', 'chat-named')
+  it('opens the clicked row in the side panel, not in place and not on the chat page', async () => {
+    const { openSessionGuarded, openSessionInPanel, navigate } = mountCard([{ key: 'chat-named', title: 'Fix the parser', created_by: 'mate', mate_root: 'mate' }])
+    fireEvent.click(await screen.findByTestId('mate-session-open'))
+    expect(openSessionInPanel).toHaveBeenCalledWith('chat-named')
+    expect(screen.queryByTestId('mate-recap')).toBeNull()
+    expect(crewWorkerRecap).not.toHaveBeenCalled()
     expect(openSessionGuarded).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
   })

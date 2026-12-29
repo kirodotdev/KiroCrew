@@ -23,6 +23,9 @@ import shlex
 import urllib.parse
 from typing import Any
 
+from kiro_crew import change_card_hook as _hook_kind
+from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -32,6 +35,7 @@ from kiro_crew.change_card_catalog_kinds import (
     _SETTING_ORDER,
     CREWMATE_CREATE_SCHEDULE_STEP,
     DEFAULT_CREWMATE_TEMPLATE,
+    HEARTBEAT_HOURS_KEY,
     KIND_CONNECTION_CONNECT,
     KIND_CREWMATE_CAPABILITIES,
     KIND_CREWMATE_CHECK_INS,
@@ -45,7 +49,12 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_FOLDER_STEERING,
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
+    KIND_MCP_SERVER,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
+    KIND_OWNER_ACTION_GRANT,
+    KIND_OWNER_ACTION_REVOKE,
+    KIND_PROJECT_MCP_SERVER,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
     KIND_SECRET_SAVE,
@@ -64,6 +73,7 @@ from kiro_crew.change_card_catalog_kinds import (
     workflow_save_slug,
 )
 from kiro_crew.config.sections import (
+    DASHBOARD_KEYED_ENV_MAPS,
     DEFAULT_MODEL,
     MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE,
     MEMBER_APPROVAL_MODES,
@@ -159,9 +169,31 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
     return RISK_NORMAL
 
 
+#: Listener ports where 0 is off and every other port opens a way in.
+_LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+
+
+def _listener_port_risk(before: Any, after: Any) -> str:
+    """Rank a listener port: a new port widens, 0 tightens, the same port is normal.
+
+    A value that is not a number reads as 0, the loader's off.
+    """
+
+    def port(value: Any) -> Any:
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if number else 0
+
+    b, a = port(before), port(after)
+    if a == b:
+        return RISK_NORMAL
+    return RISK_TIGHTEN if a == 0 else RISK_WIDEN
+
+
 def _setting_risk(path: str, before: Any, after: Any) -> str:
     if path in _CODE_EXEC_SETTINGS:
         return RISK_CODE_EXEC
+    if path in _LISTENER_PORT_SETTINGS:
+        return _listener_port_risk(before, after)
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -192,7 +224,7 @@ DASHBOARD_SETTINGS: dict[str, tuple[str, tuple[Any, ...]]] = {
     "chat.response-verbosity": ("verbosity", ("default", "concise", "ultra", "answer_only")),
     "chat.preferred-reply-language": (
         "preferred_language",
-        ("", "en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "ko", "it"),
+        ("", "en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"),
     ),
     "chat.widget-density": ("widget_density", ("more", "less")),
     "chat.quick-send": ("quick_send", _BOOL_VALUES),
@@ -202,6 +234,7 @@ DASHBOARD_SETTINGS: dict[str, tuple[str, tuple[Any, ...]]] = {
     "chat.auto-open-git-in-side-panel": ("auto_open_git_panel", _BOOL_VALUES),
     "chat.split-view-session-grid": ("session_grid", _BOOL_VALUES),
     "chat.tail-only-fork": ("tail_fork_enabled", _BOOL_VALUES),
+    "chat.pin-forks-of-pinned-sessions": ("fork_inherits_pin", _BOOL_VALUES),
     "chat.restore-sessions": ("restore_sessions", _BOOL_VALUES),
     "chat.restore-window": ("restore_window_minutes", (15, 30, 60, 120, 360, 720, 1440, 0)),
     "chat.pr-and-issue-chips-on-session-cards": ("session_card_source_links", _BOOL_VALUES),
@@ -416,13 +449,23 @@ def build_preview(
         label = snapshot.get("label") or p.get("setting_id") or p.get("path")
         if snapshot.get("store") == STORE_DASHBOARD and snapshot.get("key") in DASHBOARD_LIST_KEYS:
             raise _fail("list_setting", f"'{label}' is a list; pass 'op' and one 'item'")
-        if _setting_risk_key(p, snapshot) == "agent.strands_env":
+        risk_key = _setting_risk_key(p, snapshot)
+        if risk_key in DASHBOARD_KEYED_ENV_MAPS:
             # Its PATCH is a keyed change, not a replacement, so a card's whole-map
             # after and its whole-map undo would not do what the card shows. Set
             # in Settings > Agent Harness, one variable at a time.
             raise _fail(
                 "setting_not_editable",
-                "agent.strands_env is set in Settings > Agent Harness > Strands, one key at a time",
+                f"{risk_key} is set in Settings > Agent Harness > "
+                f"{DASHBOARD_KEYED_ENV_MAPS[risk_key]}, one key at a time",
+            )
+        if risk_key == "agent.strands_providers":
+            # Keyed by entry id the same way, and an entry's base URL is where its
+            # vault key is sent, so an agent cannot propose one: a person adds it.
+            raise _fail(
+                "setting_not_editable",
+                f"{risk_key} is set in Settings > Agent Harness > Strands > Your "
+                "providers, one entry at a time",
             )
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
@@ -446,6 +489,11 @@ def build_preview(
             {"label": "Message", "after": _display(p["message"])},
         ]
         body = {"name": p["name"], "message": p["message"], "timezone": tz, "at": int(at_ts)}
+        if context.get("fixed_utc"):
+            # The card was read in fixed UTC because the host cannot load UTC,
+            # so the route would refuse the name; with none it takes the epoch
+            # ``at`` as is and stores the default zone.
+            del body["timezone"]
         out["apply"] = [step("POST", "/api/crons", body)]
     elif kind == KIND_SCHEDULE_CREATE:
         out["title"] = f"Create schedule “{p['name']}”"
@@ -484,11 +532,17 @@ def build_preview(
             {"label": "Name", "after": p["name"]},
             {"label": "Goal", "after": p["goal"]},
         ]
+        # "" and DEFAULT_MODEL both mean inherit: no row, and the create body
+        # carries no pin, exactly as a card without `model`.
+        model = normalize_agent_model(p.get("model"))
+        if model:
+            out["changes"].append({"field": "model", "label": "Model", "after": model})
         inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
         if inherited:
-            # The crewmate runs these without asking from its first turn; the
-            # click grants that, so the card says so and asks for the same
-            # acknowledgement any other widening change does.
+            # Only a card stored by an earlier build has these: today's state
+            # read reports none, since a new Bot gets its own file and no
+            # template grants. Kept so such a card rebuilds to the plan it
+            # stored and keeps its history and Undo.
             out["changes"].append(
                 {
                     "field": "auto_approve",
@@ -515,6 +569,7 @@ def build_preview(
                     # Its first chat opens with the crewmate asking about this
                     # goal, as one made on the Crewmates page does.
                     "first_greeting": True,
+                    **({"model": model} if model else {}),
                 },
             ),
             step(
@@ -574,15 +629,7 @@ def build_preview(
         # it (its display name, from the context); the key is the identity the
         # plan addresses and stays in the params and the path.
         label = str(context.get("label") or p["name"])
-        out["title"] = (
-            # The Preview opt-in a crewmate's first ``request_capabilities`` raises
-            # while its flag is off (``kiro_crew.mate_tool_access``): a question
-            # in the user's words, with no preview internals.
-            f"Allow {label} to ask you for tools its worker needs? "
-            "Each one still needs your approval."
-            if changed == {"dynamic_capabilities": True}
-            else f"Update Bot “{label}”"
-        )
+        out["title"] = f"Update Bot “{label}”"
         # ``field`` lets the card draw the user's word for the field and its
         # values (the dashboard's FIELD_LABELS); ``label`` stays the fallback.
         out["changes"] = [
@@ -646,14 +693,13 @@ def build_preview(
                     "field": GOAL_HEARTBEAT_FIELD,
                     "after": offer["checked"],
                     "interval": every,
-                    "per_day": _goals.wakes_per_day(every),
+                    "per_day": _goals.wakes_per_day(every, offer["hours"]),
                 }
             )
-            goal_body["heartbeat_offer"] = (
-                _goals.HEARTBEAT_OFFER_ACCEPTED
-                if offer["checked"]
-                else _goals.HEARTBEAT_OFFER_DECLINED
-            )
+            if offer["checked"]:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_ACCEPTED
+            elif context.get(HEARTBEAT_UNTOUCHED_KEY) is not True:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_DECLINED
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         out["apply"] = [step("PUT", _goal_path(str(snapshot["slug"])), goal_body)]
         if offer is not None and offer["checked"]:
@@ -744,13 +790,14 @@ def build_preview(
         if not snapshot.get("has_goal") and any(p.get(c) is True for c in _goals.CADENCES):
             raise _fail("no_goal", "the Bot has no goal to check in on yet")
         label = str(context.get("label") or p["member"])
+        hours = snapshot.get(HEARTBEAT_HOURS_KEY)
         out["title"] = f"Set the check-ins for “{label}”"
         out["changes"] = [
             {
                 "label": CHECK_IN_LABELS[k],
                 "field": k,
-                "before": _check_in_value(k, before_ci.get(k)),
-                "after": _check_in_value(k, v),
+                "before": _check_in_value(k, before_ci.get(k), hours),
+                "after": _check_in_value(k, v, hours),
             }
             for k, v in changed.items()
         ]
@@ -761,7 +808,7 @@ def build_preview(
                 if row["field"] == _goals.CADENCE_HEARTBEAT:
                     row["after"] = (
                         f"On, every {_goals.interval_label(every)} "
-                        f"(up to {_goals.wakes_per_day(every)} runs a day)"
+                        f"(up to {_goals.wakes_per_day(every, hours)} runs a day)"
                     )
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         out["apply"] = [
@@ -905,6 +952,24 @@ def build_preview(
         out["apply"] = [
             step("POST", "/api/mcp/custom", {"servers": p["servers"], "enable": p["enable"]})
         ]
+    elif kind == KIND_MCP_SERVER:
+        from kiro_crew.change_card_mcp_server import build_preview as _mcp_server_preview
+
+        _mcp_server_preview(p, snapshot, out)
+    elif kind == _hook_kind.KIND_HOOK_CREATE:
+        _hook_kind.build_preview(p, snapshot, out)
+    elif kind == KIND_PROJECT_MCP_SERVER:
+        from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
+
+        _project_mcp_preview(p, snapshot, out)
+    elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
+        from kiro_crew import change_card_owner_kinds
+
+        change_card_owner_kinds.build_preview(kind, p, snapshot, out)
+    elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
+        _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
+    elif kind == _memory_send_kind.KIND_MEMORY_SEND:
+        _memory_send_kind.build_preview(p, snapshot, out, context)
     elif kind == KIND_MCP_TOGGLE:
         if not snapshot.get("exists"):
             raise _fail("not_found", "that MCP server is not configured")
@@ -921,10 +986,12 @@ def build_preview(
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
-        if snapshot.get("granted"):
+        reconnect = bool(snapshot.get("granted") and snapshot.get("needs_auth"))
+        if snapshot.get("granted") and not reconnect:
             raise _fail("no_change", f"'{p['slug']}' is already connected")
-        out["title"] = f"Connect {p['slug']}"
-        out["changes"] = [{"label": "Account", "before": "not connected", "after": "connected"}]
+        out["title"] = f"{'Reconnect' if reconnect else 'Connect'} {p['slug']}"
+        before = "sign-in no longer works" if reconnect else "not connected"
+        out["changes"] = [{"label": "Account", "before": before, "after": "connected"}]
         out["apply"] = [
             step("POST", "/api/connections/mint", {"slug": p["slug"]}),
             step(
@@ -1013,6 +1080,11 @@ def build_preview(
     elif kind == KIND_WORKFLOW_UPDATE:
         if not snapshot.get("exists"):
             raise _fail("not_found", f"no saved workflow '{p['workflow']}'")
+        if snapshot.get("builtin"):
+            raise _fail(
+                "builtin",
+                f"'{p['workflow']}' is a built-in workflow; save a copy under a new name",
+            )
         if snapshot.get("format") != "python":
             raise _fail("not_python", "only a Python workflow can be revised from a card")
         changed = {k: p[k] for k in ("name", "description") if k in p and p[k] != snapshot.get(k)}
@@ -1172,7 +1244,8 @@ def _template_server_preview(
     origin = p["origin"]
     registry = origin.get("source") == "registry"
     where = (
-        f"from the MCP registry ({origin.get('registry_id')}), new to this machine"
+        f"from {origin.get('registry_name') or 'the MCP registry'} "
+        f"({origin.get('registry_id')}), new to this machine"
         if registry
         else "already installed on this machine"
     )
@@ -1262,6 +1335,11 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
     if kind in (
         KIND_MCP_INSTALL,
         KIND_MCP_ADD_CUSTOM,
+        KIND_MCP_SERVER,
+        KIND_PROJECT_MCP_SERVER,
+        KIND_OWNER_ACTION,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
         KIND_CONNECTION_CONNECT,
         KIND_TRUST_APP,
         KIND_SCHEDULE_UPDATE,
@@ -1272,6 +1350,10 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         # revision stays in the definition's history.
         KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
+        # Each record keeps its history on the memory page, which restores a version.
+        _memory_kind.KIND_CREWMATE_MEMORY,
+        # The Hooks tab edits, switches off and deletes the hook the card made.
+        _hook_kind.KIND_HOOK_CREATE,
     ):
         return True
     return kind == KIND_DENIED_COMMAND and params.get("action") == "add"
@@ -1326,12 +1408,20 @@ IMPORT_STEP_CREATE = "create"
 IMPORT_STEP_GOAL = "goal"
 IMPORT_STEP_RULES = "rules"
 IMPORT_STEP_FILES = "files"
+IMPORT_STEP_DASHBOARD = "dashboard"
 IMPORT_STEP_CRON = "cron"
 
 
 def _import_message_crons(p: dict[str, Any]) -> list[dict[str, Any]]:
     """The crons a plain cron step creates; a ``script`` cron is made with its script."""
     return [job for job in p.get("crons") or () if "script" not in job]
+
+
+def _import_applies_dashboard(p: dict[str, Any]) -> bool:
+    """A built-in page the receiver ships; any other stays in ``not_imported``."""
+    return bool(p.get("dashboard_template")) and "dashboardTemplate" not in (
+        p.get("not_imported") or ()
+    )
 
 
 def import_step_roles(p: dict[str, Any]) -> list[str]:
@@ -1343,6 +1433,8 @@ def import_step_roles(p: dict[str, Any]) -> list[str]:
         roles.append(IMPORT_STEP_RULES)
     if p.get("carried"):
         roles.append(IMPORT_STEP_FILES)
+    if _import_applies_dashboard(p):
+        roles.append(IMPORT_STEP_DASHBOARD)
     roles += [IMPORT_STEP_CRON] * len(_import_message_crons(p))
     return roles
 
@@ -1367,6 +1459,14 @@ def _import_files_step(sha: str) -> dict[str, Any]:
     fills = _import_member_fills()
     body = _with_fills({"sha256": sha}, fills[1:])
     return step("POST", import_files_path(placeholder(fills[0])), body, fill=fills)
+
+
+def _import_dashboard_step(template: str) -> dict[str, Any]:
+    """Adopt the shipped dashboard ``builtin:<id>`` on the new crewmate."""
+    fills = _import_member_fills()
+    path = f"/api/members/{placeholder(fills[0])}/dashboard/template"
+    body = _with_fills({"template_id": template.removeprefix("builtin:")}, fills[1:])
+    return step("POST", path, body, fill=fills)
 
 
 def _import_cron_step(job: dict[str, Any]) -> dict[str, Any]:
@@ -1395,10 +1495,9 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     if bundled != {s["name"] for s in carried.get("skills") or ()}:
         raise _fail("invalid_param", "each bundled skill needs its files")
     out: dict[str, Any] = {"risk": RISK_NORMAL, "title": f"Import Bot “{p['name']}”"}
-    changes: list[dict[str, Any]] = [
-        {"field": "name", "label": "Name", "after": p["name"]},
-        {"field": "sender", "label": "From", "after": p.get("sender", "")},
-    ]
+    changes: list[dict[str, Any]] = [{"field": "name", "label": "Name", "after": p["name"]}]
+    if p.get("sender"):
+        changes.append({"field": "sender", "label": "From", "after": p["sender"]})
     for key, label in (("description", "Description"), ("model_hint", "Model")):
         if p.get(key):
             changes.append({"field": key, "label": label, "after": p[key]})
@@ -1426,7 +1525,8 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     # because an unset mode opens in MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE.
     inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
     # ``import_approval`` only when a row of inherited grants follows: its
-    # hint says the crewmate asks like the owner's other crewmates do.
+    # hint says the crewmate asks like the owner's other crewmates do. Only a
+    # card stored by an earlier build has inherited grants (as crewmate.create).
     mode = "import_approval" if inherited else "approval_mode"
     changes.append({"field": mode, "label": "Approval", "after": "normal"})
     if inherited:  # granted by the template, so the press widens (as crewmate.create)
@@ -1468,6 +1568,8 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
         apply.append(_import_rules_step(p["rules"]))
     if carried:
         apply.append(_import_files_step(p["bundle_sha256"]))
+    if _import_applies_dashboard(p):
+        apply.append(_import_dashboard_step(p["dashboard_template"]))
     apply += [_import_cron_step(job) for job in _import_message_crons(p)]
     out["apply"] = apply
     return out
@@ -1481,6 +1583,7 @@ def import_undo(
     Its plain crons are deleted by the ids their creates answered, its carried
     files (and the script crons made with them) by the file step's own record,
     its rules are cleared (a rules file outlives the crewmate it belongs to),
+    the dashboard the card adopted is removed only at the version it adopted,
     and the crewmate is deleted last, so every earlier step still finds it.
     """
     roles = import_step_roles(p)[:applied_steps]
@@ -1491,6 +1594,13 @@ def import_undo(
             plan.append(step("DELETE", f"/api/crons/{_q(str(job_id))}"))
     name = (evidence[0].get("name") if evidence else None) or p["name"]
     slug = str((evidence[0].get("member_id") if evidence else "") or "")
+    if IMPORT_STEP_DASHBOARD in roles:
+        at = roles.index(IMPORT_STEP_DASHBOARD)
+        adopted = evidence[at].get("instance_version") if at < len(evidence) else None
+        if isinstance(adopted, int):  # no recorded version: the page cannot be proven ours
+            tid = str(p["dashboard_template"]).removeprefix("builtin:")
+            body = {"member": name, "template_id": tid, "instance_version": adopted}
+            plan.append(step("DELETE", f"/api/members/{_q(slug)}/dashboard/template", body))
     if IMPORT_STEP_FILES in roles:
         plan.append(step("DELETE", import_files_path(_q(slug)), {"member": name}))
     if IMPORT_STEP_RULES in roles:
@@ -1545,10 +1655,24 @@ def _create_schedule_index(evidence: list[dict[str, Any]]) -> int:
 
 #: The ``field`` of a ``crewmate.goal`` card's Heartbeat checkbox row.
 GOAL_HEARTBEAT_FIELD = "heartbeat_offer"
+#: The private context mark of a goal card whose Heartbeat checkbox the gateway unticked
+#: and nobody has touched since: applying it answers nothing about the Heartbeat.
+HEARTBEAT_UNTOUCHED_KEY = "heartbeat_untouched"
+
+
+def heartbeat_untouched(rec: dict[str, Any], params: dict[str, Any]) -> bool:
+    """Whether card *rec*, previewed again with *params*, keeps the mark.
+
+    A preview that flips the checkbox is the person's own answer and ends it for good,
+    so a box they tick and untick again is a no.
+    """
+    return (rec.get("context") or {}).get(HEARTBEAT_UNTOUCHED_KEY) is True and params.get(
+        "heartbeat"
+    ) is False
 
 
 def _goal_heartbeat_offer(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:
-    """The goal card's Heartbeat checkbox, ``{checked, interval}``, or ``None`` for none.
+    """The goal card's Heartbeat checkbox, ``{checked, interval, hours}``, or ``None`` for none.
 
     Offered while the snapshot reads the Heartbeat off and never declined
     (the record's ``heartbeat_offer`` is not ``declined``). A snapshot taken
@@ -1561,7 +1685,11 @@ def _goal_heartbeat_offer(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[s
     every = hb.get("interval")
     if not _goals.is_heartbeat_interval(every):
         every = _goals.DEFAULT_HEARTBEAT_INTERVAL
-    return {"checked": p.get("heartbeat", True) is not False, "interval": every}
+    return {
+        "checked": p.get("heartbeat", True) is not False,
+        "interval": every,
+        "hours": hb.get("hours"),
+    }
 
 
 def _goal_path(slug: str) -> str:
@@ -1589,8 +1717,8 @@ CHECK_IN_LABELS = {
 _WEEKDAY_NAMES = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 
 
-def _check_in_value(key: str, value: Any) -> str | None:
-    """How one check-in field reads on the card."""
+def _check_in_value(key: str, value: Any, hours: Any = None) -> str | None:
+    """How one check-in field reads on the card, *hours* being its active hours."""
     if value is None:
         return None
     if key in _goals.CADENCES:
@@ -1602,7 +1730,7 @@ def _check_in_value(key: str, value: Any) -> str | None:
     if key == "interval" and isinstance(value, int):
         return (
             f"Every {_goals.interval_label(value)} "
-            f"(up to {_goals.wakes_per_day(value)} runs a day)"
+            f"(up to {_goals.wakes_per_day(value, hours)} runs a day)"
         )
     return str(value)
 

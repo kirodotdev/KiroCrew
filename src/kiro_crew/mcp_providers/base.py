@@ -30,11 +30,22 @@ class ProviderUnavailableError(Exception):
 
 
 @dataclass(frozen=True)
+class McpInstallPlan:
+    """What an install would write into mcp.json (preview + install source)."""
+
+    method: str
+    """One of 'npx', 'uvx', 'docker', 'url'."""
+
+    spec: dict[str, Any]
+    """The mcp.json server entry (command/args/env or url)."""
+
+
+@dataclass(frozen=True)
 class McpSearchResult:
     """A single MCP server result from a provider search."""
 
     id: str
-    """Provider-specific identifier (official: reverse-DNS name; capability: backend-defined id)."""
+    """Provider-specific identifier (a registry: reverse-DNS name; capability: backend-defined id)."""
 
     name: str
     """Short display name (last path segment for official registry names)."""
@@ -43,7 +54,7 @@ class McpSearchResult:
     """Short description of what the server does."""
 
     provider: str
-    """Which provider returned this result (e.g. 'official', 'capability')."""
+    """Which provider returned this result (e.g. 'official', 'github', 'capability')."""
 
     title: str = ""
     """Optional prettier human title ("" if none)."""
@@ -63,16 +74,18 @@ class McpSearchResult:
     deprecated: bool = False
     """Whether the entry is marked deprecated upstream."""
 
+    launches: tuple[str, ...] = ()
+    """What the entry runs or connects to: each package identifier (an image
+    without its tag or digest) and package URL that is not a local address, and
+    each remote URL. Empty when the provider names none."""
 
-@dataclass(frozen=True)
-class McpInstallPlan:
-    """What an install would write into mcp.json (preview + install source)."""
+    install_plan: McpInstallPlan | None = None
+    """What an install of the row would write, when the listing says enough to know.
+    Read to tell a row the organization's policy refuses."""
 
-    method: str
-    """One of 'npx', 'uvx', 'docker', 'url'."""
-
-    spec: dict[str, Any]
-    """The mcp.json server entry (command/args/env or url)."""
+    connection: str = ""
+    """The slug of the connection that covers this server, for a row that names no
+    launch to tell it by (a bundled featured row)."""
 
 
 @dataclass(frozen=True)
@@ -121,8 +134,36 @@ class McpProvider(Protocol):
         ...
 
     def is_available(self) -> bool:
-        """Return True if this provider is configured and ready to use."""
+        """Return True if this provider is configured and ready to use.
+
+        Asked on every search, so a provider that becomes ready later (a CLI
+        installed after the gateway started) is searched from the next request.
+        A provider may also offer ``unavailable_reason() -> str`` (see
+        :func:`unavailable_reason`) to say why it is not ready.
+        """
         ...
+
+
+def unavailable_reason(provider: McpProvider) -> str:
+    """Why a registered *provider* cannot be searched right now, or ``""``.
+
+    An OPTIONAL provider method, feature-detected so a provider without it keeps
+    working: a provider that is not ready for a reason the user can act on (its
+    package manager is not installed yet) says so, and the search reports it as
+    an ``unavailable`` outcome instead of leaving the catalog out silently. Asked
+    only after ``is_available()`` returned False, so a provider answers from the
+    state that probe left, without I/O. A provider that says nothing, or whose
+    answer raises, gets no outcome.
+    """
+    read = getattr(provider, "unavailable_reason", None)
+    if not callable(read):
+        return ""
+    try:
+        reason = read()
+    except Exception:
+        logger.debug("MCP provider unavailable_reason raised", exc_info=True)
+        return ""
+    return reason.strip() if isinstance(reason, str) else ""
 
 
 @dataclass(frozen=True)
@@ -131,7 +172,13 @@ class McpProviderOutcome:
 
     name: str
     status: str
-    """One of ``ok``, ``timeout``, or ``error``."""
+    """One of ``ok``, ``timeout``, ``error``, or ``unavailable``.
+
+    ``unavailable`` is a provider that was not asked because it is not ready,
+    and said why (:func:`unavailable_reason`)."""
+
+    message: str = ""
+    """For ``unavailable``: the provider's reason, unscrubbed."""
 
 
 @dataclass(frozen=True)
@@ -140,6 +187,22 @@ class McpSearchResponse:
 
     results: list[McpSearchResult]
     provider_outcomes: list[McpProviderOutcome]
+
+
+def _fair_share(pages: list[list[McpSearchResult]], limit: int) -> list[McpSearchResult]:
+    """At most *limit* rows of *pages*, in provider order, none crowded out by the first.
+
+    Each provider answers with up to *limit* rows of its own, so cutting the joined list
+    would show only the first catalog whenever that one fills the page.
+    """
+    take = [0] * len(pages)
+    left = limit
+    while left > 0 and any(n < len(page) for n, page in zip(take, pages)):
+        for i, page in enumerate(pages):
+            if left > 0 and take[i] < len(page):
+                take[i] += 1
+                left -= 1
+    return [row for n, page in zip(take, pages) for row in page[:n]]
 
 
 class ProviderRegistry:
@@ -190,7 +253,9 @@ class ProviderRegistry:
 
         Results stay merged in provider order. A timeout or error contributes no
         rows but remains visible in ``provider_outcomes`` so callers can distinguish
-        an incomplete search from a complete search with zero matches.
+        an incomplete search from a complete search with zero matches. So does a
+        registered provider that is not ready and says why: its ``unavailable``
+        outcome follows those of the providers that were searched.
         """
 
         async def _search_one(name: str, p: McpProvider) -> McpSearchResponse:
@@ -215,20 +280,36 @@ class ProviderRegistry:
                     provider_outcomes=[McpProviderOutcome(name=name, status="error")],
                 )
 
+        def _not_ready(name: str, p: McpProvider) -> list[McpProviderOutcome]:
+            reason = unavailable_reason(p)
+            if not reason:
+                return []
+            return [McpProviderOutcome(name=name, status="unavailable", message=reason)]
+
         if provider:
             p = self._providers.get(provider)
-            if p is None or not p.is_available():
+            if p is None:
                 return McpSearchResponse(results=[], provider_outcomes=[])
+            # Off the loop: a provider's availability check may stat or probe.
+            if not await asyncio.to_thread(p.is_available):
+                return McpSearchResponse(results=[], provider_outcomes=_not_ready(provider, p))
             return await _search_one(provider, p)
 
-        providers = self.available_providers
-        if not providers:
-            return McpSearchResponse(results=[], provider_outcomes=[])
+        def _split() -> tuple[list[tuple[str, McpProvider]], list[McpProviderOutcome]]:
+            ready: list[tuple[str, McpProvider]] = []
+            not_ready: list[McpProviderOutcome] = []
+            for name, p in self._providers.items():
+                if p.is_available():
+                    ready.append((name, p))
+                else:
+                    not_ready.extend(_not_ready(name, p))
+            return ready, not_ready
 
-        responses = await asyncio.gather(*[_search_one(p.name, p) for p in providers])
-        merged: list[McpSearchResult] = []
+        ready, not_ready = await asyncio.to_thread(_split)
+
+        responses = await asyncio.gather(*[_search_one(name, p) for name, p in ready])
         outcomes: list[McpProviderOutcome] = []
         for response in responses:
-            merged.extend(response.results)
             outcomes.extend(response.provider_outcomes)
-        return McpSearchResponse(results=merged[:limit], provider_outcomes=outcomes)
+        rows = _fair_share([response.results for response in responses], limit)
+        return McpSearchResponse(results=rows, provider_outcomes=outcomes + not_ready)

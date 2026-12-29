@@ -2,12 +2,12 @@ import React, { useContext, useId, useState } from 'react'
 import { ExternalLink, Folder, MessageSquare } from 'lucide-react'
 import { fileIcon } from '../../utils/fileIcons'
 import { wholeMatchAutolinkHref } from '../../utils/autolinkRules'
-import { useGatewayPlatform, type GatewayPlatform } from '../../hooks/useGatewayPlatform'
+import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 import ErrorNotice from '../ErrorNotice'
 import { OverlayPortal } from '../overlayRoot'
 import FilePathMenu, { useCanReveal, useRevealFailure } from '../FilePathMenu'
 import { i18nT } from '../../i18n/t'
-import { InsideLinkCtx, PathActionCtx, PathProbeCtx, SessionActionCtx, SidebarFolderCtx } from './contexts'
+import { GatewayPlatformCtx, InsideLinkCtx, PathActionCtx, PathProbeCtx, SessionActionCtx, SidebarFolderCtx } from './contexts'
 import { activatePath, basenameOf, usePathResolution } from './pathReferences'
 import { folderSegmentsOf, resolveFolderChip, useSessionChip } from './linkTargets'
 import { ClosedSessionNotice } from './ClosedSessionNotice'
@@ -327,7 +327,7 @@ function SessionChip({ sessionKey, sessionTitle, label, safeProps, onOpen, child
   const descId = useId()
   // The notice names what failed, never the gesture. When the label already IS
   // the key, "the full session ID for <key>" says the key twice (#14294).
-  const { press, tipHandlers, bubble } = useBubbleCuedCopy(sessionKey, hint, label === sessionKey
+  const { press, tipHandlers, bubble } = useBubbleCuedCopy(sessionKey, hint, () => label === sessionKey
     ? i18nT('components.markdownRenderer.couldnt_copy_the_session_id_label', { label })
     : i18nT('components.markdownRenderer.couldnt_copy_the_full_session_id_for_label', { label }))
   const act = (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
@@ -406,7 +406,7 @@ function FolderChip({ folderId, folderPath, label, safeProps, onReveal, children
       <div>{i18nT('components.markdownRenderer.click_to_show_this_folder_in_the_sidebar')}</div>
       <div>{i18nT('components.markdownRenderer.ctrl_click_to_copy')}</div>
     </>
-  ), i18nT('components.markdownRenderer.couldnt_copy_the_folder_path_label', { label }))
+  ), () => i18nT('components.markdownRenderer.couldnt_copy_the_folder_path_label', { label }))
   const act = (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
@@ -494,7 +494,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   const sessionActions = useContext(SessionActionCtx)
   const folderActions = useContext(SidebarFolderCtx)
   const insideLink = useContext(InsideLinkCtx)
-  const gatewayPlatform = useGatewayPlatform()
+  const gatewayPlatform = useContext(GatewayPlatformCtx)
   // Whether shift+click can reveal at all (FilePathMenu.useCanReveal): the
   // browser on the gateway host AND a host that can open a file manager. Shared
   // with the menu's reveal row, so the hint and the row never disagree about it.
@@ -512,13 +512,13 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   // The confirmed path chip's Ctrl/Cmd+click copy — the same gated write every
   // other copy affordance in the renderer uses, and the same failure surface (the
   // bubble). Declared before the early returns below (rules of hooks).
-  const pathCopy = useTitleCuedCopy(raw, i18nT('components.markdownRenderer.couldnt_copy_the_path_label', { label: basenameOf(raw.replace(/[\\/]+$/, '')) || raw }))
+  const pathCopy = useTitleCuedCopy(raw, () => i18nT('components.markdownRenderer.couldnt_copy_the_path_label', { label: basenameOf(raw.replace(/[\\/]+$/, '')) || raw }))
   // Shift+click's copy where no reveal can land (see `act`): the resolved path
   // without its `:line` suffix, which is what the hint's "copy path" names and
   // what the gateway's clipboard fallback copied. Ctrl/Cmd+click above copies
   // the chip's text as shown.
   const resolvedPath = pathResolution.path
-  const shiftCopy = useTitleCuedCopy(resolvedPath, i18nT('components.markdownRenderer.couldnt_copy_the_path_label', { label: basenameOf(resolvedPath.replace(/[\\/]+$/, '')) || resolvedPath }))
+  const shiftCopy = useTitleCuedCopy(resolvedPath, () => i18nT('components.markdownRenderer.couldnt_copy_the_path_label', { label: basenameOf(resolvedPath.replace(/[\\/]+$/, '')) || resolvedPath }))
 
   // `data-path*` / `data-session-key` / `data-chip-action` describe a chip THIS
   // component rendered, so only it may set them. rehypeSanitize allowlists every
@@ -558,9 +558,13 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     // present in EVERY state this span can be in — streaming, probe in flight,
     // and probe answered "not a path". A reserve that appeared only while a probe
     // was pending would simply move the re-wrap to the moment it went away.
-    // A session chip needs none: `isPathCandidate` demands a separator, a drive
-    // or an extension, and a session key carries none of the three, so the two
-    // chips cannot claim the same span.
+    // A session chip needs none: it draws no reserve of its own. A `chat-<n>-<ts>`
+    // key is never path-shaped (`isPathCandidate` demands a separator, a drive or
+    // an extension); a title-derived key that contains a separator plus an
+    // extension or a root is, and then its
+    // session chip waits until the stat probe has answered "not a path" (below):
+    // while the probe is held or in flight the span is the copy chip, so a file
+    // or directory of that name takes the span and no session chip withdraws.
     //
     // A FOLDER-shaped span (`goal/worker`, `goal › worker`) is reserved too, for
     // the same async reason with a different answer in flight: the folder roster
@@ -590,7 +594,11 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     // span, where a button would write '' — clearing the clipboard — and then
     // confirm it). Stay an inert, selectable code span.
     if (visibleText === null || raw === '') return keep(<code className={CHIP_BASE} {...safeProps}>{reserve}{children}</code>)
-    const session = sessionTarget
+    // A path-shaped span (a separator plus an extension or a root) waits for its
+    // probe's answer, held or in flight; no `chat-<n>-<ts>` key or short name is
+    // path-shaped, so theirs never waits.
+    const pathUnsettled = pathResolution.shaped && (!pathResolution.candidate || pathResolution.probePending)
+    const session = pathUnsettled ? null : sessionTarget
     if (session) {
       return (
         <>
@@ -701,7 +709,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     : undefined
   return (
     <>
-    <FilePathMenu filePath={path} kind={kind} onFileOpen={openFileFromMenu} onFolderOpen={actions.onFolderOpen}>
+    <FilePathMenu filePath={path} kind={kind} line={targetLine} onFileOpen={openFileFromMenu} onFolderOpen={actions.onFolderOpen}>
       <code
         className={CHIP_ACTIONABLE}
         // eslint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- <code> is intentionally interactive (click-to-open path chip), same pattern as CopyableCode

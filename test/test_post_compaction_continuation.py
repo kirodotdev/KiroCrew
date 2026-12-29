@@ -49,9 +49,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.state import COMPACTION_RECOVERY_PREFIX
 
-# --------------------------------------------------------------------------- #
 # 1. ACP-layer notice translation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -113,9 +111,7 @@ def test_started_and_completed_are_distinguishable() -> None:
     assert started[0] != completed[0]
 
 
-# --------------------------------------------------------------------------- #
 # 2. The synthesized terminal for an automatic compaction
-# --------------------------------------------------------------------------- #
 
 
 def _bare_client(*, claude: bool = True) -> AcpClient:
@@ -250,9 +246,7 @@ def test_other_backends_are_never_reinterpreted() -> None:
     assert client._settle_harness_compaction(STOP_REASON_END_TURN) is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. The dashboard's continuation decision
-# --------------------------------------------------------------------------- #
 
 #: The arguments for a turn that SHOULD be continued: context was compacted
 #: mid-turn, the compaction settled, and the turn then ended clean with nothing
@@ -305,6 +299,7 @@ def test_fires_even_when_the_turn_made_tool_calls() -> None:
         # there is nothing pending to continue, and injecting a prompt would
         # start work the user never asked for.
         ("user_requested_compaction", True, "user asked only to compact"),
+        ("taken", True, "another path owns the end of this turn"),
         # The turn DID answer after compacting -- it self-healed (kiro-cli does
         # exactly this). Continuing would double-prompt.
         ("final_segment_text", "Here is the answer.", "turn produced a final answer"),
@@ -351,9 +346,7 @@ def test_whitespace_only_final_segment_still_fires() -> None:
     assert should_continue_after_compaction(**args)  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------------------------- #
 # The injected prompt
-# --------------------------------------------------------------------------- #
 
 
 def test_continuation_prompt_shape() -> None:
@@ -368,9 +361,7 @@ def test_continuation_prompt_shape() -> None:
     assert "already completed" in body
 
 
-# --------------------------------------------------------------------------- #
 # The runner wiring
-# --------------------------------------------------------------------------- #
 
 
 def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> None:
@@ -408,9 +399,7 @@ def test_the_runner_gates_continuation_on_completed_not_on_any_terminal() -> Non
     ), '_compaction_completed must be guarded by an `event.text == "completed"` check'
 
 
-# --------------------------------------------------------------------------- #
 # 4. The never-delete-a-chunk invariant
-# --------------------------------------------------------------------------- #
 
 
 def test_an_ordinary_chunk_is_not_flagged_a_control_notice() -> None:

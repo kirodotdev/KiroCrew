@@ -224,7 +224,11 @@ class TestConfigSchemaProperties:
         reachable_paths: set[str] = set()
         for path, f, tp in all_fields:
             reachable_paths.add(path)
-            # Also add wildcard child paths for list/dict fields
+            # Also add wildcard child paths for list/dict fields, a nullable
+            # one (``list[str] | None``) included, as the type-mapping test reads it
+            optional_args = typing.get_args(tp)
+            if len(optional_args) == 2 and type(None) in optional_args:
+                tp = next(arg for arg in optional_args if arg is not type(None))
             origin = typing.get_origin(tp)
             if origin is list or origin is dict:
                 reachable_paths.add(f"{path}.*")

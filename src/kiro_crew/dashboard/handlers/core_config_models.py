@@ -292,14 +292,21 @@ def _validate_role_model(
     provider: str | None = None,
     *,
     backend: str | None = None,
+    wire_folds: bool = False,
 ) -> str | None:
     """Reject a per-role model pin the account cannot use; ``None`` = allow.
 
     ``""`` / ``"auto"`` always allow (they defer to the chat default). Otherwise
     reuse the per-session provider guard (rejects display-only canonical keys for
     the active provider), then — when a live advertised set is known — apply the
-    SAME entitlement predicate the session-init withhold uses
-    (:func:`model_is_unusable`) so the picker and the wire cannot disagree.
+    entitlement predicate :func:`model_is_unusable`. With *wire_folds* (a crew
+    pin, which the session start applies through ``apply_configured_model``) a
+    literal miss is retried through the same spelling fold that start uses
+    (:func:`resolve_pin_spelling_on`), so only a pin it would withhold is refused.
+    The config role pins leave it off together, since they share one validator
+    call site with no per-key choice and one of them, ``agent.refusal_fallback_model``,
+    reaches the wire through an explicit ``set_model`` that on kiro-cli refuses a
+    literal miss with no fold.
     No advertised set => accept (entitlement unknowable; don't accuse on no
     evidence), matching that predicate's own conservative default -- except a
     pin on an ``acp``-namespace backend (kiro, kas, the empty default) that
@@ -313,7 +320,7 @@ def _validate_role_model(
     """
     if not value or value == "auto":
         return None
-    from kiro_crew.agent_sdk.drivers.acp import model_is_unusable
+    from kiro_crew.agent_sdk.drivers.acp import model_is_unusable, resolve_pin_spelling_on
     from kiro_crew.dashboard.chat_handlers import _model_rejected_reason
 
     reason = _model_rejected_reason(value, backend)
@@ -326,7 +333,9 @@ def _validate_role_model(
     )
     if advertised is None:
         return _no_kiro_id_reason(value, backend)
-    if model_is_unusable(value, advertised):
+    if model_is_unusable(value, advertised) and not (
+        wire_folds and resolve_pin_spelling_on(value, advertised, backend or "")
+    ):
         usable = ", ".join(advertised[:8]) or "auto"
         return f"{value!r} is not available on your account; choose one of: {usable}, or 'auto'."
     return None

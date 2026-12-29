@@ -9,6 +9,8 @@ import { DRAFT_TTL_MS } from '../utils/draftConstants'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
 import { createSlotDraftStore } from '../utils/slotDraftStore'
 import type { ChatMessage } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { usePaneOnline } from '../lib/offlineReading'
 
 /** What the person asked to do with a steer the running turn has not read yet. */
 export type SteerRetractAction = 'unsend' | 'edit' | 'queue'
@@ -87,6 +89,7 @@ export function __resetSteerTakeBacksForTests(): void {
   attemptedRecovery.clear()
   takeBackStore.__resetForTests?.()
 }
+registerModuleStateReset(__resetSteerTakeBacksForTests)
 
 export interface SteerRetractOptions {
   /** The slot whose transcript `messages` is. */
@@ -272,6 +275,11 @@ export function useSteerRetract({ slot, messages, transcriptAuthoritative = true
   stagedFilesRef.current = stagedFiles
   const projectRef = useRef(project)
   projectRef.current = project
+  // A take-back writes to the gateway: an embedded pane offline starts none,
+  // so no pending record is stored for a request that cannot be sent.
+  const paneOnline = usePaneOnline()
+  const onlineRef = useRef(paneOnline)
+  onlineRef.current = paneOnline
 
   const settle = useCallback((taken: PendingTakeBack, refusal?: SteerRetractRefusal | null, keepStored = false) => {
     if (pendingTakeBackBySlot.get(taken.slot) !== taken) return
@@ -309,7 +317,7 @@ export function useSteerRetract({ slot, messages, transcriptAuthoritative = true
   }, [restore, settle])
 
   const onSteerAction = useCallback((mid: string, action: SteerRetractAction) => {
-    if (!slot) return
+    if (!slot || !onlineRef.current) return
     // Without a cross-tab lock another tab can overwrite the record that holds the only copy of an Edit's text.
     if (action === 'edit' && !takeBackLocks()) {
       setPending(prev => without(prev, mid))

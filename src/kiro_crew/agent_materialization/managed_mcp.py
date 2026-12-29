@@ -15,11 +15,16 @@ earlier writer left in the file.
 
 from __future__ import annotations
 
+import copy
 import math
+import os
+import shutil
+from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli
+from kiro_crew.build_reuse import reuse
 from kiro_crew.env import sanitize_spec_env
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
@@ -30,8 +35,9 @@ def _managed_mcp_env() -> dict[str, str]:
     """Env every managed Kiro Crew MCP server is launched with.
 
     Pins ``KIROCREW_HOME`` when the gateway is running under an override, because
-    a child process does NOT inherit it: the spec's ``env`` is the only channel.
-    That pin doubles as the spec's write provenance — see
+    whether a child inherits it depends on what its harness passes it, so the
+    spec's ``env`` carries it. That pin doubles as the spec's write provenance —
+    see
     :func:`_existing_specs_are_mine`.
     Without this the gateway and its own stdio shims read DIFFERENT data homes,
     which is silent and self-contradictory rather than merely wrong —
@@ -84,7 +90,6 @@ def policy_cache_only_env() -> dict[str, str]:
     """
     import os
 
-    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
     from kiro_crew.platform.policy_distribution import (
         POLICY_CACHE_ONLY_ENV,
         POLICY_MAX_AGE_ENV,
@@ -94,6 +99,8 @@ def policy_cache_only_env() -> dict[str, str]:
 
     if not central_ceiling_installed():
         return {}
+    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
+
     env = {POLICY_CACHE_ONLY_ENV: "1"}
     profile_pin = os.environ.get(PROFILE_PIN_ENV)
     if profile_pin:
@@ -123,9 +130,8 @@ def drop_policy_markers(entry: dict[str, Any]) -> None:
 def add_policy_markers(entry: dict[str, Any]) -> None:
     """Put :func:`policy_cache_only_env` on a managed stdio entry's ``env``, in place.
 
-    A harness that starts the child with a minimal environment (KAS) gives it
-    only what the entry declares, so a centrally governed child needs the
-    markers here to adopt the gateway's verified cache.
+    On KAS the entry carries them, so a centrally governed child adopts the
+    gateway's verified cache whatever the engine's own environment holds.
     """
     policy_env = policy_cache_only_env()
     if policy_env:
@@ -284,6 +290,16 @@ _LAUNCHER_EXEC_ENV_KEYS: frozenset[str] = frozenset(
 
 
 def _mcp_registry_mode() -> bool:
+    """:func:`_read_mcp_registry_mode`, read once per :func:`kiro_crew.build_reuse.one_build`.
+
+    A skill-view preparation asks this for every agent and every managed server it
+    projects; inside one session start's block the effective config is loaded once.
+    Outside a block it is read on every call, as before.
+    """
+    return reuse(("managed_mcp.registry_mode",), _read_mcp_registry_mode, weight=lambda _: 1)
+
+
+def _read_mcp_registry_mode() -> bool:
     """True when the operator has declared this install registry-governed.
 
     An enterprise Kiro profile with an MCP Registry URL puts the client in
@@ -305,13 +321,25 @@ def _mcp_registry_mode() -> bool:
     --local`` writes. Reading only the base file would ignore an overlay that
     declares the mode, emit no marker, and reproduce the silent drop this whole
     change exists to prevent.
+
+    The admin's security policy can also turn the mode on for the whole fleet
+    (``registry_mode_set_by_policy``); local config cannot turn that off.
     """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return True
     try:
         # Function-local like spec_build._background_agent_model's: importing the
         # loader at module scope closes an import cycle through the config plane.
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().agent.mcp_registry_mode is True
+        return load_memo.memoized(
+            "agent.mcp_registry_mode",
+            KiroCrewConfig.load,
+            lambda c: c.agent.mcp_registry_mode is True,
+        )
     except Exception:
         # A config that cannot be loaded is not a governed declaration. Fall back
         # to the base file so a partially broken overlay still cannot flip the
@@ -508,7 +536,21 @@ def managed_mcp_spec_entry(name: str, *, include_opt_in: bool = False) -> dict[s
 
     Never raises: an invocation that cannot be resolved yields ``None``, because
     the caller is on a spawn path where no MCP server is better than no session.
+
+    Inside one :func:`kiro_crew.build_reuse.one_build` block (one session start)
+    the entry is resolved once per name and each caller gets its own copy; a
+    skill-view preparation otherwise re-resolves the launcher for every agent.
     """
+    entry = reuse(
+        ("managed_mcp.spec_entry", name, include_opt_in),
+        lambda: _resolve_managed_mcp_spec_entry(name, include_opt_in=include_opt_in),
+        weight=lambda value: len(repr(value)),
+    )
+    return copy.deepcopy(entry)
+
+
+def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[str, Any] | None:
+    """:func:`managed_mcp_spec_entry`, resolved live."""
     spec = agent_mod._MANAGED_MCP_SERVERS.get(name)
     if not isinstance(spec, dict):
         return None
@@ -525,6 +567,18 @@ def managed_mcp_spec_entry(name: str, *, include_opt_in: bool = False) -> dict[s
             return None
     elif not _mcp_server_emission_eligible(name, spec):
         return None
+    launch = _managed_launch(name, spec)
+    if launch is None:
+        return None
+    entry: dict[str, Any] = {"command": launch[0], "args": launch[1]}
+    env = _managed_mcp_env()
+    if env:
+        entry["env"] = env
+    return entry
+
+
+def _managed_launch(name: str, spec: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """``(command, args)`` of the managed server *spec*, whatever its gate says."""
     try:
         if "invocation_fn" in spec:
             cmd, args = spec["invocation_fn"]()
@@ -536,13 +590,39 @@ def managed_mcp_spec_entry(name: str, *, include_opt_in: bool = False) -> dict[s
             "cannot resolve invocation for managed MCP server %r", name, exc_info=True
         )
         return None
-    if not cmd:
-        return None
-    entry: dict[str, Any] = {"command": cmd, "args": list(args)}
-    env = _managed_mcp_env()
-    if env:
-        entry["env"] = env
-    return entry
+    return (cmd, list(args)) if cmd else None
+
+
+def is_crew_owned_launch(name: str, entry: Mapping[str, Any]) -> bool:
+    """Whether *entry* is the server Crew or the edition ships as *name*.
+
+    By the program its launcher finds and its arguments. A program in another folder is
+    another program, except in a folder that is gone: an upgrade moves the program, and a
+    spec written before it still names the old place, which starts nothing. A relative path
+    is never read as gone: another folder than this one decides what it starts. Blocking.
+    """
+    from kiro_crew.mcp_server_policy import program_path
+    from kiro_crew.platform.mcp_identity import program_name
+
+    managed = agent_mod._MANAGED_MCP_SERVERS.get(name)
+    own: Any = agent_mod._extra_mcp_servers().get(name)
+    if isinstance(managed, dict):
+        launch = _managed_launch(name, managed)
+        own = {"command": launch[0], "args": launch[1]} if launch is not None else None
+    if not isinstance(own, dict):
+        return False
+    if entry.get("url") or own.get("url"):
+        return entry.get("url") == own.get("url")
+    program, own_program = program_path(entry), program_path(own)
+    if program_name(program) != program_name(own_program) or list(entry.get("args") or ()) != list(
+        own.get("args") or ()
+    ):
+        return False
+    same = os.path.normcase(os.path.realpath(program)) == os.path.normcase(
+        os.path.realpath(own_program)
+    )
+    gone = os.path.isabs(program) or os.path.basename(program) == program
+    return same or (gone and shutil.which(program) is None and not os.path.exists(program))
 
 
 def with_managed_launch(entry: Any, managed: Any) -> Any:
@@ -714,9 +794,15 @@ def _enforce_managed_mcp_ownership(
     # comment above), the home-deriving names are dropped for this population
     # (see _HOME_DERIVING_ENV_KEYS), and KIROCREW_HOME is re-pinned to the
     # gateway's actual override afterwards so ours is the value that reaches the
-    # child.
+    # child. The pin is passed to the sanitizer too, so reading back the value the
+    # last rebuild wrote is not reported as a config declaring our namespace.
+    pins = _managed_mcp_env()
     existing_env = entry.get("env")
-    env = sanitize_spec_env(existing_env.items()) if isinstance(existing_env, dict) else {}
+    env = (
+        sanitize_spec_env(existing_env.items(), pinned=pins)
+        if isinstance(existing_env, dict)
+        else {}
+    )
     for home_key in [k for k in env if k.upper() in _HOME_DERIVING_ENV_KEYS]:
         env.pop(home_key, None)
         agent_mod.logger.warning(
@@ -732,7 +818,7 @@ def _enforce_managed_mcp_ownership(
             "_LAUNCHER_EXEC_ENV_KEYS)",
             exec_key,
         )
-    env.update(_managed_mcp_env())
+    env.update(pins)
     if env:
         entry["env"] = env
     else:

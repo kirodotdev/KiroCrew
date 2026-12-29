@@ -200,6 +200,46 @@ class TestRuleFamilies(gate_script_checks.SelfTestPasses):
             (6, "fs", None),
         ]
 
+    def test_a_literal_encoding_or_mode_after_the_arity_is_still_a_path_call(self) -> None:
+        # `Path.read_text(encoding, errors)`, `Path.open(mode, buffering)` and
+        # `Path.write_text(data, encoding)` take more positionals than the bare
+        # arity; the first extra one is flagged when it is a literal codec name or
+        # open mode. A variable in that slot stays out (`reader.read_text(blob)`
+        # is some other API), and so does a literal that is no such option: a zip
+        # member, a URL or a store key.
+        source = (
+            "import webbrowser\n"
+            "async def f(p, s, r, blob):\n"
+            "    p.read_text('utf-8')\n"
+            "    p.read_text('utf-8', 'strict')\n"
+            "    p.open('rb')\n"
+            "    p.open('rb', 0)\n"
+            "    p.write_text(s, 'utf-8')\n"
+            "    r.read_text(blob)\n"
+            "    r.open(blob)\n"
+            "    r.write_text(s, blob)\n"
+            "    r.read_bytes('utf-8')\n"
+            "    r.exists('key')\n"
+            "    r.open('member.txt')\n"
+            "    r.read_text('key')\n"
+            "    webbrowser.open('https://example.test')\n"
+        )
+        assert gate._violations_in_source(source) == [
+            (3, "fs", None),
+            (4, "fs", None),
+            (5, "fs", None),
+            (6, "fs", None),
+            (7, "fs", None),
+        ]
+
+    @pytest.mark.parametrize(
+        "call",
+        ["os.path.getsize(p)", "os.access(p, os.R_OK)", "os.open(p, os.O_RDONLY)"],
+    )
+    def test_os_size_access_and_open_are_fs_calls(self, call: str) -> None:
+        source = f"import os\nasync def f(p):\n    return {call}\n"
+        assert gate._violations_in_source(source) == [(3, "fs", None)]
+
     def test_only_a_bare_open_is_the_builtin(self) -> None:
         source = "async def f(p, z):\n    open(p)\n    z.open(p)\n"
         assert gate._violations_in_source(source) == [(2, "fs", None)]
@@ -417,15 +457,16 @@ class TestBaselineRatchet:
         with pytest.raises(SystemExit):
             gate._read_baseline(tmp_path / "nope.txt")
 
-    def test_malformed_baseline_line_is_rejected(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("not-a-count src/x.py\n", id="malformed_baseline_line"),
+            pytest.param("1 src/x.py\n2 src/x.py\n", id="duplicate_baseline_entry"),
+        ],
+    )
+    def test_bad_baseline_is_rejected(self, tmp_path: Path, text: str) -> None:
         path = tmp_path / "b.txt"
-        path.write_text("not-a-count src/x.py\n", encoding="utf-8")
-        with pytest.raises(SystemExit):
-            gate._read_baseline(path)
-
-    def test_duplicate_baseline_entry_is_rejected(self, tmp_path: Path) -> None:
-        path = tmp_path / "b.txt"
-        path.write_text("1 src/x.py\n2 src/x.py\n", encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(SystemExit):
             gate._read_baseline(path)
 

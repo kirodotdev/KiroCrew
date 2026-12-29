@@ -9,14 +9,17 @@ process and the re-exec replaced by recording stand-ins.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import signal
 import sys
 from unittest.mock import patch
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
-from kiro_crew import update_boot_apply, update_next_start
-from kiro_crew.testing.wait import await_until
+from kiro_crew import platform_compat, update_boot_apply, update_next_start
+from kiro_crew.testing.wait import await_until, default_timeout
 
 
 class _Calls:
@@ -26,7 +29,9 @@ class _Calls:
         self.child = 0
         self.execs: list[tuple[str | None, str | None]] = []
         self.child_result: tuple[bool, str] = (True, "ok")
-        self.installed: list[str] = ["1.0.0"]
+        self.installed: list[str | None] = ["1.0.0"]
+        #: What a restart of this install runs: ``(launcher, interpreter)``.
+        self.target: tuple[str | None, str | None] = (None, "/usr/bin/python3")
         #: Installed version once the apply child has run (``None``: unchanged).
         self.installed_after: str | None = None
 
@@ -45,7 +50,7 @@ def calls(tmp_path, monkeypatch):
         return rec.child_result
 
     async def target():
-        return None, "/usr/bin/python3"
+        return rec.target
 
     monkeypatch.setattr(update_boot_apply, "_run_apply_child", child)
     monkeypatch.setattr(update_boot_apply, "_resolve_exec_target", target)
@@ -77,6 +82,37 @@ def test_an_armed_update_runs_the_apply_then_reexecs_onto_the_new_install(calls)
     assert calls.execs == [(None, "/usr/bin/python3")]
     assert update_next_start.read().armed is False
     assert update_next_start.read().pending_apply_error == ""
+
+
+def test_a_boot_apply_from_the_followed_channel_settles_the_channel_move(calls) -> None:
+    # A gateway on the stable link arms an approved install for the next start;
+    # the boot apply installs the followed channel's release, so the move is over.
+    from kiro_crew.platform import update_channel_move
+    from kiro_crew.platform.update_layout import set_release_channel
+
+    set_release_channel("stable")
+    update_channel_move.switch_channel("insider", set_release_channel)
+    assert update_channel_move.moved_from() == "stable"
+    update_next_start.arm("2.0.0")
+    calls.installed_after = "2.0.0"
+
+    assert _boot() is True
+
+    assert update_channel_move.moved_from() == ""
+
+
+def test_a_failed_boot_apply_keeps_the_channel_move(calls) -> None:
+    from kiro_crew.platform import update_channel_move
+    from kiro_crew.platform.update_layout import set_release_channel
+
+    set_release_channel("stable")
+    update_channel_move.switch_channel("insider", set_release_channel)
+    update_next_start.arm("2.0.0")
+    calls.child_result = (False, "boom")
+
+    assert _boot() is False
+
+    assert update_channel_move.moved_from() == "stable"
 
 
 def test_an_install_that_already_moved_only_reexecs(calls) -> None:
@@ -238,13 +274,145 @@ def test_a_failed_apply_clears_the_arm_keeps_the_old_version_and_records_the_err
     assert update_next_start.status_fields()["pending_apply_error"] == "the installer said no"
 
 
-def test_an_apply_that_changed_nothing_does_not_reexec(calls) -> None:
+def test_an_apply_that_changed_nothing_does_not_reexec_and_says_so(calls) -> None:
     update_next_start.arm("2.0.0")
 
     assert _boot() is False
 
     assert calls.child == 1 and calls.execs == []
-    assert update_next_start.read().armed is False
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version) == (False, "")
+    assert state.pending_apply_error == (
+        "The update to 2.0.0 ran, but Kiro Crew is still 1.0.0. Run `kirocrew update`."
+    )
+
+
+@pytest.mark.parametrize("readable", ["1.0.0", None], ids=["reads-the-old-one", "unreadable"])
+def test_an_install_a_launcher_starts_goes_through_it_after_every_apply(calls, readable) -> None:
+    """Only the launcher knows which version is current: this process may read the version
+    it runs from, or none."""
+    calls.installed, calls.target = [readable], ("/opt/crew/bin/kirocrew", None)
+    update_next_start.arm("2.0.0")
+
+    assert _boot() is True
+
+    assert calls.child == 1 and calls.execs == [("/opt/crew/bin/kirocrew", None)]
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version, state.applied_by) == (False, "2.0.0", "1.0.0")
+
+
+@pytest.mark.parametrize(
+    ("runs", "armed", "error"),
+    [
+        ("2.0.0", "2.0.0", ""),
+        # The command brought in a release newer than the one that was offered.
+        ("2.0.1", "2.0.0", ""),
+        ("0.9.0", "0.9.0", ""),
+        ("1.0.0", "2.0.0", "The update to 2.0.0 ran, but Kiro Crew is still 1.0.0"),
+        # A rollback that did not come in is no more in place than an update.
+        ("1.0.0", "0.9.0", "The update to 0.9.0 ran, but Kiro Crew is still 1.0.0"),
+    ],
+    ids=["the-one", "a-newer-one", "a-rollback", "the-old-one", "no-rollback"],
+)
+def test_the_start_after_an_apply_says_whether_it_came_in(
+    calls, monkeypatch, runs, armed, error
+) -> None:
+    calls.target = ("/opt/crew/bin/kirocrew", None)
+    update_next_start.arm(armed)
+    assert _boot() is True
+
+    monkeypatch.setattr("kiro_crew.__version__", runs)
+    assert _boot() is False
+    # Once: the start applies and starts nothing for it again.
+    assert calls.child == 1 and len(calls.execs) == 1
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version) == (False, "")
+    assert state.pending_apply_error.startswith(error) and bool(state.pending_apply_error) is bool(
+        error
+    )
+
+    _boot()
+    assert update_next_start.read() == state
+
+
+def _staged_boot() -> None:
+    """What a start that serves already does about the record."""
+    asyncio.run(update_boot_apply.settle_last_update())
+
+
+@pytest.mark.parametrize(("runs", "says"), [("2.0.0", False), ("1.0.0", True)])
+def test_a_staged_start_says_whether_the_last_update_came_in(
+    calls, monkeypatch, runs, says
+) -> None:
+    update_next_start.finish(applied="2.0.0")
+    monkeypatch.setattr("kiro_crew.__version__", runs)
+    _staged_boot()
+    state = update_next_start.read()
+    assert state.applied_version == ""
+    assert ("Kiro Crew is still 1.0.0" in state.pending_apply_error) is says
+
+
+def test_a_staged_start_forgets_an_error_of_another_version(calls, monkeypatch) -> None:
+    update_next_start.finish(error="it did not install")
+    _staged_boot()
+    assert update_next_start.read().pending_apply_error == "it did not install"
+    monkeypatch.setattr("kiro_crew.__version__", "1.1.0")
+    _staged_boot()
+    assert update_next_start.read().pending_apply_error == ""
+
+
+def test_a_staged_start_leaves_an_armed_update_to_the_next_one(calls) -> None:
+    armed = update_next_start.arm("2.0.0")
+    _staged_boot()
+    assert update_next_start.read() == armed
+    assert calls.child == 0 and calls.execs == []
+
+
+def test_a_staged_start_goes_on_when_the_record_cannot_be_settled(calls, monkeypatch) -> None:
+    def _unreadable() -> None:
+        raise OSError("the disk is away")
+
+    monkeypatch.setattr(update_next_start, "read", _unreadable)
+    _staged_boot()
+
+
+def test_every_start_settles_the_record_or_applies_what_is_armed() -> None:
+    from kiro_crew.slack import gateway
+
+    run = " ".join(inspect.getsource(gateway.GatewayOrchestrator.run).split())
+    assert (
+        "if self._listener is None: await apply_armed_update_at_boot() "
+        "else: await settle_last_update()"
+    ) in run
+
+
+def test_a_version_in_another_spelling_is_the_one_that_was_armed(calls, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.__version__", "2.0.0rc1")
+    calls.installed = ["2.0.0rc1"]
+    update_next_start.arm("2.0.0-rc.1")
+
+    assert _boot() is False
+
+    assert update_next_start.read() == update_next_start.NextStartState()
+
+
+def test_what_follows_an_apply_is_loaded_before_the_folder_can_go(calls, monkeypatch) -> None:
+    """The install may delete the version this process runs from (``test_late_imports.py``
+    says that the list holds what the rest of the apply imports)."""
+    order: list[str] = []
+    child = update_boot_apply._run_apply_child
+
+    async def installs():
+        order.append("installs")
+        return await child()
+
+    monkeypatch.setattr(update_boot_apply, "_run_apply_child", installs)
+    monkeypatch.setattr(update_boot_apply.late_imports, "load", lambda: order.append("loads"))
+    update_next_start.arm("2.0.0")
+
+    _boot()
+
+    assert order == ["loads", "installs"]
 
 
 def test_the_arm_is_cleared_before_the_exec_so_a_restart_onto_the_same_version_cannot_loop(
@@ -262,6 +430,24 @@ def test_the_arm_is_cleared_before_the_exec_so_a_restart_onto_the_same_version_c
     _boot()
 
     assert seen == [False]
+
+
+def test_the_queued_gateway_log_lines_are_written_before_the_exec(calls, monkeypatch) -> None:
+    """The exec runs no ``atexit`` handler, so the apply's output line, still queued
+    for ``gateway.log``, is written first."""
+    update_next_start.arm("2.0.0")
+    calls.installed_after = "2.0.0"
+    order: list[str] = []
+
+    async def _flush_log() -> None:
+        order.append("gateway.log tail")
+
+    monkeypatch.setattr("kiro_crew.cli.flush_log_queue_before_exec", _flush_log)
+    monkeypatch.setattr(update_boot_apply, "_reexec", lambda launcher, exe: order.append("exec"))
+
+    _boot()
+
+    assert order == ["gateway.log tail", "exec"]
 
 
 def test_a_crash_looping_apply_gives_up_after_its_attempts(calls) -> None:
@@ -373,7 +559,9 @@ def test_a_manual_update_that_finishes_clears_a_stale_boot_apply_error(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     update_next_start.finish(error="the update command failed")
     ran: list[bool] = []
-    monkeypatch.setattr("kiro_crew.cli_server._update", lambda force=False: ran.append(force))
+    monkeypatch.setattr(
+        "kiro_crew.cli_server._update", lambda force=False, release=None: ran.append(force)
+    )
     monkeypatch.setattr(sys, "argv", ["kirocrew", "update"])
 
     main()
@@ -553,6 +741,69 @@ def test_without_process_groups_the_apply_child_is_killed_without_an_interrupt()
     assert events == ["kill"]
 
 
+#: A stand-in apply child: an entry point that inherited ``ignore`` (the
+#: dispositions a gateway started with ``&`` passes on), released what an entry
+#: point releases, says it is ready, then waits to be stopped. It waits in short
+#: sleeps: an interrupt that lands just before a sleep starts does not cut it short.
+_APPLY_CHILD = """
+import signal, sys, time
+for name in sys.argv[1].split(","):
+    if name:
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+release_inherited_ignores()
+print("ready", flush=True)
+for _ in range(1200):
+    time.sleep(0.05)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="process groups and signals")
+@pytest.mark.parametrize(
+    ("ignored", "grace", "stopped_by"),
+    [("", 30.0, "interrupt"), ("SIGINT,SIGTERM", 0.5, "kill")],
+    ids=["default-interrupt", "interrupt-ignored-under-background-job"],
+)
+def test_the_apply_child_is_stopped_whatever_it_inherited(
+    ignored: str, grace: float, stopped_by: str
+) -> None:
+    """The one SIGINT product stop still ends a real apply child.
+
+    A child that takes SIGINT ends on it. One started under ``&`` keeps its
+    inherited SIGINT ignore, so the interrupt does nothing and the kill after
+    the grace period ends it.
+    """
+
+    async def run() -> int | None:
+        with unblocked_signals():
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                _APPLY_CHILD,
+                ignored,
+                stdout=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        try:
+            assert proc.stdout is not None
+            ready = await asyncio.wait_for(proc.stdout.readline(), timeout=default_timeout())
+            assert ready.strip() == b"ready"
+            with patch.object(update_boot_apply, "INTERRUPT_GRACE_SECS", grace):
+                await asyncio.wait_for(
+                    update_boot_apply._stop_apply_child(proc), timeout=default_timeout()
+                )
+            return proc.returncode
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    returncode = asyncio.run(run())
+
+    expected = -signal.SIGINT if stopped_by == "interrupt" else -signal.SIGKILL
+    assert returncode == expected
+
+
 def test_an_update_that_asked_a_question_at_boot_tells_the_person_to_run_it(calls) -> None:
     update_next_start.arm("2.0.0")
     calls.child_result = (False, "Discard local changes? [y/N]\nTraceback ...\nEOFError")
@@ -560,6 +811,18 @@ def test_an_update_that_asked_a_question_at_boot_tells_the_person_to_run_it(call
     assert _boot() is False
 
     assert "needs your confirmation" in update_next_start.read().pending_apply_error
+
+
+def test_the_reason_is_the_line_that_says_what_failed_not_the_advice_after_it(calls) -> None:
+    update_next_start.arm("2.0.0")
+    calls.child_result = (
+        False,
+        "Updating\n❌ The command failed.\n  This host's policy\n  owns it.",
+    )
+
+    _boot()
+
+    assert update_next_start.read().pending_apply_error == "The command failed."
 
 
 def test_an_update_that_failed_silently_still_leaves_a_reason(calls) -> None:
@@ -672,6 +935,25 @@ def test_an_unexpected_apply_error_is_recorded_and_never_raised(calls, monkeypat
     assert update_next_start.read().pending_apply_error == "state directory is read-only"
 
 
+def test_a_record_the_counter_cannot_read_is_an_apply_error_and_runs_no_apply(
+    calls, monkeypatch
+) -> None:
+    from kiro_crew import atomic_write
+
+    def locked(path, **kwargs):
+        raise PermissionError("[WinError 32] the record is held open")
+
+    update_next_start.arm("2.0.0")
+    monkeypatch.setattr(atomic_write, "read_bytes_with_retry", locked)
+
+    assert _boot() is False
+
+    assert calls.child == 0 and calls.execs == []
+    after = update_next_start.read()
+    assert "WinError 32" in after.pending_apply_error
+    assert after.armed is False
+
+
 def test_an_apply_error_that_cannot_even_be_recorded_still_never_raises(calls, monkeypatch) -> None:
     def refuse(*args, **kwargs):
         raise RuntimeError()
@@ -752,3 +1034,79 @@ def test_ending_with_the_sigterm_status_drops_any_handler_then_signals_itself(
         signal.signal(signal.SIGTERM, previous)
 
     assert sent == [(os.getpid(), signal.SIGTERM)]
+
+
+class _DoneProc:
+    """A finished child that printed *out* and exited with *code*."""
+
+    # nosemgrep: kirocrew.mock-pid-allocatable -- process double, never signalled
+    pid = 4243
+
+    def __init__(self, out: bytes, code: int) -> None:
+        self._out = out
+        self.returncode = code
+
+    async def communicate(self):
+        return self._out, None
+
+
+def _run_finished_child(out: bytes, code: int) -> tuple[bool, str]:
+    async def run() -> tuple[bool, str]:
+        async def fake_spawn(*args, **kwargs):
+            return _DoneProc(out, code)
+
+        with patch("asyncio.create_subprocess_exec", fake_spawn):
+            return await update_boot_apply._run_apply_child()
+
+    return asyncio.run(run())
+
+
+def test_the_apply_output_goes_through_the_contexts_redactor(monkeypatch) -> None:
+    # A loaded companion's own pattern applies, not only the baseline's.
+    monkeypatch.setattr(
+        "kiro_crew.platform.context.redact_via_context",
+        lambda text: text.replace("CORP-MARKER-123", "[REDACTED]"),
+    )
+
+    ok, tail = _run_finished_child(b"pip said CORP-MARKER-123\nerror: it broke\n", 1)
+
+    assert ok is False
+    assert "CORP-MARKER-123" not in tail
+    assert update_boot_apply._failure_reason(tail) == "error: it broke"
+
+
+def test_an_apply_output_with_no_trusted_redactor_is_withheld(monkeypatch) -> None:
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    def refuse(text: str) -> str:
+        raise PlatformCompositionError("companion did not compose")
+
+    monkeypatch.setattr("kiro_crew.platform.context.redact_via_context", refuse)
+
+    ok, tail = _run_finished_child(b"raw output CORP-MARKER-123\n", 1)
+
+    assert (ok, tail) == (False, "")
+    assert update_boot_apply._failure_reason(tail) == "the update command failed"
+
+
+def test_the_apply_tail_is_redacted_before_its_cut_even_with_redaction_off() -> None:
+    from kiro_crew.security import redaction_switch
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    key = github_classic()
+    # The key straddles the start of the kept tail, so a skipped pass would keep a suffix.
+    out = (key + "y" * (update_boot_apply._OUTPUT_TAIL_CHARS - 20)).encode()
+    with redaction_switch.owner_view():
+        _ok, tail = _run_finished_child(out, 1)
+
+    assert key[-15:] not in tail
+
+
+def test_a_standalone_apply_tail_matches_the_baseline_redactor() -> None:
+    from kiro_crew.security import redact
+
+    out = b"Collecting kiro-crew\nerror: Your local changes would be overwritten\n"
+    ok, tail = _run_finished_child(out, 0)
+
+    assert ok is True
+    assert tail == redact(out.decode()).strip()

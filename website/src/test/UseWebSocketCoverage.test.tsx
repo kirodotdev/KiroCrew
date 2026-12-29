@@ -23,7 +23,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import {
   useWebSocket,
@@ -39,6 +39,7 @@ import { sseSlots, addSlotOptimistic, armConfirmedCloseHold, removeSlotOptimisti
 import { addNotification, deleteNotification, approvalDecisionSettled } from '../store/notificationsSlice'
 import type { ChatSlot } from '../types'
 import { i18nT } from '../i18n/t'
+import { useCountOpenHistoryPane } from '../hooks/historyPaneOpen'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio } from './UseWebSocketCoverageTestUtils'
 
 vi.mock('../api/client', () => ({
@@ -364,10 +365,21 @@ describe('useWebSocket frame router', () => {
 
   it('refreshes the pending-skill queues when a candidate is staged', () => {
     const { ws } = mount()
+    const invalidateSpy = vi.spyOn(testQueryClient, 'invalidateQueries')
     act(() => { ws.simulateMessage({ type: 'skills.pending_changed', data: {} }) })
-    // Nothing to assert on the store: the arm exists to invalidate react-query
-    // caches, and reaching it without throwing is the contract.
+    const keys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey)
+    // The overlap audit is refreshed too, so related-skill hints never go stale.
+    expect(keys).toEqual(expect.arrayContaining([['skills-pending'], ['skills'], ['skills-audit']]))
     expect(dash().connected).toBe(true)
+  })
+
+  it('re-reads the queue when drafting starts during its first read', async () => {
+    const { ws } = mount()
+    const queryFn = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ drafting: true })
+    const stop = new QueryObserver(testQueryClient, { queryKey: ['skills-pending'], queryFn }).subscribe(() => {})
+    act(() => { ws.simulateMessage({ type: 'skills.drafting_changed', data: { active: true } }) })
+    await waitFor(() => expect(testQueryClient.getQueryData(['skills-pending'])).toEqual({ drafting: true }))
+    stop()
   })
 
   it('acknowledges and un-acknowledges a delivered notification by timestamp', () => {
@@ -1354,15 +1366,21 @@ describe('useWebSocket frame router', () => {
     expect(chat().subagents['orphan']).toBeUndefined()
   })
 
-  it('re-fetches the session list when a refresh names history', () => {
+  it('re-fetches Older Sessions when a refresh names history, only while a pane shows them', () => {
     const { ws } = mount()
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
-    expect(api.sessions).toHaveBeenCalled()
+    expect(api.sessions).not.toHaveBeenCalled()
     expect(dash().refreshTrigger).toBeGreaterThan(0)
 
-    ;(api.sessions as ReturnType<typeof vi.fn>).mockClear()
+    const pane = renderHook(({ open }: { open: boolean }) => useCountOpenHistoryPane(open), { initialProps: { open: true } })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
     act(() => { ws.simulateMessage({ type: 'refresh', data: {} }) })
-    expect(api.sessions).not.toHaveBeenCalled()
+    expect(api.sessions).toHaveBeenCalledTimes(1)
+
+    pane.rerender({ open: false })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
   })
 
   it('clears the transcript only for the viewed slot on a slash-clear', () => {
@@ -1458,6 +1476,29 @@ describe('useWebSocket frame router', () => {
     const steers = chat().messages.filter(m => m.meta?.steer === true)
     expect(steers[0]?.meta?.quote).toEqual(quote)
     expect(steers[1]?.meta?.quote).toBeUndefined()
+  })
+
+  it('a teammate steer echo keeps its server-named author, so it draws as theirs', () => {
+    const { ws } = mount()
+    const author = { id: 'kiro_relay:u-7', kind: 'human', display: { name: 'teammate@example.com', login: '', captured_at: null } }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'B mid-turn', ts: '32', meta: { author } } })
+    })
+    const steer = chat().messages.find(m => m.content === 'B mid-turn')
+    expect(steer?.meta?.author).toEqual(author)
+  })
+
+  it('a steer echo keeps its paste blocks and knowledge mark, so another tab draws the chips', () => {
+    const { ws } = mount()
+    const pasted = 'line one\nline two\nline three'
+    const pastes = [{ id: 'p1', seq: 1, lines: 3, content: pasted }]
+    const knowledgeEnvelope = { len: 40, hash: '1abc2de' }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: `${pasted}\nalso this`, ts: '33', meta: { pastes, knowledgeEnvelope } } })
+    })
+    const steer = chat().messages.find(m => m.content === `${pasted}\nalso this`)
+    expect(steer?.meta?.pastes).toEqual(pastes)
+    expect(steer?.meta?.knowledgeEnvelope).toEqual(knowledgeEnvelope)
   })
 
   it('records a tool call and its result against the slot', () => {

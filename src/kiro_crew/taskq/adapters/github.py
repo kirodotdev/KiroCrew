@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
+
 from ..dependency import (
     KIND_AUTH_FAILED,
     KIND_DEPENDENCY_UNAVAILABLE,
@@ -176,7 +178,9 @@ def classify_stderr(
     raw: str, *, scope: str = "", now: float | None = None
 ) -> DependencySignal | None:
     """``gh`` stderr -> signal (``None`` when the text names no dependency error)."""
-    return signal_from_failure(parse_gh_stderr(raw, now=now), scope=scope, detail=raw[:200])
+    return signal_from_failure(
+        parse_gh_stderr(raw, now=now), scope=scope, detail=cut_head(raw, 200)
+    )
 
 
 def classify_response(
@@ -196,20 +200,28 @@ def classify_response(
         or any(marker in lowered for marker in _RATE_LIMIT_MARKERS)
         or (status == 403 and remaining == "0")
     )
+    if retry_at is None and reset is None:
+        # No header names a time, so read the one the text names, as
+        # ``parse_gh_stderr`` does. GitHub sends ``X-RateLimit-Reset`` on every
+        # reply, so only a rate limit waits for the reset its text names, and a
+        # reset already behind the clock names no wait: the backoff ladder stands.
+        retry_at = _http.parse_retry_after(_retry_after_in_text(body), clock)
+        text_reset = _http.parse_reset_epoch(_reset_in_text(body), clock) if rate_limited else None
+        reset = text_reset if text_reset is not None and text_reset > clock else None
     if rate_limited:
         return DependencySignal(
             kind=KIND_RATE_LIMITED,
             dependency_scope=scope or (SCOPE_SECONDARY if secondary else SCOPE_API),
             source=SOURCE,
             retry_at=retry_at if retry_at is not None else reset,
-            detail=f"HTTP {status}: {body[:200]}",
+            detail=f"HTTP {status}: {cut_head(body, 200)}",
         )
     return _http.signal_for_status(
         status,
         scope=scope or SCOPE_API,
         source=SOURCE,
         retry_at=retry_at if retry_at is not None else reset,
-        detail=f"HTTP {status}: {body[:200]}",
+        detail=f"HTTP {status}: {cut_head(body, 200)}",
     )
 
 
@@ -229,21 +241,21 @@ def classify_graphql_errors(
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
                 retry_at=None,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
         if etype in ("FORBIDDEN", "INSUFFICIENT_SCOPES") or "authentication" in lowered:
             return DependencySignal(
                 kind=KIND_AUTH_FAILED,
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
         if etype == "NOT_FOUND" or "could not resolve to a" in lowered:
             return DependencySignal(
                 kind=KIND_PERMANENT_PARAM_ERROR,
                 dependency_scope=scope or SCOPE_GRAPHQL,
                 source=SOURCE,
-                detail=message[:200],
+                detail=cut_head(message, 200),
             )
     return None
 

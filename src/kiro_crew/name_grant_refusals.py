@@ -212,7 +212,7 @@ def platform_scope_notice() -> str | None:
     return None
 
 
-def windows_environment_refusal() -> Refusal | None:
+def windows_environment_refusal(*, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why NO name on this Windows host can be vouched for right now, else None.
 
     ``None`` on every other platform. Two states refuse:
@@ -220,11 +220,13 @@ def windows_environment_refusal() -> Refusal | None:
     * Windows cannot say where the user's Documents folder is
       (``SHGetKnownFolderPath`` failed), so whether a profile script runs before
       the command cannot be established. Platform scope: a property of the host.
-    * A per-user PowerShell profile EXISTS. kiro-cli starts the shell without
-      ``-NoProfile``, so that script runs before every command, and a function
-      it defines resolves ahead of any program on ``PATH`` -- measured, and the
-      same threat ``BASH_ENV`` poses on POSIX. Whatever writes as the user
-      writes Documents, so the profile is not a file this check can trust by
+    * A per-user PowerShell profile EXISTS. A shell started without
+      ``-NoProfile`` runs that script before every command, and a function it
+      defines resolves ahead of any program on ``PATH`` -- measured, and the
+      same threat ``BASH_ENV`` poses on POSIX. With *shell_loads_no_profile*
+      (the session's engine is one measured to start its shell with
+      ``-NoProfile``) no profile runs, so neither state applies. Whatever
+      writes as the user writes Documents, so the profile is not a file this check can trust by
       location; nor is it pinned, because a pin records what a human approved,
       and no approval card ever shows the profile. Command scope: the user can
       remove the file and the next invocation answers differently.
@@ -236,15 +238,15 @@ def windows_environment_refusal() -> Refusal | None:
     as it is when the tier decides: a profile created after the check and before
     the shell starts is the same residual window as the resolved file's own
     contents changing there, and narrowing it is not something this check can do
-    from inside -- the shell is spawned by kiro-cli, which offers no
-    ``-NoProfile``. What closes it is that writing the file needs an approved
+    from inside -- the shell is spawned by the backend, not by Kiro Crew.
+    What closes it is that writing the file needs an approved
     command of its own.
 
     Public because ``kirocrew doctor`` prints the same answer, so a user reading
     "why does every hook still prompt" sees the file that is doing it.
     """
 
-    if not platform_compat.IS_WINDOWS:
+    if not platform_compat.IS_WINDOWS or shell_loads_no_profile:
         return None
     profiles = platform_compat.windows_powershell_profile_paths()
     if profiles is None:

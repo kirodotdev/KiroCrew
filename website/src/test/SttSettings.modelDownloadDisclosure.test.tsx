@@ -28,6 +28,7 @@ vi.mock('../api/client', () => ({
 
 const mockApi = api as unknown as {
   sttConfig: ReturnType<typeof vi.fn>
+  saveSttConfig: ReturnType<typeof vi.fn>
   sttStatus: ReturnType<typeof vi.fn>
   sttPrepare: ReturnType<typeof vi.fn>
 }
@@ -52,19 +53,27 @@ function statusBody(status: Record<string, unknown> = {}) {
   })
 }
 
-function mount(status: Record<string, unknown> = {}) {
-  mockApi.sttConfig.mockResolvedValue({
-    enabled: true,
-    provider: 'local',
-    model: 'base',
-    streaming: false,
-    providers: ['local', 'transcribe'],
-    streaming_providers: ['local', 'transcribe'],
-    language_codes: ['en-US'],
-    prereqs: [],
-  })
+const CONFIG = {
+  enabled: true,
+  provider: 'local',
+  model: 'base',
+  available: true,
+  streaming: false,
+  providers: ['local', 'transcribe'],
+  streaming_providers: ['local', 'transcribe'],
+  language_codes: ['en-US'],
+  prereqs: [],
+}
+const BASE_PRESENT = [{ name: 'base', size_bytes: BASE_BYTES, present: true }]
+const MISSING = 'The speech model is not on this machine yet. Download it below.'
+
+function mount(status: Record<string, unknown> = {}, config: Record<string, unknown> = {}) {
+  mockApi.sttConfig.mockResolvedValue({ ...CONFIG, ...config })
   mockApi.sttStatus.mockImplementation(async () => statusBody(status))
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return renderPanel(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+}
+
+function renderPanel(qc: QueryClient) {
   render(
     <Provider store={store}>
       <QueryClientProvider client={qc}>
@@ -85,6 +94,7 @@ const modelSelect = () => screen.getByRole('combobox', { name: /model/i })
 describe('SttSettings model download disclosure', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    mockApi.saveSttConfig.mockReset()
     await initI18n('en')
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -121,7 +131,7 @@ describe('SttSettings model download disclosure', () => {
     mount()
     await waitFor(() => expect(modelSelect()).toBeTruthy())
     // The cost, before the press.
-    expect(screen.getByText(/one-time 148MB download/i)).toBeTruthy()
+    expect(screen.getByTitle(/one-time 148MB download/i)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /download now/i }))
     // The SELECTED model, explicitly: sending no id would race the config write.
     await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))
@@ -225,5 +235,100 @@ describe('SttSettings model download disclosure', () => {
     await waitFor(() => expect(modelSelect()).toBeTruthy())
     expect(screen.queryByRole('button', { name: /download now/i })).toBeNull()
     expect(screen.queryByText(/download .* now to avoid/i)).toBeNull()
+  })
+
+  it('reads "ready" only with the model on disk, and looks again when reopened', async () => {
+    const qc = mount()
+    expect(await screen.findByText('not installed')).toBeTruthy()
+    expect(screen.getByText(MISSING)).toBeTruthy()
+    expect(screen.queryByText('ready')).toBeNull()
+
+    // The chat's mic fetches the model while the panel is closed. The cached
+    // answer counts as fresh, so only the mount itself can cause the re-read.
+    cleanup()
+    qc.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    mockApi.sttStatus.mockImplementation(async () => statusBody({ models: BASE_PRESENT }))
+    renderPanel(qc)
+    expect(await screen.findByText('ready')).toBeTruthy()
+    expect(screen.queryByText('not installed')).toBeNull()
+    expect(screen.queryByText(MISSING)).toBeNull()
+  })
+
+  it('claims nothing for a catalog model while the status has no answer', async () => {
+    mockApi.sttConfig.mockResolvedValue(CONFIG)
+    mockApi.sttStatus.mockRejectedValue(new Error('status probe failed'))
+    renderPanel(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' })).toBeTruthy())
+    expect(screen.queryByText('ready')).toBeNull()
+    expect(await screen.findByText('status probe failed')).toBeTruthy()
+    expect(screen.queryByText('ready')).toBeNull()
+    expect(screen.queryByText('not installed')).toBeNull()
+  })
+
+  it('does not read "ready" when the answer has no row for the selected model', async () => {
+    mount({ models: [{ name: 'large-v3-turbo', size_bytes: TURBO_BYTES, present: true }] })
+    expect(await screen.findByText('not installed')).toBeTruthy()
+    expect(screen.queryByText('ready')).toBeNull()
+  })
+
+  it('asks again when a finished download is not on disk in the same answer', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const download = { step: 'ready', model: 'base', downloaded_bytes: BASE_BYTES, total_bytes: BASE_BYTES, error: '' }
+    mount({ download })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(screen.getByText('not installed')).toBeTruthy()
+
+    mockApi.sttStatus.mockImplementation(async () => statusBody({ download, models: BASE_PRESENT }))
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
+    expect(screen.getByText('ready')).toBeTruthy()
+
+    // The file is there, so the re-reads end.
+    const reads = mockApi.sttStatus.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(mockApi.sttStatus).toHaveBeenCalledTimes(reads)
+  })
+
+  it.each([
+    ['fetches the missing model once', {}, {}, 1],
+    ['fetches nothing when the model is on disk', { models: BASE_PRESENT }, {}, 0],
+    ['fetches nothing when the save names another model', {}, { model: 'large-v3-turbo' }, 0],
+    ['fetches nothing where the recogniser cannot run', {}, { available: false }, 0],
+  ])('turning voice on %s', async (_what, status, answer, calls) => {
+    // Notifications run on microtasks here, so the `act` below flushes the save's
+    // whole chain and a call that did not happen is a real absence.
+    notifyManager.setScheduler(queueMicrotask)
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+    mount(status, { enabled: false })
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    // The size of what the switch fetches is on screen before the click.
+    expect(modelSelect().textContent).toContain('base (148MB)')
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
+    const saved = Promise.resolve({ ...CONFIG, ...answer })
+    mockApi.saveSttConfig.mockReturnValue(saved)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+    })
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe('true'))
+    await act(async () => { await saved })
+    expect(mockApi.saveSttConfig).toHaveBeenCalledWith({ enabled: true })
+    expect(mockApi.sttPrepare.mock.calls).toEqual(calls ? [['base']] : [])
+  })
+
+  it('fetches nothing when the save is refused or voice is turned off', async () => {
+    mount({}, { enabled: false })
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    mockApi.saveSttConfig.mockRejectedValueOnce(new Error('save refused'))
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+    expect(await screen.findByText('save refused')).toBeTruthy()
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
+
+    cleanup()
+    mount()
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    mockApi.saveSttConfig.mockResolvedValue({ ...CONFIG, enabled: false })
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe('false'))
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
   })
 })

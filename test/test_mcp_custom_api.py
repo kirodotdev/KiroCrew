@@ -138,6 +138,44 @@ class TestCustomAdd:
         finally:
             await client.close()
 
+    async def test_a_card_add_is_stamped_mount_only_and_a_page_add_is_not(self, sandbox, fake_sel):
+        from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+        client = await _client()
+        try:
+            resp = await client.post(
+                "/api/mcp/custom",
+                json={"servers": {"weather": _STDIO}, "enable": True, "mount_only": True},
+            )
+            assert resp.status == 200
+            resp = await client.post(
+                "/api/mcp/custom", json={"servers": {"remote": _REMOTE}, "enable": True}
+            )
+            assert resp.status == 200
+            written = _written(sandbox)
+            assert written["weather"][MOUNT_ONLY_KEY] is True
+            assert MOUNT_ONLY_KEY not in written["remote"]
+            # An edit on the MCP page keeps the stamp: it is a carried field.
+            resp = await client.put(
+                "/api/mcp/custom/weather",
+                json={"spec": {"command": "npx", "args": ["-y", "@acme/weather-mcp@2"]}},
+            )
+            assert resp.status == 200
+            assert _written(sandbox)["weather"][MOUNT_ONLY_KEY] is True
+        finally:
+            await client.close()
+
+    async def test_mount_only_must_be_a_boolean(self, sandbox, fake_sel):
+        client = await _client()
+        try:
+            resp = await client.post(
+                "/api/mcp/custom", json={"servers": {"weather": _STDIO}, "mount_only": "yes"}
+            )
+            assert resp.status == 400
+            assert _written(sandbox) == {}
+        finally:
+            await client.close()
+
     async def test_enable_flag_is_honored(self, sandbox, fake_sel):
         client = await _client()
         try:
@@ -401,6 +439,30 @@ class TestCustomUpdate:
         finally:
             await client.close()
 
+    @pytest.mark.parametrize(("disabled", "applied"), [(False, 1), (True, 0)])
+    async def test_the_broker_has_the_edit_before_the_answer(
+        self, sandbox, fake_sel, disabled, applied
+    ):
+        entry = dict(_STDIO, disabled=True) if disabled else dict(_STDIO)
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        new_spec = dict(_STDIO, args=["-y", "@acme/weather-mcp@2"])
+        seen: list = []
+
+        async def apply() -> bool:
+            seen.append(_written(sandbox)["weather"]["args"])
+            return True
+
+        app = _make_app()
+        app["state"]._mcp_declarations_apply = apply
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": new_spec})
+            assert resp.status == 200
+            assert seen == [new_spec["args"]] * applied
+        finally:
+            await client.close()
+
     async def test_enabled_server_stays_enabled(self, sandbox, fake_sel):
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": dict(_STDIO)}}))
         client = await _client()
@@ -549,18 +611,13 @@ class TestCustomUpdate:
             ),
             pytest.param(
                 lambda h: h.__setitem__("X-Other", h.pop("Authorization")),
-                "Header names can't change here",
+                "'X-Other' has no saved value to keep",
                 id="placeholder-under-another-name",
             ),
             pytest.param(
-                lambda h: h.pop("Authorization"),
-                "Header names can't change here",
-                id="name-removed",
-            ),
-            pytest.param(
-                lambda h: h.__setitem__("X-New", "fresh"),
-                "Header names can't change here",
-                id="name-added",
+                lambda h: h.__setitem__("X-New", ""),
+                "'X-New' can't be empty",
+                id="added-without-a-value",
             ),
         ],
     )
@@ -582,6 +639,44 @@ class TestCustomUpdate:
             assert reason in payload["error"]
             assert "old-secret" not in json.dumps(payload)
             assert _written(sandbox)["remote"]["headers"] == raw_headers
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("submitted", "expected"),
+        [
+            pytest.param(
+                {"Authorization": "KEEP", "X-New": "fresh"},
+                {"Authorization": "Bearer old-secret", "X-New": "fresh"},
+                id="one-removed-one-added",
+            ),
+            pytest.param({"X-Token": "typed"}, {"X-Token": "typed"}, id="renamed-with-a-value"),
+            pytest.param({}, None, id="all-removed"),
+        ],
+    )
+    async def test_put_adds_removes_and_renames_headers(
+        self, sandbox, fake_sel, submitted, expected
+    ):
+        """Names change in place, so an edit never costs the tool restrictions
+        and the enabled state that removing and re-adding the server would."""
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        entry = {
+            "url": "https://mcp.example.com/sse",
+            "headers": {"Authorization": "Bearer old-secret", "X-Api-Key": "kept-key"},
+            "disabledTools": ["write_file"],
+        }
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
+        headers = {k: MCP_REDACTED_HEADER_VALUE if v == "KEEP" else v for k, v in submitted.items()}
+        client = await _client()
+        try:
+            spec = {"url": entry["url"], "headers": headers}
+            resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
+            assert resp.status == 200, await resp.text()
+            written = _written(sandbox)["remote"]
+            assert written.get("headers") == expected
+            assert written["disabledTools"] == ["write_file"]
+            assert not written.get("disabled")
         finally:
             await client.close()
 
@@ -627,7 +722,9 @@ class TestCustomUpdate:
 
 @pytest.mark.asyncio
 class TestCustomGet:
-    async def test_returns_full_spec_including_env(self, sandbox, fake_sel):
+    async def test_returns_full_spec_with_env_names(self, sandbox, fake_sel):
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
         entry = dict(_STDIO, disabled=True)
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
         client = await _client()
@@ -637,8 +734,136 @@ class TestCustomGet:
             body = await resp.json()
             assert body["name"] == "weather"
             assert body["enabled"] is False
-            assert body["spec"]["env"] == {"KEY": ""}  # env preserved for prefill
+            # env names stay for prefill; their values are preserve-only markers.
+            assert body["spec"]["env"] == {"KEY": MCP_REDACTED_HEADER_VALUE}
             assert "disabled" not in body["spec"]
+        finally:
+            await client.close()
+
+    async def test_env_values_are_redacted_on_read(self, sandbox, fake_sel):
+        """A read shows env names only: their values are often credentials."""
+        raw_env = {"API_TOKEN": "sk-live-env-secret", "REGION": "us-west-2"}
+        entry = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            resp = await client.get("/api/mcp/custom/weather")
+            assert resp.status == 200
+            text = await resp.text()
+            assert "sk-live-env-secret" not in text
+            assert "us-west-2" not in text
+            spec = json.loads(text)["spec"]
+            assert set(spec["env"]) == set(raw_env)
+            assert set(spec["env"].values()) == {"[REDACTED: credential]"}
+            assert spec["command"] == "npx" and spec["args"] == entry["args"]
+        finally:
+            await client.close()
+
+    async def test_redacted_env_round_trip_keeps_real_values(self, sandbox, fake_sel):
+        """Saving the read payload with another field edited keeps every env value."""
+        raw_env = {"API_TOKEN": "sk-live-env-secret", "REGION": "us-west-2"}
+        entry = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            spec["args"] = ["-y", "@acme/weather-mcp@2"]
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 200
+            assert "sk-live-env-secret" not in await resp.text()
+            written = _written(sandbox)["weather"]
+            assert written["env"] == raw_env
+            assert written["args"] == ["-y", "@acme/weather-mcp@2"]
+        finally:
+            await client.close()
+
+    async def test_env_edit_keeps_placeholders_replaces_adds_and_removes(self, sandbox, fake_sel):
+        """Env stays editable: a placeholder keeps its value, a typed value
+        replaces it, a new name is added and a dropped name is removed."""
+        raw_env = {"API_TOKEN": "old-secret", "KEEP": "kept-secret", "GONE": "gone-secret"}
+        entry = {"command": "npx", "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            spec["env"]["API_TOKEN"] = "new-secret"
+            spec["env"]["ADDED"] = "added-value"
+            del spec["env"]["GONE"]
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 200
+            assert _written(sandbox)["weather"]["env"] == {
+                "API_TOKEN": "new-secret",
+                "KEEP": "kept-secret",
+                "ADDED": "added-value",
+            }
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("mutate", "reason"),
+        [
+            pytest.param(
+                lambda e: e.__setitem__("OTHER", e.pop("API_TOKEN")),
+                "'OTHER' has no saved value",
+                id="placeholder-under-another-name",
+            ),
+            pytest.param(
+                lambda e: e.__setitem__("API_TOKEN", "x" + e["API_TOKEN"]),
+                "'API_TOKEN' mixes",
+                id="placeholder-inside-value",
+            ),
+        ],
+    )
+    async def test_env_placeholder_misuse_is_refused(self, sandbox, fake_sel, mutate, reason):
+        """A placeholder that cannot name one saved value is refused, nothing written."""
+        raw_env = {"API_TOKEN": "old-secret"}
+        entry = {"command": "npx", "env": raw_env}
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = (await (await client.get("/api/mcp/custom/weather")).json())["spec"]
+            mutate(spec["env"])
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 400
+            payload = await resp.json()
+            assert payload["code"] == "env_placeholder_refused"
+            assert reason in payload["error"]
+            assert "old-secret" not in json.dumps(payload)
+            assert _written(sandbox)["weather"]["env"] == raw_env
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize("stored_env", [None, {}], ids=["no-env", "empty-env"])
+    async def test_put_rejects_redaction_marker_as_fresh_env_value(
+        self, sandbox, fake_sel, stored_env
+    ):
+        """With no saved env to keep, the marker is a pasted read payload, not a value."""
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        entry: dict = {"command": "npx"}
+        if stored_env is not None:
+            entry["env"] = stored_env
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        client = await _client()
+        try:
+            spec = {"command": "npx", "env": {"API_TOKEN": MCP_REDACTED_HEADER_VALUE}}
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": spec})
+            assert resp.status == 400
+            assert "redacted" in (await resp.json())["error"]
+            assert not _written(sandbox)["weather"].get("env")
+        finally:
+            await client.close()
+
+    async def test_add_rejects_redaction_marker_as_env_value(self, sandbox, fake_sel):
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        client = await _client()
+        try:
+            spec = {"command": "npx", "env": {"API_TOKEN": MCP_REDACTED_HEADER_VALUE}}
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": spec}})
+            assert resp.status == 400
+            assert "redacted" in (await resp.json())["error"]
+            assert _written(sandbox) == {}
         finally:
             await client.close()
 
@@ -691,14 +916,11 @@ class TestCustomGet:
         finally:
             await client.close()
 
-    async def test_url_change_with_stored_headers_is_refused(self, sandbox, fake_sel):
-        """A credential is scoped to the host it was typed for.
-
-        The PUT restore path puts the on-disk header values back verbatim, so
-        accepting a url-only edit would silently point the stored secret at a
-        different origin and the next probe would send it there.
-        """
-        raw_headers = {"Authorization": "Bearer custom-secret"}
+    @pytest.mark.parametrize("headers", ["as-read", "left-out", "one-kept"])
+    async def test_url_change_never_takes_a_stored_header_along(self, sandbox, fake_sel, headers):
+        """A credential is scoped to the address it was typed for: keeping it
+        across a url change would send it to a different origin."""
+        raw_headers = {"Authorization": "Bearer custom-secret", "X-Api-Key": "k"}
         entry = {"url": "https://old.example.com/sse", "headers": raw_headers}
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
         client = await _client()
@@ -708,6 +930,10 @@ class TestCustomGet:
             spec = (await resp.json())["spec"]
 
             spec["url"] = "https://new.example.net/sse"
+            if headers == "left-out":
+                del spec["headers"]
+            elif headers == "one-kept":
+                spec["headers"]["Authorization"] = "Bearer typed-again"
             resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
             assert resp.status == 400
             payload = await resp.json()
@@ -716,6 +942,27 @@ class TestCustomGet:
             written = _written(sandbox)["remote"]
             assert written["url"] == "https://old.example.com/sse"
             assert written["headers"] == raw_headers
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "headers", [{"Authorization": "Bearer typed-again"}, {}], ids=["typed-again", "removed"]
+    )
+    async def test_url_changes_when_no_stored_header_is_kept(self, sandbox, fake_sel, headers):
+        entry = {
+            "url": "https://old.example.com/sse",
+            "headers": {"Authorization": "Bearer custom-secret"},
+        }
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
+        client = await _client()
+        try:
+            spec = {"url": "https://new.example.net/sse", "headers": headers}
+            resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
+            assert resp.status == 200, await resp.text()
+            written = _written(sandbox)["remote"]
+            assert written["url"] == "https://new.example.net/sse"
+            assert written.get("headers", {}) == headers
+            assert "custom-secret" not in sandbox.kirocrew_json.read_text()
         finally:
             await client.close()
 
@@ -756,6 +1003,65 @@ class TestMalformedConfigNeverClobbered:
             resp = await client.post("/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}})
             body = await resp.json()
             assert (resp.status, body.get("code")) == (409, "mcp_config_has_comments"), body
+            assert sandbox.kirocrew_json.read_text(encoding="utf-8") == text
+        finally:
+            await client.close()
+
+    async def test_add_on_an_unreadable_store_is_coded_unreadable_not_malformed(
+        self, sandbox, fake_sel, monkeypatch
+    ):
+        """A store another program holds may be valid: the add is refused as
+        unreadable, never as malformed with advice to remove the file."""
+        text = json.dumps({"mcpServers": {"keep": {"command": "node"}}})
+        sandbox.kirocrew_json.write_text(text, encoding="utf-8")
+        real_read_text = Path.read_text
+
+        def held_read_text(self, *args, **kwargs):
+            if self == sandbox.kirocrew_json:
+                raise PermissionError(13, "held by another program", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", held_read_text)
+        client = await _client()
+        try:
+            resp = await client.post("/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}})
+            body = await resp.json()
+            assert (resp.status, body) == (
+                500,
+                {"error": "cannot read the Kiro Crew mcp.json", "code": "config_unreadable"},
+            )
+            assert sandbox.kirocrew_json.read_bytes() == text.encode("utf-8")
+            resources = fake_sel.log_api_access.call_args.kwargs["resources"]
+            assert resources == "mcp.json unreadable — write refused"
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize("edit", [False, True], ids=["add", "edit"])
+    async def test_a_store_that_cannot_be_written_is_named_with_the_cause(
+        self, sandbox, fake_sel, monkeypatch, edit
+    ):
+        text = json.dumps({"mcpServers": {"weather": dict(_STDIO)}} if edit else {})
+        sandbox.kirocrew_json.write_text(text, encoding="utf-8")
+
+        def read_only(path, *args, **kwargs):
+            raise OSError(30, "Read-only file system", f"{path}.tmp")
+
+        monkeypatch.setattr(sandbox.mcp_mod, "atomic_write", read_only)
+        client = await _client()
+        try:
+            if edit:
+                resp = await client.put("/api/mcp/custom/weather", json={"spec": dict(_REMOTE)})
+            else:
+                resp = await client.post(
+                    "/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}}
+                )
+            assert (resp.status, await resp.json()) == (
+                500,
+                {
+                    "error": "could not write ~/kirocrew.mcp.json (Read-only file system)",
+                    "code": "config_write_failed",
+                },
+            )
             assert sandbox.kirocrew_json.read_text(encoding="utf-8") == text
         finally:
             await client.close()
@@ -1257,6 +1563,19 @@ def _owner_record() -> dict:
     return read_config_for_update().get("connections", {}).get("owner_mcp_servers", {})
 
 
+def _forgotten(monkeypatch) -> list[dict]:
+    """Record what each owner-record write hands the grant cleanup."""
+    from kiro_crew.connections import crew_oauth
+
+    calls: list[dict] = []
+
+    async def _forget(servers):
+        calls.append(dict(servers))
+
+    monkeypatch.setattr(crew_oauth, "forget_owner_grants", _forget)
+    return calls
+
+
 @pytest.mark.asyncio
 class TestOwnerSignInRecord:
     async def test_a_remote_add_records_the_server_at_its_url(self, sandbox, fake_sel):
@@ -1283,6 +1602,40 @@ class TestOwnerSignInRecord:
         finally:
             await client.close()
         assert _owner_record() == {"remote": {"url": "https://mcp.example.com/v2"}}
+
+    @pytest.mark.parametrize(
+        "spec", [{"url": "https://mcp.example.com/v2"}, _STDIO], ids=["moved", "local"]
+    )
+    async def test_an_edit_off_the_recorded_url_forgets_the_old_grant(
+        self, sandbox, fake_sel, monkeypatch, spec
+    ):
+        forgotten = _forgotten(monkeypatch)
+        client = await _client()
+        try:
+            add = await client.post("/api/mcp/custom", json={"servers": {"remote": _REMOTE}})
+            assert add.status == 200
+            for edit in (_REMOTE, spec):
+                assert (
+                    await client.put("/api/mcp/custom/remote", json={"spec": edit})
+                ).status == 200
+        finally:
+            await client.close()
+        # The add and an edit that keeps the url forget nothing.
+        assert forgotten == [{}, {}, {"remote": _REMOTE["url"]}]
+
+    async def test_removing_an_owner_server_forgets_its_grant(self, sandbox, fake_sel, monkeypatch):
+        from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+        forgotten = _forgotten(monkeypatch)
+        client = await _client()
+        try:
+            add = await client.post("/api/mcp/custom", json={"servers": {"remote": _REMOTE}})
+            assert add.status == 200
+        finally:
+            await client.close()
+        await mcp_mod._forget_owner_servers(["remote", "never-recorded"])
+        assert _owner_record() == {}
+        assert forgotten == [{}, {"remote": _REMOTE["url"]}]
 
     async def test_a_server_written_straight_to_the_store_is_never_recorded(
         self, sandbox, fake_sel

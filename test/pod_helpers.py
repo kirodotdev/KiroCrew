@@ -4,7 +4,8 @@ Importing the three autouse fixtures gives a module this host-independent setup:
 ``_isolate_pod_host_state`` points ``HOME`` and ``USERPROFILE`` at a scratch directory and
 clears the rootdir conftest's ``KIROCREW_POD_ROOT`` and ``KIROCREW_POD_ENV_DIR`` pins,
 ``_fake_node_toolchain`` resolves node tools under ``NODE_BIN``, and ``_systemd_backend``
-selects the systemd backend on every host. ``cfg_fixture`` is the ``cfg`` fixture
+selects the systemd backend on every host. ``_isolate_pod_host_state`` also pins the
+host size the pod caps read. ``cfg_fixture`` is the ``cfg`` fixture
 (``PodConfig.load()``), ``_cp`` builds a ``CompletedProcess``, ``_ready_worktree`` builds a
 flat checkout, and ``requires_posix_pod_lifecycle`` skips a test off POSIX.
 """
@@ -18,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import platform_compat
+from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -25,6 +27,15 @@ from kiro_crew.pod.config import PodConfig
 # Stand-in for a version-manager node bin dir (mise/nvm/fnm/volta/asdf install
 # under $HOME). Provisioning resolves ``npm`` to an absolute path there.
 NODE_BIN = "/fake/node/bin"
+
+# The host every pod test sees: 64 GiB and 16 CPUs, so a MEMORY or CPU value a
+# test writes is not refused on a small runner. Tests of the caps set their own
+# size, or put back ``REAL_HOST_*``.
+FIXED_HOST_MEMORY_CAP_BYTES = int(64 * 1024 * 0.8) * 1024**2
+FIXED_HOST_CPU_CAP_PERCENT = 1600
+# The unstubbed reads, for the tests that check the real host.
+REAL_HOST_MEMORY_CAP_BYTES = pod_limits.host_memory_cap_bytes
+REAL_HOST_CPU_CAP_PERCENT = pod_limits.host_cpu_cap_percent
 
 requires_posix_pod_lifecycle = pytest.mark.skipif(
     not platform_compat.IS_POSIX,
@@ -58,12 +69,21 @@ def _isolate_pod_host_state(tmp_path_factory, _floor_monkeypatch: pytest.MonkeyP
     Clears the rootdir conftest's ``KIROCREW_POD_ROOT`` / ``KIROCREW_POD_ENV_DIR`` pins
     so these modules test the home-derived defaults, which the ``HOME`` pin keeps
     hermetic. Tests that set any of these themselves still win.
+
+    Pins the host size the pod caps read (``FIXED_HOST_*``), because the real caps
+    come from the runner's RAM and CPU count.
     """
     home = tmp_path_factory.mktemp("pod-host-home")
     _floor_monkeypatch.setenv("HOME", str(home))
     _floor_monkeypatch.setenv("USERPROFILE", str(home))
     _floor_monkeypatch.delenv("KIROCREW_POD_ROOT", raising=False)
     _floor_monkeypatch.delenv("KIROCREW_POD_ENV_DIR", raising=False)
+    _floor_monkeypatch.setattr(
+        pod_limits, "host_memory_cap_bytes", lambda: FIXED_HOST_MEMORY_CAP_BYTES
+    )
+    _floor_monkeypatch.setattr(
+        pod_limits, "host_cpu_cap_percent", lambda: FIXED_HOST_CPU_CAP_PERCENT
+    )
 
 
 @pytest.fixture(autouse=True)

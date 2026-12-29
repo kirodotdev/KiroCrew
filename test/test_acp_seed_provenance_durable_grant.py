@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import (
@@ -318,7 +319,9 @@ class TestOwnershipTracksTheFilesystem:
         monkeypatch.setattr(sp, "_RECORDS", {})
         monkeypatch.setattr(sp, "_LIVE", {})
         sp._load()
-        # The user restores the file they had committed -- byte for byte Crew's seed.
+        # The user restores the file they had committed -- byte for byte Crew's seed --
+        # and with it the folder the teardown removed once it was empty.
+        path.parent.mkdir()
         path.write_text(seeded, encoding="utf-8")
         later = _client(tmp_path, permission_mode="default")
         later._write_claude_local_settings()

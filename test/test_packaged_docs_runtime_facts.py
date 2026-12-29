@@ -5,6 +5,7 @@ claim there that drifts from the code misleads an agent, not only a human. Each 
 here pairs one sentence or table cell with the code fact it states.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def test_deepseek_mirror_table_tracks_its_projection():
     assert deepseek[Concern.DENIED_TOOLS].disposition is Disposition.TRANSLATED
     assert deepseek[Concern.MODEL].disposition is Disposition.DELIVERED
     assert "| `deepseek` | `deepseek.py` | `mcpServers`" in doc
-    assert "`MIRRORS` contains\n  the eight harnesses" in doc
+    assert "`MIRRORS` contains\n  the nine harnesses" in doc
     assert "| `deepseek` | none |" not in doc
 
 
@@ -84,14 +85,43 @@ def _matrix_row(doc: str, label: str) -> dict[str, str]:
     raise AssertionError(f"row {label!r} not found")
 
 
+def test_weixin_file_send_cell_follows_the_document_channels():
+    row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
+    assert "weixin" in DOCUMENT_CHANNELS
+    assert row["Weixin"] == "✅"
+
+
 def test_wecom_file_send_cell_follows_the_document_channels():
     row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
     assert "wecom" in DOCUMENT_CHANNELS
     assert row["WeCom"] == "✅"
 
 
-def test_linux_computer_use_is_documented_as_unsupported():
-    assert issubclass(LinuxBackend, UnsupportedBackend)
+def test_linux_computer_use_is_documented_as_supported():
+    # Linux runs on the built-in driver, the only one. ``driver`` in the keystone is
+    # read by nothing, so the guide names ``"driver": "upstream"`` only in its note for
+    # upgraders and never tells a reader to set a driver.
+    from kiro_crew.computer_use import backend as backend_mod
+
+    assert backend_mod.PLATFORM_LINUX in backend_mod._SUPPORTED_PLATFORM_IDS
+    assert not issubclass(LinuxBackend, UnsupportedBackend)
     doc = _read("computer-use.md")
     assert "## Linux" in doc
+    assert "Linux uses Kiro Crew's built-in driver" in doc
+    assert "Linux uses the open-source driver" not in doc
+    assert "XWayland" in doc
     assert '"not\nsupported on this platform" refusal' in doc
+    assert "### The built-in Linux driver" in doc
+    assert '"driver": "native"' not in doc
+    note = doc.index("### If you used the downloaded driver")
+    after = doc.index("\n## ", note)
+    named = [m.start() for m in re.finditer(re.escape('"driver": "upstream"'), doc)]
+    assert named, "the upgrade note names the old setting"
+    assert all(note < at < after for at in named), "driver: upstream outside the upgrade note"
+
+
+def test_the_windows_capture_deadline_in_the_guide_is_the_code_s():
+    from kiro_crew.computer_use.capture_bound import CAPTURE_DEADLINE_SECS
+
+    doc = _read("computer-use.md")
+    assert f"is given up after {CAPTURE_DEADLINE_SECS:g} seconds" in doc

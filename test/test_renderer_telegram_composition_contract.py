@@ -5,10 +5,11 @@ guards read in that file. An owner function whose first parameter is ``self`` is
 the class attribute of the same name, and every other moved name is served from its owner
 through ``kiro_crew._facade_mirror``. Pinned here: the owner set and its layer order, that
 each moved member is its owner's own function with its base kind and signature, the rules
-a function bound from outside the class body needs, the logger name, and, over the owners,
-the three sealing and offload rules ``test_split_credential_boundary.py`` runs on
-``renderer.py``. The layout is described in ``docs/system-specs/modules/messaging.md``
-(Telegram's renderer and client composition).
+a function bound from outside the class body needs, the logger name, that no module
+outside the family imports an owner directly, and, over the owners, the three sealing and
+offload rules ``test_split_credential_boundary.py`` runs on ``renderer.py``. The layout is
+described in ``docs/system-specs/modules/messaging.md`` (Telegram's renderer and client
+composition).
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 
 from kiro_crew.messaging import display_safety
 from kiro_crew.telegram import renderer as FACADE_MODULE
@@ -65,6 +68,7 @@ MOVED_MEMBERS = {
     "renderer_approval": ("on_prompt_choice",),
     "renderer_status": (
         "on_turn_start",
+        "on_person_wait",
         "_typing_loop",
         "_stop_typing",
         "_note_progress",
@@ -78,6 +82,7 @@ MOVED_MEMBERS = {
     ),
     "renderer_live": (
         "on_text_chunk",
+        "on_refusal_hop",
         "_materialize_chip",
         "_rotate_at_markers",
         "_open_new_message",
@@ -109,11 +114,13 @@ BASE_MEMBERS = {
         "(self, client: \"'TelegramClient'\", chat_id: 'int', capabilities: 'TransportCapabilities', *, session_key: 'str' = '', message_thread_id: 'int | None' = None, show_thinking: 'bool' = False, uploads_allowed: 'bool' = True, reply_to_message_id: 'int | None' = None) -> 'None'",
     ),
     "on_turn_start": ("coroutine", "(self) -> 'None'"),
+    "on_person_wait": ("coroutine", "(self) -> 'None'"),
     "_typing_loop": ("coroutine", "(self) -> 'None'"),
     "_stop_typing": ("function", "(self) -> 'None'"),
     "_note_progress": ("function", "(self) -> 'None'"),
     "_stall_mark": ("function", "(self) -> 'str'"),
     "on_text_chunk": ("coroutine", "(self, text: 'str') -> 'None'"),
+    "on_refusal_hop": ("coroutine", "(self, text: 'str') -> 'bool'"),
     "_materialize_chip": ("function", "(self) -> 'None'"),
     "on_steer_consumed": ("coroutine", "(self, summary: 'str' = '') -> 'None'"),
     "_rotate_at_markers": ("coroutine", "(self) -> 'None'"),
@@ -269,6 +276,24 @@ def _class_body_reads(source: str) -> list[str]:
 
 
 # ── the owners ───────────────────────────────────────────────────────────────────
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(FACADE_MODULE._OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "telegram/renderer.py" in importers
+    assert importers - family == set()
 
 
 # ── the class surface ────────────────────────────────────────────────────────────

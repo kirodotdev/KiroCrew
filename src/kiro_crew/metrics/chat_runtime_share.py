@@ -11,7 +11,7 @@ name                                               kind     attributes
 =================================================  =======  ======================================
 ``kirocrew.chat_runtime_share.toggled``            counter  ``state`` (on / off)
 ``kirocrew.chat_runtime_share.placed``             counter  ``outcome``, ``reason``, ``tenants``,
-                                                            ``tree``
+                                                            ``tree``, ``harness``
 ``kirocrew.chat_runtime_share.processes``          gauge    none: live processes placed by sharing
 ``kirocrew.chat_runtime_share.tenants``            gauge    none: chat leases on those processes
 ``kirocrew.chat_runtime_share.rss_sampled``        counter  ``tenants``, ``rss``
@@ -121,9 +121,12 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "backend_not_chat_shareable",
     "harness_switched_off",
     "kas_engine_not_shareable",
+    "mcp_registry_governed",
     "session_environment",
+    "session_workspace",
     "memory_mode_not_shareable",
     "origin_not_dashboard",
+    "desktop_agent_chat",
     "member_session",
     "native_subagents",
     "auto_permission_mode",
@@ -172,7 +175,7 @@ BOOL_VALUES: tuple[str, ...] = ("true", "false")
 #: ``kirocrew.turn.completed`` uses, so the two series split turns the same way.
 
 INSTALL_OUTCOMES: tuple[str, ...] = ("installed", "failed", "host_unsupported")
-INSTALL_CALLERS: tuple[str, ...] = ("spawn", "dashboard")
+INSTALL_CALLERS: tuple[str, ...] = ("spawn", "dashboard", "startup")
 
 # ---------------------------------------------------------------------------
 # Bucketing (total: every input lands inside its own tuple)

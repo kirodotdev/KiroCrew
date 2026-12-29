@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -25,11 +26,12 @@ from loopback_servers import LoopbackHTTPServer
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 import kiro_crew
-from kiro_crew import platform_compat
+from kiro_crew import loopback_http, platform_compat
 from kiro_crew.dashboard.urls import dashboard_socket_path
 from kiro_crew.instances import run_marker
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_attestation
 from kiro_crew.pod.config import PodConfig
 
 
@@ -181,7 +183,7 @@ def stub_gateway(monkeypatch: pytest.MonkeyPatch) -> _RecordingUnixServer:
             threads.append(thread)
         monkeypatch.setattr(rt, "is_active", lambda cfg, name: True)
         monkeypatch.setattr(rt, "derive_port", lambda cfg, name: port)
-        monkeypatch.setattr(rt, "mint_token", lambda cfg, name, ttl="2h": unix.token)
+        monkeypatch.setattr(rt, "mint_token", lambda cfg, name, ttl="2h", **_kw: unix.token)
         yield unix
         # Reached on every test outcome (pytest finalization); the stack above
         # covers only the setup-failure window. Explicit teardown keeps the
@@ -245,12 +247,22 @@ def _live_start_token() -> str:
 
 
 def _pin_start_token(monkeypatch: pytest.MonkeyPatch, pid: int, token: str) -> None:
-    """Make the start-time probe answer *token* for *pid* and nothing else."""
+    """Make the start-time probe answer *token* for *pid* and nothing else.
+
+    *pid* is faked as running too: macOS reads a pid with no process behind it
+    as exited.
+    """
     real = run_marker.pid_start_token
     monkeypatch.setattr(
         run_marker,
         "pid_start_token",
         lambda value: token if int(value) == pid else real(value),
+    )
+    real_zombie = runtime_attestation.pid_is_zombie
+    monkeypatch.setattr(
+        runtime_attestation,
+        "pid_is_zombie",
+        lambda value: False if int(value) == pid else real_zombie(value),
     )
 
 
@@ -949,6 +961,48 @@ class TestPodApiAuditAndCli:
             allow_write=kwargs.get("allow_write", False),
         )
 
+    def test_without_a_deadline_the_request_carries_nothing_of_the_bounded_hold(
+        self,
+        stub_gateway: _RecordingUnixServer,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """The owner's CLI sets no deadline, so nothing of the bounded hold reaches it:
+        the mint is asked exactly as before, the transport is passed no ``deadline=`` and
+        the request rides a plain socket, each wait bounded by its own timeout only."""
+        monkeypatch.setattr(pod_cli, "_audit", lambda *args, **kwargs: None)
+        fixture_mint = rt.mint_token
+        mints: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        def _mint(*args: object, **kwargs: object) -> str:
+            mints.append((args[1:], kwargs))
+            return fixture_mint(*args, **kwargs)
+
+        real_open = rt.unix_socket_urlopen
+        opens: list[dict[str, object]] = []
+
+        def _open(*args: object, **kwargs: Any) -> object:
+            opens.append(kwargs)
+            return real_open(*args, **kwargs)
+
+        real_connect = loopback_http._UnixHTTPConnection.connect
+        kinds: list[type] = []
+
+        def _connect(conn: Any) -> None:
+            real_connect(conn)
+            kinds.append(type(conn.sock))
+
+        monkeypatch.setattr(rt, "mint_token", _mint)
+        monkeypatch.setattr(rt, "unix_socket_urlopen", _open)
+        monkeypatch.setattr(loopback_http._UnixHTTPConnection, "connect", _connect)
+        pod_cli._api(PodConfig.load(), self._args("sessions"))
+        document = json.loads(capsys.readouterr().out)
+        assert (document["status"], document["ok"]) == (200, True)
+        assert mints == [(("wt",), {})]
+        assert [sorted(kwargs) for kwargs in opens] == [["socket_path", "timeout", "verify_peer"]]
+        assert opens[0]["timeout"] == rt.API_TIMEOUT_SECS
+        assert kinds == [socket.socket]
+
     def test_refused_caller_token_never_reaches_audit_or_stderr(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1131,6 +1185,28 @@ class TestPodApiAuditAndCli:
         rendered = repr(events)
         assert "pod.api" in rendered
         assert "token=" not in rendered
+
+    def test_a_path_on_stdin_keeps_its_query_off_argv_and_the_audit_row(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import io
+
+        asked: list[str] = []
+        events: list[tuple[object, ...]] = []
+
+        def _api(_cfg: object, _name: str, _method: str, path: str, **_k: object) -> tuple:
+            asked.append(path)
+            return 200, "{}"
+
+        monkeypatch.setattr(rt, "pod_api", _api)
+        monkeypatch.setattr(pod_cli, "_audit", lambda *args, **kwargs: events.append(args))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("search?q=private-words\n"))
+        args = self._args("-")
+        args.path_stdin = True
+        pod_cli._api(PodConfig.load(), args)
+        assert asked == ["/api/search?q=private-words"]
+        assert json.loads(capsys.readouterr().out)["path"] == "/api/search?q=private-words"
+        assert "private-words" not in repr(events) and "path=/api/search " in repr(events)
 
     def test_non_2xx_prints_the_same_shape_and_exits_one(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

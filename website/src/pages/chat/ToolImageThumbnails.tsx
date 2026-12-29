@@ -5,6 +5,7 @@ import { dispatchLightbox } from '../../components/MarkdownRenderer'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { pathBasename } from '../../utils/pathBasename'
+import { showInvisible } from '../../utils/invisibleText'
 
 const NO_FAILURES: ReadonlySet<string> = new Set()
 
@@ -25,7 +26,10 @@ const NO_FAILURES: ReadonlySet<string> = new Set()
  *  icon, so the strip keeps one shape, and the row names the files that did
  *  not load in an inline error notice. The `<img>` error event carries no
  *  status, so the notice says only that the image did not load, never why. */
-export function ToolImageThumbnails({ paths, version }: { paths: readonly string[]; version?: string }) {
+export function ToolImageThumbnails({ paths, version, escapeHidden = false }: { paths: readonly string[]; version?: string; escapeHidden?: boolean }) {
+  // `escapeHidden` (the read waits for approval): each tile's tooltip shows the
+  // path's hidden characters as their code.
+  const tip = (path: string) => (escapeHidden ? showInvisible(path) : path)
   const suffix = version ? `&v=${encodeURIComponent(version)}` : ''
   const srcOf = (path: string) => `/api/file-raw?path=${encodeURIComponent(path)}${suffix}`
   // Failures belong to the srcs that produced them: a reused instance handed
@@ -70,7 +74,7 @@ export function ToolImageThumbnails({ paths, version }: { paths: readonly string
               <span
                 key={path}
                 data-testid="tool-image-thumb-missing"
-                title={path}
+                title={tip(path)}
                 className="w-12 h-12 inline-flex items-center justify-center rounded border border-dashed border-border text-muted"
               >
                 <ImageOff size={16} aria-hidden="true" />
@@ -88,7 +92,7 @@ export function ToolImageThumbnails({ paths, version }: { paths: readonly string
               data-testid="tool-image-thumb"
               src={src}
               alt={path}
-              title={path}
+              title={tip(path)}
               loading="lazy"
               data-lightbox-image=""
               className="w-12 h-12 rounded border border-border object-cover bg-bg-hover hover:opacity-80 transition-opacity"

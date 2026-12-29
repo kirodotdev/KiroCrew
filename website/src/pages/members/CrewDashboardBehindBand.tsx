@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import StatusNotice from '../../components/StatusNotice'
+import { Clock } from 'lucide-react'
 import { useConnected } from '../../hooks/useConnected'
 import { i18nT } from '../../i18n/t'
 
@@ -73,13 +73,22 @@ export default function CrewDashboardBehindBand({ readAt, staleAfterMs, hidden =
   // after one lands: the band clears at once instead of on the next tick.
   const overdue = freshAt > 0 && now - freshAt > staleAfterMs
   if (hidden || (!dropped && !overdue)) return null
+  // ONE QUIET LINE, not a warning box. Nothing failed and there is nothing to do:
+  // the next read clears it by itself, and it comes up every time a tab is brought
+  // back after a couple of minutes. So it stays in the muted text colour at
+  // caption size, where a reader who looks for it finds it and one who is reading
+  // the page is not pulled away. A read that FAILED has its own alert bands in
+  // the host.
   return (
-    <div className="shrink-0 border-b border-border p-2" data-testid="crew-dashboard-behind-band" data-reason={dropped ? 'disconnected' : 'old'}>
-      <StatusNotice
-        tone="warn"
-        message={i18nT(dropped ? 'pages.membersPage.dashboard_values_behind_offline' : 'pages.membersPage.dashboard_values_behind_old')}
-        testId="crew-dashboard-behind"
-      />
+    <div
+      className="shrink-0 border-b border-border px-3 py-1 flex items-center gap-1.5 text-[12px] text-muted"
+      data-testid="crew-dashboard-behind-band"
+      data-reason={dropped ? 'disconnected' : 'old'}
+    >
+      <Clock size={12} className="shrink-0" aria-hidden="true" />
+      <span role="status" className="min-w-0" data-testid="crew-dashboard-behind">
+        {i18nT(dropped ? 'pages.membersPage.dashboard_values_behind_offline' : 'pages.membersPage.dashboard_values_behind_old')}
+      </span>
     </div>
   )
 }

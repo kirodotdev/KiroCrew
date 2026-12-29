@@ -165,7 +165,7 @@ def test_find_capabilities_answers_worker_then_gateway_then_registry(crewmate, m
     _thread(state)
     status, body = _post(state, FIND, "/api/member/self/capabilities", {"query": "acme"})
     assert status == 200, body
-    assert list(body) == ["worker", "gateway", "registry", "next"]
+    assert list(body) == ["worker", "gateway", "registry", "registry_note", "next"]
     assert [s["name"] for s in body["worker"]["servers"]] == ["jira", "kirocrew-core"]
     assert [s["name"] for s in body["gateway"]["servers"]] == ["github", "slack"]
     assert body["registry"][0]["id"] == "io.github/acme-mcp"
@@ -248,14 +248,14 @@ def test_a_gateway_server_is_copied_from_the_gateways_own_entry(crewmate, propos
     assert catalog.validate_params("crewmate.capabilities", params)["origins"] == params["origins"]
 
 
-def test_a_registry_server_takes_the_official_install_plan(crewmate, proposed, monkeypatch):
+def test_a_registry_server_takes_the_registry_install_plan(crewmate, proposed, monkeypatch):
     calls: list[str] = []
 
     async def plan(server_id):
         calls.append(server_id)
-        return "acme-mcp", {"command": "npx", "args": ["-y", "acme-mcp"]}, "npm", []
+        return "acme-mcp", {"command": "npx", "args": ["-y", "acme-mcp"]}, "npm", [], "Docker"
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.official_install_plan", plan)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.registry_install_plan", plan)
     state = FakeState()
     _thread(state)
     status, body = _ask(
@@ -265,7 +265,9 @@ def test_a_registry_server_takes_the_official_install_plan(crewmate, proposed, m
     assert status == 200, body
     params = proposed[0]["params"]
     assert calls == ["io/acme"]
-    assert params["origins"] == {"acme-mcp": {"source": "registry", "registry_id": "io/acme"}}
+    assert params["origins"] == {
+        "acme-mcp": {"source": "registry", "registry_id": "io/acme", "registry_name": "Docker"}
+    }
     assert params["draft"]["operations"][0]["value"] == {
         "command": "npx",
         "args": ["-y", "acme-mcp"],
@@ -289,6 +291,8 @@ def test_a_registry_server_takes_the_official_install_plan(crewmate, proposed, m
     [
         ({"additions": [{"server": "jira", "source": "gateway"}]}, "already_has"),
         ({"additions": [{"server": "nope", "source": "gateway"}]}, "not_on_gateway"),
+        # Always on unless switched off (computer use), so "switched off" is the answer.
+        ({"additions": [{"server": "kirocrew-computer", "source": "gateway"}]}, "not_on_gateway"),
         ({"additions": [{"skill": "release"}]}, "already_has"),
         ({"additions": [{"skill": "unknown"}]}, "unknown_skill"),
         ({"additions": [{"server": "github", "source": "capability"}]}, "invalid_additions"),
@@ -330,6 +334,17 @@ def test_a_gateway_server_the_user_switched_off_is_not_added(crewmate, proposed,
     assert proposed == []
 
 
+@pytest.mark.parametrize("server", ["kirocrew-dashboard", "kirocrew-work"])
+def test_one_of_crews_own_servers_is_refused_as_crews_own_not_as_absent(crewmate, proposed, server):
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": server, "source": "gateway"}]})
+    assert (status, body["code"]) == (400, "crew_server")
+    assert server in body["error"]
+    assert "absent" not in body["error"]
+    assert proposed == []
+
+
 def test_a_gateway_server_with_env_or_headers_reaches_the_card_masked(
     crewmate, proposed, monkeypatch
 ):
@@ -356,18 +371,49 @@ def test_a_gateway_server_with_env_or_headers_reaches_the_card_masked(
         assert routes.gateway_matches(card["params"]) == {"github"}
 
 
+#: A remote server whose address carries a query string, as a hosted MCP's project id does.
+QUERY_URL = "https://mcp.example.test/mcp?project_ref=prj-4417"
+
+
+def test_a_gateway_server_whose_url_has_a_query_reaches_the_card_masked(
+    crewmate, proposed, monkeypatch
+):
+    """The card names the server and hides its address; it is not refused for it."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: {"url": QUERY_URL} if name == "github" else None,
+    )
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": "github", "source": "gateway"}]})
+    assert status == 200, body
+    (card,) = proposed
+    assert card["params"]["draft"]["operations"][0]["value"] == {"url": "[REDACTED]"}
+    assert "prj-4417" not in json.dumps(card) and "mcp.example.test" not in json.dumps(card)
+    assert card["params"]["origins"] == {"github": {"source": "gateway"}}
+    # The masked entry still reads on the card as this gateway's own server.
+    assert routes.gateway_matches(card["params"]) == {"github"}
+
+
 @pytest.mark.parametrize(
     "origins",
     [None, {"github": {"source": "registry", "registry_id": "io/github"}}],
     ids=["raw_draft", "registry_origin"],
 )
-def test_a_masked_entry_the_gateway_did_not_resolve_raises_no_card(origins):
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"command": "gh-mcp", "args": ["--stdio"], "env": {"GITHUB_TOKEN": "[REDACTED]"}},
+        {"url": "[REDACTED]"},
+    ],
+    ids=["masked_env", "masked_url"],
+)
+def test_a_masked_entry_the_gateway_did_not_resolve_raises_no_card(origins, value):
     """Its apply fills a masked entry in from the gateway, so only a gateway addition carries one."""
     import asyncio
 
     from kiro_crew.dashboard import change_cards_readers as readers
 
-    value = {"command": "gh-mcp", "args": ["--stdio"], "env": {"GITHUB_TOKEN": "[REDACTED]"}}
     params: dict[str, Any] = {
         "member": MEMBER,
         "draft": {
@@ -476,9 +522,9 @@ def test_only_the_gateways_own_entry_as_written_counts_as_the_gateways(crewmate,
 
 def test_a_registry_name_this_gateway_already_runs_is_refused(crewmate, proposed, monkeypatch):
     async def plan(_server_id):
-        return "github", {"command": "other"}, "npm", []
+        return "github", {"command": "other"}, "npm", [], "Docker"
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.official_install_plan", plan)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.registry_install_plan", plan)
     state = FakeState()
     _thread(state)
     status, body = _ask(

@@ -14,8 +14,9 @@ place:
   app registration, a built-in app's own credential mints (its host grants'
   ``relay_credential_paths``) and the webhook bearers (each
   hands back a credential that outlives the relay session), the
-  local-secret CLI routes and the secrets vault, whose values would otherwise cross
-  the relay in plaintext, and the relay viewer's routes under ``/api/relay-viewer``;
+  local-secret CLI routes, the secrets vault and the redacted-value reveal, whose
+  values would otherwise cross the relay in plaintext, and the relay viewer's routes
+  under ``/api/relay-viewer``;
 * shutdown;
 * a path not in canonical form, which a later hop could read as another path.
 """
@@ -88,22 +89,29 @@ _LOCAL_CREDENTIAL_EXACT = frozenset(
         "/api/auth/refresh",
         # Authenticated by the local secret (X-Local-Secret) for the CLI.
         "/api/logout",
+        "/api/logout/link",
         "/api/update/revalidate",
         # The secrets vault.
         "/api/secrets",
+        # Reveals the original credential behind a redacted chat value. The
+        # relayed-pane table denies it for the same reason
+        # (``instance_pane_route_class``).
+        "/api/security/redacted-value",
         # External app registration: writes an app secret and returns it.
         "/api/apps/register",
         # Mints a webhook bearer and signing secret that invoke an agent on their
-        # own, after the relay session ends.
+        # own, after the relay session ends. The second path is the same for the Crew API.
         "/api/webhooks/tokens",
+        "/v1/crew/inbound-webhooks",
     }
-    # A shipped built-in app's own credential mints, declared in its host grants
-    # (``relay_credential_paths``): exact paths under that app's own namespace.
-    | builtin_host_grants.relay_credential_paths()
 )
 #: Under these, every route manages a stored credential: the vault's entries and
 #: each webhook bearer.
-_LOCAL_CREDENTIAL_PREFIXES = ("/api/secrets/", "/api/webhooks/tokens/")
+_LOCAL_CREDENTIAL_PREFIXES = (
+    "/api/secrets/",
+    "/api/webhooks/tokens/",
+    "/v1/crew/inbound-webhooks/",
+)
 #: The relay viewer: it calls the control plane with this machine's Kiro sign-in
 #: and mints relay access tokens, so a relayed caller reaches none of it.
 _RELAY_VIEWER = "/api/relay-viewer"
@@ -181,7 +189,13 @@ def is_local_credential_path(path: str) -> bool:
     keeps them the machine owner's on every path, since a credential a teammate took
     away would survive their access being revoked.
     """
-    if (path.rstrip("/") or "/") in _LOCAL_CREDENTIAL_EXACT:
+    trimmed = path.rstrip("/") or "/"
+    if trimmed in _LOCAL_CREDENTIAL_EXACT:
+        return True
+    # A built-in app's own credential mints, declared in its host grants
+    # (``relay_credential_paths``), its frozen pin row's among them: read on each call,
+    # never at import, and closed while the frozen read fails.
+    if builtin_host_grants.is_relay_credential_path(trimmed):
         return True
     if path.startswith(_LOCAL_CREDENTIAL_PREFIXES) or _APP_TOKEN_EXCHANGE_RE.match(path):
         return True

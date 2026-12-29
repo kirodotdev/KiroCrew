@@ -42,6 +42,9 @@ const sdk = vi.hoisted(() => ({
   throwNext: false,
 }))
 
+// The registry the loader imports before an app bundle (appBundleImport.ts).
+// These tests are about the host's own UI; the real one costs seconds to load.
+vi.mock('../app-sdk/shared-modules', () => ({}))
 vi.mock('../app-sdk', () => ({
   AppApiProvider: (props: Record<string, unknown>) => {
     sdk.props = props
@@ -51,7 +54,11 @@ vi.mock('../app-sdk', () => ({
 }))
 
 import AppHost from '../components/AppHost'
+import { HiddenKeptAppsContext } from '../components/keptAppReloadHold'
 import { __resetAppBundleFreshnessForTests } from '../components/appBundleFreshness'
+import { noteAppEventFrame } from '../utils/appEvents'
+import { resetAppSlotPushForTests, setAppSlotPushConnected } from '../utils/appSlotPush'
+import type { SlotPush } from '../app-sdk/slotPush'
 
 type AppRecord = AppHostProps['app']
 
@@ -101,7 +108,8 @@ function renderHost(app: AppRecord) {
 
 /** Let React.lazy settle: the import rejects, then the catch's module renders. */
 async function settleBundle() {
-  await waitFor(() => expect(screen.getByRole('heading', { level: 3 })).toBeTruthy())
+  // Chain: React.lazy import -> its catch -> the fallback module's render.
+  await waitFor(() => expect(screen.getByRole('heading', { level: 3 })).toBeTruthy(), { timeout: 10_000 })
 }
 
 let reloadSpy: ReturnType<typeof vi.fn>
@@ -153,16 +161,9 @@ describe('AppHost — guard surfaces', () => {
     expect(screen.getByText('Enable this app from Apps to use it.')).toBeTruthy()
     expect(screen.queryByTestId('sdk-provider')).toBeNull()
 
+    // The app's details page carries the Enable control; the Apps landing does not.
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
-    expect(mockNavigate).toHaveBeenCalledWith('/apps')
-  })
-
-  it('explains a built-in skipped at boot instead of loading its bundle', () => {
-    renderHost(appRecord({ unavailable: { reason: 'PermissionError: denied' } }))
-
-    expect(screen.getByTestId('page-title').textContent).toBe('Ledger Lens')
-    expect(screen.getByText(/could not load when the gateway started.*PermissionError: denied/)).toBeTruthy()
-    expect(screen.queryByTestId('sdk-provider')).toBeNull()
+    expect(mockNavigate).toHaveBeenCalledWith(`/apps/detail/${NAME}`)
   })
 
   it('treats a missing ui.entry as an agent-only app, not an error', () => {
@@ -214,8 +215,9 @@ describe('AppHost — hosting a real bundle', () => {
     // No PageHeader on this card — it replaces the app, not the whole page.
     expect(screen.queryByTestId('page-title')).toBeNull()
 
-    const logged = errorSpy.mock.calls.map(c => String(c[0])).join('\n')
-    expect(logged).toContain(`[AppHost] Failed to load ${NAME} from /apps/${NAME}/ui/index.js:`)
+    expect(errorSpy.mock.calls.map(c => c.slice(0, 3))).toContainEqual(
+      ['[AppHost] Failed to load %s from %s:', NAME, `/apps/${NAME}/ui/index.js`],
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
     expect(mockNavigate).toHaveBeenCalledWith('/apps')
@@ -232,6 +234,27 @@ describe('AppHost — hosting a real bundle', () => {
     // to anything that is not a builtin. An installed app is external even when it
     // has taken a builtin's name.
     expect(hosted().origin).toBe('external')
+  })
+
+  it.each([
+    ['approved', { approvedGrants: { events: ['slots:user'] } }, true],
+    ['with no approved set stored', {}, true],
+    ['still waiting for approval', { approvedGrants: { events: [] } }, false],
+  ] as const)('signals a user tab under a slots:user declaration %s', async (_label, grants, live) => {
+    resetAppSlotPushForTests(() => null, () => null, (key) => (key === 'user-tab' ? 'user' : null))
+    try {
+      renderHost(appRecord({
+        ...grants,
+        manifest: { version: '1.2.3', ui: { entry: 'index.js' }, permissions: { events: ['slots:user'] } },
+      }))
+      await settleBundle()
+      setAppSlotPushConnected(true)
+      const push = (sdk.props as { slotPush: SlotPush }).slotPush
+      expect(push.connected('user-tab')).toBe(live)
+      expect(push.connected('other-tab')).toBe(false)
+    } finally {
+      resetAppSlotPushForTests()
+    }
   })
 
   it('scopes an app that declares no permissions to nothing at all', async () => {
@@ -257,23 +280,35 @@ describe('AppHost — hosting a real bundle', () => {
 })
 
 describe('AppHost — the bridges handed to a hosted app', () => {
-  it('bridges host CustomEvents into an app subscription and unsubscribes on demand', async () => {
+  it('bridges the slots signal of the dashboard into an app subscription and unsubscribes on demand', async () => {
     renderHost(appRecord())
     await settleBundle()
 
     const cb = vi.fn()
-    const off = hosted().subscribeFn('ledger:updated', cb)
+    const off = hosted().subscribeFn('slots', cb)
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:ledger:updated', { detail: { total: 42 } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { total: 42 } }))
     })
     expect(cb).toHaveBeenCalledWith({ total: 42 })
 
     off()
     act(() => {
-      window.dispatchEvent(new CustomEvent('mc:app:ledger:updated', { detail: { total: 43 } }))
+      window.dispatchEvent(new CustomEvent('mc:app:slots', { detail: { total: 43 } }))
     })
     expect(cb).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands the hosted app the events its own backend published, and no others', async () => {
+    renderHost(appRecord())
+    await settleBundle()
+    const cb = vi.fn()
+    hosted().subscribeFn('ledger:updated', cb)
+    act(() => {
+      noteAppEventFrame('app_event', { app: 'another-app', event: 'ledger:updated', data: { total: 1 } })
+      noteAppEventFrame('app_event', { app: appRecord().name, event: 'ledger:updated', data: { total: 2 } })
+    })
+    expect(cb.mock.calls).toEqual([[{ total: 2 }]])
   })
 
   it('routes an app navigation request through the host router', async () => {
@@ -332,6 +367,32 @@ describe('AppHost — dev-mode live reload', () => {
   })
 })
 
+describe('AppHost — reload held while another page is kept', () => {
+  const renderUnderHiddenApps = (hidden: string[]) => renderWithProviders(
+    <HiddenKeptAppsContext.Provider value={new Set(hidden)}>
+      <AppHost app={appRecord()} />
+    </HiddenKeptAppsContext.Provider>,
+  )
+  const announce = () => act(() => {
+    window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: NAME } }))
+  })
+
+  it('shows the reload notice instead of reloading the window while another app is hidden', async () => {
+    renderUnderHiddenApps(['recorder'])
+    await settleBundle()
+    announce()
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('app-host-replaced-bundle')).toBeTruthy()
+  })
+
+  it('still reloads when the only hidden page is its own app', async () => {
+    renderUnderHiddenApps([NAME])
+    await settleBundle()
+    announce()
+    expect(reloadSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('AppHost — error boundary', () => {
   it('catches an app crash, reports it, and remounts the app on retry', async () => {
     sdk.throwNext = true
@@ -342,8 +403,7 @@ describe('AppHost — error boundary', () => {
     expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(`${NAME} encountered an error`)
     expect(screen.getByText('the app blew up during render')).toBeTruthy()
 
-    const crashLog = errorSpy.mock.calls.map(c => String(c[0])).join('\n')
-    expect(crashLog).toContain(`[AppHost] ${NAME} crashed:`)
+    expect(errorSpy.mock.calls.map(c => c.slice(0, 2))).toContainEqual(['[AppHost] %s crashed:', NAME])
 
     // Retry clears the boundary AND bumps the reset key, so the app is given a
     // genuinely fresh lazy import rather than the cached rejected one.

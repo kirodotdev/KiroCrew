@@ -624,7 +624,8 @@ class TestPooledStubs:
         pooled = inspect.getsource(client_mod.AcpClient._pooled_mcp_servers)
         assert "self.backend in MIRRORS" in pooled
         resolve = inspect.getsource(client_mod.AcpClient._resolve_session_mcp_servers)
-        assert "stub_elements=self._pooled_broker_stubs()" in resolve
+        assert "stubs = self._pooled_broker_stubs()" in resolve
+        assert "stub_elements=stubs," in resolve
 
 
 # ── the allowlist ───────────────────────────────────────────────────────────
@@ -1392,7 +1393,7 @@ def test_real_opencode_the_version_gate_passes_the_pinned_binary(tmp_path):
         issue, remedy = asyncio.run(
             opencode_mod._opencode_version_refusal(
                 _VersionProbeSession(work),
-                str(_BIN),
+                [str(_BIN)],
                 sandbox_mode="auto",
                 hidden=hidden,
                 expose=expose,

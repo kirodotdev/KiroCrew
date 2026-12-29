@@ -11,6 +11,7 @@ be dead at runtime while all of them stayed green.
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from unittest.mock import MagicMock
 
@@ -35,8 +36,9 @@ async def _no_sleep(_seconds: float) -> None:
 
 # Tripped by the always-enforced deny checks in _resolve_permission, which run
 # for every approval policy — including AUTO_APPROVE, which is what a cron with
-# approval_mode="auto" uses.
-_DENIED_TITLE = "rm -rf /"
+# approval_mode="auto" uses. A self-protection floor with no toggle, so it refuses
+# with no built-in rule turned on (every built-in ships off).
+_DENIED_TITLE = "kirocrew restart"
 _BENIGN_TITLE = "Read README.md"
 
 
@@ -78,7 +80,7 @@ async def test_a_security_deny_is_flagged_as_a_security_block():
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [(_DENIED_TITLE, False, True)], "the security block never reached the caller"
@@ -107,7 +109,7 @@ async def test_a_hook_security_deny_is_flagged_as_a_security_block():
         approval_policy=ToolApprovalPolicy.HOOK_BASED,
         hooks=hooks,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [(_BENIGN_TITLE, False, True)], "a hook security deny was not counted"
@@ -133,7 +135,7 @@ async def test_a_governance_deny_is_not_a_security_block():
         approval_policy=ToolApprovalPolicy.HOOK_BASED,
         hooks=hooks,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [(_BENIGN_TITLE, False, False)], "a governance deny was counted as security"
@@ -157,7 +159,7 @@ async def test_an_interactive_rejection_is_not_a_security_block():
         hooks=None,
         on_tool_approval=_deny,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [
@@ -176,7 +178,7 @@ async def test_an_approved_tool_is_reported_as_approved():
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [(_BENIGN_TITLE, True, False)], "the approval never reached the caller"
@@ -201,7 +203,7 @@ async def test_both_arms_are_distinguishable_within_one_turn():
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert [(a, b) for _, a, b in seen] == [(False, True), (True, False)]
@@ -212,7 +214,9 @@ async def test_a_raising_callback_does_not_fail_the_turn():
     """Observing a gate decision is bookkeeping; it must never abort a cron run."""
     provider = _ScriptedProvider(_script(_DENIED_TITLE))
 
-    def _boom(title: str, approved: bool, security_blocked: bool, reason: str) -> None:
+    def _boom(
+        title: str, approved: bool, security_blocked: bool, reason: str, hook_refused: bool
+    ) -> None:
         raise RuntimeError("caller bug")
 
     text = await stream_and_collect(
@@ -272,7 +276,7 @@ async def test_a_discarded_retry_attempt_reports_no_gate_decisions(monkeypatch):
         provider,  # type: ignore[arg-type]
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert provider.attempts == 2, "the transient failure did not trigger a retry"
@@ -300,7 +304,7 @@ async def test_a_tool_that_bypassed_the_gate_counts_as_work():
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert (_DENIED_TITLE, False, True) in seen
@@ -331,7 +335,7 @@ async def test_an_executed_call_matching_a_decision_is_not_double_counted():
         "q",
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [(_DENIED_TITLE, False, True)], f"the decided call was double-counted: {seen}"
@@ -369,7 +373,7 @@ async def test_a_pin_only_deny_is_reported_as_non_security():
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         hooks=_PinHooks(),  # type: ignore[arg-type]
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [
@@ -404,7 +408,7 @@ async def test_a_deny_the_user_enforces_is_reported_as_security():
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         hooks=_UserHooks(),  # type: ignore[arg-type]
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert seen == [("Running: pinned-tool --go", False, True)]
@@ -475,7 +479,7 @@ async def test_read_only_policy_approves_a_read_only_shell_command():
         approval_policy=ToolApprovalPolicy.READ_ONLY,
         hooks=_read_only_hooks(),
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert provider.approved == ["r1"]
@@ -503,7 +507,7 @@ async def test_read_only_policy_rejects_a_mutating_shell_command():
         approval_policy=ToolApprovalPolicy.READ_ONLY,
         hooks=_read_only_hooks(),
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert provider.rejected == ["r1"]
@@ -681,7 +685,7 @@ async def test_read_only_policy_deny_floor_still_wins():
         approval_policy=ToolApprovalPolicy.READ_ONLY,
         hooks=_read_only_hooks(),
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert provider.rejected == ["r1"]
@@ -729,7 +733,7 @@ async def test_read_only_policy_refuses_a_write_the_config_grant_matches():
         approval_policy=ToolApprovalPolicy.READ_ONLY,
         hooks=HookManager(HooksConfig(auto_approve_tools=["Write*"])),
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
 
     assert provider.approved == []
@@ -812,6 +816,7 @@ async def test_read_only_policy_classifies_a_read_the_grant_also_matches():
         tool_kind="read",
         tool_name="fs_read",
         mcp_identity_trusted=True,
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     provider = _ScriptedProvider(_permission_script(event))
 
@@ -914,6 +919,7 @@ def _read_only_event(**overrides) -> LLMEvent:
         title="Read README.md",
         request_id="r1",
         tool_kind="read",
+        raw_tool_params={"path": os.path.abspath("README.md")},
     )
     fields.update(overrides)
     return LLMEvent(**fields)
@@ -981,7 +987,7 @@ async def test_an_aliased_stamp_is_denied_by_the_rule_that_names_it_canonically(
         approval_policy=policy,
         hooks=HookManager(HooksConfig(auto_deny_tools=[rule])),
         retry_transient=False,
-        on_tool_gate=lambda t, a, b, _r: seen.append((t, a, b)),
+        on_tool_gate=lambda t, a, b, _r, _h: seen.append((t, a, b)),
     )
     assert seen == [(event.title, False, True)]
     assert provider.rejected == ["r1"]
@@ -1139,3 +1145,145 @@ async def test_hook_based_policy_still_approves_a_read_kind_tool():
     provider = await _run_read_only(_read_only_event(), policy=ToolApprovalPolicy.HOOK_BASED)
     assert provider.approved == ["r1"]
     assert provider.rejected == []
+
+
+def _stall_reason() -> str:
+    from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
+
+    return f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time). Path: 'a.py'"
+
+
+class _FloorProvider(_ScriptedProvider):
+    """The transport floor refuses the request ids in *refusals*, keeping each
+    one's reason for the caller to take, and approves every other id."""
+
+    def __init__(self, events: list[LLMEvent], refusals: dict[str, str]) -> None:
+        super().__init__(events)
+        self._refusals = dict(refusals)
+
+    async def approve_tool(self, request_id: str) -> bool:  # type: ignore[override]
+        if request_id in self._refusals:
+            return False
+        self.approved.append(request_id)
+        return True
+
+    def take_floor_refusal(self, request_id: str) -> str | None:
+        return self._refusals.pop(request_id, None)
+
+
+def _write(request_id: str, target: str) -> LLMEvent:
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="Write File",
+        tool_kind="edit",
+        request_id=request_id,
+        tool_input=f'{{"path": "{target}"}}',
+    )
+
+
+async def _gate_for(events: list[LLMEvent], refusals: dict[str, str]) -> list[tuple[str, bool]]:
+    provider = _FloorProvider([*events, LLMEvent(kind=EVENT_COMPLETE, text="")], refusals)
+    seen: list[tuple[str, bool]] = []
+    await stream_and_collect(
+        provider,  # type: ignore[arg-type]
+        "q",
+        approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+        retry_transient=False,
+        on_tool_gate=lambda _t, approved, blocked, reason, _hook: seen.append(
+            (
+                (
+                    "approved"
+                    if approved
+                    else ("stall" if "could not be verified" in reason else "block")
+                ),
+                blocked,
+            )
+        ),
+    )
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_stall_its_identical_retry_got_through_is_not_reported():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r1": _stall_reason()})
+
+    assert seen == [("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_stall_is_reported_when_only_another_call_with_its_title_got_through():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "b.py")], {"r1": _stall_reason()})
+
+    assert seen == [("stall", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_match_is_reported_even_when_its_identical_retry_got_through():
+    match = "Blocked: access to sensitive path: a.py"
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r1": match})
+
+    assert seen == [("block", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_an_approval_before_a_stall_is_not_its_retry():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r2": _stall_reason()})
+
+    assert seen == [("approved", False), ("stall", True)]
+
+
+@pytest.mark.asyncio
+async def test_one_retry_retires_one_stall():
+    stall = _stall_reason()
+    seen = await _gate_for(
+        [_write("r1", "a.py"), _write("r2", "a.py"), _write("r3", "a.py")],
+        {"r1": stall, "r2": stall},
+    )
+
+    assert seen == [("stall", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_frame_is_audited_as_issued_not_as_approved():
+    """The tool_call frame comes before the call's permission request, so its
+    audit row records the call, and the approver's answer is the one verdict a
+    declined call leaves."""
+    from unittest.mock import patch
+
+    import kiro_crew.sel as sel_mod
+
+    provider = _ScriptedProvider(
+        [
+            LLMEvent(kind=EVENT_TOOL_CALL, title=_BENIGN_TITLE, tool_call_id="c1"),
+            LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                title=_BENIGN_TITLE,
+                request_id="r1",
+                tool_call_id="c1",
+            ),
+            LLMEvent(kind=EVENT_COMPLETE, text=""),
+        ]
+    )
+    audit = MagicMock()
+
+    async def _nobody_approves(_event) -> bool:
+        return False
+
+    # The decision row reads ``sel`` at call time; the frame row reads the
+    # ``_sel`` binding the facade mirrors into its parts.
+    with (
+        patch.object(sel_mod, "sel", lambda: audit),
+        patch.object(llm_helpers, "_sel", lambda: audit),
+    ):
+        await stream_and_collect(
+            provider,  # type: ignore[arg-type]
+            "q",
+            approval_policy=ToolApprovalPolicy.HOOK_BASED,
+            hooks=None,
+            on_tool_approval=_nobody_approves,
+            retry_transient=False,
+        )
+
+    assert provider.rejected == ["r1"]
+    outcomes = [c.kwargs.get("outcome") for c in audit.log_tool_invocation.call_args_list]
+    assert outcomes == ["invoked", "rejected"], outcomes

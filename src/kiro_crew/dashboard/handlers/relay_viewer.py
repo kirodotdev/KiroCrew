@@ -1,26 +1,36 @@
 """The relay viewer's gateway routes: the desktop app lists remote Crews and opens one.
 
-Off unless ``tunnel.relay_viewer_enabled`` is set: every route answers 404
-``RELAY_VIEWER_OFF`` while it is off. None is reachable through the relay
-(``kiro_relay.limits`` refuses everything under ``/api/relay-viewer``).
+On with no setting. A build that locks the ``tunnel`` control (LTS) keeps it
+off: every route answers 404 ``RELAY_VIEWER_OFF`` there. None is reachable
+through the relay (``kiro_relay.limits`` refuses everything under
+``/api/relay-viewer``).
 
 * ``GET /api/relay-viewer/crews``: the owner's dashboard reads the Crews this
-  person can open. The answer carries no token, and names the kind of account
+  person can open, without the personal Crew this gateway itself hosts. The
+  answer carries no token, and names the kind of account
   it was listed for only when the vault proves it unchanged across the call. A
   read that succeeded also rings the bell once for a team Crew new to this
   person (``relay_viewer.crew_notices``).
 * ``POST /api/relay-viewer/crews/seen``: the owner's dashboard records that the
   person saw or opened those Crews, which clears their dot.
+* ``POST /api/relay-viewer/redact``: the desktop app, in the owner's dashboard session,
+  has what a relay Crew's inbox answered redacted before the page gets any of it.
 * ``POST /api/relay-viewer/token``: the desktop app's main process gets an access
   token for one of them. Admitted like ``/api/token/local``: loopback (or the
   dashboard's unix socket from this user), the local secret, and a verified host
   process. A dashboard session alone is refused, so a page cannot call it.
+* ``POST /api/relay-viewer/browser-open``: a browser tab's open. Owner-only and
+  straight from this machine. The same mint as ``/token``, but the gateway keeps
+  the grant (``relay_viewer.browser_origin``) and answers only the URL of the
+  origin it relays that one open on.
 
-Both calls to the control plane go through :mod:`kiro_crew.relay_viewer.cps` with
-the person's Kiro sign-in from the gateway's own vault, or the test credential
-``tunnel.relay_viewer_credential`` names. They go to ``tunnel.relay_viewer_cps_url``
-when it is set, else to the built-in control plane for the sign-in's region. No
-token, sign-in or credential value is logged or put in an error. Every answer is
+Both calls to the control plane go through :mod:`kiro_crew.relay_viewer.cps`, to
+the built-in control plane for the sign-in's region, with the person's Kiro
+sign-in from the gateway's own vault. ``tunnel.relay_viewer_enabled`` is a dev
+switch: only while it is on are ``tunnel.relay_viewer_cps_url``, the test
+credential ``tunnel.relay_viewer_credential`` names and (with the URL)
+``tunnel.relay_viewer_relay_domain`` used instead. No token, sign-in or
+credential value is logged or put in an error. Every answer is
 ``Cache-Control: no-store``.
 """
 
@@ -40,13 +50,14 @@ from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.core import _unix_peer_is_self
 from kiro_crew.dashboard.origin import is_loopback
 from kiro_crew.dashboard.token_auth import _ct_eq
+from kiro_crew.edition_locks import local_enable_locked
 from kiro_crew.executors import local_auth_executor, relay_viewer_executor
 
 if TYPE_CHECKING:
     from kiro_crew.relay_viewer import cps
 
 # The control plane client and the relay modules are imported inside the handlers,
-# after the setting check, so a gateway with the viewer off loads none of them.
+# after the edition check, so a build with the viewer locked off loads none of them.
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +84,8 @@ _FORCED_AT: dict[str, float] = {}  # identity -> time.monotonic() of its last fo
 #: identity -> the lock a 401 handler holds across its re-read and forced refresh, so a
 #: second 401 on the same sign-in waits for that refresh instead of reporting signed out.
 _FORCE_LOCKS: dict[str, asyncio.Lock] = {}
+#: The last ``crews`` answer logged (a refusal code or "<n> listed"), see _log_crews.
+_last_crews_outcome: Optional[str] = None
 _T = TypeVar("_T")
 
 
@@ -129,18 +142,28 @@ async def _off_loop(func: Callable[..., _T], /, *args: Any) -> _T:
 
 
 async def _settings() -> Optional[tuple[str, str, str]]:
-    """``(cps_url, credential_ref, crew_domain)`` while the viewer is on, else ``None``."""
+    """``(cps_url, credential_ref, crew_domain)``, or ``None`` in a build that locks ``tunnel``.
+
+    The viewer needs no setting. The three values are dev settings, read only while
+    ``tunnel.relay_viewer_enabled`` is the boolean ``True``, and the domain only
+    with a control plane URL, so a leftover value cannot hide every Crew or send
+    the sign-in somewhere else. Otherwise all three are "": the built-in control
+    plane, the person's sign-in, and the relay host rule in ``relay_viewer.cps``.
+    """
+    if local_enable_locked("tunnel"):
+        return None
     tunnel = await _off_loop(_load_tunnel)
     if getattr(tunnel, "relay_viewer_enabled", False) is not True:
-        return None
-    url = getattr(tunnel, "relay_viewer_cps_url", "")
-    ref = getattr(tunnel, "relay_viewer_credential", "")
-    domain = getattr(tunnel, "relay_viewer_relay_domain", "")
-    return (
-        url.strip() if isinstance(url, str) else "",
-        ref.strip() if isinstance(ref, str) else "",
-        domain.strip() if isinstance(domain, str) else "",
+        return "", "", ""
+    url, ref, domain = (
+        value.strip() if isinstance(value, str) else ""
+        for value in (
+            getattr(tunnel, "relay_viewer_cps_url", ""),
+            getattr(tunnel, "relay_viewer_credential", ""),
+            getattr(tunnel, "relay_viewer_relay_domain", ""),
+        )
     )
+    return url, ref, domain if url else ""
 
 
 def _control_plane(cps_url: str, profile_arn: str) -> str:
@@ -197,14 +220,21 @@ async def _bearer(ref: str, rejected: str = "") -> tuple[str, str, str]:
             return await _off_loop(read_lease_credential, ref), "", ""
         except LeaseCredentialError:
             raise cps.CpsRefused(cps.NOT_SET_UP, "the relay viewer credential can't be read")
+    from kiro_crew import workload_identity
+
+    if workload_identity.active():
+        # A workload host never reads, renews or sends a person's sign-in, so it
+        # lists no Crews of a person (``workload_identity``).
+        raise cps.CpsRefused(cps.SIGNED_OUT, "this Crew runs on its workload identity")
     from kiro_crew.auth.bridge import default_token_store
     from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
     from kiro_crew.auth.refresh import RefreshBlocked, RefreshRejected
 
-    provider = KasAuthProvider(
-        default_token_store(), allow_env_api_key=False, executor=relay_viewer_executor()
-    )
     try:
+        # Inside the try: a pool whose first worker cannot start raises from its getter.
+        provider = KasAuthProvider(
+            default_token_store(), allow_env_api_key=False, executor=relay_viewer_executor()
+        )
         token = await provider.current()
         if rejected and token.access_token == rejected:
             lock = _FORCE_LOCKS.get(token.identity)
@@ -258,6 +288,10 @@ async def _sign_in_marker(ref: str) -> Optional[str]:
     credential or an empty fingerprint. Never logged.
     """
     if ref:
+        return None
+    from kiro_crew import workload_identity
+
+    if workload_identity.active():
         return None
     from kiro_crew.auth.bridge import vault_identity_fingerprint
 
@@ -323,8 +357,43 @@ def _account(before: str, after: str, fields: dict[str, object]) -> Optional[dic
     return account
 
 
+def _own_endpoint_id() -> str:
+    """The endpoint ID this Crew itself hosts under on the Kiro relay, or "".
+
+    "" on a Crew that does not host, under an edition's own tunnel, and until this
+    run's first lease answer.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> str:
+        own = getattr(current_context().tunnel, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
+    return safe_context_call(
+        _read,
+        fallback="",
+        log_message="relay viewer: this Crew's own endpoint ID could not be read",
+    )
+
+
+def _log_crews(outcome: str) -> None:
+    """Log a ``crews`` answer at INFO when it differs from the last one, else at DEBUG.
+
+    The dashboard polls the list, so an unchanged answer would add the same INFO
+    line on every poll. A new count or a new refusal code still logs once at INFO.
+    """
+    global _last_crews_outcome
+    level = logging.DEBUG if outcome == _last_crews_outcome else logging.INFO
+    _last_crews_outcome = outcome
+    logger.log(level, "relay viewer: crews -> %s", outcome)
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
-    """GET /api/relay-viewer/crews: the Crews this person can open, with no token."""
+    """GET /api/relay-viewer/crews: the remote Crews this person can open, with no token.
+
+    The personal Crew this gateway hosts is this machine, not a remote one, so it
+    is left out. The list read on another machine still names it.
+    """
     settings = await _settings()
     if settings is None:
         return _off()
@@ -350,15 +419,30 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
                 bearer,
                 crew_domain=crew_domain,
                 token_type=token_type,
+                profile_arn=profile_arn,
             ),
         )
     except cps.CpsRefused as exc:
-        logger.info("relay viewer: crews -> %s", exc.code)
+        _log_crews(exc.code)
         return _refused(exc)
-    logger.info("relay viewer: crews -> %d listed", len(crews))
+    # Matched by endpoint ID alone: two machines can share a name. A Shared Crew's
+    # own row stays, as its host's list always showed it.
+    # shortcut: a list read before this run's first lease answer still names this
+    # Crew until the next read; keep the ID in the data home if that shows.
+    own = _own_endpoint_id()
+    if own:
+        crews = cps.CrewList(
+            (c for c in crews if c.endpoint_id != own or c.crew_type != "PERSONAL"),
+            crews.off_domain,
+        )
+    _log_crews(f"{len(crews)} listed")
     after = await vault_identity_snapshot() if before else None
     unseen = await _announce(request, crews)
     body: dict[str, Any] = {"crews": [_entry(c, c.endpoint_id in unseen) for c in crews]}
+    if crews.off_domain:
+        # Listed Crews the dev relay domain setting alone left out: the setting is
+        # wrong for this relay, and the dashboard says so rather than showing none.
+        body["offDomain"] = crews.off_domain
     account = _account(before, *after) if after else None
     if account is not None:
         body["account"] = account
@@ -404,19 +488,59 @@ async def api_relay_viewer_crews_seen(request: web.Request) -> web.Response:
     return _ok({"ok": True})
 
 
-def _audit(request: web.Request, outcome: str, resources: str) -> None:
+async def api_relay_viewer_redact(request: web.Request) -> web.Response:
+    """POST /api/relay-viewer/redact: a relay Crew's inbox reply, redacted as a peer's.
+
+    The desktop app reads that Crew itself, so the reply never met the instance proxy's
+    redactor. The body is ``{"reply": ...}`` and the answer is the same JSON through the
+    same pass. Owner-only, and it stores nothing.
+    """
+    if await _settings() is None:
+        return _off()
+    from kiro_crew.dashboard.handlers_instances_peer import (
+        ProxyReplyUnredactable,
+        _redact_peer_payload,
+    )
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+
+    if published_relay_caller(request) is not None:
+        return _error("Not available through the relay.", "relay_local_credential", 403)
+    denied = await require_owner_dashboard_request(request, "relay_viewer.redact")
+    if denied is not None:
+        denied.headers.update(_NO_STORE)
+        return denied
+    raw = (await request.read()).decode("utf-8", "replace")
+    try:
+        text = await asyncio.to_thread(lambda: _redact_peer_payload(raw))
+    except ProxyReplyUnredactable:
+        return _error("The Crew's reply could not be read.", "INVALID_REQUEST", 400)
+    return web.Response(text=text, content_type="application/json", headers=_NO_STORE)
+
+
+def _audit(
+    request: web.Request,
+    outcome: str,
+    resources: str,
+    operation: str = "relay_viewer.token",
+    source: str = "local-bootstrap",
+) -> None:
     try:
         from kiro_crew.sel import sel as _sel
 
         _sel().log_api_access(
             caller=request.remote or "unknown",
-            operation="relay_viewer.token",
+            operation=operation,
             outcome=outcome,
-            source="local-bootstrap",
+            source=source,
             resources=resources,
         )
     except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for relay_viewer.token failed", exc_info=True)
+        logger.debug("SEL audit for %s failed", operation, exc_info=True)
+
+
+def _audit_browser_open(request: web.Request, outcome: str, resources: str) -> None:
+    """One SEL row per browser-open decision; it names the Crew, never a ``sid``."""
+    _audit(request, outcome, resources, "relay_viewer.browser_open", "dashboard")
 
 
 async def _local_main_refusal(request: web.Request) -> Optional[web.Response]:
@@ -437,10 +561,101 @@ async def _local_main_refusal(request: web.Request) -> Optional[web.Response]:
         local_auth_executor(), local_owner_bootstrap_provenance, request
     )
     # Only the desktop app's own main process needs this, never an app backend.
-    if provenance is None or provenance.app is not None:
+    if provenance is None or provenance.app:
         _audit(request, "denied", "unverified-owner-process")
         return _error("This process isn't the desktop app.", "member_owner_token_refused", 403)
     return None
+
+
+async def _mint_checked(
+    settings: tuple[str, str, str], endpoint_id: str, expected: Optional[str]
+) -> tuple[cps.CrewEndpoint, cps.CrewAccessToken, Optional[str]]:
+    """List, then mint a token for *endpoint_id*, under the sign-in *expected* names.
+
+    Answers ``(crew, grant, marker)``; raises :class:`cps.CpsRefused`. *expected* is
+    the marker a page was opened under (``None`` for a first open). Shared by the
+    desktop's token route and the browser's open route, so both refuse the same.
+    """
+    from kiro_crew.relay_viewer import cps
+
+    cps_url, ref, crew_domain = settings
+
+    async def _list_then_mint(
+        bearer: str, token_type: str, profile_arn: str
+    ) -> tuple[cps.CrewEndpoint, cps.CrewAccessToken]:
+        # Listed again on each call because the list is the only source of the
+        # Crew's URL (and its domain check), so the URL is the one CPS gives now.
+        url = _control_plane(cps_url, profile_arn)
+        crew = next(
+            (
+                c
+                for c in await cps.list_crew_endpoints(
+                    url,
+                    bearer,
+                    crew_domain=crew_domain,
+                    token_type=token_type,
+                    profile_arn=profile_arn,
+                )
+                if c.endpoint_id == endpoint_id
+            ),
+            None,
+        )
+        if crew is None:
+            raise cps.CpsRefused(cps.CREW_ACCESS_NOT_GRANTED, "this Crew isn't in your list")
+        # CPS needs the sign-in's profile to tell which account is asking, for a team
+        # Crew as much as a personal one: a mint that names no profile is refused with
+        # ValidationException "profileArn is required for this operation when signed in
+        # as a person". ListCrewEndpoints sends it for the same reason. A sign-in with
+        # no profile of its own (Builder ID) has none to send.
+        if not profile_arn:
+            logger.info("relay viewer: the sign-in has no profile; CPS may refuse this mint")
+        grant = await cps.create_crew_access_token(
+            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile_arn
+        )
+        return crew, grant
+
+    # The marker is read before and after the whole sign-in and mint (the 401
+    # resend included). Every sign-in writes a new generation, so a switch at any
+    # point in between changes it, and a grant minted under an account the marker
+    # can't name is never sent. A window's own marker is checked before CPS is
+    # called, so a switch to an account without this Crew is SIGN_IN_CHANGED, not
+    # CREW_ACCESS_NOT_GRANTED.
+    def _changed() -> cps.CpsRefused:
+        return cps.CpsRefused(
+            SIGN_IN_CHANGED, "your Kiro sign-in changed since this Crew window opened"
+        )
+
+    def _straddled() -> cps.CpsRefused:
+        return cps.CpsRefused(
+            cps.UNREACHABLE, "your Kiro sign-in changed while this Crew was opening, try again"
+        )
+
+    before = await _sign_in_marker(ref)
+    # (a) An empty read can't tell, so it skips this (b): a sign-out then
+    # answers SIGNED_OUT from the bearer read.
+    if expected and before is not None and before != expected:
+        raise _changed()
+    try:
+        crew, grant = await _with_sign_in(ref, _list_then_mint)
+    except cps.CpsRefused as exc:
+        # (c) A switch that landed after the first read, refused by the new
+        # account's CPS answer.
+        if expected and exc.code != cps.SIGNED_OUT:
+            now = await _sign_in_marker(ref)
+            if now is not None and now != expected:
+                raise _changed() from None
+        raise
+    marker = await _sign_in_marker(ref)
+    # (d) A window's renewal needs its own marker back; a first open needs
+    # the two reads to agree.
+    if expected:
+        if marker is None:
+            raise _straddled()
+        if marker != expected:
+            raise _changed()
+    elif marker != before:
+        raise _straddled()
+    return crew, grant, marker
 
 
 async def api_relay_viewer_token(request: web.Request) -> web.Response:
@@ -467,85 +682,17 @@ async def api_relay_viewer_token(request: web.Request) -> web.Response:
         isinstance(expected, str) and len(expected) == 16 and set(expected) <= _HEX
     ):
         return _refused(cps.CpsRefused(cps.INVALID_REQUEST, "not a sign-in marker"))
-    cps_url, ref, crew_domain = settings
-
-    async def _list_then_mint(
-        bearer: str, token_type: str, profile_arn: str
-    ) -> tuple[cps.CrewEndpoint, cps.CrewAccessToken]:
-        # Listed again on each call because the list is the only source of the
-        # Crew's URL (and its domain check), so the URL is the one CPS gives now.
-        url = _control_plane(cps_url, profile_arn)
-        crew = next(
-            (
-                c
-                for c in await cps.list_crew_endpoints(
-                    url, bearer, crew_domain=crew_domain, token_type=token_type
-                )
-                if c.endpoint_id == endpoint_id
-            ),
-            None,
-        )
-        if crew is None:
-            raise cps.CpsRefused(cps.CREW_ACCESS_NOT_GRANTED, "this Crew isn't in your list")
-        # CPS opens a personal Crew only for its profile. A team Crew's mint is unchanged.
-        profile = profile_arn if crew.crew_type == "PERSONAL" else ""
-        if crew.crew_type == "PERSONAL" and not profile:
-            logger.info("relay viewer: personal Crew, but the sign-in has no profile")
-        grant = await cps.create_crew_access_token(
-            url, bearer, endpoint_id, token_type=token_type, profile_arn=profile
-        )
-        return crew, grant
-
-    # The marker is read before and after the whole sign-in and mint (the 401
-    # resend included). Every sign-in writes a new generation, so a switch at any
-    # point in between changes it, and a grant minted under an account the marker
-    # can't name is never sent. A window's own marker is checked before CPS is
-    # called, so a switch to an account without this Crew is SIGN_IN_CHANGED, not
-    # CREW_ACCESS_NOT_GRANTED.
-    def _changed() -> cps.CpsRefused:
-        return cps.CpsRefused(
-            SIGN_IN_CHANGED, "your Kiro sign-in changed since this Crew window opened"
-        )
-
-    def _straddled() -> cps.CpsRefused:
-        return cps.CpsRefused(
-            cps.UNREACHABLE, "your Kiro sign-in changed while this Crew was opening, try again"
-        )
-
-    before = await _sign_in_marker(ref)
     try:
-        # (a) An empty read can't tell, so it skips this (b): a sign-out then
-        # answers SIGNED_OUT from the bearer read.
-        if expected and before is not None and before != expected:
-            raise _changed()
-        try:
-            crew, grant = await _with_sign_in(ref, _list_then_mint)
-        except cps.CpsRefused as exc:
-            # (c) A switch that landed after the first read, refused by the new
-            # account's CPS answer.
-            if expected and exc.code != cps.SIGNED_OUT:
-                now = await _sign_in_marker(ref)
-                if now is not None and now != expected:
-                    raise _changed() from None
-            raise
-        marker = await _sign_in_marker(ref)
-        # (d) A window's renewal needs its own marker back; a first open needs
-        # the two reads to agree.
-        if expected:
-            if marker is None:
-                raise _straddled()
-            if marker != expected:
-                raise _changed()
-        elif marker != before:
-            raise _straddled()
+        crew, grant, marker = await _mint_checked(settings, endpoint_id, expected)
     except cps.CpsRefused as exc:
         logger.info("relay viewer: mint %s -> %s", endpoint_id, exc.code)
         _audit(request, "denied", f"{endpoint_id} {exc.code}")
         return _refused(exc)
     logger.info("relay viewer: mint %s -> done", endpoint_id)
     _audit(request, "success", endpoint_id)
-    # No relay domain: pin the window to the exact host the control plane listed for this
-    # Crew. The list kept only https://<endpointId>.<rest> on the default port.
+    # No dev relay domain: pin the window to the exact host the control plane listed for
+    # this Crew. The list kept only https://<endpointId>.<host> with no port.
+    crew_domain = settings[2]
     relay_domain = crew_domain or (urlsplit(crew.crew_url).hostname or "")[len(endpoint_id) + 1 :]
     return _ok(
         {
@@ -561,3 +708,113 @@ async def api_relay_viewer_token(request: web.Request) -> web.Response:
             "signInMarker": marker,
         }
     )
+
+
+def _expires_in(grant: cps.CrewAccessToken) -> float:
+    """Seconds until *grant* ends, on the control plane's clock when it sent one."""
+    now = grant.server_date if grant.server_date is not None else time.time()
+    return max(0.0, grant.expires_at - now)
+
+
+def _renew_in(grant: cps.CrewAccessToken) -> float:
+    """Seconds until *grant* should be renewed: the control plane's, else a minute before it ends."""
+    if grant.renew_in_seconds is not None and grant.renew_in_seconds > 0:
+        return float(grant.renew_in_seconds)
+    now = grant.server_date if grant.server_date is not None else time.time()
+    return max(0.0, grant.expires_at - now - 60.0)
+
+
+async def api_relay_viewer_browser_open(request: web.Request) -> web.Response:
+    """POST /api/relay-viewer/browser-open: open one Crew in a browser tab.
+
+    For a dashboard with no desktop shell. Owner-only, straight from this machine,
+    never through the relay. Mints as ``/token`` does, keeps the grant in the
+    gateway (``relay_viewer.browser_origin``) and answers only the tab's URL, an
+    origin of its own for this one open. No token or marker is in the answer.
+    """
+    settings = await _settings()
+    if settings is None:
+        _audit_browser_open(request, "denied", OFF_CODE)
+        return _off()
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+    from kiro_crew.dashboard.origin import _split_authority, is_direct_local_request
+    from kiro_crew.relay_client.protocol import ENDPOINT_ID_RE
+    from kiro_crew.relay_viewer import browser_origin, cps
+
+    if published_relay_caller(request) is not None:
+        _audit_browser_open(request, "denied", "relay_local_credential")
+        return _error("Not available through the relay.", "relay_local_credential", 403)
+    denied = await require_owner_dashboard_request(request, "relay_viewer.browser_open")
+    if denied is not None:
+        denied.headers.update(_NO_STORE)
+        return denied
+    # The tab's name resolves to the browser's own loopback, so only a browser on
+    # this machine reaches it (an ssh -L forward on a served port included).
+    if not is_direct_local_request(request):
+        _audit_browser_open(request, "denied", "BROWSER_NOT_LOCAL")
+        return _error(
+            "Open this Crew from a browser on the machine that runs this Crew.",
+            "BROWSER_NOT_LOCAL",
+            403,
+        )
+    from kiro_crew.apps.app_web_origin import _served_ports, dashboard_loopback_origins
+
+    # The tab is served only on a dashboard port, so refuse a forward on another
+    # one here, before any mint, rather than open a tab that cannot load.
+    parts = _split_authority(request.headers.get("Host", ""))
+    port = parts[1] if parts is not None else ""
+    served = _served_ports(dashboard_loopback_origins(request.app.get("allowed_origins") or ()))
+    if (port[1:] or "80") not in served:
+        _audit_browser_open(request, "denied", "BROWSER_PORT_NOT_SERVED")
+        return _error(
+            "This port is not one the dashboard serves: forward the dashboard's own port,"
+            " or list this one in KIROCREW_ALLOWED_LOOPBACK_PORTS.",
+            "BROWSER_PORT_NOT_SERVED",
+            403,
+        )
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - any unreadable body is the same bad request
+        body = None
+    endpoint_id = body.get("endpointId") if isinstance(body, dict) else None
+    if not isinstance(endpoint_id, str) or not ENDPOINT_ID_RE.match(endpoint_id):
+        _audit_browser_open(request, "denied", cps.INVALID_REQUEST)
+        return _refused(cps.CpsRefused(cps.INVALID_REQUEST, "not a Crew endpoint ID"))
+    at = browser_origin.epoch()
+    try:
+        crew, grant, marker = await _mint_checked(settings, endpoint_id, None)
+    except cps.CpsRefused as exc:
+        logger.info("relay viewer: browser open %s -> %s", endpoint_id, exc.code)
+        _audit_browser_open(request, "denied", f"{endpoint_id} {exc.code}")
+        return _refused(exc)
+    ref = settings[1]
+
+    async def renew(expected: Optional[str]) -> tuple[str, float, float, Optional[str]]:
+        # Read again: the viewer turned off since the open ends it.
+        current = await _settings()
+        if current is None:
+            raise cps.CpsRefused(cps.NOT_SET_UP, "the relay viewer is turned off")
+        _crew, fresh, now = await _mint_checked(current, endpoint_id, expected)
+        return fresh.access_token, _renew_in(fresh), _expires_in(fresh), now
+
+    async def marker_now() -> Optional[str]:
+        return await _sign_in_marker(ref)
+
+    sid = browser_origin.register(
+        at,
+        endpoint_id,
+        crew.crew_url,
+        grant.access_token,
+        _renew_in(grant),
+        _expires_in(grant),
+        marker,
+        renew,
+        marker_now,
+    )
+    if sid is None:
+        logger.info("relay viewer: browser open %s -> closed while minting", endpoint_id)
+        _audit_browser_open(request, "denied", f"{endpoint_id} {cps.SIGNED_OUT}")
+        return _refused(cps.CpsRefused(cps.SIGNED_OUT, "your Kiro sign-in changed, open it again"))
+    logger.info("relay viewer: browser open %s -> done", endpoint_id)
+    _audit_browser_open(request, "success", endpoint_id)
+    return _ok({"url": f"http://{browser_origin.relay_host(sid)}{port}/"})

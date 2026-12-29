@@ -206,7 +206,7 @@ class TestRunChatTransientRetryImageDiscard:
         state.sessions.discard_conversation.assert_not_awaited()
         state.sessions.reset.assert_not_awaited()
         assert slot._queue == []
-        assert any(t.startswith("❌") for t in self._err_texts(slot))
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
         assert slot._poisoned_reset_used is False
 
     @pytest.mark.asyncio
@@ -232,7 +232,7 @@ class TestRunChatTransientRetryImageDiscard:
 
         state.sessions.discard_conversation.assert_not_awaited()
         assert slot._queue == []
-        assert any(t.startswith("❌") for t in self._err_texts(slot))
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
         assert slot._poisoned_reset_used is True
 
     @pytest.mark.asyncio
@@ -267,7 +267,7 @@ class TestRunChatTransientRetryImageDiscard:
         state.sessions.discard_conversation.assert_not_awaited()
         state.sessions.reset.assert_not_awaited()
         assert slot._queue == []
-        assert any(t.startswith("❌") for t in self._err_texts(slot))
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
         assert slot._poisoned_reset_used is False
 
     @pytest.mark.asyncio
@@ -366,6 +366,227 @@ class TestRunChatTransientRetryImageDiscard:
         )
 
 
+_IMAGE_ROW = (
+    '{"type":"user","message":{"role":"user","content":[{"type":"image",'
+    '"source":{"type":"base64","media_type":"image/png","data":"aGk="}}]}}\n'
+)
+
+
+class TestRunChatContextOverflow:
+    """A conversation too big for one request is compacted in place, never discarded."""
+
+    _make_state = staticmethod(_TransientSuite._make_state)
+    _wire_sessions = staticmethod(_TransientSuite._wire_sessions)
+    _client = staticmethod(_TransientSuite._client)
+    _drain_bg = staticmethod(_TransientSuite._drain_bg)
+    _err_texts = _TransientSuite._err_texts
+    _assistant_texts = _TransientSuite._assistant_texts
+
+    @staticmethod
+    def _notice_texts(slot):
+        return [m["content"] for m in slot.messages if m.get("role") == "notice"]
+
+    async def _run(
+        self,
+        tmp_path,
+        monkeypatch,
+        *,
+        failures=1,
+        tool_first=False,
+        backend="claude",
+        verdict="completed",
+        on_compact=None,
+        on_scan=None,
+        images=False,
+        compact_error=None,
+    ):
+        from kiro_crew.acp.client import AcpError
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_TEXT_CHUNK,
+            EVENT_TOOL_CALL,
+            LLMEvent,
+        )
+
+        calls: list[str] = []
+
+        async def _stream(msg):
+            calls.append(msg)
+            if len(calls) <= failures:
+                if tool_first:
+                    yield LLMEvent(kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read")
+                exc = AcpError("Prompt is too long", transient=False)
+                exc.structural_terminal = True
+                exc.context_overflow = True
+                raise exc
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="recovered")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        client.capabilities = capabilities_for(backend)
+        slot = state.get_or_create_slot("s1")
+
+        async def _compact():
+            if on_compact:
+                on_compact(slot)
+
+        client.compact = AsyncMock(side_effect=_compact)
+        client.wait_for_compaction = AsyncMock(
+            return_value={"type": verdict, "summary": ""}, side_effect=compact_error
+        )
+        self._wire_sessions(state, client)
+        state.sessions.compact_wait_budget_secs = MagicMock(return_value=5.0)
+        if images:
+            config = tmp_path / "claude"
+            monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+            sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+            path = config / "projects" / "p" / f"{sid}.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(_IMAGE_ROW, encoding="utf-8")
+            state.sessions.mapped_sid = MagicMock(return_value=sid)
+            self.transcript = path
+        else:
+            state.sessions.mapped_sid = MagicMock(return_value="")
+        if on_scan:
+            from kiro_crew.dashboard import chat_runner
+
+            scan = chat_runner._has_strippable_images
+
+            def _scan(sid):
+                on_scan(slot)
+                return scan(sid)
+
+            monkeypatch.setattr(chat_runner, "_has_strippable_images", _scan)
+        slot._titled = True
+        self.state = state
+        await _run_chat(state, slot, "look at the screenshots")
+        await self._drain_bg(state)
+        state.sessions.discard_conversation.assert_not_awaited()
+        return slot, calls, client
+
+    @pytest.mark.asyncio
+    async def test_images_are_taken_out_before_any_compaction(self, tmp_path, monkeypatch):
+        slot, calls, client = await self._run(tmp_path, monkeypatch, images=True)
+
+        client.compact.assert_not_awaited()
+        assert any("Images are removed" in t for t in self._notice_texts(slot))
+        # Nothing is asked of the person, so no red error row is shown.
+        assert self._err_texts(slot) == []
+        assert len(calls) == 2
+        assert '"image"' not in self.transcript.read_text(encoding="utf-8")
+
+    @pytest.mark.asyncio
+    async def test_still_too_big_after_images_then_compacts_then_stops(self, tmp_path, monkeypatch):
+        slot, calls, client = await self._run(tmp_path, monkeypatch, failures=9, images=True)
+
+        client.compact.assert_awaited_once()
+        assert len(calls) == 3
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+    @pytest.mark.parametrize("tool_first", [False, True])
+    @pytest.mark.asyncio
+    async def test_overflow_compacts_and_goes_on(self, tmp_path, monkeypatch, tool_first):
+        slot, calls, client = await self._run(tmp_path, monkeypatch, tool_first=tool_first)
+
+        client.compact.assert_awaited_once()
+        assert len(calls) == 2
+        # After a tool ran, the request is not sent again.
+        assert ("was made smaller" in calls[1]) is tool_first
+        assert any("It is compacted" in t for t in self._notice_texts(slot))
+        assert self._err_texts(slot) == []
+        assert any("recovered" in t for t in self._assistant_texts(slot))
+        # claude ends /compact inside that turn, so no status is waited for.
+        client.wait_for_compaction.assert_awaited_once_with(timeout=0.0)
+
+    @pytest.mark.asyncio
+    async def test_a_second_overflow_ends_on_the_error(self, tmp_path, monkeypatch):
+        slot, calls, client = await self._run(tmp_path, monkeypatch, failures=9)
+
+        client.compact.assert_awaited_once()
+        assert len(calls) == 2
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+    @pytest.mark.parametrize("verdict", ["failed", "timeout"])
+    @pytest.mark.asyncio
+    async def test_a_failed_compaction_leaves_the_error(self, tmp_path, monkeypatch, verdict):
+        slot, calls, _ = await self._run(tmp_path, monkeypatch, verdict=verdict)
+
+        assert len(calls) == 1
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+        # The next turn may still try.
+        assert slot._poisoned_reset_used is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_rewrite_leaves_the_next_message_its_try(self, tmp_path, monkeypatch):
+        from kiro_crew.agent_sdk import claude_image_strip
+        from kiro_crew.dashboard.chat import _run_chat
+
+        def _disk_full(path):
+            raise OSError("No space left on device")
+
+        rewrite = MagicMock(side_effect=_disk_full)
+        monkeypatch.setattr(claude_image_strip, "strip_images", rewrite)
+        slot, calls, client = await self._run(tmp_path, monkeypatch, failures=99, images=True)
+
+        # The continuation does not try again: it compacts, then ends on the error.
+        assert rewrite.call_count == 1
+        client.compact.assert_awaited_once()
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+        await _run_chat(self.state, slot, "try again")
+        await self._drain_bg(self.state)
+
+        assert rewrite.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_past_its_wait_still_restores_the_skills(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard import chat_runner
+
+        restore = MagicMock()
+        monkeypatch.setattr(chat_runner, "_restore_skills_context_after_compaction", restore)
+        slot, calls, _ = await self._run(tmp_path, monkeypatch, compact_error=TimeoutError())
+
+        assert len(calls) == 1
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+        restore.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_the_image_scan_keeps_the_images(self, tmp_path, monkeypatch):
+        def _stop(slot):
+            slot._stop_generation += 1
+
+        _, calls, client = await self._run(tmp_path, monkeypatch, images=True, on_scan=_stop)
+
+        assert len(calls) == 1
+        client.compact.assert_not_awaited()
+        assert '"image"' in self.transcript.read_text(encoding="utf-8")
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_cannot_keep_its_session_is_left_alone(
+        self, tmp_path, monkeypatch
+    ):
+        _, calls, client = await self._run(tmp_path, monkeypatch, backend="kiro")
+
+        client.compact.assert_not_awaited()
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_compaction_cancels_the_replay(self, tmp_path, monkeypatch):
+        def _stop(slot):
+            slot._stop_generation += 1
+
+        slot, calls, _ = await self._run(tmp_path, monkeypatch, on_compact=_stop)
+
+        assert len(calls) == 1
+        # The Stop's own row is all the person needs; no cancel notice is added.
+        assert [t for t in self._notice_texts(slot) if "It is compacted" not in t] == []
+
+
 class TestRunChatTransientRetryPoisonedDiscard:
     """TestRunChatTransientRetry: a conversation poisoned across exhausted cycles is discarded once."""
 
@@ -401,7 +622,7 @@ class TestRunChatTransientRetryPoisonedDiscard:
             await _run_chat(state, slot, "hello")
             await self._drain_bg(state)
 
-        assert any(t.startswith("❌") for t in self._err_texts(slot))
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
         state.sessions.discard_conversation.assert_not_awaited()
         state.sessions.reset.assert_not_awaited()
         # The exhausted cycle is counted toward the consecutive streak.
@@ -477,7 +698,7 @@ class TestRunChatTransientRetryPoisonedDiscard:
         state.sessions.reset.assert_not_awaited()
         # Cycle 1 ❌ + cycle 2 escalation notice, then the recovered answer.
         errs = self._err_texts(slot)
-        assert any(t.startswith("❌") for t in errs)
+        assert any(t.startswith("Error:") for t in errs)
         assert any("keeps rejecting" in t for t in errs)
         assert any("recovered-after-discard" in t for t in self._assistant_texts(slot))
         # Attempt accounting: two full ladders + the single recovery prompt.
@@ -485,6 +706,87 @@ class TestRunChatTransientRetryPoisonedDiscard:
         # The landed recovery turn re-arms the one-shot and breaks the streak.
         assert slot._poisoned_reset_used is False
         assert slot._prestream_exhausted_cycles == 0
+
+    @pytest.mark.parametrize("synthetic", [False, True])
+    @pytest.mark.asyncio
+    async def test_the_discard_requeue_says_whose_words_it_re_sends(
+        self, tmp_path, monkeypatch, synthetic
+    ):
+        """The requeue after the discard tags the person's message ORIGINAL (it re-sends
+        their words, and its prompt hooks are told so) and a runner continuation
+        CONTINUATION, as every other verbatim requeue does."""
+        from kiro_crew.acp.client import AcpError
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND, RecoveryPayload
+        from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
+        from kiro_crew.llm_helpers import TRANSIENT_RETRIES
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        _poisoned_calls = 2 * (TRANSIENT_RETRIES + 1)
+        call_count = 0
+
+        async def _stream(msg):
+            nonlocal call_count
+            call_count += 1
+            if call_count <= _poisoned_calls:
+                raise AcpError(self._TRANSIENT)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="recovered-after-discard")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        fires: list[tuple[str, str, dict]] = []
+
+        class _Store:
+            async def fire(self, event, context="", **kw):
+                fires.append((event, context, kw))
+                return []
+
+        state = self._make_state(tmp_path, monkeypatch)
+        state._hook_store = _Store()
+        monkeypatch.setattr("kiro_crew.dashboard.chat_runner._agent_fallback_chain", lambda: ())
+        self._wire_sessions(state, self._client(_stream))
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        payloads: list[str] = []
+        repo = slot._queue_repository
+        real_insert = repo.queue_insert
+
+        def _record(owner, index, content, kind="", payload="", *args, **kw):
+            if kind == SYNTHETIC_RECOVERY_KIND and any(
+                "keeps rejecting" in t for t in self._err_texts(slot)
+            ):
+                payloads.append(payload)
+            return real_insert(owner, index, content, kind, payload, *args, **kw)
+
+        kwargs = {"_synthetic_payload": True} if synthetic else {}
+        with (
+            patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock),
+            patch(
+                "kiro_crew.dashboard.chat_runner.run_bg_oneliner",
+                new_callable=AsyncMock,
+                return_value="OK",
+            ),
+        ):
+            await _run_chat(state, slot, "first try")
+            await self._drain_bg(state)
+            monkeypatch.setattr(repo, "queue_insert", _record)
+            await _run_chat(state, slot, "continue", **kwargs)
+            await self._drain_bg(state)
+
+        state.sessions.discard_conversation.assert_awaited_once()
+        assert any("recovered-after-discard" in t for t in self._assistant_texts(slot))
+        expected = RecoveryPayload.CONTINUATION if synthetic else RecoveryPayload.ORIGINAL
+        assert payloads == [expected], payloads
+        # The row the requeue drains as: the person's re-sent message, or the runner's.
+        re_sent = [
+            m for m in slot.messages if m.get("role") == "inject" and m["content"] == "continue"
+        ]
+        assert re_sent, "the discard requeue never drained -- the test proves nothing"
+        assert (re_sent[-1].get("meta") or {}).get("injectKind") == (
+            "recovery" if synthetic else "user_replay"
+        )
+        last_prompt = [kw for event, _, kw in fires if event == HOOK_EVENT_USER_PROMPT_SUBMIT][-1]
+        assert (last_prompt.get("replay") is True) is (not synthetic)
 
     @pytest.mark.asyncio
     async def test_poisoned_discard_is_one_shot_until_a_turn_lands(self, tmp_path, monkeypatch):
@@ -531,7 +833,7 @@ class TestRunChatTransientRetryPoisonedDiscard:
         # No turn ever landed: the one-shot stays consumed.
         assert slot._poisoned_reset_used is True
         # Terminal ❌ surfaced after the failed recovery and again on cycle 3.
-        assert sum(1 for t in self._err_texts(slot) if t.startswith("❌")) >= 2
+        assert sum(1 for t in self._err_texts(slot) if t.startswith("Error:")) >= 2
 
     @pytest.mark.asyncio
     async def test_cancelled_turn_does_not_rearm_poisoned_one_shot(self, tmp_path, monkeypatch):
@@ -640,7 +942,7 @@ class TestRunChatTransientRetryPoisonedDiscard:
         # later cycle whose canary succeeds, and the streak keeps accruing.
         assert slot._poisoned_reset_used is False
         assert slot._prestream_exhausted_cycles == 2
-        assert sum(1 for t in self._err_texts(slot) if t.startswith("❌")) >= 2
+        assert sum(1 for t in self._err_texts(slot) if t.startswith("Error:")) >= 2
 
     @pytest.mark.asyncio
     async def test_canary_empty_reply_is_not_positive_evidence(self, tmp_path, monkeypatch):

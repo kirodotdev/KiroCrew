@@ -770,7 +770,6 @@ class TestLlamaCppEmbedder:
         # Within the cooldown a second wait_ready must NOT retry the load.
         assert emb.wait_ready(timeout=5) is False
         assert fail_cls.init_attempts == 1
-        # Simulate the cooldown elapsing.
         emb._load_failed_at -= embeddings_mod._LLM_LOAD_RETRY_SECS + 1
         assert emb.wait_ready(timeout=5) is False
         assert fail_cls.init_attempts == 2

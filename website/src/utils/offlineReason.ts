@@ -13,11 +13,24 @@ export function isRelayCrewWindow(ua: string = typeof navigator === 'undefined' 
 
 /** True when this page is a remote Crew shown inside the desktop app's main
  *  window, below the app's own top bar. The page then leaves out its own header,
- *  so the window does not show two bars. Layout only: the marker is the whole
+ *  so the window does not show two bars, unless the app also asked for it
+ *  (`isRelayCrewPaneHeader`). Layout only: the marker is the whole
  *  user-agent token `kiroCrewRelayPane`, which any page could claim, so it must
  *  never decide what the page trusts. */
 export function isRelayCrewPane(ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
   return ua.split(' ').includes('kiroCrewRelayPane')
+}
+
+/** True when the desktop app showing this pane asked the page to draw its own
+ *  header, in the pane form (no Crew switcher). The whole user-agent token
+ *  `kiroCrewRelayPaneHeader`, sent after `kiroCrewRelayPane` by a desktop app
+ *  that keeps only its tab strip above a pane whose page drew one. An older
+ *  desktop app sends the pane token alone, so the page leaves its header out
+ *  as before; an older page does not know this token and does the same.
+ *  Layout only, like the pane token: it must never decide what the page trusts. */
+export function isRelayCrewPaneHeader(ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
+  const tokens = ua.split(' ')
+  return tokens.includes('kiroCrewRelayPane') && tokens.includes('kiroCrewRelayPaneHeader')
 }
 
 /** True when a relay Crew window's dropped connection is still being retried:
@@ -34,9 +47,11 @@ export function isRelayRetrying(cause: OfflineCause | null, relayCrewWindow: boo
  *  own fetch errors (all caused by the same lost connection) are hidden and
  *  inert, and while connected they show as they always did.
  *  - `relay`: a relay Crew window still retrying (`isRelayRetrying`).
- *  - `host`: the owner's own dashboard on this machine (a loopback origin) with
- *    the gateway gone. A relay reason, a relay Crew pane and any other origin
- *    (a tailnet, a Kiro Mobile WebView) keep their current surfaces.
+ *  - `host`: a dashboard on a loopback origin that cannot reach its gateway:
+ *    the gateway on this machine stopped, or the port forward to another
+ *    machine's gateway dropped (the page cannot tell which). A relay reason, a
+ *    relay Crew pane and any other origin (a tailnet, a Kiro Mobile WebView)
+ *    keep their current surfaces.
  *  Never before the first socket has failed, and never while sign-in is the
  *  cause: the session-expired banner names the fix. */
 export type OfflineCover = 'relay' | 'host' | null
@@ -48,11 +63,14 @@ export function offlineCover(s: {
   relayCrewWindow: boolean
   relayCrewPane: boolean
   hostname: string
+  /** An embedded pane under an offline experience keeps its loaded content
+   *  readable and its composer writable, so no cover hides them. */
+  readingKept?: boolean
 }): OfflineCover {
   if (s.connected || s.connecting || s.authRequired) return null
   if (s.relayCrewWindow) return isRelayRetrying(s.cause, true) ? 'relay' : null
   if (s.relayCrewPane || s.cause || !isLoopbackHost(s.hostname)) return null
-  return 'host'
+  return s.readingKept ? null : 'host'
 }
 
 /** The offline wording: the Kiro relay's reason when it gave one (a Crew opened
@@ -62,6 +80,7 @@ export function offlineCover(s: {
 export function offlineReason(cause: OfflineCause | null, relayCrewWindow: boolean = isRelayCrewWindow()): string {
   if (cause === 'session_ended') return i18nT('app.relay_session_ended')
   if (cause === 'refused') return i18nT('app.relay_access_refused')
+  if (cause === 'remote_off') return i18nT('app.relay_remote_control_off')
   if (relayCrewWindow) return i18nT('app.relay_crew_reconnecting')
   return i18nT('app.gateway_offline_reconnecting')
 }

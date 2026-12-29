@@ -20,13 +20,18 @@ import json
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema
 from kiro_crew.vector_memory_runtime import migration as _migration
+from kiro_crew.vector_memory_runtime import semantic as _semantic
 from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
+from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.vector_memory import VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -162,6 +167,38 @@ def _import_confidence(raw: object, replacement: float, *, writer: str = "memory
     return float(clamped)
 
 
+# The importance an imported episodic row with no usable ``importance`` is stored at.
+IMPORT_IMPORTANCE_DEFAULT = 0.5
+
+
+def _import_importance(raw: Any) -> float:
+    """The importance an imported episodic row with *raw* is written at.
+
+    An import file is the user's own data, so an unreadable importance never skips its
+    row: a value ``float()`` reads is passed on (the write clamps it to ``0..1``), and
+    ``null``, text that is not a number, a list, a mapping or an integer too large for a
+    float take :data:`IMPORT_IMPORTANCE_DEFAULT`. A replaced value logs a warning that
+    never echoes it.
+    """
+    try:
+        return float(raw)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning(
+            "memory import: importance is not a number; using %s", IMPORT_IMPORTANCE_DEFAULT
+        )
+        return IMPORT_IMPORTANCE_DEFAULT
+
+
+def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
+    """Count legacy *path*, which is not UTF-8 text, as one skipped item and name it."""
+    counts["skipped"] += 1
+    logger.warning(
+        "Legacy memory file %s is not UTF-8 text and was not migrated; "
+        "re-save it as UTF-8 and run `kirocrew memory migrate`",
+        path,
+    )
+
+
 def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     """Migrate Global V1 Markdown and JSONL learning into its vector store."""
 
@@ -222,15 +259,47 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
             except (json.JSONDecodeError, KeyError):
                 counts["skipped"] += 1
 
+    def write_once(given: dict[str, list[str]]) -> tuple[dict[str, str], set[tuple[str, str]]]:
+        """Each key's fact, the last of its values the store accepts, and the refusals.
+
+        Written once, before any episode: a write that changes a value retires the
+        episodes that state the old one. An earlier value of a key with a fact goes to
+        the store only when its checks refuse it, so the store logs that refusal as
+        before; its other refusals (a person's, a more confident or a deleted fact) do
+        not read the value, so an earlier value skipped here is one it would accept.
+        """
+        facts: dict[str, str] = {}
+        refused: set[tuple[str, str]] = set()
+        for key, values in given.items():
+            for value in reversed(values):
+                if key in facts and self.validate_semantic(key, value, 0.85, "migration") is None:
+                    continue
+                if self.set_semantic(key, value, 0.85, "migration") is None:
+                    facts[key] = value
+                else:
+                    refused.add((key, value))
+        return facts, refused
+
     # ── Preferences ──
     prefs_path = base / "preferences.md"
     if files.exists(prefs_path):
-        for text in _migration.preference_bullets(files, prefs_path):
-            # Try smart key-value extraction
-            parsed = self._parse_preference(text)
-            if parsed:
-                key, value = parsed
-                if self.set_semantic(key, value, 0.85, "migration") is None:
+        # Read whole before any write: a file that does not decode costs only itself.
+        try:
+            bullets = list(_migration.preference_bullets(files, prefs_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(prefs_path, counts)
+            bullets = []
+        parsed = [(text, self._parse_preference(text)) for text in bullets]
+        given: dict[str, list[str]] = {}
+        for _, pair in parsed:
+            if pair:
+                given.setdefault(pair[0], []).append(pair[1])
+        facts, refused = write_once(given)
+        for text, pair in parsed:
+            # The fact, or an earlier value a later bullet restates. Another "I prefer" value
+            # is a preference of its own, kept as an episode like a keyless or refused one.
+            if pair and pair[0] in facts and pair not in refused:
+                if pair[1] == facts[pair[0]] or pair[0] != _migration.GENERAL_PREFERENCE_KEY:
                     counts["semantic"] += 1
                     continue
             # Fallback: write as episodic
@@ -248,18 +317,32 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Projects ──
     proj_path = base / "projects.md"
     if files.exists(proj_path):
-        for kind, text, project in _migration.project_entries(files, proj_path):
-            if kind == "project":
-                if self.set_semantic("project.name", text, 0.85, "migration") is None:
-                    counts["semantic"] += 1
-                else:
-                    counts["skipped"] += 1
-            elif text and self.write_episodic(
-                text,
-                embedding=self._try_embed(text),
+        try:
+            entries = list(_migration.project_entries(files, proj_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(proj_path, counts)
+            entries = []
+        facts, refused = write_once(
+            {"project.name": [text for kind, text, _ in entries if kind == "project"]}
+        )
+        for kind, text, rest in entries:
+            if kind != "project":
+                episode, tag = text, rest
+            elif text == facts.get("project.name"):
+                counts["semantic"] += 1
+                continue
+            elif ("project.name", text) in refused:
+                counts["skipped"] += 1
+                continue
+            else:
+                # Another project's name is the fact: this one's whole bullet is an episode.
+                episode, tag = rest, _migration.project_slug(text)
+            if episode and self.write_episodic(
+                episode,
+                embedding=self._try_embed(episode),
                 importance=0.5,
                 source="migration",
-                tags=["project", project],
+                tags=["project", tag],
             ):
                 counts["episodic"] += 1
             else:
@@ -353,7 +436,7 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
             if self.write_episodic(
                 entry["text"],
                 embedding=self._try_embed(entry["text"]),
-                importance=float(entry.get("importance", 0.5)),
+                importance=_import_importance(entry.get("importance", IMPORT_IMPORTANCE_DEFAULT)),
                 source=entry.get("source", "import"),
                 tags=(
                     json.loads(entry["tags"])
@@ -398,30 +481,57 @@ def promote_episodic_patterns(
     clusters = _migration.cluster_episodes(rows, min_sim)
 
     # Promote clusters with min_count+ members
+    candidates = []
     for members in clusters.values():
         if len(members) < min_count:
             continue
-        canonical = max(members, key=lambda m: len(m["text"]))
+        canonical = max(members, key=lambda m: (len(m["text"]), m["text"]))
         text = canonical["text"]
 
         key = self._infer_semantic_key(text)
         if not key:
             continue
+        candidates.append((key, self._extract_value_from_text(text), canonical, members))
 
-        value = self._extract_value_from_text(text)
-        # ``derived_from`` names the episode this fact was synthesized out of.
-        # The cluster's own rows are tombstoned immediately below, so without it
-        # the promoted fact is the only surviving trace and nothing records what
-        # it came from -- the one provenance question a reader of a promoted row
-        # actually asks. The canonical member is the representative the cluster
-        # was collapsed onto.
-        reject = self.set_semantic(
-            key,
-            value,
-            0.9,
-            "promotion",
-            facets=memory_schema.MemoryFacets(derived_from=str(canonical["id"])),
-        )
+    # Every "user prefers" cluster infers one key, and so does every tool fact of a project,
+    # so the first cluster written holds the key: the largest, then the least value, never
+    # the row order.
+    candidates.sort(key=lambda c: (-len(c[3]), c[1]))
+    for key, value, canonical, members in candidates:
+        reject: tuple[SemanticRejectCode, str] | None
+        # Read before the value: a write that lands after it fails this one's revision check.
+        with self._db_lock:
+            revision = record_meta.get_record_metadata(self.db, f"key:{key}").get("revision", 0)
+        held = self.get_semantic(key)
+        if (
+            held is not None
+            and held["source"] != "user_explicit"
+            and not _semantic._is_degenerate_value_json(held["value_json"])
+            and not _semantic._json_value_equal(
+                held["value_json"], json.dumps(value, ensure_ascii=False)
+            )
+            and self.validate_semantic(key, value, 0.9, "promotion") is None
+        ):
+            # Another value is a fact of its own, from this pass or an earlier one, so this
+            # cluster keeps its episodes as migrate_from_markdown keeps an extra "I prefer"
+            # value. A value a person set, or one the store's checks refuse, still goes to
+            # the store below, which refuses the write and records why.
+            reject = (SemanticRejectCode.CONFLICT, "the key holds another value")
+        else:
+            # ``derived_from`` names the episode this fact was synthesized out of.
+            # The cluster's own rows are tombstoned immediately below, so without it
+            # the promoted fact is the only surviving trace and nothing records what
+            # it came from -- the one provenance question a reader of a promoted row
+            # actually asks. The canonical member is the representative the cluster
+            # was collapsed onto.
+            reject = self.set_semantic(
+                key,
+                value,
+                0.9,
+                "promotion",
+                facets=memory_schema.MemoryFacets(derived_from=str(canonical["id"])),
+                expected_revision=revision,
+            )
         if reject is None:
             promoted += 1
             for m in members:

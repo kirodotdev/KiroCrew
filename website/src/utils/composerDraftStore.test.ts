@@ -157,14 +157,17 @@ describe('composerDraftStoreFor', () => {
   })
 
   it('survives a refusing sessionStorage through the in-memory twin, and never throws', () => {
-    const original = window.sessionStorage.setItem
+    // Put back the exact prior descriptor, or remove the own property this test
+    // added: an own setItem left behind hides a later spy on Storage.prototype.
+    const original = Object.getOwnPropertyDescriptor(window.sessionStorage, 'setItem')
     Object.defineProperty(window.sessionStorage, 'setItem', { configurable: true, value: () => { throw new Error('QuotaExceeded') } })
     try {
       const store = composerDraftStoreFor('mc-artifact-composer-draft:full')
       expect(() => store.write('kept', 'delta', 3)).not.toThrow()
       expect(store.read('delta', 3)).toBe('kept')
     } finally {
-      Object.defineProperty(window.sessionStorage, 'setItem', { configurable: true, value: original })
+      if (original) Object.defineProperty(window.sessionStorage, 'setItem', original)
+      else Reflect.deleteProperty(window.sessionStorage, 'setItem')
     }
   })
 

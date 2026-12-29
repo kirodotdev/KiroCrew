@@ -27,6 +27,8 @@ build is SKIPPED instead, leaving the shipped dashboard in place.
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -559,6 +561,38 @@ def test_discard_path_still_removes_a_real_tree_and_a_plain_file(tmp_path):
 
     assert not tree.exists()
     assert not plain.exists()
+
+
+def test_discard_path_logs_one_counted_line_when_a_staged_copy_survives(
+    tmp_path, monkeypatch, caplog
+):
+    """A copy only partly removed is logged with a count and no path; a clean one is not."""
+    clean = tmp_path / ".dist.clean"
+    (clean / "assets").mkdir(parents=True)
+    (clean / "assets" / "a.js").write_text("x", encoding="utf-8")
+    stuck = tmp_path / ".dist.stuck"
+    (stuck / "assets").mkdir(parents=True)
+    for name in ("a.js", "b.js"):
+        (stuck / "assets" / name).write_text("x", encoding="utf-8")
+    real_unlink = os.unlink
+
+    def _refuse(path, *args, **kwargs):
+        if os.fspath(path).endswith(".js"):
+            raise PermissionError(13, "denied", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    with caplog.at_level(logging.WARNING):
+        frontend._discard_path(clean)
+        assert not clean.exists()
+        monkeypatch.setattr(os, "unlink", _refuse)
+        frontend._discard_path(stuck)
+    monkeypatch.setattr(os, "unlink", real_unlink)
+
+    assert stuck.is_dir()
+    # Two refused files, then assets/ and the copy itself left non-empty.
+    assert [r.getMessage() for r in caplog.records] == [
+        "Cannot remove 4 entries of a staged dashboard copy"
+    ]
 
 
 def test_edition_configured_tracks_the_env_var(monkeypatch):

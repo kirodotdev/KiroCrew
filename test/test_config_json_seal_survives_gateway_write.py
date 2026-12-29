@@ -15,17 +15,20 @@ refuses, and that a real swap of the name still refuses.
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import json
 import os
 import stat
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from test_sandbox_launcher_program import CoveringLibc, identity, launch, payload, refusal
 
 from kiro_crew import sandbox_launcher_program
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import loader_document
 from kiro_crew.config import write_provenance as wp
 from kiro_crew.sandbox_aliases import _referent_identity
@@ -72,8 +75,10 @@ def _vouched() -> dict[str, object]:
     return {"record": record, "nonce": nonce, "names": list(names)}
 
 
-def _seal(tmp_path: Path, sealed: Path, carried: list[int]) -> tuple[str | None, CoveringLibc]:
-    libc = CoveringLibc()
+def _seal(
+    tmp_path: Path, sealed: Path, carried: list[int], libc: CoveringLibc | None = None
+) -> tuple[str | None, CoveringLibc]:
+    libc = libc or CoveringLibc()
     plan = payload(
         readonly_dirs=[str(sealed)],
         required_mask_targets=[str(sealed)],
@@ -480,7 +485,9 @@ def test_the_rendered_launcher_carries_the_record_descriptor(_home: Path) -> Non
     record = rendered_payload(script)["published_file_record"]
     assert record["record"] == str(_home / "config-provenance" / "published")
     assert record["nonce"] == wp._NONCE
-    assert set(record["names"]) == {str(_home / "config.json"), str(_home / "config.local.json")}
+    assert set(record["names"]) == {str(_home / leaf) for leaf in wp.PUBLISHED_LEAVES}
+    assert str(_home / "mcp.json") in record["names"]
+    assert str(_home / "refresh_chains.json") in record["names"]
 
 
 def test_a_real_spawn_plan_carries_the_record_and_the_config_identity(
@@ -503,3 +510,110 @@ def test_a_real_spawn_plan_carries_the_record_and_the_config_identity(
     assert plan["mask_occupants"][config][:2] == list(identity(_home / "config.json"))
     assert plan["published_file_record"]["nonce"] == wp._NONCE
     assert config in plan["published_file_record"]["names"]
+
+
+class _SavingLibc(CoveringLibc):
+    """A libc during whose binds of the sealed file another save lands.
+
+    *save* runs before each of the first *times* binds, which then fail with ``ENOENT`` as
+    the kernel's do for a file no name reaches any more, or, with *after*, once they are
+    placed.
+    """
+
+    def __init__(self, save: Callable[[], None], *, times: int = 1, after: bool = False) -> None:
+        super().__init__()
+        self.save, self.times, self.after = save, times, after
+        self.binds = 0
+
+    def bound(self, source, target, fstype, flags):  # noqa: ANN001, ANN201
+        if flags == sandbox_launcher_program._MS_BIND:
+            self.binds += 1
+            if self.binds <= self.times:
+                self.save()
+                if not self.after:
+                    ctypes.set_errno(errno.ENOENT)
+                    return -1
+        return super().bound(source, target, fstype, flags)
+
+
+def _remounted(libc: CoveringLibc) -> list[tuple[int, int] | None]:
+    """The files *libc* made read-only."""
+    return [c.target_id for c in libc.calls if c.flags & sandbox_launcher_program._MS_REMOUNT]
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before-the-bind", "before-the-remount"])
+def test_a_gateway_save_while_the_seal_is_placed_seals_the_new_file(
+    tmp_path: Path, _home: Path, after: bool
+) -> None:
+    sealed = _home / "config.json"
+    libc = _SavingLibc(lambda: _gateway_write(_home), after=after)
+
+    reason, _ = _seal(tmp_path, sealed, _as_the_pass_records_it(sealed), libc)
+
+    assert reason is None, f"a routine config write refused the spawn: {reason}"
+    assert libc.binds == 2
+    assert _remounted(libc) == [identity(sealed)]
+
+
+def test_a_gateway_save_while_the_record_is_read_seals_the_new_file(
+    tmp_path: Path, _home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record then lists the newer file, not the one the launcher holds."""
+    sealed = _home / "config.json"
+    carried = _as_the_pass_records_it(sealed)
+    _gateway_write(_home)
+    real_read = sandbox_launcher_program._read_published_record
+    reads: list[int] = []
+
+    def _read(record: dict) -> object:
+        reads.append(1)
+        if len(reads) == 1:
+            _gateway_write(_home)
+        return real_read(record)
+
+    monkeypatch.setattr(sandbox_launcher_program, "_read_published_record", _read)
+    reason, libc = _seal(tmp_path, sealed, carried)
+
+    assert reason is None, f"a routine config write refused the spawn: {reason}"
+    assert len(reads) > 1
+    assert _remounted(libc) == [identity(sealed)]
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before-the-bind", "before-the-remount"])
+def test_a_file_the_gateway_did_not_save_still_refuses_while_the_seal_is_placed(
+    tmp_path: Path, _home: Path, after: bool
+) -> None:
+    sealed = _home / "config.json"
+
+    def _swap() -> None:
+        replace_with_retry(sealed, sealed.with_name("config.json.moved"))
+        sealed.write_text("{}", encoding="utf-8")
+
+    libc = _SavingLibc(_swap, after=after)
+    reason, _ = _seal(tmp_path, sealed, _as_the_pass_records_it(sealed), libc)
+
+    assert reason is not None and "DIFFERENT object" in reason
+    assert libc.binds == 1
+    assert _remounted(libc) == []
+
+
+def test_a_save_during_every_try_refuses(tmp_path: Path, _home: Path) -> None:
+    sealed = _home / "config.json"
+    libc = _SavingLibc(lambda: _gateway_write(_home), times=99)
+
+    reason, _ = _seal(tmp_path, sealed, _as_the_pass_records_it(sealed), libc)
+
+    assert reason is not None and "exposing read-only path" in reason
+    assert libc.binds == sandbox_launcher_program._SEAL_ATTEMPTS
+    assert _remounted(libc) == []
+
+
+def test_a_bind_the_host_refuses_is_not_tried_again(tmp_path: Path, _home: Path) -> None:
+    """The name reaches the same file as before the try, so nothing got in between."""
+    sealed = _home / "config.json"
+    libc = _SavingLibc(lambda: None, times=99)
+
+    reason, _ = _seal(tmp_path, sealed, _as_the_pass_records_it(sealed), libc)
+
+    assert reason is not None and "exposing read-only path" in reason
+    assert libc.binds == 1

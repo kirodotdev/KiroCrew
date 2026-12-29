@@ -9,7 +9,9 @@ in :data:`GAPS` instead of being drawn.
 
 Pure functions over row dicts (``role``, ``content``, ``ts``, ``meta``), so the
 derivation is tested without a gateway; the route in
-``dashboard/handlers/crew_workers.py`` feeds it the live slots' windows.
+``dashboard/handlers/crew_workers.py`` feeds it the live slots' windows. The one
+reader of files is :func:`add_billed_credits`, which takes a lane's credits from the
+per-turn usage store, since the rows miss a turn that left no reply.
 """
 
 from __future__ import annotations
@@ -17,8 +19,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
+
+from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, TURN_OPENING_INJECT_KINDS
+from kiro_crew.tool_row_prefix import strip_tool_row_lead, tool_row_kind
 
 #: Bar kinds, in the legend's order.
 KIND_TURN = "turn"
@@ -88,6 +93,32 @@ _CREATE_TOOLS = frozenset({"session_create"})
 #: The one-call dispatch: it opens the session and seeds it ``via session_send``.
 _DISPATCH_TOOLS = frozenset({"work_dispatch"})
 _QUESTION_TOOLS = frozenset({"ask_question"})
+#: The roles whose row opens a turn, as the transcript groups turns: a person's or
+#: a peer's message, an autonudge or monitor wake, a sub-agent's completion. An
+#: ``inject`` row opens one when its kind dispatched new work.
+_TURN_OPENER_ROLES = frozenset({"user", "nudge", "subagent"})
+#: ``responsive_chat.QUEUED_ROW_META_KEY``: a Bot chat's waiting send, whose row is
+#: written where the person sent it, inside the running turn, so it never opens
+#: one (``opensRunTurn`` in ``website/src/pages/chat/groupDisplayItems.ts`` reads
+#: it the same way). shortcut: the send's own turn reuses that row when it drains,
+#: so it has no opener row: it draws no bar while it runs, or, after a turn that
+#: left no reply, extends that turn's bar. Drawing it needs the drain's start.
+_QUEUED_ROW_KEY = "queuedEntryId"
+
+
+def _opens_turn(role: Any, meta: dict[str, Any]) -> bool:
+    """Whether a row of *role* with *meta* is the row that started a turn.
+
+    A steer (``meta.steer``) lands inside a turn and stays after a take-back, so it
+    opens none, and neither does a waiting send (``_QUEUED_ROW_KEY``). Any other
+    opener starts a new turn even when the last one recorded no end (a turn that
+    ended on tool calls writes no reply row and no stats).
+    """
+    if meta.get("steer") is True or meta.get(_QUEUED_ROW_KEY):
+        return False
+    if role in _TURN_OPENER_ROLES:
+        return True
+    return role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
 
 
 def parse_ts(value: Any) -> datetime | None:
@@ -103,6 +134,16 @@ def parse_ts(value: Any) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _instant(iso: str) -> datetime:
+    """The instant an ``_iso`` start names, to order bars and links by.
+
+    Text order is not time order once a transcript holds two UTC offsets (the clocks
+    went back). Every start is ``_iso`` of an aware datetime, so it always parses; the
+    earliest instant stands in for one that did not, so a sort key never raises.
+    """
+    return parse_ts(iso) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _meta(row: dict[str, Any]) -> dict[str, Any]:
@@ -126,8 +167,7 @@ def tool_name(row: dict[str, Any]) -> str:
 
 def _tool_label(row: dict[str, Any]) -> str:
     text = _content(row)
-    body = text[1:] if text[:1] in ("🔧", "✅", "🚫") else text
-    return body.strip()[:_LABEL_RAW_MAX]
+    return strip_tool_row_lead(text).strip()[:_LABEL_RAW_MAX]
 
 
 def _tool_arg(row: dict[str, Any], name: str) -> str:
@@ -152,8 +192,12 @@ def send_target(row: dict[str, Any]) -> str:
     return _tool_arg(row, "target")
 
 
+# Rows lead with "Error: "; history written before that led with U+274C.
+_FAILURE_LEADS = ("Error: ", "\u274c")  # emoji-ok: old saved lead
+
+
 def _is_failure(row: dict[str, Any]) -> bool:
-    return row.get("role") == "error" or _content(row).startswith("❌")
+    return row.get("role") == "error" or _content(row).startswith(_FAILURE_LEADS)
 
 
 def _credits(row: dict[str, Any]) -> float:
@@ -213,7 +257,7 @@ def derive_lane(
     timed.sort(key=lambda pair: pair[0])
     open_end = now if (running or waiting_now) else None
 
-    # Row indexes by tool_call_id, built once, so finding a call's ✅ row is a
+    # Row indexes by tool_call_id, built once, so finding a call's Approved: row is a
     # lookup instead of a scan to the end of the window for every tool row.
     tcids: list[str] = []
     by_tcid: dict[str, list[int]] = {}
@@ -255,6 +299,20 @@ def derive_lane(
     for index, (ts, row) in enumerate(timed):
         role = row.get("role")
         meta = _meta(row)
+        if _opens_turn(role, meta):
+            turn_open_at = ts
+        elif (
+            turn_open_at is None
+            and role == "inject"
+            and meta.get("injectKind") in _TURN_CONTINUING_INJECT_KINDS
+        ):
+            # A Resume or an automatic retry continues the turn above it. When that
+            # turn already ended (an error row, a recorded reply), the run it
+            # dispatched starts here. shortcut: a turn that left no recorded end (a
+            # hard kill, or one that ended on tool calls) still has its opener set,
+            # so the resumed run extends that bar over the gap; telling them apart
+            # needs a recorded end.
+            turn_open_at = ts
         if role in ("user", "steer"):
             # Only the envelope the server prepends, on a row no person typed: a
             # person's own row carries the human-turn marker, so typing the envelope
@@ -264,10 +322,6 @@ def derive_lane(
                 seeds.append(
                     {"ts": _iso(ts), "from": seed.group("sender"), "via": seed.group("via")}
                 )
-            if turn_open_at is None and role == "user":
-                # A steer row lands inside a turn (and stays after a take-back), so
-                # it never opens one: only the row that started a turn does.
-                turn_open_at = ts
             continue
         if role == "assistant":
             elapsed = _elapsed_ms(row)
@@ -290,7 +344,7 @@ def derive_lane(
                 {"kind": MARK_FAILED, "ts": _iso(ts), "label": _content(row)[:_LABEL_RAW_MAX]}
             )
             if role == "error":
-                # An error row ends the turn it broke; the next user row opens a new one.
+                # An error row ends the turn it broke; the next opener starts a new one.
                 turn_open_at = None
             continue
         if role == "permission":
@@ -304,11 +358,12 @@ def derive_lane(
         tcid: str = raw_tcid if isinstance(raw_tcid, str) else ""
         text = _content(row)
         name = tool_name(row)
-        if text.startswith("🚫"):
+        row_kind = tool_row_kind(text)
+        if row_kind == "refused":
             marks.append({"kind": MARK_REFUSED, "ts": _iso(ts), "label": _tool_label(row)})
             continue
         if tcid and tcid in seen_tcids:
-            # The ✅ row of a call already drawn from its 🔧 row.
+            # The Approved: row of a call already drawn from its Tool: row.
             continue
         if tcid:
             seen_tcids.add(tcid)
@@ -327,14 +382,14 @@ def derive_lane(
             sends.append({"ts": _iso(ts), "to": title, "via": "dispatch"})
         approved: datetime | None = None
         end_index = index
-        if tcid and text.startswith("🔧"):
-            # The call's next row, if any: a ✅ there is the approval.
+        if tcid and row_kind == "call":
+            # The call's next row, if any: an Approved: row there is the approval.
             later = next((j for j in by_tcid.get(tcid, ()) if j > index), None)
-            if later is not None and _content(timed[later][1]).startswith("✅"):
+            if later is not None and tool_row_kind(_content(timed[later][1])) == "approved":
                 approved, end_index = timed[later][0], later
         start = ts
         if approved is not None and approved > ts:
-            # The ✅ row is written when the person approves: 🔧 -> ✅ is the wait.
+            # The Approved: row is written when the person approves: Tool: -> Approved: is the wait.
             bars.append(_bar(KIND_WAITING, ts, approved, END_RECORDED, _tool_label(row)))
             start = approved
         kind = KIND_WAITING if name in _QUESTION_TOOLS else KIND_TOOL
@@ -348,7 +403,7 @@ def derive_lane(
     if turn_open_at is not None and open_end is not None:
         bars.append(_bar(KIND_TURN, turn_open_at, open_end, END_NOW))
 
-    bars.sort(key=lambda bar: bar["start"])
+    bars.sort(key=lambda bar: _instant(bar["start"]))
     dropped = max(0, len(bars) - MAX_SEGMENTS_PER_LANE)
     if dropped:
         bars = bars[dropped:]
@@ -447,7 +502,7 @@ def handoffs(lanes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "end": _iso(landed),
                 }
             )
-    out.sort(key=lambda link: link["start"])
+    out.sort(key=lambda link: _instant(link["start"]))
     return out
 
 
@@ -465,6 +520,31 @@ def redact_labels(lane: dict[str, Any], redact: Any) -> dict[str, Any]:
             limit = FAILED_LABEL_MAX if item.get("kind") == MARK_FAILED else LABEL_MAX
             item["label"] = str(redact(label))[:limit]
     return lane
+
+
+def add_billed_credits(lanes: list[dict[str, Any]], *, now: datetime) -> None:
+    """Raise each lane's ``credits`` to what the usage store billed its slot. IN PLACE.
+
+    A transcript's ``meta.turn_stats`` sits on the turn's reply row only, so a turn
+    that ends on tool calls with no reply (a conductor turn that stops after
+    ``autonudge_stop``) adds nothing from the rows. The per-turn usage rows
+    (``<data home>/usage/tokens``) record every billed turn when it ends, reply or
+    not; they are summed from the lane's first loaded row on, the same window the
+    rows cover, and the window ends at *now* so it spans exactly that interval.
+    The larger figure wins, so a lane whose store holds nothing keeps what its
+    rows recorded. Reads files: call it off the event loop.
+    """
+    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+
+    until = now.timestamp()
+    for lane in lanes:
+        since = parse_ts(lane.get("first_ts"))
+        if since is None:
+            continue
+        days = max((now - since).total_seconds(), 0.0) / 86400
+        usage = slot_turn_usage(str(lane["key"]), days, until=until)
+        billed = sum(float(row.get("credits") or 0.0) for row in usage)
+        lane["credits"] = round(max(float(lane.get("credits") or 0.0), billed), 4)
 
 
 def summarize(lanes: list[dict[str, Any]], *, now: datetime, live: bool) -> dict[str, Any]:

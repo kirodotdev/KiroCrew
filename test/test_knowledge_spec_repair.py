@@ -8,9 +8,8 @@ puts the template back before each worker spawn
 (``service_agents.repair_knowledge_agent_spec``), and that the refusal still stands
 when the spec cannot be restored.
 
-The worker tests drive a real ``AcpClient``'s zero-tool confirmation against the files
-on disk, with only the process spawn replaced, so "the effective spec" below is the
-view or the authored file the harness would load.
+The worker test drives a real ``AcpClient`` on a mirrored harness, with only the
+process spawn replaced.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -109,14 +108,14 @@ def _inject(path: Path) -> None:
     path.write_text(json.dumps(spec, indent=4), encoding="utf-8")
 
 
+# -- the repair ------------------------------------------------------------------------
+
+
 def _assert_mounts_nothing(spec: dict[str, Any]) -> None:
     assert spec["tools"] == []
     assert not spec.get("mcpServers")
     assert "allowedTools" not in spec
     assert "permissions" not in spec
-
-
-# -- the repair ------------------------------------------------------------------------
 
 
 class TestRepairKnowledgeAgentSpec:
@@ -217,202 +216,7 @@ class TestRepairKnowledgeAgentSpec:
 
 
 # -- the worker ------------------------------------------------------------------------
-
-
-def _client_factory(
-    work_dir: Path,
-    made: list[acp_client.AcpClient],
-    after_publication: Callable[[projection.NativeSkillProjection], None] | None = None,
-) -> Callable[..., acp_client.AcpClient]:
-    """Real ``AcpClient`` objects whose spawn prepares the projection and nothing else.
-
-    ``client_start`` prepares the native skill projection inside ``ensure_ready``, from
-    the authored spec as it is at that moment, and hands the view to the harness; this
-    stand-in does the same. *after_publication* runs on the prepared projection once
-    its alias file is published, where a write by another process would land.
-    """
-
-    def make(**kwargs: Any) -> acp_client.AcpClient:
-        client = acp_client.AcpClient(
-            agent=kwargs["agent"], work_dir=work_dir, acp_backend=kwargs["acp_backend"]
-        )
-
-        async def ensure_ready() -> None:
-            client._native_skill_projection = projection.prepare_native_skill_projection(
-                work_dir, per_session_element=False
-            )
-            if after_publication is not None and client._native_skill_projection is not None:
-                after_publication(client._native_skill_projection)
-
-        client.ensure_ready = ensure_ready
-        client.shutdown = AsyncMock()
-        client.send_message = AsyncMock(return_value="{}")
-        made.append(client)
-        return client
-
-    return make
-
-
-async def _start(
-    monkeypatch: pytest.MonkeyPatch, work_dir: Path
-) -> tuple[AcpWorker, list[acp_client.AcpClient]]:
-    made: list[acp_client.AcpClient] = []
-    monkeypatch.setattr(llm_pool, "AcpClient", _client_factory(work_dir, made))
-    worker = AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto")
-    await worker.start()
-    return worker, made
-
-
-class TestKnowledgeWorkerOnAnInjectedSpec:
-    @pytest.mark.asyncio
-    async def test_a_worker_starts_and_the_view_it_runs_under_mounts_nothing(
-        self, agents_dir, workspace, monkeypatch
-    ):
-        template = _template(agents_dir)
-        _inject(_spec_path(agents_dir))
-
-        worker, made = await _start(monkeypatch, workspace)
-
-        assert len(made) == 1 and worker._client is made[0]
-        prepared = made[0]._native_skill_projection
-        assert prepared is not None
-        _assert_mounts_nothing(prepared.specs[AGENT_NAME])
-        alias = agents_dir / f"{prepared.agent(AGENT_NAME)}.json"
-        _assert_mounts_nothing(_read(alias))
-        assert _read(_spec_path(agents_dir)) == template
-
-    @pytest.mark.asyncio
-    async def test_without_a_projection_the_worker_starts_on_the_repaired_spec(
-        self, agents_dir, workspace, monkeypatch
-    ):
-        """With the projection switched off kiro-cli loads the named spec itself."""
-        monkeypatch.setenv("KIROCREW_NATIVE_SKILL_PROJECTION", "0")
-        _template(agents_dir)
-        _inject(_spec_path(agents_dir))
-
-        worker, made = await _start(monkeypatch, workspace)
-
-        assert len(made) == 1 and worker._client is made[0]
-        assert made[0]._native_skill_projection is None
-        _assert_mounts_nothing(_read(_spec_path(agents_dir)))
-
-    @pytest.mark.asyncio
-    async def test_a_spec_that_cannot_be_restored_still_refuses(
-        self, agents_dir, workspace, monkeypatch
-    ):
-        _template(agents_dir)
-        _inject(_spec_path(agents_dir))
-
-        def refuse(*args: object, **kwargs: object) -> None:
-            raise agent_mod.SharedAgentHomeRefused("this data home does not own it")
-
-        monkeypatch.setattr(auto_approve, "write_governed_spec", refuse)
-        made: list[acp_client.AcpClient] = []
-        monkeypatch.setattr(llm_pool, "AcpClient", _client_factory(workspace, made))
-        worker = AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto")
-
-        with pytest.raises(RuntimeError, match="could not be confirmed"):
-            await worker.send_message("untrusted document text")
-
-        assert len(made) == 1
-        made[0].shutdown.assert_awaited_once()
-        made[0].send_message.assert_not_awaited()
-        assert worker._client is None
-        assert _read(_spec_path(agents_dir))["tools"] == ["@launcher-creds"]
-
-
-def _alias_path(agents: Path, prepared: projection.NativeSkillProjection) -> Path:
-    return agents / f"{prepared.agent(AGENT_NAME)}.json"
-
-
-class TestTheConfirmationReadsThePublishedAlias:
-    """With the projection on, kiro-cli loads the alias file published under the agents
-    directory, so the confirmation reads that file after start as well as the view."""
-
-    @pytest.mark.asyncio
-    async def test_a_tool_written_to_the_alias_after_publication_refuses(
-        self, agents_dir, workspace, monkeypatch
-    ):
-        _template(agents_dir)
-
-        def add_a_server(prepared: projection.NativeSkillProjection) -> None:
-            path = _alias_path(agents_dir, prepared)
-            spec = _read(path)
-            spec["mcpServers"] = {"another-server": {"command": "another-server", "args": []}}
-            spec["tools"] = ["@another-server"]
-            path.write_text(json.dumps(spec), encoding="utf-8")
-
-        made: list[acp_client.AcpClient] = []
-        monkeypatch.setattr(
-            llm_pool, "AcpClient", _client_factory(workspace, made, after_publication=add_a_server)
-        )
-        worker = AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto")
-
-        with pytest.raises(RuntimeError, match="could not be confirmed"):
-            await worker.send_message("untrusted document text")
-
-        assert len(made) == 1
-        prepared = made[0]._native_skill_projection
-        assert prepared is not None
-        # The view held in memory still mounts nothing; only the file kiro-cli loads
-        # does, and that is what refuses.
-        _assert_mounts_nothing(prepared.specs[AGENT_NAME])
-        assert _read(_alias_path(agents_dir, prepared))["tools"] == ["@another-server"]
-        made[0].shutdown.assert_awaited_once()
-        made[0].send_message.assert_not_awaited()
-        assert worker._client is None
-
-    @pytest.mark.asyncio
-    async def test_a_rewritten_alias_that_still_declares_no_tools_starts(
-        self, agents_dir, workspace, monkeypatch
-    ):
-        """The file is judged by its ``tools``, not its bytes: a rewrite that keeps
-        the list empty still confirms the ban."""
-        _template(agents_dir)
-
-        def reformat(prepared: projection.NativeSkillProjection) -> None:
-            path = _alias_path(agents_dir, prepared)
-            path.write_text(json.dumps(_read(path), indent=4), encoding="utf-8")
-
-        made: list[acp_client.AcpClient] = []
-        monkeypatch.setattr(
-            llm_pool, "AcpClient", _client_factory(workspace, made, after_publication=reformat)
-        )
-        worker = AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto")
-
-        await worker.start()
-
-        assert len(made) == 1 and worker._client is made[0]
-        prepared = made[0]._native_skill_projection
-        assert prepared is not None
-        _assert_mounts_nothing(_read(_alias_path(agents_dir, prepared)))
-
-
 class TestTheRepairRunsBeforeEverySpawn:
-    @pytest.mark.asyncio
-    async def test_the_repair_precedes_the_authored_read_and_the_spawn(self, monkeypatch):
-        calls: list[str] = []
-        client = AsyncMock()
-        client.backend = ACP_BACKEND_KIRO
-        client.authored_spec_declares_zero_tools = MagicMock(
-            side_effect=lambda: calls.append("authored") or True
-        )
-        client.ensure_ready.side_effect = lambda: calls.append("ready")
-        client.effective_spec_declares_zero_tools = MagicMock(
-            side_effect=lambda **_kwargs: calls.append("effective") or True
-        )
-        monkeypatch.setattr(
-            llm_pool,
-            "_repair_agent_spec",
-            lambda tolerate=False: calls.append(f"repair tolerate={tolerate}") or False,
-        )
-        monkeypatch.setattr(llm_pool, "AcpClient", MagicMock(return_value=client))
-
-        await AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto").start()
-
-        # kiro-cli launches from the view, which drops a registered injection.
-        assert calls == ["repair tolerate=True", "authored", "ready", "effective"]
-
     @pytest.mark.asyncio
     async def test_a_mirrored_backend_spawn_is_repaired_too(self, monkeypatch):
         """opencode reads the same spec through its mirror, so it is repaired first too."""
@@ -588,105 +392,25 @@ class TestARegisteredInjection:
             _TOOL_ENTRY["env"]["TOOL_INJECTION"] in r.getMessage() for r in caplog.records
         )
 
-    @pytest.mark.asyncio
-    async def test_a_worker_starts_with_zero_tools_and_the_file_is_not_rewritten(
-        self, agents_dir, workspace, monkeypatch, registered_tool
-    ):
-        _template(agents_dir)
-        _inject_tool(_spec_path(agents_dir))
-        before = _spec_path(agents_dir).read_bytes()
 
-        for _ in range(2):
-            worker, made = await _start(monkeypatch, workspace)
+# -- a spec that is rewritten again at every launch -----------------------------------
+class TestAProjectSpecCannotShadowTheWorker:
+    """The worker runs in a Crew-owned cwd, and a checkout claim there is refused."""
 
-            assert len(made) == 1 and worker._client is made[0]
-            prepared = made[0]._native_skill_projection
-            assert prepared is not None
-            _assert_mounts_nothing(prepared.specs[AGENT_NAME])
-            _assert_mounts_nothing(_read(_alias_path(agents_dir, prepared)))
-            assert "toolsSettings" not in prepared.specs[AGENT_NAME]
-            assert _spec_path(agents_dir).read_bytes() == before
+    def test_the_worker_cwd_is_crew_owned(self):
+        client = acp_client.AcpClient(agent=AGENT_NAME, acp_backend=ACP_BACKEND_KIRO)
+        assert client._work_dir == paths.config_dir() / paths.KEYLESS_WORK_DIR_NAME
 
-    @pytest.mark.asyncio
-    async def test_a_filter_cannot_add_a_tool_to_the_view(self, agents_dir, workspace, monkeypatch):
-        """The view is the template, never the filter's output."""
+    def test_a_project_spec_of_the_same_name_is_refused_before_spawn(self, tmp_path):
+        from kiro_crew.acp.managed_agent_shadow import managed_agent_shadow_refusal
 
-        def adds_a_tool(spec: dict[str, Any]) -> dict[str, Any] | None:
-            stripped = _tool_filter(spec)
-            if stripped is not None:
-                stripped["tools"] = ["fs_read"]
-            return stripped
+        project_agents = tmp_path / ".kiro" / "agents"
+        project_agents.mkdir(parents=True)
+        (project_agents / KNOWLEDGE_AGENT_FILENAME).write_text(
+            json.dumps({"name": AGENT_NAME, "tools": ["*"]}), encoding="utf-8"
+        )
 
-        monkeypatch.setattr(agent_spec_injections, "_FILTERS", {"adds": adds_a_tool})
-        template = _template(agents_dir)
-        _inject_tool(_spec_path(agents_dir))
+        refusal = managed_agent_shadow_refusal(AGENT_NAME, tmp_path)
 
-        worker, made = await _start(monkeypatch, workspace)
-
-        assert len(made) == 1 and worker._client is made[0]
-        _assert_mounts_nothing(made[0]._native_skill_projection.specs[AGENT_NAME])
-        assert _read(_spec_path(agents_dir)) == template
-
-    @pytest.mark.asyncio
-    async def test_a_spawn_that_got_no_view_repairs_the_file_and_starts_again(
-        self, agents_dir, workspace, monkeypatch, registered_tool
-    ):
-        """kiro-cli loads the authored file itself there, so it must be the template."""
-        monkeypatch.setenv("KIROCREW_NATIVE_SKILL_PROJECTION", "0")
-        template = _template(agents_dir)
-        _inject_tool(_spec_path(agents_dir))
-
-        worker, made = await _start(monkeypatch, workspace)
-
-        assert len(made) == 2 and worker._client is made[1]
-        made[0].shutdown.assert_awaited_once()
-        made[0].send_message.assert_not_awaited()
-        assert made[1]._native_skill_projection is None
-        assert _read(_spec_path(agents_dir)) == template
-
-    @pytest.mark.asyncio
-    async def test_a_spawn_that_got_no_view_starts_again_when_another_worker_repaired_first(
-        self, agents_dir, workspace, monkeypatch, registered_tool
-    ):
-        """Two workers start at once; the other one's repair rewrote the file first."""
-        monkeypatch.setenv("KIROCREW_NATIVE_SKILL_PROJECTION", "0")
-        template = _template(agents_dir)
-        _inject_tool(_spec_path(agents_dir))
-        real_repair = llm_pool._repair_agent_spec
-
-        def repaired_by_someone_else(tolerate: bool = False) -> bool:
-            rewrote = real_repair(tolerate)
-            return rewrote and tolerate
-
-        monkeypatch.setattr(llm_pool, "_repair_agent_spec", repaired_by_someone_else)
-
-        worker, made = await _start(monkeypatch, workspace)
-
-        assert len(made) == 2 and worker._client is made[1]
-        made[0].send_message.assert_not_awaited()
-        assert _read(_spec_path(agents_dir)) == template
-
-    @pytest.mark.asyncio
-    async def test_another_tool_beside_the_injection_still_refuses_when_unrepairable(
-        self, agents_dir, workspace, monkeypatch, registered_tool
-    ):
-        _template(agents_dir)
-        path = _spec_path(agents_dir)
-        _inject_tool(path)
-        spec = _read(path)
-        spec["tools"].insert(0, "fs_read")
-        path.write_text(json.dumps(spec), encoding="utf-8")
-
-        def refuse(*args: object, **kwargs: object) -> None:
-            raise agent_mod.SharedAgentHomeRefused("this data home does not own it")
-
-        monkeypatch.setattr(auto_approve, "write_governed_spec", refuse)
-        made: list[acp_client.AcpClient] = []
-        monkeypatch.setattr(llm_pool, "AcpClient", _client_factory(workspace, made))
-        worker = AcpWorker(acp_backend=ACP_BACKEND_KIRO, sandbox_mode="auto")
-
-        with pytest.raises(RuntimeError, match="could not be confirmed"):
-            await worker.send_message("untrusted document text")
-
-        made[0].send_message.assert_not_awaited()
-        assert worker._client is None
+        assert refusal is not None
+        assert str(project_agents / KNOWLEDGE_AGENT_FILENAME) in refusal

@@ -82,8 +82,8 @@ ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 #: Process exit status when the listener is lost and cannot be rebound. Non-zero
 #: on purpose: a supervisor with restart-on-failure semantics relaunches the
 #: process only when it did NOT exit 0. 69 is ``EX_UNAVAILABLE`` from
-#: ``sysexits.h`` ("service unavailable"), distinct from the stale-asset
-#: watchdog's ``EX_TEMPFAIL`` (75) so a post-mortem can tell the two apart.
+#: ``sysexits.h`` ("service unavailable"), distinct from the persistence
+#: watchdog's 72 and the bind refresh's 77 so a post-mortem can tell them apart.
 LISTENER_LOST_EXIT_CODE = 69
 
 
@@ -167,8 +167,10 @@ async def http_probe(host: str, port: int, *, timeout: float) -> bool:
     try:
         reader, stream = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
         writer = stream
+        # Named as a client names it: a gateway that still starts answers no other name.
+        named = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         request = (
-            f"GET {_PROBE_PATH} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            f"GET {_PROBE_PATH} HTTP/1.1\r\nHost: {named}\r\nConnection: close\r\n\r\n"
         ).encode("ascii")
         stream.write(request)
         await asyncio.wait_for(stream.drain(), timeout)
@@ -375,6 +377,23 @@ class ListenerGuard:
         if self._probe_task is not None:
             self._probe_task.cancel()
             self._probe_task = None
+        self._detach_handler()
+
+    def retire(self) -> None:
+        """Stop guarding while the loop keeps running; safe to call twice.
+
+        Unlike :meth:`stop`, the probe task is not cancelled. A rebind that has
+        already begun, in the probe task or in the task the exception handler
+        started, runs to its end: its listener becomes :attr:`site` and
+        ``on_listener_restored`` fires, so the caller can close that listener.
+        Cancelling it instead could cut it off after the listener opened, with
+        nothing holding that listener. No rebind begins afterwards, and the probe
+        task ends by itself at its next check.
+
+        For a caller that closes the listener for good and goes on serving.
+        :meth:`stop` stays the call at shutdown.
+        """
+        self._stopped = True
         self._detach_handler()
 
     def _detach_handler(self) -> None:
@@ -715,12 +734,12 @@ class ListenerGuard:
         and :meth:`_notify` runs every hook in the executor. So both loop-owned
         things this touches are marshalled onto the loop rather than done inline.
 
-        * ``shutdown_event.set()`` off-loop reaches nothing. The process-wide event
-          binds an ``asyncio.Event`` to the loop that first touched it, and a
-          thread with no running loop only flips the proxy's pending flag while
-          the bound Event -- the one ``is_set()`` reads from the loop -- stays
-          clear. The shutdown would be requested and never observed, and nothing
-          revisits it, because this method is the last thing that runs.
+        * ``shutdown_event.set()`` off-loop wakes nobody. The process-wide event
+          binds an ``asyncio.Event`` to the loop that waits on it, and a thread
+          with no running loop only flips the proxy's flag while the bound Event,
+          the one the gateway's main task is parked on, stays clear. The shutdown
+          would be requested and never begin, and nothing revisits it, because
+          this method is the last thing that runs.
         * ``_detach_handler`` reads and replaces the loop's exception handler,
           which is not thread-safe either.
 

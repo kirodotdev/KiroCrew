@@ -13,6 +13,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import _apply_user_kiro_hooks, _autoimport_kiro_hooks
@@ -63,7 +68,7 @@ def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
     monkeypatch.setattr(
         agent_mod,
         "_sel_hook_rejected",
-        lambda event, command, reason: calls.append((event, command, reason)),
+        lambda event, command, reason, **_: calls.append((event, command, reason)),
     )
     return calls
 

@@ -138,16 +138,18 @@ def configured_runtime_spawn_width() -> int | None:
     return _configured_runtime_spawn_width
 
 
-def describe_cold_start_limits(agent: object) -> str:
+def describe_cold_start_limits(agent: object, *, probe: bool = True) -> str:
     """``cold_start_concurrency=N[ (auto)] runtime_spawn_concurrency=N[ (auto)]``.
 
     Probes the host for ``"auto"`` (and fills the cache): call off the loop.
+    *probe* ``False`` describes the widths the cached reading gives, the ones
+    :func:`cached_cold_start_concurrency` sizes the queues to (loop safe).
     """
     parts = []
     for name, default, pick in (
         ("cold_start_concurrency", COLD_START_DEFAULT, 0),
         ("runtime_spawn_concurrency", RUNTIME_SPAWN_DEFAULT, 1),
     ):
-        width, auto = _resolve(agent, name, default, pick)
+        width, auto = _resolve(agent, name, default, pick, probe=probe)
         parts.append(f"{name}={width}{' (auto)' if auto else ''}")
     return " ".join(parts)

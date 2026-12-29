@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import builtins
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
+from kiro_crew import channel_transcript_migration, history_patience, history_turn_state
 from kiro_crew.channel_transcript_migration import (
     _CARRIED_META_FIELDS,
+    LeftoverCopy,
     _orphan_target_stem,
+    merge_copy,
     migrate_channel_transcripts,
 )
+from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import default_timeout
 
 CHANNEL_STEM = "slack_1785370133.085469"
 ORPHAN_STEM = f"dashboard_{CHANNEL_STEM}"
@@ -226,6 +233,25 @@ class TestMigrateChannelTranscripts:
         assert not orphan.exists()
         assert channel.read_text(encoding="utf-8") == merged
 
+    def test_a_running_turn_stays_beside_the_transcript(self, tmp_path):
+        """On the first line it would outlive the turn: only a slot save clears it there."""
+        log = ConversationLog(base_dir=tmp_path)
+        channel = tmp_path / f"{CHANNEL_STEM}.jsonl"
+        _write(channel, {}, [_msg("user", "channel", "2026-08-01T10:00:00")])
+        _write(tmp_path / f"{ORPHAN_STEM}.jsonl", {}, [_msg("user", "tab", "2026-08-01T11:00:00")])
+        state = history_turn_state.state_file(tmp_path, CHANNEL_STEM)
+        state.parent.mkdir()
+        wrote = "2026-08-01T10:30:00+00:00"
+        turn = {"v": 1, "created_at": "", "last_user_at": wrote, "turn": {"generation": 4}}
+        state.write_text(json.dumps(turn))
+        assert log.get_metadata(CHANNEL_STEM)["turn_in_flight_generation"] == 4
+
+        assert migrate_channel_transcripts(log) == 1
+
+        assert _read_lines(channel)[0]["last_user_at"] == wrote
+        assert not [key for key in _read_lines(channel)[0] if key.startswith("turn_in_flight")]
+        assert log.get_metadata(CHANNEL_STEM)["turn_in_flight_generation"] == 4
+
     def test_dashboard_born_lookalike_is_left_alone(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
         # A real dashboard session, plus a channel transcript whose name is NOT
@@ -267,6 +293,95 @@ class TestMigrateChannelTranscripts:
     def test_missing_sessions_dir_is_a_no_op(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path / "absent")
         assert migrate_channel_transcripts(log) == 0
+
+
+class TestWhatIsReadBeforeTheLocks:
+    """Every write to the chat waits for its lock, so a file that stops answering may not be
+    met under it."""
+
+    @staticmethod
+    def _pair(tmp_path: Path) -> tuple[ConversationLog, Path, Path]:
+        channel = tmp_path / f"{CHANNEL_STEM}.jsonl"
+        orphan = tmp_path / f"{ORPHAN_STEM}.jsonl"
+        _write(channel, {"title": "Slack thread"}, [_msg("user", "slack", "2026-08-01T10:00:00")])
+        _write(orphan, {"folder_id": "f1"}, [_msg("user", "tab", "2026-08-01T11:00:00")])
+        return ConversationLog(base_dir=tmp_path), channel, orphan
+
+    def test_neither_file_is_opened_under_the_lock_of_the_chat(self, tmp_path, monkeypatch):
+        log, channel, orphan = self._pair(tmp_path)
+        real = builtins.open
+        read: list[tuple[str, bool]] = []
+
+        def _open(file, *args, **kwargs):
+            if file in (channel, orphan):
+                _fd, depth, _held = ConversationLog._flock_state.get(str(channel), (0, 0, 0))
+                read.append((Path(file).stem, depth > 0))
+            return real(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", _open)
+        assert migrate_channel_transcripts(log) == 1
+        # Each is read once for the merge, and what retires the copy opens neither.
+        assert read == [(CHANNEL_STEM, False), (ORPHAN_STEM, False)]
+
+    def test_a_delete_of_the_chat_while_its_copy_is_retired_takes_the_archived_text_too(
+        self, tmp_path, monkeypatch
+    ):
+        """It leaves the text archived under the copy's name alone while the copy is there."""
+        log, channel, orphan = self._pair(tmp_path)
+        segment = tmp_path / "archive" / f"{ORPHAN_STEM}__20260801-090000.jsonl"
+        segment.parent.mkdir()
+        _write(segment, {}, [_msg("user", "older", "2026-07-31T10:00:00")])
+        deleted: list[bool] = []
+        delete = threading.Thread(
+            target=lambda: deleted.append(ConversationLog(tmp_path).delete_session(CHANNEL_STEM)),
+            daemon=True,
+        )
+        real = channel_transcript_migration.fsync_dir
+
+        def _retires(directory):
+            _fd, depth, _held = ConversationLog._flock_state.get(str(channel), (0, 0, 0))
+            delete.start()
+            if not depth:  # nothing holds it back
+                delete.join(default_timeout())
+            return real(directory)
+
+        monkeypatch.setattr(channel_transcript_migration, "fsync_dir", _retires)
+        assert migrate_channel_transcripts(log) == 1
+        delete.join(default_timeout())
+        assert not delete.is_alive(), "the delete of the chat"
+        assert (deleted, channel.exists(), orphan.exists()) == ([True], False, False)
+        assert not segment.exists()
+
+    @pytest.mark.parametrize("whose", ["the channel", "the copy"])
+    @pytest.mark.parametrize("writes", [1, 99], ids=["once", "after every read"])
+    def test_a_row_written_after_the_read_is_kept(self, tmp_path, monkeypatch, whose, writes):
+        log, channel, orphan = self._pair(tmp_path)
+        written = channel if whose == "the channel" else orphan
+        real = channel_transcript_migration._merge_what_was_read
+        late: list[str] = []
+
+        def _merge(*args, **kwargs):
+            if len(late) < writes:
+                late.append(f"late {len(late)}")
+                log.append(written.stem, "user", late[-1])
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(channel_transcript_migration, "_merge_what_was_read", _merge)
+        gone = migrate_channel_transcripts(log)
+        rows = [[m["content"] for m in log.read_messages(path.stem)] for path in (channel, orphan)]
+        if writes == 1:
+            assert (gone, rows) == (1, [["slack", "tab", "late 0"], []])
+        else:  # it gives way, and both files are as their writer left them
+            own = [["slack"], ["tab"]]
+            own[0 if written == channel else 1] += late
+            assert (gone, rows) == (0, own)
+
+    def test_a_merge_nobody_waits_for_any_more_writes_nothing(self, tmp_path):
+        log, channel, orphan = self._pair(tmp_path)
+        before = (channel.read_bytes(), orphan.read_bytes())
+        copy = LeftoverCopy(CHANNEL_STEM, ORPHAN_STEM, False)
+        assert not merge_copy(log, copy, remove=True, given_up=lambda: True)
+        assert (channel.read_bytes(), orphan.read_bytes()) == before
 
 
 class TestMetadataPrecedence:
@@ -784,3 +899,125 @@ class TestConsolidationOffset:
             "head being sliced",
             "orphan newer",
         ]
+
+
+CRON_STEM = "cron_0a1b2c3d"
+CRON_COPY_STEM = f"dashboard_{CRON_STEM}"
+CRON_RUN = [
+    _msg("user", "[cron] run 1", "2026-11-06T09:00:00+00:00"),
+    _msg("assistant", "report 1", "2026-11-06T09:00:05+00:00"),
+]
+LATER_RUN = [
+    _msg("user", "[cron] run 2", "2026-11-07T09:00:00+00:00"),
+    _msg("assistant", "report 2", "2026-11-07T09:00:05+00:00"),
+]
+TYPED_IN_COPY = [
+    _msg("user", "typed after the drift", "2026-11-06T10:00:00+00:00"),
+    _msg("assistant", "answer", "2026-11-06T10:00:05+00:00"),
+]
+
+
+class TestCronDriftCopy:
+    """A cron chat's drifted ``dashboard_cron_<id>`` copy folds back into ``cron_<id>``."""
+
+    @staticmethod
+    def _pair(
+        tmp_path: Path, copy_meta: dict | None = None, copy_rows=None, cron_meta=None
+    ) -> tuple[Path, Path]:
+        cron = tmp_path / f"{CRON_STEM}.jsonl"
+        copy = tmp_path / f"{CRON_COPY_STEM}.jsonl"
+        own_link = {"linked_session_key": "cron:0a1b2c3d"}
+        _write(cron, own_link if cron_meta is None else cron_meta, CRON_RUN + LATER_RUN)
+        rows = CRON_RUN + TYPED_IN_COPY if copy_rows is None else copy_rows
+        _write(copy, {"closed": True, "title": "My cron chat", **(copy_meta or {})}, rows)
+        return cron, copy
+
+    def test_a_closed_copy_merges_its_own_turns_once_and_is_removed(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        _, copy = self._pair(tmp_path)
+
+        # The copy's tab ran under ``dashboard:cron_0a1b2c3d``, so the session map
+        # claims that slot name; the rows, not the map, decide.
+        assert migrate_channel_transcripts(log, dashboard_slots=frozenset({CRON_STEM})) == 1
+
+        assert not copy.exists()
+        assert [m["content"] for m in log.read_messages(CRON_STEM)] == [
+            "[cron] run 1",
+            "report 1",
+            "typed after the drift",
+            "answer",
+            "[cron] run 2",
+            "report 2",
+        ]
+        meta = log.get_metadata(CRON_STEM)
+        assert meta["linked_session_key"] == "cron:0a1b2c3d"
+        assert meta["title"] == "My cron chat"
+        assert not meta.get("closed")
+        assert [row["key"] for row in log.list_sessions()] == [CRON_STEM]
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "unrelated chat sharing the stem",
+            "cron run file, not the job's own chat",
+            "tab still open",
+            "private tab",
+            "owns images",
+            "owns reply threads",
+        ],
+    )
+    def test_a_copy_that_is_not_provably_safe_is_left_alone(self, tmp_path, case):
+        log = ConversationLog(base_dir=tmp_path)
+        own_rows = [_msg("user", "my own chat", "2026-11-06T09:00:00+00:00")]
+        copy_meta = {
+            "tab still open": {"closed": False},
+            "private tab": {"memory_mode": "incognito"},
+        }.get(case)
+        cron, copy = self._pair(
+            tmp_path,
+            copy_meta=copy_meta,
+            copy_rows=own_rows if case == "unrelated chat sharing the stem" else None,
+            cron_meta={"cron_run": "ephemeral"} if case.startswith("cron run file") else None,
+        )
+        if case == "owns images":
+            attachments_dir(tmp_path, CRON_COPY_STEM).mkdir()
+        if case == "owns reply threads":
+            threads = log.threads_sidecar_path(CRON_COPY_STEM)
+            threads.parent.mkdir(parents=True, exist_ok=True)
+            threads.write_text("{}", encoding="utf-8")
+        before = (cron.read_bytes(), copy.read_bytes())
+
+        assert migrate_channel_transcripts(log) == 0
+        assert (cron.read_bytes(), copy.read_bytes()) == before
+
+    def test_a_deleted_cron_transcript_is_not_brought_back(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        cron, copy = self._pair(tmp_path)
+        cron.unlink()
+        before = copy.read_bytes()
+
+        assert migrate_channel_transcripts(log) == 0
+        assert not cron.exists()
+        assert copy.read_bytes() == before
+
+    @pytest.mark.parametrize("whose", ["the cron chat", "the copy"])
+    def test_a_copy_that_may_not_be_merged_costs_a_start_two_first_lines(
+        self, tmp_path, monkeypatch, caplog, whose
+    ):
+        """It stays on disk, so every start looks at it again."""
+        log = ConversationLog(base_dir=tmp_path)
+        cron, copy = self._pair(tmp_path, copy_meta={"closed": False})
+        monkeypatch.setattr(
+            channel_transcript_migration,
+            "_read_through",
+            lambda path: pytest.fail(f"read {path.name} to its end"),
+        )
+        assert migrate_channel_transcripts(log) == 0
+
+        # A first line that does not come is no reason to leave the copy for good.
+        monkeypatch.setattr(history_patience, "SILENT_AFTER_S", 0)
+        monkeypatch.setattr(history_patience, "ANSWER_LIMIT_S", 0)
+        assert "failed to merge" not in caplog.text
+        with history_patience.asked(cron if whose == "the cron chat" else copy):
+            assert migrate_channel_transcripts(log) == 0
+        assert f"failed to merge {CRON_COPY_STEM}" in caplog.text

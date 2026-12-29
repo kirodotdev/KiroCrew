@@ -23,7 +23,7 @@ from remove_slot_for_history_key_helpers import _make_state as _make_delete_stat
 from remove_slot_for_history_key_helpers import _remove_slot_for_history_key
 from slot_close_recreation_race_helpers import _Req
 
-from kiro_crew.browser_harness import live_hub
+from kiro_crew.browser_harness import live_hub, windows
 from kiro_crew.browser_harness.relay import CdpRelay
 from kiro_crew.dashboard.chat_handlers import api_chat_slots_cleanup, close_slot
 from kiro_crew.dashboard.handlers import browser_live, browser_ops
@@ -86,7 +86,7 @@ async def test_ending_one_chat_closes_only_its_own_tabs(
     assert card is not None
     stream = _Stream()
     card.stream = stream  # type: ignore[assignment]
-    async with browser_ops._OP_LOCK:  # chat A's last op is still running
+    async with windows.window_lock("chat-a"):  # chat A's last op is still running
         state = await _end_chat_a(path, tmp_path)
         relay._agent_targets.append("T-a2")
         hub.bind_target("chat-a", "T-a2")
@@ -97,18 +97,45 @@ async def test_ending_one_chat_closes_only_its_own_tabs(
         ("Target.closeTarget", {"targetId": "T-a2"}),
     ]
     assert relay.agent_targets() == ["T-b"]
+    # No newly connected tab is sent the closed chat's card, whose routes would
+    # refuse it 404 unknown_session; the other chat's card stays.
+    assert hub.get("chat-a") is None
+    assert hub.get("chat-b") is not None
 
 
 async def test_a_chat_resumed_before_the_close_runs_keeps_its_tabs(
     tmp_path: Path, browser: tuple[CdpRelay, list[Any]]
 ) -> None:
     relay, sent = browser
-    async with browser_ops._OP_LOCK:  # the close queues behind a running op
+    async with windows.window_lock("chat-a"):  # the close queues behind a running op
         state = await _end_chat_a("tab_close", tmp_path)
         state.get_or_create_slot("chat-a")  # resumed on the same key meanwhile
     await await_until(asyncio.gather(*state._background_tasks), what="the chat's tab close")
     assert sent == []
     assert relay.agent_targets() == ["T-a", "T-b"]
+    assert live_hub.get_live_hub().get("chat-a") is not None
+
+
+async def test_a_chat_reopened_during_the_tab_close_keeps_its_new_session(
+    tmp_path: Path, browser: tuple[CdpRelay, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay, sent = browser
+    hub = live_hub.get_live_hub()
+    resumed_state: list[Any] = []
+
+    async def send(method: str, params: Any = None, **_kw: Any) -> Any:
+        sent.append((method, params))
+        resumed_state[0].get_or_create_slot("chat-a")  # resumed while the close awaits
+        hub.turn_started("chat-a", "resumed-turn")
+        return {}
+
+    async with windows.window_lock("chat-a"):  # the close queues, so the patch lands before it runs
+        state = await _end_chat_a("tab_close", tmp_path)
+        resumed_state.append(state)
+        monkeypatch.setattr(relay, "send", send)
+    await await_until(asyncio.gather(*state._background_tasks), what="the chat's tab close")
+    resumed = hub.get("chat-a")
+    assert resumed is not None and resumed.turn_id == "resumed-turn"
 
 
 @pytest.mark.parametrize("path", ["tab_close", "idle_cleanup"])

@@ -67,12 +67,6 @@ try {
     await notice.waitFor({ timeout: 20000 })
     await page.waitForTimeout(600)
     await page.screenshot({ path: `${out}/notice-${theme}.png`, animations: 'disabled' })
-    if (theme === 'light') {
-      await page.getByRole('button', { name: 'Save Kiro Agent as my setting' }).click()
-      await page.getByTestId('kiro-runs-on-kas-saved').waitFor({ timeout: 20000 })
-      await page.waitForTimeout(600)
-      await page.screenshot({ path: `${out}/after-save-${theme}.png`, animations: 'disabled' })
-    }
     console.log(`${theme}: captured${errors.length ? ` (page errors: ${errors.join(' | ')})` : ''}`)
     await page.close()
   }

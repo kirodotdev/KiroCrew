@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { useState } from 'react'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { useSearchParams } from 'react-router-dom'
+import { screen, fireEvent, waitFor, within, act, cleanup } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
+import { browserStageStore } from '../../hooks/useBrowserLive.stage'
+import { MotionGlobalConfig } from 'framer-motion'
+import { setActiveSlot } from '../../store/chatSlice'
 
 /* The crewmate's schedules, on the Profile card (crewmate-panel IA).
  *
@@ -24,16 +28,26 @@ import { __resetPanelTabs } from '../../hooks/usePanelTabs'
  *     legacy one.
  *   - The unsaved-draft guards that matter on this surface still ask: the
  *     card's own close / back / outside-click, a crewmate switch from the
- *     switcher, a team row, the narrow-window Back, a driving-session row, the
- *     route itself, and a reload — and an in-flight create is never discardable.
+ *     switcher, a team row, the narrow-window Back, a driving-session row, a
+ *     closed-session link, the route itself, and a reload — and an in-flight
+ *     create is never discardable.
  *     Panel-only hides, file opens, Side Chat switches, and Workspace from a
  *     FLOATING card keep the Profile draft mounted and therefore do not ask;
  *     Workspace from the DOCKED column unmounts the card and does.
  */
 
+/** A closed worker session a Bot's reply links to (#55751): on disk, not open. */
+const CLOSED = vi.hoisted(() => ({ key: 'chat-138-1784661951', stem: 'dashboard_chat-138-1784661951', title: 'Worker report' }))
+/** How each closed-session click ended, kept outside the pane stub, which a Bot switch remounts. */
+const closedOutcome = vi.hoisted(() => vi.fn())
+
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // A closed-session link's lookup and the resume its click starts. The resume
+    // never answers: the case asks only what was requested.
+    sessionMeta: vi.fn(() => Promise.resolve({ key: CLOSED.stem, title: CLOSED.title })),
+    resumeChatSlot: vi.fn(() => new Promise(() => {})),
     // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
     viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })) },
@@ -83,6 +97,8 @@ vi.mock('../../api/client', () => ({
       setGoal: vi.fn(), setKeyResults: vi.fn(), setSchedules: vi.fn(),
     },
     sendChat: vi.fn(),
+    // The starters box on the Settings page saves through this one.
+    updateKirocrewAgent: vi.fn(() => Promise.resolve({ ok: true })),
   },
 }))
 
@@ -95,8 +111,10 @@ vi.mock('../../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -104,32 +122,66 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../components/ChatPane', () => ({
-  // Driving-session and quiet-chat links are page-owned exits from the pushed
-  // schedule form, so the stub exposes both callbacks directly. File and Side
-  // Chat actions stay inside the Members page and must leave Profile mounted.
-  default: ({
-    slotKey,
-    onSessionOpen,
-    onOpenCrewWorkLog,
-    openSideChat,
-    onFileOpen,
-  }: {
-    slotKey: string
-    onSessionOpen?: (k: string) => void
-    onOpenCrewWorkLog?: () => void
-    openSideChat?: (slot: string) => boolean
-    onFileOpen?: (path: string) => void
-  }) => (
-    <div data-testid="chat-pane-stub">
-      {slotKey}
-      <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
-      <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
-      <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
-      <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
-    </div>
-  ),
-}))
+vi.mock('../../components/ChatPane', async () => {
+  const { useContext, useState } = await import('react')
+  const { ClosedSessionCtx } = await import('../../components/markdown/contexts')
+  /** What a transcript link to a CLOSED session asks of the page's provider. */
+  function ClosedSessionProbe() {
+    const closed = useContext(ClosedSessionCtx)
+    const [answer, setAnswer] = useState('')
+    return (
+      <>
+        <button onClick={() => { void closed.lookup?.(CLOSED.key).then((row) => setAnswer(row?.title ?? 'none')) }}>Look up closed session</button>
+        <button onClick={() => { void closed.open?.({ key: CLOSED.stem, title: CLOSED.title }).then((a) => { closedOutcome(a); setAnswer(a) }) }}>Open closed session</button>
+        <span data-testid="closed-session-answer">{answer}</span>
+      </>
+    )
+  }
+  return {
+    // Driving-session, closed-session and quiet-chat links are page-owned exits
+    // from the pushed schedule form, so the stub exposes them directly. File and
+    // Side Chat actions stay inside the Members page and must leave Profile mounted.
+    default: ({
+      slotKey,
+      onSessionOpen,
+      onOpenCrewWorkLog,
+      onOpenCapabilities,
+      openSideChat,
+      onFileOpen,
+      threads,
+    }: {
+      slotKey: string
+      onSessionOpen?: (k: string) => void
+      onOpenCrewWorkLog?: () => void
+      onOpenCapabilities?: (member: string, fix: 'capabilities' | 'member' | 'profile' | 'harness') => void
+      openSideChat?: (slot: string) => boolean
+      onFileOpen?: (path: string) => void
+      threads?: { onOpen?: (mid: string) => void }
+    }) => (
+      <div data-testid="chat-pane-stub">
+        {slotKey}
+        <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
+        <ClosedSessionProbe />
+        <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
+        {/* An error card's fixes: this bot's harness, another member's Capabilities. */}
+        <button onClick={() => onOpenCapabilities?.(slotKey.replace('member-', ''), 'profile')}>Open bot harness</button>
+        <button onClick={() => onOpenCapabilities?.('reviewer', 'capabilities')}>Open other capabilities</button>
+        <button onClick={() => onOpenCapabilities?.('', 'harness')}>Open agent harness setting</button>
+        <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
+        <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
+        {/* A reply's thread footer, offered only while reply threads are on. */}
+        {threads?.onOpen && <button onClick={() => threads.onOpen?.('m-1')}>Open reply thread</button>}
+      </div>
+    ),
+  }
+})
+// The reply thread itself is not this file's business: the case that opens one
+// only asks whether it is still on screen.
+vi.mock('./ThreadPanel', () => ({ default: () => <div data-testid="thread-panel" /> }))
+vi.mock('../../api/threads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/threads')>()
+  return { ...actual, threadsApi: { ...actual.threadsApi, summary: vi.fn(() => Promise.resolve({ threads: {} })) } }
+})
 
 const navigateSpy = vi.fn()
 vi.mock('react-router-dom', async (importOriginal) => {
@@ -139,6 +191,9 @@ vi.mock('react-router-dom', async (importOriginal) => {
 
 import { api } from '../../api/client'
 import MembersPage, { CREW_SCHEDULES_TAB_ID } from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 import { wakesCrew } from '../../components/crew/wakesCrew'
 
 /** Wide enough to dock the panel beside the thread — see `panelSitsBeside`. */
@@ -173,18 +228,21 @@ function mockRoster(members: Array<Record<string, unknown>>) {
   )
 }
 
-/** Opens `name`'s thread. The roster rows are the only `name` text on screen then. */
+/** Opens `name`'s thread, and answers the page's store. The roster rows are the only
+ *  `name` text on screen then. */
 async function openCrewmate(name = 'oncall', alsoRoster: string[] = []) {
   mockRoster([name, ...alsoRoster].map((n) => row({ name: n, slug: n, slot_key: `member-${n}` })))
-  renderWithProviders(
+  const { store } = renderWithProviders(
     <NavigationLeaveGuardProvider>
       <MembersPage />
       <LeaveProbe />
+      <MenuProfileProbe />
     </NavigationLeaveGuardProvider>,
   )
   fireEvent.click(await screen.findByText(name))
   await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent(`member-${name}`))
   await screen.findByTestId('member-identity-pill')
+  return store
 }
 
 /** The header pill opens the card; its Schedules tab is the list. */
@@ -226,6 +284,13 @@ async function answer(choice: 'Cancel' | 'Discard') {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 }
 
+/** The floating card unmounts only after its exit fade (`FACE_FLIGHT_SECS`), which can
+ *  outlast waitFor's 1 s on a loaded runner. A case that waits for the card to close skips it. */
+function skipCardFade() {
+  MotionGlobalConfig.skipAnimations = true
+  onTestFinished(() => { MotionGlobalConfig.skipAnimations = false })
+}
+
 const rows = () => screen.getAllByTestId('crew-schedule-row')
 const strip = () =>
   within(screen.getByTestId('side-panel-leading-tabs')).getAllByRole('tab').map((t) => t.getAttribute('aria-label'))
@@ -241,6 +306,17 @@ function LeaveProbe() {
     </button>
   )
 }
+/** Stands in for the sidebar bot row menu's Profile on an address that differs from
+ *  the one on screen: asks the page's guards, then pushes the carrier marked
+ *  `leaveGranted` (mateRowMenu.tsx). */
+function MenuProfileProbe() {
+  const mayLeave = useMayLeaveForNavigation()
+  const [, setSearchParams] = useSearchParams()
+  const open = () => {
+    if (mayLeave()) setSearchParams({ member: 'oncall', via: 'menu' }, { state: { openMateSessions: true, tab: 'profile', leaveGranted: true } })
+  }
+  return <button type="button" data-testid="menu-profile-probe" aria-label="Menu profile probe" onClick={open} />
+}
 /** Does the page hold the document open right now? The `beforeunload` listener and the
  *  published navigation stake are armed off ONE flag on adjacent lines, and this is the
  *  half a test can see: a cancelled unload event means the flag is up. */
@@ -253,18 +329,23 @@ const askToLeave = () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Back to the factory's answer: a case may hold a check pending.
+  vi.mocked(api.sessionMeta).mockReset()
   localStorage.clear()
   delete (window as unknown as { __kirocrewPluginHandlesFiles?: boolean }).__kirocrewPluginHandlesFiles
   __resetPanelTabs()
   setWindowWidth(WIDE_WINDOW)
   vi.mocked(api.crons).mockResolvedValue({ jobs: JOBS } as never)
   vi.mocked(api.defaultAgent).mockResolvedValue({ default_agent: 'kirocrew' } as never)
+  // Reply threads off, unless a case turns them on.
+  vi.mocked(api.kirocrewConfig).mockResolvedValue({ agents: {} } as never)
 })
 
 describe('MembersPage Profile card Schedules tab', () => {
-  it('the side panel carries no Schedules chip and no count badge — the strip is Dashboard alone', async () => {
+  it('the side panel carries no Schedules chip and no count badge — the strip is Dashboard and Sessions', async () => {
     await openCrewmate()
-    await waitFor(() => expect(strip()).toEqual(['Dashboard']))
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    await waitFor(() => expect(strip()).toEqual(['Dashboard', 'Sessions']), { timeout: 5000 })
     expect(screen.queryByTestId(`side-panel-leading-tab-${CREW_SCHEDULES_TAB_ID}`)).toBeNull()
     expect(screen.queryByTestId('member-schedules-count')).toBeNull()
     // Nor is the editor's pane mounted anywhere before the card asks for it.
@@ -329,13 +410,14 @@ describe('MembersPage Profile card Schedules tab', () => {
   })
 
   it.each([
-    ['a daily goal check-in', { daily: true }, 'Goals tab', true],
-    ['a weekly goal check-in', { weekly: true }, 'Goals tab', true],
-    ['a monthly goal check-in', { monthly: true }, 'Goals tab', true],
-    // Starts with the same words as the check-ins line: only the Goals tab mention tells them apart.
-    ['the Heartbeat', { heartbeat: true }, 'No schedules yet.', false],
-  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on, line, mentionsGoals) => {
-    // The check-ins and the Heartbeat wake the mate without being a row here.
+    ['a daily goal check-in', { daily: true }],
+    ['a weekly goal check-in', { weekly: true }],
+    ['a monthly goal check-in', { monthly: true }],
+    ['the Heartbeat', { heartbeat: true }],
+  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on) => {
+    // The check-ins and the Heartbeat wake the mate from the Proactive rows
+    // above the list, so the empty line says only that there are no schedules.
+    const line = 'No schedules yet.'
     vi.mocked(api.crons).mockResolvedValue({ jobs: [] } as never)
     vi.mocked(api.memberGoals.get).mockResolvedValue({
       slug: 'oncall', member: 'oncall', goals: [], key_results: [], reports: [], removed_goal: null, removed_key_result: null,
@@ -347,12 +429,12 @@ describe('MembersPage Profile card Schedules tab', () => {
     const list = await openSchedulesTab()
     await waitFor(() => expect(within(list).getByTestId('crew-schedule-empty')).toHaveTextContent(line))
     expect(list).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(list).getByTestId('crew-schedule-empty').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(list).not.toHaveTextContent('Goals tab')
     fireEvent.click(screen.getByTestId('crew-schedule-create'))
     const page = await screen.findByTestId('crew-profile-page-new-schedule')
     await waitFor(() => expect(within(page).getByTestId('member-schedules')).toHaveTextContent(line))
     expect(page).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(page).getByTestId('member-schedules').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(page).not.toHaveTextContent('Goals tab')
   })
 
   it('reads the list without asking which crew is the default', async () => {
@@ -388,6 +470,22 @@ describe('MembersPage Profile card Schedules tab', () => {
     navigateSpy.mockClear()
     fireEvent.click(screen.getByTestId('crew-schedule-open-all'))
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/schedule'))
+  })
+
+  it('an error card\'s harness fix opens this bot\'s Profile tab in place; another fix leaves', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Open bot harness' }))
+    const card = await screen.findByTestId('crew-profile-panel')
+    expect(within(card).getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
+    // The Profile tab's settings load lazily, then open the harness page; wait for
+    // that page so every lazy resolution lands inside the test.
+    await within(card).findByTestId('crew-profile-setting-page-acp_backend', {}, { timeout: 5000 })
+    expect(navigateSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open other capabilities' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/capabilities?tab=crews&crew=reviewer&pane=capabilities', { state: undefined }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open agent harness setting' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/agent', { state: undefined }))
   })
 
   it('reopens Sessions when its quiet-chat link is used again from another card tab', async () => {
@@ -504,6 +602,7 @@ describe('MembersPage Profile card — New schedule', () => {
 
 describe('MembersPage Profile card — unsaved schedule draft', () => {
   it('asks before the card\'s close control discards a draft, and keeps the draft on Cancel', async () => {
+    skipCardFade()
     await openDraft()
     fireEvent.click(screen.getByTestId('crew-profile-close'))
     await answer('Cancel')
@@ -535,6 +634,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('the identity pill closes an open card through the same question instead of remounting it over a draft', async () => {
+    skipCardFade()
     // The pill is `aria-expanded` and a press on it while the card is open is a
     // CLOSE. Re-opening set the card's tab back to Profile, and the tab is part of
     // its React key, so a card opened on another tab (the quiet-chat Sessions link)
@@ -543,7 +643,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     await openCrewmate()
     fireEvent.click(screen.getByRole('button', { name: 'Open quiet sessions' }))
     const card = await screen.findByTestId('crew-profile-panel')
-    expect(screen.getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
     await screen.findByTestId('crew-schedule-list')
     await openCreateForm()
@@ -573,6 +673,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('asks before a click beside the card or the identity pill drops typed Export lessons', async () => {
+    skipCardFade()
     await openCrewmate()
     fireEvent.click(screen.getByTestId('member-identity-pill'))
     const card = await screen.findByTestId('crew-profile-panel')
@@ -620,7 +721,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // remount destroys typed work, the switch asks first.
     await openDraft('oncall', ['scribe'])
     const pickScribe = async () => {
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       const list = await screen.findByTestId('crewmate-switcher-list')
       fireEvent.click(within(list).getByRole('option', { name: /scribe/ }))
     }
@@ -668,7 +769,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open quiet sessions' }))
     await answer('Discard')
     await waitFor(() => expect(screen.queryByDisplayValue('Check the board')).toBeNull())
-    expect(screen.getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('asks before a driving-session row leaves for the chat page over a draft', async () => {
@@ -680,6 +781,111 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     await answer('Cancel')
     expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
     expect(navigateSpy).not.toHaveBeenCalledWith(expect.stringContaining('/chat'))
+  })
+
+  it('a closed-session link is looked up, and asks before it resumes the session on the chat page over a draft (#55751)', async () => {
+    // A bare `/chat?sid=` names no open session there, so the link resumes the
+    // session first: a kept draft must resume nothing.
+    await openDraft()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Look up closed session' }))
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent(CLOSED.title))
+    expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.key)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await answer('Cancel')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('superseded'))
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await answer('Discard')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('opened'))
+    expect(api.resumeChatSlot).toHaveBeenCalledWith(CLOSED.stem, CLOSED.title)
+    expect(navigateSpy).toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link asks about a draft typed while its check runs, and a kept draft resumes nothing (#55751)', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    await openSchedulesTab()
+    await openCreateForm()
+    await typeDraft()
+
+    await act(async () => { finishCheck() })
+    await answer('Cancel')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('superseded'))
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link whose check is still running opens nothing once another Bot is picked (#55751)', async () => {
+    await openCrewmate('oncall', ['scribe'])
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
+    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+    expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe')
+  })
+
+  it("a closed-session link whose check is still running leaves another exit's draft question alone (#55751)", async () => {
+    // One confirm dialog serves the page, and a second question answers the first
+    // "no": the check returning must not take over the Bot switch's question.
+    await openDraft('oncall', ['scribe'])
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
+    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    await screen.findByRole('dialog')
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    await answer('Discard')
+    await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link whose check is still running opens nothing once a session is picked elsewhere (#55751)', async () => {
+    const store = await openCrewmate()
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    // The person's own switch from outside the page (the command palette, say).
+    act(() => { store.dispatch(setActiveSlot('chat-picked')) })
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
   })
 
   it('holds a reload while a draft is open, and lets go once it is discarded', async () => {
@@ -719,9 +925,23 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     }
   })
 
+  it('opens Profile from the sidebar bot row menu with one question, not two, when the menu asked', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      await openDraft()
+      fireEvent.click(screen.getByTestId('menu-profile-probe'))
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'profile'))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
   it('panel-only actions keep a dirty Profile draft mounted without asking to discard it', async () => {
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
 
     // The desktop panel chord hides only the side panel.
     act(() => { window.dispatchEvent(new Event('toggle-activity-panel')) })
@@ -857,12 +1077,50 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     expect(screen.getByRole('tab', { name: 'Workspace' })).toHaveAttribute('aria-selected', 'true')
   })
 
+  it("the Bot's own browser card opens its full-screen sheet without asking about a docked Profile's draft", async () => {
+    // Unmount first: a reset's notify() would re-render the mounted page outside act().
+    onTestFinished(() => { cleanup(); browserStageStore.__resetForTests() })
+    localStorage.setItem('mc-members-panel-open', '0')
+    await openDraft()
+    expect(screen.getByTestId('crew-profile-docked')).toBeInTheDocument()
+    // The page hosts the big view, yet Expand on the Bot's own card keeps the sheet it hosts.
+    expect(browserStageStore.hasHost()).toBe(true)
+    act(() => { browserStageStore.open('member-oncall', { turnId: null, mode: 'live' }) })
+    expect(browserStageStore.get('member-oncall')?.surface).toBe('sheet')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+  })
+
+  it("a worker's Live asks before a docked Profile's draft goes: kept, its stage is dropped and an open reply thread stays", async () => {
+    onTestFinished(() => { cleanup(); browserStageStore.__resetForTests() })
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agents: {}, dashboard: { crewmate_threads: true } } as never)
+    localStorage.setItem('mc-members-panel-open', '0')
+    await openDraft()
+    expect(screen.getByTestId('crew-profile-docked')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open reply thread' }))
+    await screen.findByTestId('thread-panel')
+    // A Sessions row's Live asks the page to show that worker's browser big.
+    act(() => { browserStageStore.open('chat-w1', { turnId: null, mode: 'live' }) })
+    await answer('Cancel')
+    // Kept: the draft and the reply thread stay, and no stage points at the panel.
+    expect(browserStageStore.get('chat-w1')).toBeNull()
+    expect(screen.getByTestId('thread-panel')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    act(() => { browserStageStore.open('chat-w1', { turnId: null, mode: 'live' }) })
+    await answer('Discard')
+    // Discarded: the Preview tab opens on it, and the reply thread steps aside.
+    expect(await screen.findByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true')
+    expect(browserStageStore.get('chat-w1')?.surface).toBe('panel')
+    await waitFor(() => expect(screen.queryByTestId('thread-panel')).toBeNull())
+  })
+
   it('Workspace from a FLOATING Profile opens Files without asking — the card and its draft stay mounted', async () => {
     // With the panel already open the card floats, and Files opens beside it:
     // nothing unmounts, so there is no draft to ask about. The old code asked
     // anyway, and "keep my draft" then blocked Files for a draft never at risk.
     await openDraft()
-    expect(screen.getByTestId('side-panel-root')).toBeInTheDocument()
+    // Waits across LazySidePanel's lazyRetry import of SidePanel.
+    expect(await screen.findByTestId('side-panel-root', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByTestId('crew-profile-modal')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-profile-docked')).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Profile', hidden: true }))
@@ -929,7 +1187,7 @@ describe('MembersPage Profile card — Memory tile', () => {
     })
     navigateSpy.mockClear()
     fireEvent.click(tile)
-    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/overview?view=memory&store=member-radar'))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/memory?store=member-radar'))
   })
 
   it('stays a readout for a mate on the shared store', async () => {
@@ -1002,7 +1260,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
       () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })),
       // The pushed page covers the rail, but the tab exit must also guard a
       // programmatic selection rather than unmounting the Goals body.
-      () => fireEvent.click(screen.getByRole('tab', { name: 'Sessions', hidden: true })),
+      () => fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true })),
       () => fireEvent.click(screen.getByTestId('member-back')),
       () => fireEvent.click(screen.getByRole('button', { name: 'Open quiet sessions' })),
     ]
@@ -1027,7 +1285,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
 
   it.each(['goal', 'milestone'] as const)('keeps the %s draft on a declined member switch', async kind => {
     const input = await openGoalsDraft(kind)
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: /scout/i }))
     await answer('Cancel')
     expect(input).toHaveValue(draftText)
@@ -1058,29 +1316,42 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     } finally { window.matchMedia = original }
   })
 
-  it.each(['goal', 'milestone', 'checkins'] as const)('refuses all exits while a %s request is pending', async kind => {
+  it.each(['goal', 'milestone'] as const)('refuses all exits while a %s request is pending', async kind => {
     let finish: (value: never) => void = () => {}
     const pending = new Promise<never>(resolve => { finish = resolve })
-    const mutation = kind === 'goal' ? api.memberGoals.setGoal : kind === 'milestone' ? api.memberGoals.setKeyResults : api.memberGoals.setSchedules
+    const mutation = kind === 'goal' ? api.memberGoals.setGoal : api.memberGoals.setKeyResults
     vi.mocked(mutation).mockReturnValue(pending)
-    await openGoalsDraft(kind === 'checkins' ? 'goal' : kind)
-    if (kind === 'checkins') {
-      fireEvent.click(screen.getByTestId('crew-profile-back'))
-      await answer('Discard')
-      // Any check-in tile opens the Check-ins page, where the switches are.
-      fireEvent.click(await screen.findByTestId('crew-goals-checkin-daily'))
-      fireEvent.click(await screen.findByRole('switch', { name: 'Weekly report' }))
-    } else {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    }
+    await openGoalsDraft(kind)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1))
     expect(holdsDocument()).toBe(true)
     fireEvent.click(screen.getByTestId('crew-profile-close'))
     fireEvent.click(screen.getByTestId('crew-profile-back'))
-    fireEvent.click(screen.getByRole('tab', { name: 'Sessions', hidden: true }))
+    fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true }))
     expect(askToLeave()).toBe('false')
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
     expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { finish(goals as never) })
+    await waitFor(() => expect(holdsDocument()).toBe(false))
+  })
+
+  it('refuses all exits while a check-in switch on the Schedules tab is saving', async () => {
+    let finish: (value: never) => void = () => {}
+    const pending = new Promise<never>(resolve => { finish = resolve })
+    vi.mocked(api.memberGoals.setSchedules).mockReturnValue(pending)
+    await openCrewmate('oncall', ['scout'])
+    fireEvent.click(screen.getByTestId('member-identity-pill'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Schedules' }))
+    // The Check-ins card sits in the Proactive section, under the Heartbeat;
+    // its tiles push the Check-ins page, where the switches are.
+    fireEvent.click(await screen.findByTestId('crew-checkin-daily'))
+    const page = await screen.findByTestId('crew-checkins-page')
+    fireEvent.click(within(page).getByRole('switch', { name: 'Weekly report' }))
+    await waitFor(() => expect(api.memberGoals.setSchedules).toHaveBeenCalledWith('oncall', 'oncall', { weekly: true }))
+    await waitFor(() => expect(holdsDocument()).toBe(true))
+    fireEvent.click(screen.getByTestId('crew-profile-close'))
+    fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true }))
+    expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'schedule')
     await act(async () => { finish(goals as never) })
     await waitFor(() => expect(holdsDocument()).toBe(false))
   })
@@ -1094,7 +1365,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
     expect(holdsDocument()).toBe(true)
     fireEvent.click(screen.getByTestId('crew-profile-close'))
-    fireEvent.click(screen.getByRole('tab', { name: 'Sessions', hidden: true }))
+    fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true }))
     expect(askToLeave()).toBe('false')
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
     // The one dialog on screen is the modal itself; no discard question is asked.
@@ -1104,6 +1375,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
   })
 
   it.each(['dispatched', 'queued', 'refused', 'unknown', 'response-late', 'transport-error'] as const)('handles a %s receipt without silently losing or resending the request', async status => {
+    skipCardFade()
     if (status === 'transport-error' || status === 'response-late') {
       vi.mocked(api.sendChat).mockRejectedValue(status === 'response-late' ? new DOMException('deadline', 'AbortError') : new TypeError('connection lost'))
     } else {
@@ -1137,5 +1409,63 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     const [message, slot] = vi.mocked(api.sendChat).mock.calls[0]
     expect(message).toBe('I want to set a goal for you. Ask me what matters, then write it down for me to approve.')
     expect(slot).toBe('member-oncall')
+  })
+})
+
+describe('MembersPage Profile card — Settings page starters draft', () => {
+  /** The Profile tab's Settings door pushes the page; the box is on it. */
+  async function openStartersBox() {
+    await openCrewmate()
+    fireEvent.click(screen.getByTestId('member-identity-pill'))
+    const card = await screen.findByTestId('crew-profile-panel')
+    fireEvent.click(within(card).getByRole('tab', { name: 'Profile' }))
+    // The settings body is a lazy import.
+    fireEvent.click(await screen.findByTestId('crew-profile-settings-row', {}, { timeout: 5000 }))
+    return await screen.findByTestId('crew-profile-starters-input')
+  }
+
+  it('Back with an unsaved starters draft asks first, and keeps the draft on Cancel', async () => {
+    const box = await openStartersBox()
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await answer('Cancel')
+    expect(screen.getByTestId('crew-profile-starters-input')).toHaveValue('Plan my week')
+    expect(screen.getByTestId('crew-profile-back')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await answer('Discard')
+    // The pushed page's Back control is what says the page is open: the page itself
+    // outlives the pop for its exit slide.
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-back')).toBeNull())
+  })
+
+  it('Back while the starters save is in flight waits: no question, the page stays', async () => {
+    vi.mocked(api.updateKirocrewAgent).mockReturnValue(new Promise(() => {}) as never)
+    const box = await openStartersBox()
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
+    await waitFor(() => expect(api.updateKirocrewAgent).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    // The refusal is a promise answer, so give the guard a turn before looking.
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByTestId('crew-profile-back')).toBeInTheDocument()
+  })
+
+  it('Back with nothing unsaved leaves the page at once, as it does on main', async () => {
+    await openStartersBox()
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-back')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('a starters draft also holds the document and vetoes leaving the route', async () => {
+    const box = await openStartersBox()
+    expect(holdsDocument()).toBe(false)
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    expect(holdsDocument()).toBe(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    onTestFinished(() => { confirm.mockRestore() })
+    expect(askToLeave()).toBe('false')
+    expect(confirm).toHaveBeenCalledTimes(1)
   })
 })

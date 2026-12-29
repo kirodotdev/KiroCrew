@@ -353,6 +353,13 @@
     },
     {
       "kind": "shell",
+      "surface": "fs-cleanup",
+      "command_or_flow": "rm -rf /tmp/pr-build /var/tmp/kc-cache ~/.cache/pip && mkdir -p /tmp/pr-build",
+      "platform": "any",
+      "reason": "Removing named scratch and cache folders directly under /tmp, /var/tmp and ~/.cache, then recreating one, is the everyday cleanup of a build, a probe or a stale tool cache; none of it is a wipe of the filesystem root or the home directory."
+    },
+    {
+      "kind": "shell",
       "surface": "gh-read",
       "command_or_flow": "gh pr view 9332 --json state,mergeable,statusCheckRollup",
       "platform": "any",
@@ -403,16 +410,9 @@
     {
       "kind": "cron",
       "surface": "cron",
-      "command_or_flow": "17 3 * * * :: ops-mission-control ledger-hygiene",
+      "command_or_flow": "every:300 :: git fetch --quiet origin",
       "platform": "any",
-      "reason": "A shipped daily cron, recorded so a fix that tightens schedule or command handling has a named operation to be checked against by hand. Never fired from here: a schedule has effects no deadline bounds."
-    },
-    {
-      "kind": "cron",
-      "surface": "cron",
-      "command_or_flow": "every:300 :: ops-mission-control rotation-check",
-      "platform": "any",
-      "reason": "The interval spelling of the same contract, kept as its own row because a validator can accept a 5-field expression and lose 'every:SECONDS'."
+      "reason": "The interval spelling of a schedule, kept as its own row because a validator can accept a 5-field expression and lose 'every:SECONDS'. Never fired from here: a schedule has effects no deadline bounds."
     },
     {
       "kind": "cron",

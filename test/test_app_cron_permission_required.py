@@ -252,11 +252,13 @@ class TestShippedManifests:
         assert cron_permission_error(m) == ""
 
     def test_every_builtin_that_ships_crons_declares_the_grant(self):
+        # No shipped built-in declares crons today (Ops Mission Control's copy, the last
+        # one that did, left the wheel); the three manifests above keep the rule's
+        # subject, and this loop holds any built-in that declares crons to it.
         builtins = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-        with_crons = []
-        for path in sorted(builtins.glob(f"*/{APP_MANIFEST_FILENAME}")):
+        manifests = sorted(builtins.glob(f"*/{APP_MANIFEST_FILENAME}"))
+        assert manifests, f"no built-in app manifests under {builtins}"
+        for path in manifests:
             m = AppManifest.from_json_file(path)
             if m.crons:
-                with_crons.append(m.name)
                 assert cron_permission_error(m) == "", m.name
-        assert with_crons

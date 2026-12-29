@@ -38,15 +38,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.session_provider import AcpSessionProvider
 
 
 def _handle_with_transcript(tmp_path, sid: str = "sid-provider"):
     """A real AcpSessionHandle carrying a real transcript, mid-turn."""
-    from kiro_crew.acp.session_handle import AcpSessionHandle
-
-    handle = AcpSessionHandle.__new__(AcpSessionHandle)
+    handle = bare_session_handle()
     handle._session_id = sid
     handle.keep_transcript = False
     handle.memory_mode = "persistent"
@@ -72,7 +71,7 @@ async def test_shutdown_destroys_the_handle_when_cancelled_mid_cancel(tmp_path, 
     handle, runtime, sessions, files = _handle_with_transcript(tmp_path)
     entered = asyncio.Event()
 
-    async def _suspended_cancel() -> None:
+    async def _suspended_cancel(*, recovery: bool = False) -> None:
         entered.set()
         await asyncio.Event().wait()  # never completes; the task is cancelled here
 
@@ -100,7 +99,7 @@ async def test_a_cancel_that_merely_times_out_still_destroys(tmp_path, monkeypat
     ordinary Exception, so it was and stays swallowed, and destroy still runs."""
     handle, runtime, sessions, files = _handle_with_transcript(tmp_path, sid="sid-timeout")
 
-    async def _slow_cancel() -> None:
+    async def _slow_cancel(*, recovery: bool = False) -> None:
         await asyncio.Event().wait()
 
     handle.cancel = _slow_cancel

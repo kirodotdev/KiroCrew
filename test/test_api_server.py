@@ -238,6 +238,16 @@ class TestApiServerSpawn:
             assert data["status"] == "spawned"
 
     @pytest.mark.asyncio
+    async def test_the_owners_spawn_keeps_its_approval_mode(self, tmp_path):
+        mock_mgr = MagicMock()
+        mock_mgr.spawn.return_value = MagicMock(id="test-auto", done=False, error="")
+        state = _make_state(tmp_path, subagents=mock_mgr)
+        async with TestClient(TestServer(_make_api_app(state))) as client:
+            resp = await client.post("/api/spawn", json={"task": "hi", "approval_mode": "auto"})
+            assert resp.status == 200
+            assert mock_mgr.spawn.call_args.kwargs.get("approval_mode") == "auto"
+
+    @pytest.mark.asyncio
     async def test_spawn_passes_max_turns(self, tmp_path):
         mock_mgr = MagicMock()
         mock_mgr.spawn.return_value = MagicMock(id="test-456", done=False, error="")
@@ -496,6 +506,49 @@ class TestStartApiServerWiring:
         )
         try:
             assert state.conversation_log is _log
+        finally:
+            await runner.cleanup()
+
+    @pytest.mark.asyncio
+    async def test_a_set_entry_port_is_not_opened_and_warns(self, tmp_path, monkeypatch, caplog):
+        """The API-only server never opens dashboard.entry_port, and says so."""
+        import kiro_crew.config.loader as _loader
+        import kiro_crew.dashboard.server as _srv
+        import kiro_crew.dashboard.state as _st
+        import kiro_crew.kiro_prerequisite as _prerequisite
+
+        monkeypatch.setattr(_st, "config_dir", lambda: tmp_path)
+        monkeypatch.setattr(_srv, "data_home", lambda: tmp_path)
+        monkeypatch.setattr(_loader, "config_dir", lambda: tmp_path)
+        (tmp_path / "config.json").write_text(json.dumps({"dashboard": {"entry_port": 18443}}))
+        service = MagicMock()
+        service.close = AsyncMock()
+        service.seed_sessions_baseline = AsyncMock(return_value=True)
+        monkeypatch.setattr(
+            _prerequisite, "KiroPrerequisiteService", MagicMock(return_value=service)
+        )
+
+        from kiro_crew.dashboard.server import start_api_server
+
+        with caplog.at_level("WARNING", logger="kiro_crew.dashboard.server"):
+            runner, _state = await start_api_server(
+                sessions=MagicMock(count=0),
+                crons=MagicMock(
+                    list_jobs=MagicMock(return_value=[]),
+                    list_jobs_async=AsyncMock(return_value=[]),
+                    status=MagicMock(return_value={}),
+                ),
+                lessons=MagicMock(load_all=MagicMock(return_value=[])),
+                port=0,
+                assume_kiro_ready=True,
+            )
+        try:
+            assert any(
+                "dashboard.entry_port 18443" in r.getMessage()
+                and "does not open the entry port" in r.getMessage()
+                for r in caplog.records
+            )
+            assert all(addr[1] != 18443 for addr in runner.addresses)
         finally:
             await runner.cleanup()
 
@@ -848,15 +901,15 @@ class TestApiKirocrewConfig:
     async def test_put_happy_path(self, tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
-        (tmp_path / "config.json").write_text('{"agent": {"max_subagents": 3}}')
+        (tmp_path / "config.json").write_text('{"agent": {"subagent_auto_max": 16}}')
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
-            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_max_turns": 50}})
+            resp = await c.put("/api/config/kirocrew", json={"agent": {"max_subagents": 8}})
             assert resp.status == 200
             import json
 
             saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-            assert saved["agent"]["subagent_max_turns"] == 50
-            assert saved["agent"]["max_subagents"] == 3  # preserved
+            assert saved["agent"]["max_subagents"] == 8
+            assert saved["agent"]["subagent_auto_max"] == 16  # preserved
 
     @pytest.mark.asyncio
     async def test_put_rejects_bool(self, tmp_path, monkeypatch):
@@ -864,7 +917,7 @@ class TestApiKirocrewConfig:
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
         (tmp_path / "config.json").write_text('{"agent": {}}')
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
-            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_max_turns": True}})
+            resp = await c.put("/api/config/kirocrew", json={"agent": {"max_subagents": True}})
             assert resp.status == 400
 
     @pytest.mark.asyncio
@@ -894,7 +947,6 @@ class TestApiKirocrewConfig:
         "settings",
         [
             {"max_subagents": 8},
-            {"subagent_max_turns": 50},
             {"subagent_auto_max": 32},
         ],
     )
@@ -916,14 +968,14 @@ class TestApiKirocrewConfig:
 
     @pytest.mark.asyncio
     async def test_put_no_restart_when_startup_key_resent_unchanged(self, tmp_path, monkeypatch):
-        # The dashboard sends all three settings on every save and enables Save
-        # whenever ANY one is dirty, so a save re-sends the other caps at their
-        # existing values. Nothing changed and nothing is boot-only here, so it
+        # The dashboard sends both caps on every save and enables Save
+        # whenever either is dirty, so a save re-sends the other cap at its
+        # existing value. Nothing changed and nothing is boot-only here, so it
         # must NOT ask the user to restart.
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
         (tmp_path / "config.json").write_text(
-            '{"agent": {"max_subagents": 8, "subagent_max_turns": 50, "subagent_auto_max": 32}}'
+            '{"agent": {"max_subagents": 8, "subagent_auto_max": 32}}'
         )
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
             resp = await c.put(
@@ -931,7 +983,6 @@ class TestApiKirocrewConfig:
                 json={
                     "agent": {
                         "max_subagents": 8,
-                        "subagent_max_turns": 50,
                         "subagent_auto_max": 32,
                     }
                 },
@@ -943,13 +994,13 @@ class TestApiKirocrewConfig:
     async def test_put_no_restart_when_one_subagent_cap_actually_changes(
         self, tmp_path, monkeypatch
     ):
-        # Same all-three payload with max_subagents genuinely different: a real
+        # Same two-cap payload with max_subagents genuinely different: a real
         # change to a live cap is applied by SubagentManager.reconfigure on the
         # next reload, so even a real change must not raise the hint.
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
         (tmp_path / "config.json").write_text(
-            '{"agent": {"max_subagents": 8, "subagent_max_turns": 50, ' '"subagent_auto_max": 32}}'
+            '{"agent": {"max_subagents": 8, "subagent_auto_max": 32}}'
         )
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
             resp = await c.put(
@@ -957,7 +1008,6 @@ class TestApiKirocrewConfig:
                 json={
                     "agent": {
                         "max_subagents": 12,
-                        "subagent_max_turns": 50,
                         "subagent_auto_max": 32,
                     }
                 },
@@ -974,7 +1024,7 @@ class TestApiKirocrewConfig:
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
         (tmp_path / "config.json").write_text('{"agent": {}}')
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
-            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_max_turns": 40}})
+            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_auto_max": 40}})
             assert resp.status == 200
             assert (await resp.json())["restart_required"] is False
 
@@ -1008,13 +1058,29 @@ class TestApiKirocrewConfig:
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
             resp = await c.put(
                 "/api/config/kirocrew",
-                json={"agent": {"conductor_skill": True, "subagent_max_turns": 40}},
+                json={"agent": {"conductor_skill": True, "max_subagents": 8}},
             )
             assert resp.status == 200
             assert (await resp.json())["restart_required"] is False
         saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-        assert saved["agent"]["subagent_max_turns"] == 40
+        assert saved["agent"]["max_subagents"] == 8
         assert "conductor_skill" not in saved["agent"]
+
+    @pytest.mark.asyncio
+    async def test_put_retired_turn_limit_alone_is_not_a_recognized_setting(
+        self, tmp_path, monkeypatch
+    ):
+        # agent.subagent_max_turns is retired: a save carrying only it gets the
+        # same 400 any unknown key gets, and nothing is written.
+        monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
+        (tmp_path / "config.json").write_text('{"agent": {}}')
+        async with TestClient(TestServer(self._make_app(tmp_path))) as c:
+            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_max_turns": 50}})
+            assert resp.status == 400
+            assert (await resp.json())["error"] == "no recognized settings provided"
+        saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+        assert "subagent_max_turns" not in saved["agent"]
 
     @pytest.mark.asyncio
     async def test_put_rejects_subagent_auto_max_above_ceiling(self, tmp_path, monkeypatch):
@@ -1090,7 +1156,7 @@ class TestApiKirocrewConfig:
         monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: MagicMock())
         (tmp_path / "config.json").write_text("NOT JSON{{{")
         async with TestClient(TestServer(self._make_app(tmp_path))) as c:
-            resp = await c.put("/api/config/kirocrew", json={"agent": {"subagent_max_turns": 50}})
+            resp = await c.put("/api/config/kirocrew", json={"agent": {"max_subagents": 8}})
             assert resp.status == 500
 
     @pytest.mark.asyncio

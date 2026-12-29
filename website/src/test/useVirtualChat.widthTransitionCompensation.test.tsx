@@ -255,6 +255,56 @@ describe('useVirtualChat: above-fold compensation during a width transition', ()
     expect(state.scrollTop).toBe(startedAt + 20)
   })
 
+  it('freezes the record for a scroll whose frame holds a re-wrap the observer has not delivered yet', () => {
+    // At a settled width, a commit between frames re-wraps the row above the
+    // reader (a widened table gaining its 6px scrollbar), and a scroll no
+    // reader caused reads that frame before the observer reports the row.
+    // Recorded there, the fire would see no displacement and pay nothing.
+    const { el, state, above, aboveRow, visible } = setup()
+    const startedAt = state.scrollTop
+    rewrap(state, above, visible, 256)
+    act(() => { vi.advanceTimersByTime(1000) })
+    act(() => { el.dispatchEvent(new Event('scroll')) })
+    act(() => { fire?.([{ target: aboveRow }]) })
+    expect(state.scrollTop).toBe(startedAt + 6)
+    expect(Math.abs(visible.top - 40)).toBeLessThanOrEqual(2)
+  })
+
+  it('keeps a scroll no reader caused when only a row below the reader re-wraps undelivered', () => {
+    // A reply streaming below the reader grows between frames, and a jump (a
+    // search hit, a "jump to" link) moves the transcript before the observer
+    // delivers that growth. A row below the reader moves nothing they see, so
+    // the jump's frame is recorded: kept at the frame before it, the record
+    // would hand the jump's travel to the fire and the fire would write it back.
+    const { el, state, nudge, view } = setup()
+    const startedAt = state.scrollTop
+    const below = { top: 400, h: 250 }
+    const belowRow = makeRow(below)
+    act(() => { view.result.current.measureRef(20)(belowRow) })
+    below.h = 300
+    state.scrollHeight += 50
+    act(() => { vi.advanceTimersByTime(1000) })
+    nudge(300)
+    act(() => { el.dispatchEvent(new Event('scroll')) })
+    act(() => { fire?.([{ target: belowRow }]) })
+    expect(state.scrollTop).toBe(startedAt + 300)
+  })
+
+  it('keeps a scroll no reader caused while the reply under the reader streams undelivered', () => {
+    // The reader's own row is the streaming reply. It grows by appending
+    // between frames, which moves nothing they read and which the fire
+    // credits nothing, so the jump's frame is recorded and the jump stands.
+    const { el, state, nudge, visible, visibleRow } = setup({ streamingIndex: 12 })
+    const startedAt = state.scrollTop
+    visible.h = 300
+    state.scrollHeight += 50
+    act(() => { vi.advanceTimersByTime(1000) })
+    nudge(300)
+    act(() => { el.dispatchEvent(new Event('scroll')) })
+    act(() => { fire?.([{ target: visibleRow }]) })
+    expect(state.scrollTop).toBe(startedAt + 300)
+  })
+
   it('credits every row of one batch that sat above the fold BEFORE the reflow, even when siblings pushed it past the fold', () => {
     // Three rows re-wrap in ONE observer fire: two fully above the fold and the
     // straddling row under the reader's eye line. The observer reports each

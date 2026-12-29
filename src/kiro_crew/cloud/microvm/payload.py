@@ -52,7 +52,7 @@ class RunHookPayload:
     #: its secrets stage. A reference, never a value, for the same reason as the
     #: control secret.
     identity_secret_ref: str
-    #: Bumped on every launch and reopen, and echoed back by the guest, so a
+    #: Bumped on every launch, and echoed back by the guest, so a
     #: readiness answer from the previous VM cannot satisfy this one.
     generation: int
 

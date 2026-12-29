@@ -333,6 +333,57 @@ class TestDashboardFields:
         assert "REDACTED" in out
 
 
+class TestDashboardFieldsNames:
+    """``names`` narrows the read to the fields a crewmate is about to write."""
+
+    PAGE = {
+        "template": {"id": "oncall", "version": 3},
+        "instance_version": 7,
+        "fields": [
+            {"field": "alpha", "type": "number", "source": "agentic"},
+            {"field": "beta", "type": "string", "source": "agentic"},
+            {"field": "gamma", "type": "number", "source": "fold", "fold": "usage", "path": "n"},
+        ],
+        "mistakes": [
+            {"code": "wrong_type", "field": "alpha", "count": 2, "reason": "wants a number"},
+            {"code": "unknown_field", "field": "alfa", "count": 1, "use_instead": "alpha"},
+            {"code": "wrong_type", "field": "beta", "count": 3, "reason": "wants a string"},
+        ],
+    }
+
+    def _read(self, args: dict[str, Any]) -> str:
+        with patch("kiro_crew.mcp_panel._get", return_value=self.PAGE):
+            return _call_tool_inner("dashboard_fields", _validate_args("dashboard_fields", args))
+
+    def test_only_the_named_field_and_its_mistakes_come_back(self) -> None:
+        out = self._read({"names": ["alpha"]})
+
+        assert "alpha (number) -- YOURS to write" in out
+        assert "beta" not in out and "gamma" not in out
+        assert "2 times: wrong_type on `alpha`" in out
+        assert "once: unknown_field on `alfa` -- use `alpha` instead" in out
+
+    def test_an_unknown_name_is_named_with_the_fields_the_page_has(self) -> None:
+        out = self._read({"names": ["alpha", "delta"]})
+
+        assert "Not a field on your page: `delta`. Its fields are: alpha, beta, gamma." in out
+
+    def test_a_named_field_outside_the_shown_mistakes_is_not_called_unrefused(self) -> None:
+        # The route sends only the most-repeated mistake groups, so a field with none
+        # of them may still have refusals further down the book.
+        out = self._read({"names": ["gamma"]})
+
+        assert "None of your most-repeated refused writes is to these fields." in out
+        assert "has been refused" not in out
+
+    def test_without_names_every_field_and_mistake_is_listed(self) -> None:
+        out = self._read({})
+
+        assert out == _render_fields(self.PAGE)
+        assert all(name in out for name in ("alpha", "beta", "gamma", "alfa"))
+        assert "Not a field on your page" not in out
+
+
 # dashboard write tool
 
 

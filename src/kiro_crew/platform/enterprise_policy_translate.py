@@ -78,6 +78,10 @@ install parts merge into the one ``capabilities.extension_install`` gate, by kin
 (``skill:``, ``mcp:``, ``agent:``), in :func:`_install_gate`. A scope-less allow, and an
 ``allow all`` or ``allow builtin`` copied onto them, grants install of that kind (RFC
 D13). Plugin sync has no term and stays off.
+
+The ``web_fetch`` and ``web_search`` terms are KAS's to enforce. Only an ``ask`` on
+either is read, into ``unattended_web_tools`` (:func:`web_ask_ruleset`), so trust
+never answers the question KAS asks for it.
 """
 
 from __future__ import annotations
@@ -91,10 +95,11 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml  # type: ignore[import-untyped]
 
+from kiro_crew import embedding_source_governance
 from kiro_crew.platform.governance import _ORDINAL_SCALES, MODE_ALLOW, MODE_DENY
 from kiro_crew.platform.governance_parts.baseline import BASELINE_CONTROLS
 from kiro_crew.platform.governance_parts.catalog import SCOPE_CATALOG
-from kiro_crew.platform.governance_parts.matching import _MATCHERS, _expand
+from kiro_crew.platform.governance_parts.matching import _MATCHERS, _expand, _path_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +119,10 @@ _INSTALL_INNER = "extensions"
 #: denied when the install list is written as a deny-list.
 _UNGRANTED_KINDS = ("plugin",)
 #: Kinds whose install id is a package, not the policy term's name. A denied name
-#: cannot be matched to a package yet, so it turns that kind's install off.
-_PACKAGE_KINDS = frozenset({"skill", "agent"})
+#: cannot be matched to a package yet, so it turns that kind's install off. A skill
+#: package is not one: the install seam checks each skill name it holds
+#: (``extension_governance.skill_package_denied``).
+_PACKAGE_KINDS = frozenset({"agent"})
 
 #: A policy pattern's place in a reduction: what it grants, or what it takes away.
 ALLOW_ROLE = "allow"
@@ -437,6 +444,8 @@ def _install(extension: str, convert: Callable[[str, str], List[str]] = _single_
 
 #: The policy language's closed ``harnessId`` list, and Crew's floor on it.
 _HARNESSES = ("kas", "kiro", "claude")
+#: The policy language's closed ``embeddingModelId`` list.
+_EMBEDDING_SOURCES = embedding_source_governance.SOURCES
 
 #: Each capability Kiro Crew governs from enterprise management, and where it lands.
 MANAGED: Mapping[str, Managed] = MappingProxyType(
@@ -512,6 +521,14 @@ MANAGED: Mapping[str, Managed] = MappingProxyType(
             GATE,
             matcher=SCOPE_CATALOG["capabilities.script_hooks"].scope_matchers["events"],
             inner="events",
+        ),
+        # The closed ``embeddingModelId`` list of sources, with no floor: an allow's
+        # match list is the whole allowed set. A deny alone narrows the baseline.
+        "embedding_model_use": Managed(
+            ("memory", "embedding_sources"),
+            convert=_closed(_EMBEDDING_SOURCES),
+            values=_EMBEDDING_SOURCES,
+            baseline=tuple(cast(List[str], BASELINE_CONTROLS["memory.embedding_sources"]["allow"])),
         ),
     }
 )
@@ -656,11 +673,17 @@ def _converted(patterns: List[str], role: str, row: Managed) -> List[str]:
 
 
 def _admits(patterns: List[str], entry: str, row: Managed = _DEFAULT_ROW) -> bool:
-    """Does the allowed set *patterns* admit the literal *entry*?"""
-    return any(
-        _key(p, row) == _key(entry, row) or (_is_glob(p, row) and _matches(entry, p, row))
-        for p in patterns
-    )
+    """Does the allowed set *patterns* admit the literal *entry*?
+
+    An allow admits, so a path entry goes through ``_path_allowed``: a Windows
+    ``%VAR%`` entry must be covered on every reading.
+    """
+    if any(_key(p, row) == _key(entry, row) for p in patterns):
+        return True
+    globs = [p for p in patterns if _is_glob(p, row)]
+    if row.matcher == "path":
+        return bool(globs) and _path_allowed(entry, globs)
+    return any(_matches(entry, p, row) for p in globs)
 
 
 def _intersect(sets: List[List[str]], capability: str, row: Managed = _DEFAULT_ROW) -> List[str]:
@@ -900,9 +923,13 @@ def _install_gate(
     policy is not refused for it, since a refusal would fail every other control.
     Install is never left on with no list, which would admit plugin sync.
 
-    shortcut: a skill or agent is installed by package, not by the term's name, so a
-    named deny on ``skill`` or ``subagent`` turns that kind's install off rather than
-    miss the package; read the names once install maps a package to its names.
+    A ``skill`` row lands by skill name: the install seam checks every skill a
+    package holds. A denied skill name inside an allowed glob has no one-mode form, so
+    skill install is turned off for it, which only narrows.
+
+    shortcut: an agent is installed by package, not by the term's name, so a named
+    deny on ``subagent`` turns agent install off rather than miss the package; read
+    the names once install maps an agent package to its names.
     """
     named = False
     listed: Dict[str, List[str]] = {}
@@ -911,18 +938,22 @@ def _install_gate(
     excepted: Dict[str, List[str]] = {}
     for capability, row in targets:
         kind = row.extension
-        if kind in _PACKAGE_KINDS and _named_deny(rules, capability):
-            # A denied name inside an allowed glob has no one-mode form, and this
-            # kind's install is off either way, so only that refusal is dropped; a
-            # malformed rule still refuses the policy.
-            try:
-                ruleset(rules, capability, row)
-            except Unrepresentable:
-                pass
+        named_deny = _named_deny(rules, capability)
+        try:
+            rs = ruleset(rules, capability, row)
+        except Unrepresentable:
+            # A denied name inside an allowed glob has no one-mode form. A skill or
+            # agent install is then off, which only narrows, so only that refusal
+            # is dropped; a malformed rule, or an MCP one, still refuses the policy.
+            if kind == "mcp" or not named_deny:
+                raise
             named = True
             off.append(kind)
             continue
-        rs = ruleset(rules, capability, row)
+        if kind in _PACKAGE_KINDS and named_deny:
+            named = True
+            off.append(kind)
+            continue
         if rs is None:
             off.append(kind)
             continue
@@ -1013,10 +1044,36 @@ def sandbox_floor(configuration: Sequence[Mapping[str, Any]]) -> Optional[str]:
     return strictest
 
 
+def web_ask_ruleset(rules: List[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The ``unattended_web_tools`` ruleset: the web terms an ``ask`` rule names, denied.
+
+    KAS enforces ``web_fetch`` and ``web_search`` itself (RFC D8), so Crew reads only
+    whether an ``ask`` rule names one, directly or through ``all`` or ``builtin``, to
+    keep trust from answering KAS's question (``kiro_crew.web_ask_rule``). A rule's
+    ``match``, ``exclude`` and ``when`` are not read: any ``ask`` on a term reaches a
+    person for every call of it, which only asks more. ``allow`` and ``deny`` are KAS's
+    to apply. ``None`` when no ``ask`` rule names either term.
+    """
+    from kiro_crew.agent_sdk.kas_capabilities import meta_capability_expansion
+    from kiro_crew.web_ask_rule import TERMS
+
+    asked: set[str] = set()
+    for rule in rules:
+        if rule.get("effect") != "ask":
+            continue
+        capability = rule.get("capability")
+        reached = meta_capability_expansion(capability) if isinstance(capability, str) else None
+        asked.update(term for term in TERMS if term == capability or term in (reached or ()))
+    if not asked:
+        return None
+    return {"mode": MODE_DENY, "deny": [term for term in TERMS if term in asked]}
+
+
 def translate(policy: str, configuration: Sequence[Mapping[str, Any]] = ()) -> Dict[str, Any]:
     """Translate a Trust V2 *policy* and the reply's *configuration* into a Crew policy
     document, or raise."""
-    rules = _with_meta(_rules(policy))
+    raw_rules = _rules(policy)
+    rules = _with_meta(raw_rules)
     doc = neutral_document()
     floor = sandbox_floor(configuration)
     if floor is not None:
@@ -1029,6 +1086,7 @@ def translate(policy: str, configuration: Sequence[Mapping[str, Any]] = ()) -> D
                 continue
             _place(doc, target.path, _control(rules, capability, target))
     _place(doc, _INSTALL_PATH, _install_gate(rules, install))
+    _place(doc, ("unattended_web_tools",), web_ask_ruleset(raw_rules))
     return doc
 
 

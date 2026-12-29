@@ -16,17 +16,29 @@ before the newest closed items the fold still keeps.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew.dashboard_templates.manifest import TemplateManifest, load_template
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 BUILTIN = Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard_templates/builtin"
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_dashboard_templates_forgotten_footer")
+_NODE = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _NODE.close()
+
 
 #: A DOM just wide enough to run either page's script to its end. Every element id and
 #: every ``data-dashboard-field`` cell resolves to a recording element, so the probe can
@@ -100,19 +112,13 @@ _GONE = {"created": 7, "items": 4, "accepted": 3, "rejected": 1, "abandoned": 0,
 
 def _run(page: str, fields: dict[str, Any]) -> dict[str, Any]:
     """Run *page*'s own script over *fields* and return what it drew."""
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.fail("node is required to run the page's script; these assertions cannot skip")
+    require_node()
     html = (BUILTIN / page / "template.html").read_text(encoding="utf-8")
     script = html.split("<script>")[1].split("</script>")[0]
     program = "\n".join(
         (f"globalThis.kirocrew = {{ fields: {json.dumps(fields)} }};", _DOM, script, _PROBE)
     )
-    done = subprocess.run(
-        [node, "-"], input=program, capture_output=True, timeout=60, check=False, **UTF8_TEXT
-    )
-    assert done.returncode == 0, done.stderr
-    return dict(json.loads(done.stdout.strip().splitlines()[-1]))
+    return dict(_NODE.run(program))
 
 
 @pytest.fixture(scope="module")

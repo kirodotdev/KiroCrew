@@ -32,9 +32,7 @@ from kiro_crew.testing.wait import async_wait_until
 # takes milliseconds, so this only names a hang.
 _LOST_RUN_SECS = 30.0
 
-# ---------------------------------------------------------------------------
 # ffmpeg discovery: bundled with desktop releases, with system fallback for source
-# ---------------------------------------------------------------------------
 
 # Floor for a plausible pinned ffmpeg payload. The minimal audio-only release
 # executables are 2-4 MB, so this sits well below the smallest of them: it is here
@@ -326,19 +324,26 @@ class TestBundledFfmpeg:
         assert probe.authentic is False
         assert probe.code == transcribe.DECODER_UNAUTHENTIC
 
-    def test_windows_loader_statuses_are_named_in_the_detail(self):
-        """0xC0000135 is the observed Server Core refusal, and a bare signed
-        integer in a build log is not something a reader can act on."""
+    @pytest.mark.parametrize(
+        ("returncode", "hex_code", "name"),
+        [
+            # subprocess on Windows reports the unsigned DWORD.
+            (0xC0000135, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+            (0xC0000139, "0xC0000139", "STATUS_ENTRYPOINT_NOT_FOUND"),
+            # A signed spelling of the same status names it too.
+            (-1073741515, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+        ],
+    )
+    def test_windows_loader_statuses_are_named_in_the_detail(self, returncode, hex_code, name):
+        """0xC0000135 is the observed Server Core refusal, and a bare integer in a
+        build log is not something a reader can act on."""
 
-        class _Refused:
-            returncode = -1073741515
-            stdout = b""
-            stderr = b""
+        refused = subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=b"", stderr=b""
+        )
+        detail = transcribe._decoder_exit_detail("/x/ffmpeg", refused)
 
-        detail = transcribe._decoder_exit_detail("/x/ffmpeg", _Refused())
-
-        assert "0xC0000135" in detail
-        assert "STATUS_DLL_NOT_FOUND" in detail
+        assert f"({hex_code}, {name})" in detail
 
     def test_probe_detail_is_bounded(self):
         """A decoder can emit unbounded output; the report stays log-sized."""
@@ -829,11 +834,92 @@ class TestBundledFfmpeg:
         assert captured[0][:2] == (flag, "file,pipe")
         assert captured[0].index(flag) < captured[0].index("-i")
 
-    def test_an_unrecognized_suffix_forces_no_demuxer(self):
-        """Internal temp files with unrecognized names keep FFmpeg's own probe.
-        That every suffix an app's audio import admits DOES map to a forced
-        demuxer is the importing app's pin, in its own tests."""
-        assert transcribe._forced_demuxer_args("/tmp/unknown.xyz") == ()
+    @pytest.mark.asyncio
+    async def test_the_local_decode_never_reads_the_gateways_stdin(self, tmp_path, monkeypatch):
+        """FFmpeg takes a ``q`` on an inherited stdin as "stop" and still exits
+        0, so the decode would return part of the recording as the whole."""
+        spawns: list[tuple[tuple[str, ...], dict]] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            spawns.append((args, kwargs))
+            raise OSError("no decoder in this test")
+
+        async def fake_resolve():
+            return "ffmpeg"
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", fake_resolve)
+        assert await transcribe._pcm_via_ffmpeg(str(tmp_path / "memo.webm"), 1) is None
+        [(args, kwargs)] = spawns
+        assert args.index("-nostdin") < args.index("-i")
+        assert kwargs["stdin"] == asyncio.subprocess.DEVNULL
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_keeps_the_stdin_its_caller_names(self, monkeypatch):
+        stdins: list[object] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            stdins.append(kwargs["stdin"])
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        await transcribe._create_ffmpeg_subprocess("ffmpeg", "-version")
+        await transcribe._create_ffmpeg_subprocess(
+            "ffmpeg", "-version", stdin=asyncio.subprocess.PIPE
+        )
+        assert stdins == [asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["memo.m3u8", "memo.pls", "memo.bin", "memo"])
+    async def test_an_unmapped_suffix_is_refused_before_any_decoder(
+        self, tmp_path, monkeypatch, name
+    ):
+        """An unmapped suffix is refused before a decoder is resolved; the
+        duration probe and the decode return their normal failure."""
+        clip = tmp_path / name
+        clip.write_bytes(b"#EXTM3U\n#EXTINF:1,\nprivate.wav\n")
+        resolved: list[bool] = []
+
+        async def record_resolve():
+            resolved.append(True)
+            return None
+
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", record_resolve)
+        with pytest.raises(OSError, match="no demuxer is pinned"):
+            transcribe._forced_demuxer_args(str(clip))
+        assert await transcribe.audio_exceeds_secs(str(clip), 60) is None
+        assert await transcribe._pcm_via_ffmpeg(str(clip), 1) is None
+        assert resolved == []
+
+    def test_every_suffix_the_audio_paths_take_is_pinned(self, tmp_path):
+        """Every suffix the WAV and Apple native paths take and every audio suffix a
+        channel's table assigns has a demuxer, and each added container name pins
+        its own, so the refusal reaches none of them."""
+        from kiro_crew import apple_speech, transcribe_local
+        from kiro_crew.messaging import attachments as shared
+        from kiro_crew.telegram import attachments as telegram
+        from kiro_crew.weixin import attachments as weixin
+        from kiro_crew.whatsapp import attachments as whatsapp
+
+        mp4, mkv = "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"
+        added = {".amr": "amr", ".spx": "ogg", ".wave": "wav", ".3gp": mp4, ".3g2": mp4}
+        added |= {".m4b": mp4, ".mka": mkv, ".weba": mkv, ".caf": "caf"}
+        added |= dict.fromkeys((".aif", ".aiff", ".aifc"), "aiff")
+        tables = (
+            whatsapp._SUFFIX_OVERRIDES,
+            telegram._MIME_EXT_OVERRIDES,
+            shared._PINNED_MIME_SUFFIX,
+        )
+        taken = {*transcribe_local._WAV_SUFFIXES, *apple_speech._NATIVE_AUDIO_SUFFIXES}
+        taken |= {s for table in tables for mime, s in table.items() if mime.startswith("audio/")}
+        # Weixin's headerless PCM and ADPCM clips and its SILK clips have no demuxer.
+        voice = {f".{s}" for _mime, s in weixin._VOICE_ENCODINGS.values()}
+        taken |= voice - {".pcm", ".adpcm", ".silk"}
+        for suffix in sorted(taken):
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned[:1] == ("-f",), suffix
+        for suffix, demuxer in added.items():
+            pinned = transcribe._forced_demuxer_args(str(tmp_path / f"voice{suffix}"))
+            assert pinned == ("-f", demuxer), suffix
 
     @pytest.mark.skipif(os.name == "nt", reason="descriptor paths are the POSIX branch")
     def test_a_descriptor_path_resolves_the_pinned_files_real_suffix(self, tmp_path):
@@ -1102,9 +1188,48 @@ class TestFfmpegCandidateDirsWindows:
         monkeypatch.setattr(tr.shutil, "which", fake_which)
         tr.ensure_ffmpeg_in_path()
 
-        assert calls and calls[0][0] == "ffmpeg"
+        assert calls and calls[0][0] == os.path.join(str(target_dir), "ffmpeg")
         assert calls[0][1] == str(target_dir)
         assert os.environ["PATH"].startswith(str(target_dir))
+
+    def test_ensure_ffmpeg_ignores_working_directory_hit(self, tmp_path, monkeypatch):
+        """Windows ``shutil.which`` searches the working directory before
+        ``path=`` for a bare name. A cwd ``ffmpeg.exe`` must not make every
+        candidate look populated; only the folder that holds ffmpeg is prepended.
+        """
+        from kiro_crew import transcribe as tr
+
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        (cwd / "ffmpeg.exe").write_text("")
+        real = tmp_path / "real"
+        real.mkdir()
+        (real / "ffmpeg.exe").write_text("")
+        missing = tmp_path / "missing"
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr(tr, "_FFMPEG_CANDIDATE_DIRS", [str(missing), str(empty), str(real)])
+        monkeypatch.setenv("PATH", "/nowhere")
+
+        def windows_which(name, path=None):
+            # Windows semantics: a bare name tries the cwd first, then ``path``;
+            # a name with a directory part is looked up only there. PATHEXT=.EXE.
+            head, base = os.path.split(name)
+            dirs = [head] if head else [os.curdir, *(path or "").split(os.pathsep)]
+            for d in dirs:
+                candidate = os.path.join(d, base + ".exe")
+                if d and os.path.isfile(candidate):
+                    return candidate
+            return None
+
+        monkeypatch.setattr(tr.shutil, "which", windows_which)
+        tr.ensure_ffmpeg_in_path()
+
+        parts = os.environ["PATH"].split(os.pathsep)
+        assert str(real) in parts
+        assert str(missing) not in parts
+        assert str(empty) not in parts
 
     def test_ensure_ffmpeg_skips_dirs_already_on_path(self, tmp_path, monkeypatch):
         from kiro_crew import transcribe as tr

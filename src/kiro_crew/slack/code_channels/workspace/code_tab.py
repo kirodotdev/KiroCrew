@@ -11,6 +11,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.slack.code_channels import surface
+from kiro_crew.slack.code_channels.workspace import checkout_reads
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord, WorkspaceStore
 
 if TYPE_CHECKING:
@@ -25,12 +27,13 @@ WITHDRAWN_TAB = "This Code tab was withdrawn.\n"
 #: The first wait before that replacement is tried again, doubling to the cap.
 WITHDRAW_BACKOFF_SECS = 60.0
 WITHDRAW_BACKOFF_MAX_SECS = 1800.0
+#: How long :meth:`CodeTab.show_code_tab` waits for the channel's pass: well
+#: under the MCP forwarder's 60-second call timeout (a pass also reads PRs and CI).
+SHOW_WAIT_SECS = 30.0
 
 
 def _tell_owner(record: WorkspaceRecord) -> None:
     """A dashboard notice that a Code tab with helper agents' work could not be withdrawn."""
-    from kiro_crew.slack.code_channels import surface
-
     notify = getattr(surface.dashboard_state(), "notify", None)
     if not callable(notify):
         return
@@ -47,6 +50,17 @@ def _tell_owner(record: WorkspaceRecord) -> None:
         logger.debug("code channel %s: Code tab notice failed", record.channel_id, exc_info=True)
 
 
+def merged_refusal(current: WorkspaceRecord, record: WorkspaceRecord) -> str:
+    """The ``slack_off`` to store when a pass that ran on *record* merges into *current*.
+
+    A pass begun before the channel was adopted again brings none: its code would
+    undo what the adoption cleared (``publishing.forget_refusal``).
+    """
+    if current.slack_off or surface.adopted_since_pass(record.channel_id):
+        return current.slack_off
+    return record.slack_off
+
+
 class CodeTab:
     """Publish the Code tab, and owe its takedown while it may carry helper agents."""
 
@@ -57,10 +71,18 @@ class CodeTab:
         _withdraw_wait: dict[str, tuple[float, float]]
         #: Channels whose owner was told a Code tab could not be withdrawn.
         _withdraw_told: set[str]
+        #: ``channel key -> whether the last pass's Code tab is up``.
+        _diff_up: dict[str, bool]
+        #: ``channel key -> the running refresh loop`` (``schedule_refresh``).
+        _tasks: dict[str, asyncio.Future[None]]
 
         def _lock(self, key: str) -> asyncio.Lock: ...
 
+        def schedule_refresh(self, binding: Any, *, delay: float = 0.0) -> None: ...
+
         def _board_still_admitted(self, binding: Any) -> bool: ...
+
+        def _write_fence(self, binding: Any, *, board: bool) -> Callable[[], bool] | None: ...
 
         def _worker_projects(self, board: Any) -> dict[str, str]: ...
 
@@ -74,6 +96,27 @@ class CodeTab:
         async def _call(
             self, method: str, record: WorkspaceRecord, *args: Any, **kwargs: Any
         ) -> Any: ...
+
+    async def show_code_tab(self, binding: Any) -> bool | None:
+        """Publish the Code tab now, as a turn's end does; True when it holds a diff.
+
+        For ``code_channel_set_view`` type diff. The pass is the channel's own
+        refresh, serialized with every other (``schedule_refresh``), so the tab
+        keeps this one writer and every gate a refresh asks. ``None``: the pass
+        outlasted :data:`SHOW_WAIT_SECS` (slow PR or CI reads) and goes on alone.
+        """
+        key = f"{binding.team_id or ''}:{binding.channel_id or ''}"
+        # Only this call's passes answer: an older tab whose replacement fails to
+        # send must not read as showing the diff asked for.
+        self._diff_up.pop(key, None)
+        self.schedule_refresh(binding)
+        task = self._tasks.get(key)
+        if task is not None:
+            # asyncio.wait cancels nothing: a timeout (or the call ending) leaves the pass running.
+            done, _ = await asyncio.wait({task}, timeout=SHOW_WAIT_SECS)
+            if not done:
+                return None
+        return self._diff_up.get(key, False)
 
     async def _publish_diff(
         self,
@@ -92,6 +135,7 @@ class CodeTab:
         helper agents' commits, so when no channel-only diff can be built it is
         taken down.
         """
+        self._diff_up[record.key] = False  # until this pass's tab is known to be up
         if record.slack_off:
             return True
         if not record.worktree:
@@ -103,7 +147,7 @@ class CodeTab:
         # A record whose diff base was dropped (repaired on load) builds nothing
         # until it rebinds: the same rule as a build that failed.
         built = (
-            await asyncio.to_thread(self._build_diff, record, board, trees)
+            await asyncio.to_thread(checkout_reads.lend(self._build_diff), record, board, trees)
             if record.base_sha
             else None
         )
@@ -120,7 +164,7 @@ class CodeTab:
         content, base_label, head_label = built
         if not content:
             return await self._clear_diff(record)
-        from kiro_crew.slack.code_channels.workspace.service import _digest
+        from kiro_crew.slack.code_channels.workspace.publishing import _digest
 
         digest = _digest(content, base_label, head_label)
         if digest == record.diff_hash and not (record.diff_workers and board is None):
@@ -128,6 +172,7 @@ class CodeTab:
             # is the channel's own: the stored digest may predate a send whose
             # answer was lost, so the channel-only tab is sent to replace it.
             self._note_tab(record, board)
+            self._diff_up[record.key] = bool(record.view_id)
             return True
         gate = (lambda: self._board_still_admitted(binding)) if board is not None else None
         prior = record.diff_workers
@@ -138,6 +183,8 @@ class CodeTab:
             if not await self._owe_tab(record):
                 return False
         uncertain: list[bool] = []
+        from kiro_crew.slack.code_channels.workspace.publishing import _FENCED
+
         view_id = await self._call(
             "set_diff_view",
             record,
@@ -146,14 +193,22 @@ class CodeTab:
             head_branch=head_label,
             gate=gate,
             uncertain=uncertain,
+            # At Slack's view cap a stale tab of ours makes room; the channel's
+            # activation (Off or Review refuse) is asked right before the send.
+            room_for="diff",
+            fence=self._write_fence(binding, board=False),
         )
+        if view_id is _FENCED:
+            view_id = None  # set to Off or Review meanwhile: nothing was sent
         if view_id is None:
             if not any(uncertain):
                 record.diff_workers = prior  # never applied: the tab up is unchanged
                 if board is not None and not prior:
                     await self._unowe_tab(record)  # undo this send's own write-ahead
             if gate is not None and not gate():
-                return await self._publish_diff(record, replacing=True)  # refused at the send
+                # Refused at the send: the channel's own tab instead, under the
+                # same activation fence (an Off or Review sends nothing at all).
+                return await self._publish_diff(record, binding, replacing=True)
             # A tab that carries (or replaces one carrying) helper agents must land:
             # the pass stays unsent and is re-armed. The channel's own retries next turn.
             return board is None and not replacing
@@ -161,6 +216,7 @@ class CodeTab:
         if isinstance(view_id, str) and view_id:
             record.view_id = view_id
         self._note_tab(record, board)
+        self._diff_up[record.key] = True
         return True
 
     async def _owe_tab(self, record: WorkspaceRecord) -> bool:
@@ -267,16 +323,17 @@ class CodeTab:
         nothing is owed any more, or nothing can be sent (``slack_off``: kept on
         disk for the first pass after the channel's views come back).
         """
-        record = await asyncio.to_thread(self._store.get, team, channel)
-        if record is None or not record.diff_workers or record.slack_off:
-            return True
-        start = (record.view_id, record.diff_hash)
-        done = await self._clear_diff(record)
-        async with self._lock(record.key):
-            current = await asyncio.to_thread(self._store.get, team, channel)
-            if current is not None and (current.view_id, current.diff_hash) == start:
-                current.view_id, current.diff_hash = record.view_id, record.diff_hash
-                current.diff_workers = record.diff_workers
-                current.slack_off = current.slack_off or record.slack_off
-                await asyncio.to_thread(self._store.put, current)
-        return done
+        with surface.adoption_pass():
+            record = await asyncio.to_thread(self._store.get, team, channel)
+            if record is None or not record.diff_workers or record.slack_off:
+                return True
+            start = (record.view_id, record.diff_hash)
+            done = await self._clear_diff(record)
+            async with self._lock(record.key):
+                current = await asyncio.to_thread(self._store.get, team, channel)
+                if current is not None and (current.view_id, current.diff_hash) == start:
+                    current.view_id, current.diff_hash = record.view_id, record.diff_hash
+                    current.diff_workers = record.diff_workers
+                    current.slack_off = merged_refusal(current, record)
+                    await asyncio.to_thread(self._store.put, current)
+            return done

@@ -21,7 +21,7 @@ import type { ChatMessage } from '../types'
 const msg = (role: string, content = 'x', meta?: Record<string, unknown>): ChatMessage =>
   ({ role, content, cls: '', ...(meta ? { meta } : {}) }) as ChatMessage
 
-const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote' }> = []) =>
+const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote'; has_conversation?: boolean }> = []) =>
   ({
     chat: {
       messages: [],
@@ -136,6 +136,13 @@ describe('selectContinuable', () => {
     }))).toBe(false)
   })
 
+  it.each([true, false])('takes the server guard when the loaded rows hold no floor: %s', has => {
+    // A long turn's tool rows fill all the rows a fresh open loads; the server's
+    // guard (`_has_conversation`) read rows this tab has not.
+    const rows = [...Array.from({ length: 99 }, () => msg('tool', 'read page')), msg('error', 'restarted')]
+    expect(selectContinuable(state({ messages: rows }, [{ key: 'slot-1', has_conversation: has }]))).toBe(has)
+  })
+
   it('is false when a user row exists but carries no content', () => {
     expect(selectContinuable(state({ messages: [msg('user', '')] }))).toBe(false)
   })
@@ -164,6 +171,10 @@ describe('selectContinuable', () => {
     // `relay_archive_refusal` answers 409 `relay_archive_read_only` for
     // `executor == "remote"`, so an offer here is a button that cannot work.
     expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'remote' }]))).toBe(false)
+  })
+
+  it('is false on a read-only cron run transcript — the server refuses Continue there too', () => {
+    expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'local', cron_run_read_only: true }]))).toBe(false)
   })
 
   it('is false on a crew-bound slot whose relayed turn died mid-stream', () => {
@@ -374,12 +385,18 @@ describe('selectTurnInterrupted', () => {
     expect(selectContinuable(s)).toBe(false)
   })
 
-  it('is true with a restored message queued behind an interrupted turn', () => {
-    // A restored queue entry (meta.restored===true) on an interrupted slot:
+  it.each(['restored', 'withdrawable'])('is true with a %s message queued behind an interrupted turn', (flag) => {
+    // A restored queue entry, or a sign-in put-back, on an interrupted slot:
     // both selectors return true and Resume is offered.
-    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { restored: true })] })
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { [flag]: true })] })
     expect(selectTurnInterrupted(s)).toBe(true)
     expect(selectContinuable(s)).toBe(true)
+  })
+
+  it.each([[true, true], [false, false]])('a put-back head (%s) lets Resume past a plain card behind it: %s', (head, want) => {
+    const [held, plain] = [msg('queued', 'held', { withdrawable: true }), msg('queued', 'next')]
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), ...(head ? [held, plain] : [plain, held])] })
+    expect(selectContinuable(s)).toBe(want)
   })
 
   it('reads the pane slot, not the active one, for a restored queue behind an interrupted turn', () => {
@@ -593,6 +610,11 @@ describe('slotIsRemoteBound', () => {
 
   it('is false when executor is absent — an older gateway still ships it, so an absent one is a missing lookup, not a bound slot', () => {
     expect(slotIsRemoteBound({})).toBe(false)
+  })
+
+  it('is true for a cron run transcript reopened read-only — the server answers 409 `cron_run_read_only`', () => {
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: true })).toBe(true)
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: false })).toBe(false)
   })
 
   it('is false for a missing slot (null / undefined)', () => {

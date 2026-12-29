@@ -23,6 +23,7 @@ from contextlib import aclosing
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp import prompt_blocks
 from kiro_crew.acp import session_handle as session_handle_module
@@ -109,7 +110,7 @@ class TestBuilderReadsTheLedger:
         second = build_prompt_blocks(f"artifact shot: {p}", sent_images=ledger.staging())
 
         assert _image_count(first) == 1
-        assert first[0]["text"] == f"artifact shot: [image: {p.name}]"
+        assert first[0]["text"] == f"artifact shot: [image: {p.name}] {p}"
         assert second == [{"type": "text", "text": f"artifact shot: {p} {ALREADY_SENT_NOTE}"}]
 
     def test_an_uncommitted_prompt_inlines_its_picture_again(self, tmp_path):
@@ -199,12 +200,12 @@ class TestBuilderReadsTheLedger:
         p = _png(tmp_path)
         ledger = SentImageLedger()
         staged = ledger.staging()
-        build_prompt_blocks(f"![shot]({p})", sent_images=staged)
+        build_prompt_blocks(f"![shot]({md_image_dest(p)})", sent_images=staged)
         staged.commit()
 
-        blocks = build_prompt_blocks(f"![shot]({p})", sent_images=ledger.staging())
+        blocks = build_prompt_blocks(f"![shot]({md_image_dest(p)})", sent_images=ledger.staging())
 
-        assert blocks[0]["text"] == f"![shot]({p}) {ALREADY_SENT_NOTE}"
+        assert blocks[0]["text"] == f"![shot]({md_image_dest(p)}) {ALREADY_SENT_NOTE}"
 
     def test_a_typed_already_sent_note_is_escaped(self):
         blocks = build_prompt_blocks(
@@ -230,7 +231,7 @@ class TestBuilderReadsTheLedger:
         # The record is full, so the new picture is sent as it would be with no
         # record at all: never refused, never noted as held.
         assert _image_count(blocks) == 1
-        assert blocks[0]["text"] == f"look {held} {ALREADY_SENT_NOTE} and [image: {new.name}]"
+        assert blocks[0]["text"] == f"look {held} {ALREADY_SENT_NOTE} and [image: {new.name}] {new}"
         assert not ledger.holds(hashlib.sha256(new.read_bytes()).hexdigest())
 
     def test_a_picture_the_full_record_left_out_inlines_again(self, tmp_path, monkeypatch):
@@ -294,7 +295,7 @@ class _Runtime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         assert method == METHOD_PROMPT
         self.prompts.append(params["prompt"])
         frames, answer = self._replies.pop(0)
@@ -558,7 +559,7 @@ class TestSessionHandle:
         handle, rt = _handle([_answered(), _answered()])
         real_send = rt.send_request
 
-        async def send_request(method: str, params: dict) -> int:
+        async def send_request(method: str, params: dict, **_kwargs: object) -> int:
             if not finished.is_set():
                 # The next prompt is built and on the wire: now the orphaned
                 # build lands, before the backend's answer.
@@ -661,7 +662,7 @@ class _ClientWire:
         client._is_process_alive = MagicMock(return_value=True)
         client._send_request = self._send_request
 
-    async def _send_request(self, method: str, params: dict) -> int:
+    async def _send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         assert method == METHOD_PROMPT
         self.prompts.append(params["prompt"])
         return len(self.prompts)

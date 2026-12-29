@@ -246,6 +246,24 @@ class TestCacheReplacement:
         assert cache.curated, "public build must still load the bundled curated tips"
         assert cache.catalog, "public build must still load the docs catalog"
         assert cache.state.pool_id == PUBLIC_POOL_ID
+        assert cache.metric_tip_ids == frozenset()
+
+    @pytest.mark.asyncio
+    async def test_metric_tip_ids_keep_only_served_slugs(self, tmp_path: Path) -> None:
+        # Only an id that is a plain slug AND a curated tip this pool serves may
+        # be named by the feedback counter; anything else is dropped, and the
+        # pool itself still loads.
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            metric_tip_ids=["edition-only-tip", "not-served", "Edition Only Tip", 7],  # type: ignore[list-item]
+        )
+        assert isinstance(pool.metric_tip_ids, tuple)
+        _install(_PoolProvider(pool))
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(types.SimpleNamespace())
+        assert [t["id"] for t in cache.curated] == ["edition-only-tip"]
+        assert cache.metric_tip_ids == frozenset({"edition-only-tip"})
 
 
 class TestCrossPoolReconciliation:
@@ -724,3 +742,295 @@ class TestPoolEntryValidation:
                 resp = await api_tips_next(req)
         assert resp.status == 200
         assert json.loads(resp.body)["tip"]["id"] == "edition-only-tip"
+
+
+_EDITION_THINKING_TIP = {
+    "id": "edition-thinking-tip",
+    "body": "Only this build has **Feature X**.",
+    "requires": ["keyboard"],
+    "source": "https://example.com/feature-x",
+}
+
+
+class TestEditionExploratoryBank:
+    """An edition pool serves its own thinking-row bank, never the public one."""
+
+    @staticmethod
+    async def _cache(tmp_path: Path, pool: TipsPool | None) -> tuple[object, object]:
+        _install(_PoolProvider(pool))
+        state = types.SimpleNamespace()
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(state)
+        return state, cache
+
+    @staticmethod
+    async def _route(state: object, tmp_path: Path) -> dict:  # type: ignore[type-arg]
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.tips import api_tips_exploratory
+
+        cfg = MagicMock()
+        cfg.dashboard.tips_enabled = True
+        cfg.dashboard.tips_contextual = False
+        with (
+            patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}),
+            mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg,
+        ):
+            mock_cfg.load.return_value = cfg
+            req = make_mocked_request("GET", "/api/tips/exploratory")
+            req.app["state"] = state
+            resp = await api_tips_exploratory(req)
+        assert resp.status == 200
+        return json.loads(resp.body)
+
+    def test_pool_has_no_exploratory_bank_by_default(self) -> None:
+        assert TipsPool(pool_id="edition-v1").exploratory == ()
+        assert isinstance(
+            TipsPool(pool_id="edition-v1", exploratory=[dict(_EDITION_THINKING_TIP)]).exploratory,  # type: ignore[arg-type]
+            tuple,
+        )
+        with pytest.raises(TypeError, match="TipsPool.exploratory"):
+            TipsPool(pool_id="edition-v1", exploratory=None)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_public_pool_still_serves_the_shipped_bank(self, tmp_path: Path) -> None:
+        from kiro_crew.tips_exploratory import load_exploratory_tips
+
+        reset_context()
+        state, cache = await self._cache(tmp_path, None)
+        shipped = [t["id"] for t in load_exploratory_tips()]
+        assert shipped
+        assert [t["id"] for t in cache.exploratory] == shipped  # type: ignore[attr-defined]
+        assert cache.metric_tip_ids == frozenset()  # type: ignore[attr-defined]
+        body = await self._route(state, tmp_path)
+        assert [t["id"] for t in body["tips"]] == shipped
+
+    @pytest.mark.asyncio
+    async def test_edition_without_a_bank_shows_no_thinking_tips(self, tmp_path: Path) -> None:
+        state, cache = await self._cache(tmp_path, _pool())
+        assert cache.exploratory == []  # type: ignore[attr-defined]
+        assert await self._route(state, tmp_path) == {"tips": []}
+
+    @pytest.mark.asyncio
+    async def test_edition_with_a_bank_serves_only_its_own_valid_tips(self, tmp_path: Path) -> None:
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            exploratory=(
+                dict(_EDITION_THINKING_TIP),
+                {**_EDITION_THINKING_TIP, "id": "edition-thinking-tip"},  # repeated id
+                {**_EDITION_THINKING_TIP, "id": "Bad Id"},
+                {**_EDITION_THINKING_TIP, "id": "too-long", "body": "x" * 161},
+                {**_EDITION_THINKING_TIP, "id": "bad-key", "requires": ["no-such-key"]},
+                {**_EDITION_THINKING_TIP, "id": "edition-only-tip"},  # a curated id
+                "not-a-dict",  # type: ignore[arg-type]
+            ),
+        )
+        state, cache = await self._cache(tmp_path, pool)
+        assert [t["id"] for t in cache.exploratory] == ["edition-thinking-tip"]  # type: ignore[attr-defined]
+        body = await self._route(state, tmp_path)
+        assert body == {
+            "tips": [
+                {
+                    "id": "edition-thinking-tip",
+                    "body": _EDITION_THINKING_TIP["body"],
+                    "requires": ["keyboard"],
+                }
+            ]
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_thinking_tip_cannot_take_a_catalog_card_id(self, tmp_path: Path) -> None:
+        # The catalog fallback names its card "<doc>-tip"; feedback for an id in the
+        # thinking bank is read as a thinking-row reaction, so a shared id would
+        # leave that card's impression uncounted.
+        pool = TipsPool(
+            pool_id="edition-v1",
+            catalog=(CatalogEntry(feature="Edition Feature", summary="s", doc="edition.md"),),
+            exploratory=(
+                {**_EDITION_THINKING_TIP, "id": "edition-tip"},
+                dict(_EDITION_THINKING_TIP),
+            ),
+        )
+        _, cache = await self._cache(tmp_path, pool)
+        assert [t["id"] for t in cache.exploratory] == ["edition-thinking-tip"]  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_edition_feedback_names_the_edition_tip(self, tmp_path: Path) -> None:
+        from unittest.mock import Mock
+
+        from aiohttp import streams
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.metrics import feature_usage as fu
+        from kiro_crew.tips import api_tips_feedback
+
+        class _Rec:
+            enabled = True
+
+            def __init__(self) -> None:
+                self.counters: list[dict] = []  # type: ignore[type-arg]
+
+            def counter(
+                self, name: str, value: int = 1, *, attrs: object = None, **kw: object
+            ) -> None:
+                self.counters.append({"name": name, "attrs": dict(attrs or {})})  # type: ignore[call-overload]
+
+            def histogram(self, *a: object, **k: object) -> None:
+                pass
+
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            exploratory=(dict(_EDITION_THINKING_TIP),),
+        )
+        state, cache = await self._cache(tmp_path, pool)
+        assert cache.metric_tip_ids == frozenset({"edition-thinking-tip"})  # type: ignore[attr-defined]
+
+        async def _post(tip_id: str) -> None:
+            payload = streams.StreamReader(
+                Mock(_reading_paused=False), 2**16, loop=asyncio.get_event_loop()
+            )
+            payload.feed_data(json.dumps({"id": tip_id, "action": "shown"}).encode())
+            payload.feed_eof()
+            req = make_mocked_request("POST", "/api/tips/feedback", payload=payload)
+            req.app["state"] = state
+            with (
+                patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}),
+                patch("kiro_crew.metrics.provider.get_recorder", return_value=rec),
+            ):
+                assert (await api_tips_feedback(req)).status == 200
+
+        rec = _Rec()
+        await _post("edition-thinking-tip")
+        await _post("edition-unlisted-tip")
+        named, unnamed = [c["attrs"] for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+        assert named["source"] == "exploratory"
+        assert named["feature"] == "edition-thinking-tip"
+        assert unnamed["source"] == "other"
+        assert unnamed["feature"] == "other"
+
+
+class TestPickWeights:
+    """``TipsPool.weights`` scale a curated tip's chance of being picked."""
+
+    def test_no_weights_is_the_uniform_pick(self) -> None:
+        assert dict(TipsPool(pool_id="edition-v1").weights) == {}
+
+    @pytest.mark.parametrize("bad", [0, -1.0, float("nan"), float("inf"), True, "2", None])
+    def test_a_weight_that_is_not_a_finite_number_above_zero_is_refused(self, bad: object) -> None:
+        with pytest.raises(ValueError, match="TipsPool.weights"):
+            TipsPool(pool_id="edition-v1", weights={"edition-only-tip": bad})  # type: ignore[dict-item]
+
+    def test_weights_must_be_a_mapping(self) -> None:
+        with pytest.raises(TypeError, match="TipsPool.weights"):
+            TipsPool(pool_id="edition-v1", weights=[("a", 2.0)])  # type: ignore[arg-type]
+
+    def test_a_pool_with_weights_stays_hashable_and_read_only(self) -> None:
+        pool = TipsPool(pool_id="edition-v1", weights={"a": 2})
+        hash(pool)
+        assert pool.weights["a"] == 2.0
+        with pytest.raises(TypeError):
+            pool.weights["b"] = 1.0  # type: ignore[index]
+
+    @pytest.mark.asyncio
+    async def test_the_cache_keeps_only_weights_of_served_tips(self, tmp_path: Path) -> None:
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            weights={"edition-only-tip": 2.0, "not-served": 5.0},
+        )
+        _install(_PoolProvider(pool))
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(types.SimpleNamespace())
+        assert cache.weights == {"edition-only-tip": 2.0}
+
+    @pytest.mark.asyncio
+    async def test_the_public_pool_has_no_weights(self, tmp_path: Path) -> None:
+        _install(DefaultTipsProvider())
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(types.SimpleNamespace())
+        assert cache.weights == {}
+
+    def test_the_weighted_pick_follows_the_weights(self) -> None:
+        import random
+
+        from kiro_crew.tips import _select_tip
+
+        tips = [{"id": "a"}, {"id": "b"}]
+        heavy = {"a": 1.0, "b": 1e9}
+        assert {_select_tip(tips, [], rng=random.Random(n), pick_weights=heavy)["id"] for n in range(50)} == {"b"}  # type: ignore[index]
+        picks = [_select_tip(tips, [], rng=random.Random(n))["id"] for n in range(400)]  # type: ignore[index]
+        assert 120 < picks.count("a") < 280  # no weights: both tips, about even
+        biased = [
+            _select_tip(tips, [], rng=random.Random(n), pick_weights={"a": 3.0})["id"]  # type: ignore[index]
+            for n in range(400)
+        ]
+        assert biased.count("a") > 250  # weight 3 against 1: about three in four
+
+    def test_weights_too_large_to_add_still_pick_by_ratio(self) -> None:
+        import random
+
+        from kiro_crew.tips import _relative_weights, _select_tip
+
+        tips = [{"id": "a"}, {"id": "b"}]
+        huge = {"a": 1e308, "b": 1e308}
+        assert _relative_weights(tips, huge) == [1.0, 1.0]
+        picks = [_select_tip(tips, [], rng=random.Random(n), pick_weights=huge)["id"] for n in range(200)]  # type: ignore[index]
+        assert 60 < picks.count("a") < 140  # equal weights: about even, not always the second
+
+    @pytest.mark.asyncio
+    async def test_the_route_picks_by_weight_in_both_paths(self, tmp_path: Path) -> None:
+        import json as _json
+        import random
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.tips import TipsCache, api_tips_next
+
+        def tip(tid: str) -> dict:  # type: ignore[type-arg]
+            return {**_EDITION_TIP, "id": tid}
+
+        async def noop(*a: object, **k: object) -> None:
+            return None
+
+        async def serve(cache: TipsCache, explore: float, draws: list[float]) -> str:
+            cfg = MagicMock()
+            cfg.dashboard.tips_enabled = True
+            cfg.dashboard.tips_cadence_hours = 0.0
+            cfg.dashboard.tips_snooze_hours = 48.0
+            cfg.dashboard.tips_recency_decay = 0.6
+            cfg.dashboard.tips_explore_ratio = explore
+            cfg.dashboard.tips_generated = False
+            cfg.dashboard.tips_rotation = False
+            cfg.dashboard.tips_contextual = False
+            cache.state.offered = None
+            req = make_mocked_request("GET", "/api/tips/next")
+            req.app["state"] = types.SimpleNamespace(_tips_cache=cache)
+            # Every draw is the same fixed fraction, so the pick does not vary between runs.
+            rng = random.Random()
+            rng.random = lambda: draws[0]  # type: ignore[method-assign]
+            # A reverted explore hunk falls back to rng.choice: make that pick always "a".
+            rng.choice = lambda seq: seq[0]  # type: ignore[method-assign]
+            with (
+                mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg,
+                mpatch("kiro_crew.tips.maybe_refresh", noop),
+                mpatch("kiro_crew.tips.random.Random", lambda: rng),
+            ):
+                mock_cfg.load.return_value = cfg
+                resp = await api_tips_next(req)
+            return _json.loads(resp.body)["tip"]["id"]
+
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            for explore in (0.0, 1.0):  # the weighted pick, then the random explore pick
+                cache = TipsCache()
+                cache.curated = [tip("a"), tip("b")]
+                cache.state = TipsState()
+                cache.weights = {"b": 1e9}
+                # A fixed draw of 0.3 lands on "a" at equal weights and on "b" at 1 : 1e9.
+                assert await serve(cache, explore, [0.3]) == "b", explore

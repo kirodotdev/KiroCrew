@@ -52,6 +52,11 @@ def _armed(*tool_names: str) -> bool:
         "I'll then circle back with a summary.",
         "I'll report back when it's done. It usually takes about 20 minutes.",
         "I'll post an update here when the canary finishes.",
+        # A colon inside a clock time, a port or a URL is not a lead-in.
+        "I'll check back at 15:00.",
+        "I'll report back at 09:45 with the numbers.",
+        "I'll let you know when localhost:8080 answers.",
+        "I'll report back when http://localhost/health turns green.",
     ),
 )
 def test_deferred_followup_promise_is_detected(text: str) -> None:
@@ -87,6 +92,15 @@ def test_deferred_followup_promise_is_detected(text: str) -> None:
         # A colon lead-in delivers the promised update in the same reply.
         "I'll give you a summary: the build passed and all twelve tests passed.",
         "I'll report back: CI is green on the new head.",
+        "I'll give you an update: 3 tests failed and 9 passed.",
+        "I'll check back at 15:00: the build already passed.",
+        "I'll send you a report: https://ci/runs/1",
+        # A lead-in colon with no space still introduces content.
+        "I'll send you a summary:3 passed",
+        "I'll post a report:/tmp/x",
+        "I'll report back in step 2:3 results",
+        "I'll report back in step 2:3.",
+        "I'll report back:// x",
         # Third person: a monitor that really runs on its own.
         "The monitor will report back when CI finishes.",
     ),
@@ -107,6 +121,7 @@ def test_non_promises_are_not_detected(text: str) -> None:
         "spawn_run",
         "workflow_run",
         "register_hook",
+        "webhook_connection",
         # Server-qualified spellings different backends use.
         "mcp__kirocrew-core__monitor_start",
         "kirocrew-cron/cron_add",
@@ -231,6 +246,19 @@ def test_probe_sees_a_cron_notification_waiting_in_the_slot_queue() -> None:
     assert not _absent(_probe_state(jobs=()), slot)
 
 
+@pytest.mark.parametrize(
+    ("subscribed", "absent"), [({"chat-77"}, False), (None, False), ({"chat-12"}, True)]
+)
+def test_probe_sees_a_resource_subscription(subscribed, absent) -> None:
+    # A subscribed session is woken when its resource changes; an unreadable
+    # subscribed set (None) is not a definite "nothing will wake it".
+    with patch(
+        "kiro_crew.dashboard.slot_retention.resource_subscribed_slot_keys",
+        AsyncMock(return_value=subscribed),
+    ):
+        assert _absent(_probe_state(), _probe_slot()) is absent
+
+
 def test_probe_failure_never_claims_nothing_is_scheduled() -> None:
     state = _probe_state()
     state.crons.list_jobs_async = AsyncMock(side_effect=OSError("store unreadable"))
@@ -247,7 +275,7 @@ def _stop_check(*, store_hooks=(), spec_hooks=(), store=True) -> bool:
     turn = SimpleNamespace(
         state=SimpleNamespace(_hook_store=hook_store), _spec_hooks=list(spec_hooks)
     )
-    return _stop_hook_configured(turn)
+    return asyncio.run(_stop_hook_configured(turn))
 
 
 def test_stop_hook_check_counts_stored_and_spec_stop_hooks() -> None:
@@ -268,7 +296,7 @@ def test_unreadable_hook_store_counts_as_a_stop_hook() -> None:
 
     store = MagicMock(list_all=MagicMock(side_effect=OSError("unreadable")))
     turn = SimpleNamespace(state=SimpleNamespace(_hook_store=store), _spec_hooks=[])
-    assert _stop_hook_configured(turn)
+    assert asyncio.run(_stop_hook_configured(turn))
 
 
 # --- the runner arm ----------------------------------------------------------

@@ -21,15 +21,18 @@ run identically on every platform.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shutil
 import socket
 import tempfile
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Iterator
+from typing import Any, Iterator
 from unittest.mock import MagicMock
 
 import pytest
@@ -38,10 +41,11 @@ from loopback_servers import LoopbackThreadingHTTPServer
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 import kiro_crew.dashboard.token_auth as ta
-from kiro_crew import platform_compat
+from kiro_crew import executors, platform_compat
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult
 from kiro_crew.peer_resolve import PeerTenancy, resolve_peer_identity, resolve_peer_tenancy
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 
 @pytest.fixture
@@ -386,6 +390,39 @@ async def test_unix_peer_admits_a_recorded_co_tenant(monkeypatch: pytest.MonkeyP
     # The record names the roster (complete vs truncated) and whether the ownership
     # tables backed the token; they are silent for anything this gateway did not place.
     assert allowed[0]["error"] == "roster complete; binding=no evidence"
+
+
+@_posix_only
+@pytest.mark.asyncio
+async def test_unix_peer_check_answers_while_the_subprocess_pool_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tenancy walk and the token check never wait for a spawn's worker."""
+    _wire_peer(monkeypatch, resolved="", tenants=_SHARED, tenant_count=2, attests=_SHARED[1])
+    mw = ta.token_auth_middleware(internal_paths=INTERNAL, internal_secret=SECRET)
+    req, store = _make_request(
+        headers={
+            "X-Internal-Secret": SECRET,
+            "X-Session-Key": _SHARED[1],
+            "X-Session-Token": "tok-for-the-second-tenant",
+        },
+        unix=True,
+    )
+    release = threading.Event()
+    held = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(executors, "_subprocess_pool", held)
+    held.submit(release.wait)
+    try:
+        check = asyncio.ensure_future(mw(req, _ok_handler))
+        done, _ = await asyncio.wait({check}, timeout=10)
+        if check not in done:
+            check.cancel()
+        assert check in done, "the peer check waited for the held subprocess pool worker"
+    finally:
+        release.set()
+        held.shutdown(wait=True)
+    assert check.result().status == 200
+    assert store.get("peer_verified") is True
 
 
 @_posix_only
@@ -749,7 +786,7 @@ async def test_a_shared_turn_binds_the_session_its_stubs_declare() -> None:
 
         during: list[frozenset[str]] = []
 
-        async def _fake_stream(message, prompt, incarnation):
+        async def _fake_stream(message, prompt, incarnation, **_kwargs):
             during.append(ro.session_keys_bound_to_pid(9400))
             yield "event"
 
@@ -1331,6 +1368,62 @@ async def test_start_unix_site_binds_and_removes_stale(
         assert _stat.S_ISSOCK(path.stat().st_mode)
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="AF_UNIX transport is POSIX-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_in", ["bind", "mode change"])
+@pytest.mark.parametrize("sockets", [1, 2, 3], ids=["dashboard", "agent", "aws hand-out"])
+async def test_a_start_cut_while_a_socket_comes_up_leaves_no_socket_file(
+    short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch, sockets: int, cut_in: str
+) -> None:
+    """A socket's file is there as soon as its bind waits for the loop, and its start waits
+    for a thread after that. A stop of the gateway cuts it in either wait, and the cleanup
+    must know the path."""
+    from kiro_crew.dashboard import agent_ipc
+    from kiro_crew.dashboard import server as srv
+    from kiro_crew.mcp_gateway import socketsec
+
+    monkeypatch.setenv("KIROCREW_HOME", str(short_sock_dir))
+    loop = asyncio.get_running_loop()
+    create_unix_server = loop.create_unix_server
+    bound: list[tuple[Path, asyncio.AbstractServer]] = []
+    in_the_wait, go_on = threading.Event(), threading.Event()
+
+    async def _bind(factory: Any, path: str, **kwargs: Any) -> asyncio.AbstractServer:
+        server = await create_unix_server(factory, path, **kwargs)
+        bound.append((Path(path), server))
+        if cut_in == "bind" and len(bound) == sockets:
+            in_the_wait.set()
+            await asyncio.Event().wait()
+        return server
+
+    def _chmod(_path: Path) -> None:
+        if cut_in == "mode change" and len(bound) == sockets:
+            in_the_wait.set()
+            go_on.wait(default_timeout())
+
+    monkeypatch.setattr(loop, "create_unix_server", _bind)
+    for module in (srv, agent_ipc, socketsec):
+        monkeypatch.setattr(module, "chmod_socket_0600", _chmod)
+    app = web.Application()
+    srv._register_unix_socket_cleanup(app, {"path": None})
+    runner = web.AppRunner(app)
+    await runner.setup()
+    starting = asyncio.create_task(srv._start_unix_site(runner, 5999))
+    try:
+        await async_wait_until(in_the_wait.is_set)
+        assert len(bound) == sockets and all(path.is_socket() for path, _ in bound)
+        starting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await await_until(starting, what="the start that is cut")
+    finally:
+        go_on.set()
+        await runner.cleanup()
+        left = [path for path, _ in bound if path.exists()]
+        for _, server in bound:
+            server.close()  # after the look: from Python 3.13 on a close unlinks the file
+    assert left == []
 
 
 @pytest.mark.asyncio

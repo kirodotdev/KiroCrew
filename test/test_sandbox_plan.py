@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox, sandbox_plan, sandbox_seatbelt
+from kiro_crew import agent, sandbox, sandbox_plan, sandbox_seatbelt
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -35,6 +35,7 @@ from kiro_crew.sandbox_plan import (
     SandboxRequest,
     plan_confinement,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths only")
 
@@ -88,9 +89,7 @@ def _probe(path: str, *, is_dir: bool = True, canonical: str | None = None) -> C
     return CarveoutProbe(raw=path, lexical=path, canonical=canonical or path, is_dir=is_dir)
 
 
-# --------------------------------------------------------------------------- #
 # The tier and the mask sources.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -161,9 +160,7 @@ def test_the_sensitive_files_carry_every_mask_so_the_child_classifies_each() -> 
     assert plan.sensitive_files[: len(plan.files)] == plan.files
 
 
-# --------------------------------------------------------------------------- #
 # The read-only seals hold whatever extra_visible_dirs says.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
@@ -244,9 +241,7 @@ def test_a_mask_seals_nothing_by_default() -> None:
     assert sandbox_plan.namespace_payload(plan)["seal_windowless_masks"] == []
 
 
-# --------------------------------------------------------------------------- #
 # The places the two backends differ, as declared capabilities.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_capabilities_are_declared_per_renderer() -> None:
@@ -281,8 +276,10 @@ def test_seatbelt_cc_profile_denies_aws_except_config() -> None:
     assert read_rule in profile.splitlines()
     assert f'(deny file-link (subpath "{aws}"))' in profile.splitlines()
     assert f'(deny file-read* (subpath "{aws}"))' not in profile
-    # The only exception under ~/.aws is config itself.
-    assert profile.count("require-not") == 1
+    # The only exception under ~/.aws is config itself. ``_host`` exempts no tier entry from
+    # the unlink deny, whose rule repeats the read rule's predicate, so count read rules.
+    exceptions = [line for line in profile.splitlines() if "require-not" in line]
+    assert [line for line in exceptions if "(deny file-read*" in line] == [read_rule]
     # A literal exception: nothing beneath a ``config`` directory or link name opens.
     assert f'(require-not (subpath "{aws}/config"))' not in profile
     for leaf in ("credentials", "sso/cache/abc123.json", "cli/cache/x.json", "config.bak"):
@@ -396,9 +393,117 @@ def test_seatbelt_write_seals_the_trees_whose_writes_matter() -> None:
     assert not by_path[f"{HOME}/.aws"].write_sealed
 
 
-# --------------------------------------------------------------------------- #
+def test_seatbelt_guards_every_ancestor_of_a_caller_mask_against_rename() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    host = _host(caller_ancestor_guards=(f"{HOME}/data/store", f"{HOME}/data", HOME, "/other"))
+    profile = sandbox_seatbelt.render_seatbelt_profile(
+        _plan("strict", BACKEND_SEATBELT, host=host, extra_hidden_dirs=(mask,))
+    )
+    for ancestor in (f"{HOME}/data/store", f"{HOME}/data", HOME):
+        assert f'(deny file-write* (literal "{ancestor}"))' in profile
+    # Only the ancestors of a live mask: an unrelated guard the host listed is dropped.
+    assert '(literal "/other")' not in profile
+    namespace = _plan("strict", host=host, extra_hidden_dirs=(mask,))
+    assert f"{HOME}/data/store" in namespace.runtime_ancestor_guards
+
+
+def test_namespace_guards_every_ancestor_of_a_caller_mask_against_rename() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    guards = (f"{HOME}/data/store", f"{HOME}/data", HOME, "/other")
+    plan = _plan("strict", host=_host(caller_ancestor_guards=guards), extra_hidden_dirs=(mask,))
+    for ancestor in (f"{HOME}/data/store", f"{HOME}/data", HOME):
+        assert ancestor in plan.runtime_ancestor_guards
+    # Only the ancestors of a live mask: an unrelated guard the host listed is dropped.
+    assert "/other" not in plan.runtime_ancestor_guards
+    assert plan.runtime_ancestor_guards == _plan("strict", host=_host()).runtime_ancestor_guards + (
+        f"{HOME}/data/store",
+        f"{HOME}/data",
+        HOME,
+    )
+
+
+def test_a_caller_mask_file_is_sealed_and_its_parent_guarded_on_both_backends() -> None:
+    mask = f"{HOME}/data/store/item.bin"
+    host = _host(caller_ancestor_guards=(f"{HOME}/data/store", f"{HOME}/data", HOME))
+    macos = _plan("strict", BACKEND_SEATBELT, host=host, extra_hidden_dirs=(mask,))
+    profile = sandbox_seatbelt.render_seatbelt_profile(macos)
+    assert f'(deny file-write* (literal "{mask}"))' in profile
+    assert f'(deny file-write* (literal "{HOME}/data/store"))' in profile
+    linux = _plan("strict", host=host, extra_hidden_dirs=(mask,))
+    assert mask in [m.path for m in linux.masks]
+    assert f"{HOME}/data/store" in linux.runtime_ancestor_guards
+    # The built-in paths plan the same with and without a caller entry.
+    base = _host()
+    assert (
+        _plan("strict", host=base, extra_hidden_dirs=(mask,)).runtime_ancestor_guards
+        == _plan("strict", host=base).runtime_ancestor_guards
+    )
+
+
+def test_live_host_guards_only_the_caller_ancestors_that_exist(
+    live_host: Path, tmp_path: Path
+) -> None:
+    present = tmp_path / "present"
+    present.mkdir()
+    request = SandboxRequest(
+        tier="strict",
+        backend=BACKEND_SEATBELT,
+        extra_hidden_dirs=(str(present / "item.bin"), str(tmp_path / "absent" / "item.bin")),
+    )
+    for backend in (BACKEND_SEATBELT, BACKEND_NAMESPACE):
+        guards = sandbox._live_plan_host(replace(request, backend=backend)).caller_ancestor_guards
+        assert str(present) in guards
+        assert str(tmp_path) in guards
+        assert str(tmp_path / "absent") not in guards
+
+
+def _namespace_host(request: SandboxRequest) -> PlanHost:
+    return sandbox._live_plan_host(replace(request, backend=BACKEND_NAMESPACE))
+
+
+def test_live_host_filters_caller_parents_by_what_this_uid_can_rename(
+    live_host: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    seen: list[int] = []
+
+    def _can_rename(path: str, uid: int) -> bool:
+        seen.append(uid)
+        return path != str(parent)
+
+    monkeypatch.setattr(sandbox, "_caller_can_rename", _can_rename)
+    request = SandboxRequest(
+        tier="strict", backend=BACKEND_NAMESPACE, extra_hidden_dirs=(str(parent / "item.bin"),)
+    )
+    guards = _namespace_host(request).caller_ancestor_guards
+    assert str(parent) not in guards
+    assert str(tmp_path) in guards
+    assert set(seen) == {os.getuid()}
+
+
+def test_live_host_pins_a_caller_parent_that_is_an_app_folder_after_the_masks(
+    live_host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = live_host / ".kiro" / "crew" / "apps" / "demo"
+    data = app_dir / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(
+        sandbox, "_app_declared_leaves", lambda: ("apps/demo/data/tokens/oauth.json",)
+    )
+    request = SandboxRequest(
+        tier="strict", backend=BACKEND_NAMESPACE, extra_hidden_dirs=(str(data / "item.bin"),)
+    )
+    host = _namespace_host(request)
+    assert str(app_dir) not in host.caller_ancestor_guards
+    assert str(app_dir) not in host.readonly_ancestor_guards
+    assert str(app_dir) in host.mask_parent_pins
+    # Every other folder above the entry stays pinned before the masks.
+    assert str(data) in host.caller_ancestor_guards
+    assert str(app_dir.parent) in host.caller_ancestor_guards
+
+
 # Write carve-outs.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_carve_out_inside_the_runtime_parent_is_approved_in_both_spellings() -> None:
@@ -464,9 +569,7 @@ def test_the_carve_out_candidates_are_the_spellings_the_plan_validates() -> None
     assert sandbox_plan.carveout_candidates(seatbelt) == (PROBE,)
 
 
-# --------------------------------------------------------------------------- #
 # The environment scrub and the namespace identities.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -558,9 +661,7 @@ def test_the_stand_in_roots_lead_with_the_durable_one_without_a_user_manager(
     assert sandbox_plan.namespace_payload(plan)["stand_in_roots"] == expected
 
 
-# --------------------------------------------------------------------------- #
 # The planner is pure.
-# --------------------------------------------------------------------------- #
 
 
 _REQUEST = {
@@ -622,17 +723,18 @@ def test_an_unknown_backend_is_a_key_error() -> None:
         _plan("strict", "windows-job-object")
 
 
-# --------------------------------------------------------------------------- #
-# The Seatbelt renderer: one golden.
-# --------------------------------------------------------------------------- #
+# The Seatbelt renderer: one golden. ``_host`` exempts no tier entry from the unlink deny
+# (``PlanHost.unlink_exempt_dirs``), so ``.aws`` takes one here; the live host exempts it.
 
 
 _SEATBELT_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "/srv/u/.aws"))
+(deny file-write-unlink (subpath "/srv/u/.aws"))
 (deny file-link (subpath "/srv/u/.aws"))
 (deny file-read* (subpath "/srv/u/.gnupg"))
+(deny file-write-unlink (subpath "/srv/u/.gnupg"))
 (deny file-link (subpath "/srv/u/.gnupg"))
 (deny file-write* (subpath "/srv/u/.kiro/crew/policy_cache"))
 (deny file-link (subpath "/srv/u/.kiro/crew/policy_cache"))
@@ -663,8 +765,10 @@ _SEATBELT_GOLDEN = """\
 (deny file-write* (subpath "/srv/u/.kiro/agents"))
 (deny file-link (subpath "/srv/u/.kiro/agents"))
 (deny file-read* (literal "/srv/u/.netrc"))
+(deny file-write-unlink (literal "/srv/u/.netrc"))
 (deny file-link (literal "/srv/u/.netrc"))
 (deny file-read* (literal "/srv/u/.kiro/crew/.env"))
+(deny file-write-unlink (literal "/srv/u/.kiro/crew/.env"))
 (deny file-link (literal "/srv/u/.kiro/crew/.env"))
 (deny file-read* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
 (deny file-write* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
@@ -681,6 +785,9 @@ _SEATBELT_GOLDEN = """\
 (deny file-read* (require-all (subpath "/srv/u/.ssh") (require-not (literal "/srv/u/.ssh/known_hosts"))))
 (deny file-write* (subpath "/srv/u/.ssh"))
 (deny file-link (subpath "/srv/u/.ssh"))
+(deny network-outbound (remote unix-socket (path-regex #"^/(private/)?(tmp|var/run)/com\\.apple\\.launchd\\.[^/]*(/Listeners)?$")))
+(deny file-write* (regex #"^/(private/)?(tmp|var/run)/com\\.apple\\.launchd\\.[^/]*(/Listeners)?$"))
+(deny file-link (regex #"^/(private/)?(tmp|var/run)/com\\.apple\\.launchd\\.[^/]*(/Listeners)?$"))
 (allow file-write* (subpath "/srv/u/.kiro/crew/run/mcp-tmp/probe-1"))
 """
 
@@ -692,9 +799,7 @@ def test_the_seatbelt_renderer_spells_the_plan_as_rules() -> None:
     assert sandbox_seatbelt.render_seatbelt_profile(plan) == _SEATBELT_GOLDEN
 
 
-# --------------------------------------------------------------------------- #
 # The live host adapter.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -705,10 +810,13 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     crew.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
-    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
+    # ``XDG_DATA_HOME`` and ``ZDOTDIR`` too: a host that sets one would add its run-later
+    # folders or its zsh start files to the targets.
+    for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME", "XDG_DATA_HOME", "ZDOTDIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: home / ".kiro" / "agents")
+    monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
     run = crew / "run"
     voice = run / "voice-runtime"
     monkeypatch.setattr(
@@ -723,6 +831,7 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from kiro_crew.apps import credential_masks
 
     monkeypatch.setattr(credential_masks, "_builtin_manifests", lambda: [])
+    monkeypatch.setattr(credential_masks, "_frozen_builtin_declarations", lambda _kind: [])
     credential_masks.clear_cache()
     return home
 
@@ -737,7 +846,29 @@ def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Pat
     assert host.uid == os.getuid() and host.gid == os.getgid()
     assert host.tier_dirs == tuple(sandbox._sandbox_policy().strict_dirs())
     assert host.voice_runtime_roots == (str(crew / "run" / "voice-runtime"),)
-    assert host.kiro_agents_targets == (str(live_host / ".kiro" / "agents"),)
+    # The run-later folders follow kiro-cli's files, under ``$HOME`` and under the
+    # suite's redirected ``$XDG_CONFIG_HOME`` (``test_sandbox_run_later_seal``).
+    xdg = os.path.normpath(os.environ["XDG_CONFIG_HOME"])
+    assert host.kiro_agents_targets == (
+        str(live_host / ".kiro" / "agents"),
+        str(live_host / ".kiro" / "settings" / "mcp.json"),
+        str(live_host / ".kiro" / "hooks"),
+        str(live_host / ".config" / "systemd"),
+        str(live_host / ".local" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "dbus-1"),
+        str(live_host / ".config" / "autostart"),
+        str(live_host / ".config" / "environment.d"),
+        str(live_host / ".config" / "user-tmpfiles.d"),
+        str(live_host / ".local" / "share" / "user-tmpfiles.d"),
+        os.path.join(xdg, "systemd"),
+        os.path.join(xdg, "autostart"),
+        os.path.join(xdg, "environment.d"),
+        os.path.join(xdg, "user-tmpfiles.d"),
+        # Flatpak's exports folder, named outright (absent here, so nothing is sealed).
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "systemd"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "dbus-1"),
+        str(live_host / ".local" / "share" / "flatpak" / "exports" / "share" / "user-tmpfiles.d"),
+    )
     assert host.carveout_probes == (_probe(str(probe)),)
     assert host.ssh_accept_new is False
     assert host.cwd == os.sep  # every request path that needs a cwd is absolute
@@ -931,11 +1062,10 @@ def test_the_spawn_plan_logs_each_refusal_under_the_sandbox_logger(
     )
 
 
-# --------------------------------------------------------------------------- #
 # Host UNIX sockets the agent must not connect to (Seatbelt only).
-# --------------------------------------------------------------------------- #
 
 _MCS = sandbox_plan.MCS_SOCKETS
+_LAUNCHD = r"^/(private/)?(tmp|var/run)/com\.apple\.launchd\.[^/]*(/Listeners)?$"
 _SOCKET_DENY = (_MCS, rf"^{RUN}/tunnel-sidecar-[^/]*\.sock$")
 
 
@@ -950,13 +1080,15 @@ def _seal_rules(pattern: str) -> list[str]:
 def test_seatbelt_renders_each_denied_socket_and_namespace_carries_none() -> None:
     host = _host(denied_socket_patterns=_SOCKET_DENY, sealed_socket_patterns=(_MCS,))
     macos = _plan("strict", BACKEND_SEATBELT, host=host)
-    assert macos.denied_socket_patterns == _SOCKET_DENY
-    assert macos.sealed_socket_patterns == (_MCS,)
+    # ``strict`` with no ssh forward: the planner adds the launchd ssh agent to both.
+    assert macos.denied_socket_patterns == (*_SOCKET_DENY, _LAUNCHD)
+    assert macos.sealed_socket_patterns == (_MCS, _LAUNCHD)
     lines = sandbox_seatbelt.render_seatbelt_profile(macos).splitlines()
-    for pattern in _SOCKET_DENY:
+    for pattern in (*_SOCKET_DENY, _LAUNCHD):
         assert _socket_rule(pattern) in lines
     # Only the temp-dir sockets are write-sealed: the sidecar's run dir already is.
-    assert [line for line in lines if "(regex " in line] == _seal_rules(_MCS)
+    sealed = _seal_rules(_MCS) + _seal_rules(_LAUNCHD)
+    assert [line for line in lines if "(regex " in line] == sealed
     # The namespace backend has no socket rule to render; its plan is unchanged.
     linux = _plan("strict", BACKEND_NAMESPACE, host=host)
     assert linux.denied_socket_patterns == () and linux.sealed_socket_patterns == ()
@@ -1033,6 +1165,84 @@ def test_the_live_seatbelt_host_denies_the_credential_and_sidecar_sockets_only(
     # The namespace host is not asked for them.
     namespace = sandbox._live_plan_host(SandboxRequest(tier="standard"))
     assert namespace.denied_socket_patterns == () and namespace.sealed_socket_patterns == ()
+
+
+def test_the_launchd_pattern_names_the_agent_socket_and_its_folder_alone() -> None:
+    assert sandbox_plan.LAUNCHD_SSH_AGENT == _LAUNCHD
+    folder = "com.apple.launchd.aB3dE6gH9k"
+    for root in ("/tmp", "/private/tmp", "/var/run", "/private/var/run"):
+        assert re.fullmatch(_LAUNCHD, f"{root}/{folder}/Listeners")
+        # The folder too: it is the user's own, so the seal must refuse renaming it.
+        assert re.fullmatch(_LAUNCHD, f"{root}/{folder}")
+        # Nothing else in it: another launchd socket, and a new entry, stay as they were.
+        for leaf in ("org.xquartz:0", "Listeners2", "listeners", "x/Listeners", "Listeners/x", ""):
+            assert not re.fullmatch(_LAUNCHD, f"{root}/{folder}/{leaf}")
+    for path in (
+        "/tmp/x/com.apple.launchd.a/Listeners",
+        "/tmp/com.apple.launchdX/Listeners",
+        "/tmp/com-apple-launchd-a/Listeners",
+        "/tmp/xcom.apple.launchd.a/Listeners",
+        "/tmp/Listeners",
+        "/var/com.apple.launchd.a/Listeners",
+        "/private/private/tmp/com.apple.launchd.a/Listeners",
+        "/Users/u/tmp/com.apple.launchd.a/Listeners",
+        "/tmp/mcs-agent.sock",
+        "tmp/com.apple.launchd.a/Listeners",
+    ):
+        assert not re.fullmatch(_LAUNCHD, path), path
+
+
+@pytest.mark.parametrize("tier", ["standard", "cc", "strict"])
+@pytest.mark.parametrize("forward", [False, True])
+def test_only_strict_without_the_ssh_forward_plans_the_launchd_agent_deny(
+    tier: str, forward: bool
+) -> None:
+    """``strict`` hides ``~/.ssh``, so with no forward the plan also denies and seals the
+    launchd agent's socket.
+
+    Every other tier and forward verdict gets exactly the host's own patterns: there
+    ``~/.ssh/config`` stays readable and may name the agent as ``IdentityAgent``.
+    """
+    host = _host(denied_socket_patterns=_SOCKET_DENY, sealed_socket_patterns=(_MCS,))
+    plan = _plan(tier, BACKEND_SEATBELT, host=host, forward_ssh_auth_sock=forward)
+    launchd = (_LAUNCHD,) if tier == "strict" and not forward else ()
+    assert plan.denied_socket_patterns == _SOCKET_DENY + launchd
+    assert plan.sealed_socket_patterns == (_MCS, *launchd)
+    lines = sandbox_seatbelt.render_seatbelt_profile(plan).splitlines()
+    added = [_socket_rule(p) for p in launchd] + [rule for p in launchd for rule in _seal_rules(p)]
+    assert [line for line in lines if "launchd" in line] == added
+    # Those lines apart, the profile is the one the host's own patterns render.
+    bare = replace(plan, denied_socket_patterns=_SOCKET_DENY, sealed_socket_patterns=(_MCS,))
+    assert [line for line in lines if "launchd" not in line] == (
+        sandbox_seatbelt.render_seatbelt_profile(bare).splitlines()
+    )
+    # The namespace backend carries no socket rule on any tier.
+    namespace = _plan(tier, BACKEND_NAMESPACE, host=host, forward_ssh_auth_sock=forward)
+    assert namespace.denied_socket_patterns == () and namespace.sealed_socket_patterns == ()
+
+
+@pytest.mark.parametrize(
+    ("tier", "forward", "denied"),
+    [
+        ("standard", False, False),
+        ("standard", True, False),
+        ("cc", False, False),
+        ("cc", True, False),
+        ("strict", True, False),
+        ("strict", False, True),
+    ],
+)
+def test_the_live_profile_denies_the_launchd_agent_only_on_strict_without_the_forward(
+    live_host: Path, tier: str, forward: bool, denied: bool
+) -> None:
+    profile = sandbox._build_seatbelt_profile(tier, forward_ssh_auth_sock=forward)
+    # By the exact rules, not by a word: the live profile also names the test's own paths.
+    rules = [_socket_rule(_LAUNCHD), *_seal_rules(_LAUNCHD)]
+    lines = [line for line in profile.splitlines() if line in rules]
+    assert lines == (rules if denied else [])
+    # The host adapter is not the one that adds it: its patterns follow the forward alone.
+    request = SandboxRequest(tier=tier, backend=BACKEND_SEATBELT, forward_ssh_auth_sock=forward)
+    assert _LAUNCHD not in sandbox._live_plan_host(request).denied_socket_patterns
 
 
 def _require_unsandboxed_seatbelt() -> None:
@@ -1180,6 +1390,144 @@ def test_the_kernel_refuses_connecting_renaming_and_linking_a_credential_agent_s
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+
+_LAUNCHD_CHILD = """\
+import os, socket, sys
+folder, aside = sys.argv[1:]
+sock = folder + "/Listeners"
+moved = aside + "/moved-folder"
+def connect(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path); return "ok"
+    except OSError as e:
+        return str(e.errno)
+    finally:
+        s.close()
+def attempt(f, *a):
+    try:
+        f(*a); return "ok"
+    except OSError as e:
+        return str(e.errno)
+def write(path):
+    with open(path, "w") as fh:
+        fh.write("x")
+def socket_now():
+    return (moved if os.path.isdir(moved) else folder) + "/Listeners"
+print(
+    connect(sock), connect("/private" + sock), connect(aside + "/socket-link"),
+    connect(aside + "/folder-link/Listeners"), connect("Listeners"), connect(sock.upper()),
+    connect(aside + "/Listeners"), connect(folder + "/org.xquartz:0"),
+    attempt(write, aside + "/file"), attempt(write, folder + "/entry"),
+    attempt(os.link, sock, aside + "/linked"),
+    attempt(os.rename, folder, moved), connect(moved + "/Listeners"),
+    attempt(os.rename, socket_now(), aside + "/moved-socket"),
+)
+"""
+_LAUNCHD_AGENT_NAMES = ("tmp", "private", "socket_link", "folder_link", "relative")
+_LAUNCHD_WAYS_ROUND = ("hard_link", "rename_folder", "moved_folder", "rename_socket")
+_LAUNCHD_AS_BEFORE = ("control", "other_leaf", "tmp_file", "entry_inside")
+#: The kernel test binds a socket at the launchd ssh agent's own path shape under ``/tmp``.
+#: A gateway on the same Mac whose ``SSH_AUTH_SOCK`` is stale looks its agent up by that
+#: shape, so the test runs only where this is set to ``1``: the macOS lane's own step.
+_LAUNCHD_SOCKET_OPT_IN = "KIROCREW_TEST_LAUNCHD_SOCKET"
+
+
+@pytest.mark.skipif(
+    os.environ.get(_LAUNCHD_SOCKET_OPT_IN) != "1",
+    reason=f"opt-in: {_LAUNCHD_SOCKET_OPT_IN}=1 binds a socket shaped like the launchd ssh agent's",
+)
+@pytest.mark.parametrize(
+    ("tier", "forward", "without_the_entry", "refused"),
+    [
+        ("strict", False, False, True),
+        # The same plan with the launchd entry taken out again: the profile as it was
+        # before the entry existed. The same child reaches the agent every way it tries.
+        ("strict", False, True, False),
+        ("strict", True, False, False),
+        ("standard", False, False, False),
+    ],
+    ids=["strict", "strict-without-the-entry", "strict-forward", "standard"],
+)
+def test_the_kernel_refuses_the_launchd_ssh_agent_only_on_strict_without_the_forward(
+    tier: str, forward: bool, without_the_entry: bool, refused: bool
+) -> None:
+    """A real child under the rendered profile, against a socket shaped like the launchd
+    ssh agent's: ``/tmp/com.apple.launchd.<id>/Listeners``, in a folder the user owns.
+
+    Refused on ``strict`` with no ssh forward by each name the child tries, and
+    it cannot be hard-linked or renamed, nor its folder renamed, to a name the deny does
+    not match. A file in ``/tmp``, a new entry inside that folder, another socket in it
+    and a socket in any other folder work as before. Every other case connects and
+    renames freely.
+    """
+    _require_unsandboxed_seatbelt()
+    tag = f"kctest-{os.getpid()}-{tier}-{int(forward)}{int(without_the_entry)}"
+    folder = f"/tmp/com.apple.launchd.{tag}"
+    aside = f"/tmp/kc-{tag}"
+    sock = f"{folder}/Listeners"
+    listeners: list[socket.socket] = []
+    made: list[str] = []
+    try:
+        for path in (folder, aside):
+            os.mkdir(path, 0o700)
+            made.append(path)
+        for path in (sock, f"{aside}/Listeners", f"{folder}/org.xquartz:0"):
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listeners.append(listener)
+            listener.bind(path)
+            listener.listen(8)
+        os.symlink(sock, f"{aside}/socket-link")
+        os.symlink(folder, f"{aside}/folder-link")
+        host = PlanHost(
+            home=tempfile.gettempdir(),
+            denied_socket_patterns=sandbox_plan.denied_socket_patterns((), keep_ssh_agent=forward),
+            sealed_socket_patterns=sandbox_plan.credential_agent_socket_patterns(forward),
+        )
+        plan = plan_confinement(
+            SandboxRequest(tier=tier, backend=BACKEND_SEATBELT, forward_ssh_auth_sock=forward),
+            host,
+        )
+        if without_the_entry:
+            plan = replace(
+                plan,
+                denied_socket_patterns=host.denied_socket_patterns,
+                sealed_socket_patterns=host.sealed_socket_patterns,
+            )
+        assert (_LAUNCHD in plan.denied_socket_patterns) is refused
+        assert (_LAUNCHD in plan.sealed_socket_patterns) is refused
+        result = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", sandbox_seatbelt.render_seatbelt_profile(plan)]
+            + [sys.executable, "-I", "-c", _LAUNCHD_CHILD, folder, aside],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            cwd=folder,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        # ``other_case`` is the socket's path in upper case: the same socket where the
+        # volume folds case, no file at all where it does not, so only its refusal is read.
+        names = (*_LAUNCHD_AGENT_NAMES, *_LAUNCHD_AS_BEFORE, *_LAUNCHD_WAYS_ROUND)
+        printed = (*_LAUNCHD_AGENT_NAMES, "other_case", *names[len(_LAUNCHD_AGENT_NAMES) :])
+        outcome = dict(zip(printed, result.stdout.split(), strict=True))
+        worked = [name for name in names if outcome[name] == "ok"]
+        if refused:
+            assert outcome["other_case"] != "ok", outcome
+            # Only what the entry does not name still works; the socket is where it was.
+            assert worked == list(_LAUNCHD_AS_BEFORE), outcome
+            assert os.path.exists(sock) and os.path.exists(f"{folder}/entry")
+            assert sorted(os.listdir(aside)) == ["Listeners", "file", "folder-link", "socket-link"]
+        else:
+            assert worked == list(names), outcome
+        assert os.path.exists(f"{aside}/file")
+    finally:
+        for listener in listeners:
+            listener.close()
+        # Only the folders this run made: a leftover one at the same name is not its own.
+        for path in made:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def test_the_kernel_lets_realpath_reach_an_exposed_file_and_keeps_its_siblings_hidden(

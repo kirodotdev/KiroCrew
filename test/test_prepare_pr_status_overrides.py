@@ -20,7 +20,6 @@ from prepare_pr_status_helpers import (
 )
 from skill_script_helpers import load_skill_script
 
-# ---------------------------------------------------------------------------
 # Accepted human-override records.
 #
 # `ai-review-human-override.yml` records a repository writer's SHA-scoped
@@ -32,7 +31,6 @@ from skill_script_helpers import load_skill_script
 # a MODEL ran, and the override record is independent proof a HUMAN adjudicated
 # this head. A consumer that reads only the first reads an accepted override
 # as an unreviewed head.
-# ---------------------------------------------------------------------------
 
 _OVERRIDE_SOURCE = "5768692900"
 
@@ -68,8 +66,8 @@ def _override_comment(
 def _override_lane_comment(head: str = _HEAD, actor: str = "maintainer") -> dict[str, object]:
     """The stampless body the GPT lane rewrites its keyed comment to."""
     return _bot_comment(
-        "## GPT 6.1 Review \u2014 human override accepted\n\n"
-        "Human judgment by @{} overrides the GPT 6.1 finding for `{}`.\n\n"
+        "## GPT 6.2 Review \u2014 human override accepted\n\n"
+        "Human judgment by @{} overrides the GPT 6.2 finding for `{}`.\n\n"
         "_The model was not re-run because an authorized human decision "
         "supersedes it._".format(actor, head),
         key="codex-ai-review",
@@ -166,7 +164,7 @@ def test_adjudication_clear_still_clears_through_its_intact_stamp(capsys) -> Non
     comments = json.dumps(
         [
             _bot_comment(
-                "## GPT 6.1 Review \u2014 adjudicated clear\n\n"
+                "## GPT 6.2 Review \u2014 adjudicated clear\n\n"
                 "The `[BLOCK-MERGE]` marker is defused. The "
                 f"`[GPT-REVIEWED] {_HEAD}` freshness stamp is deliberately left "
                 f"intact.\n[GPT-REVIEWED] {_HEAD}"

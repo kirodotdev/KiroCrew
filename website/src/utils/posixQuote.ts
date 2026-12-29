@@ -17,3 +17,18 @@
 export function posixSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
 }
+
+const SHLEX_UNSAFE = /[^A-Za-z0-9_@%+=:,./-]/
+
+/**
+ * Quote `value` exactly as Python's `shlex.quote` does, for a command the
+ * gateway also builds with `shlex.join`: both sides then print the same bytes.
+ * A word made only of safe characters stays bare, so `us-west-2` reads as
+ * typed; the empty string becomes `''`; anything else is single-quoted, with
+ * each embedded `'` spelled `'"'"'` as Python spells it.
+ */
+export function shlexQuote(value: string): string {
+  if (value === '') return "''"
+  if (!SHLEX_UNSAFE.test(value)) return value
+  return `'${value.replaceAll("'", `'"'"'`)}'`
+}

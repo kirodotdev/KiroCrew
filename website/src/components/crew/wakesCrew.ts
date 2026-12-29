@@ -52,21 +52,37 @@ export const crewWebhooksQueryKey = ['webhooks', 'crew-editor']
 interface WebhookTokenLike {
   agent?: string
   enabled?: boolean
+  /** Epoch seconds; 0 or absent means never. */
+  expires_at?: number | null
+  /** Set on a connection, which reaches that one place and no agent. */
+  target?: { kind: string; id: string } | null
 }
 
 /** The fields of a crew record that decide which tokens can start its turns. */
 export interface CrewBindingLike {
   name: string
   kiro_agent: string
+  /** The Bot's immutable id, which a connection's target holds: a name can be a
+   *  derived one, and a display name can change. */
+  slug: string
+  /** Optional: a caller without it never matches a registered hook. */
+  memory_store?: string
+}
+
+/** A registered hook as the webhooks payload lists it. */
+interface WebhookContextLike {
+  store_id?: string
 }
 
 /** Whether `token` can start turns as `crew`. A token pins an agent template,
  *  never a crew, so it is listed for every crew that runs the pinned template.
  *  A crew with its own memory is included on purpose: a hook it registers keeps
- *  its memory, and a token on its template can deliver to that hook. The crew's
- *  own name also matches: an older row can store the template's file name
- *  (`KiroPkg-captain`) that dispatch maps to the name the file declares
- *  (`captain`), and that declared name is what a token pins.
+ *  its memory, and a token on its template can deliver to that hook. Once a
+ *  registered hook records the crew's own store, a token pinned to ANY agent can
+ *  deliver to it too, so every pinned token is listed. The crew's own name also
+ *  matches: an older row can store the template's file name (`KiroPkg-captain`)
+ *  that dispatch maps to the name the file declares (`captain`), and that
+ *  declared name is what a token pins.
  *  shortcut: the crew name stands in for the dispatch-resolved template; when the
  *  agents payload carries that resolved name, compare it instead.
  *  The pane may over-list, but it never hides a token with real access. Shared
@@ -76,16 +92,27 @@ export interface CrewBindingLike {
 export function webhookBoundToCrew(
   token: WebhookTokenLike,
   crew: CrewBindingLike | undefined,
+  contexts: readonly WebhookContextLike[] | undefined,
 ): boolean {
+  // A connection pins no agent: it reaches the one Bot it was made for, by id.
+  if (token.target) return token.target.kind === 'bot' && !!crew && token.target.id === crew.slug
   const agent = token.agent || ''
-  return agent !== '' && (crew?.kiro_agent === agent || crew?.name === agent)
+  if (agent === '') return false
+  if (crew?.kiro_agent === agent || crew?.name === agent) return true
+  // The shared `default` store is every Global chat's too, so it names no crew.
+  const store = crew?.memory_store || 'default'
+  return store !== 'default' && (contexts || []).some(c => c.store_id === store)
 }
 
-/** Whether `token` can actually start a turn right now. Two switches silence a
- *  token the same way — its own admission switch and the store-wide kill
+export function tokenHasExpired(token: Pick<WebhookTokenLike, 'expires_at'>): boolean {
+  return !!token.expires_at && token.expires_at <= Date.now() / 1000
+}
+
+/** Whether `token` can actually start a turn right now. Past its expiry it cannot.
+ *  Two switches silence a token the same way — its own admission switch and the store-wide kill
  *  switch — and every "live" claim (rail count, row dimming, the any-crew
  *  disclosure) must hold both, or the surfaces drift into contradicting each
  *  other about a security-relevant fact. */
 export function webhookCanCallIn(token: WebhookTokenLike, switchOn: boolean): boolean {
-  return switchOn && token.enabled !== false
+  return switchOn && token.enabled !== false && !tokenHasExpired(token)
 }

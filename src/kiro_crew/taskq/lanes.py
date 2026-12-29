@@ -93,7 +93,7 @@ def is_system_lane(lane: str) -> bool:
 def clamp_weight(value: object, default: int = DEFAULT_WEIGHT) -> int:
     try:
         w = int(value)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: float("inf")
         return default
     return max(1, min(MAX_WEIGHT, w))
 

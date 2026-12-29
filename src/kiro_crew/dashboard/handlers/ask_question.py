@@ -48,9 +48,9 @@ from aiohttp import web
 from kiro_crew.agent_sdk import fits_tool_result
 from kiro_crew.dashboard.app_token_refusal import app_token_refusal
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.slot_ownership import own_session_key
+from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
@@ -61,6 +61,7 @@ from kiro_crew.validation import (
     ASK_WAIT_SLICE_SECS,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
 )
 
@@ -70,16 +71,30 @@ _ASK_ID_RE = re.compile(r"[0-9a-f]{32}")
 _ASK_SEND_REASONS = frozenset({"composer", "queued"})
 
 
-def _slot_key_from_session(session_key: str) -> str:
-    """The slot key of the tab displaying *session_key*, or ``""`` if none.
+def _slot_key_from_session(state: Any, session_key: str) -> str:
+    """The slot key of the open tab showing *session_key*, or ``""`` if none.
 
     The question card is addressed by slot key — what the frontend compares
-    against ``activeSlot`` — while MCP callers hold a session key. The slot name
-    is looked up rather than derived by stripping a prefix: a channel-born
+    against ``activeSlot`` — while MCP callers hold a session key. The tab is
+    looked up (``_displaying_slot``), never derived from the key: a channel-born
     conversation runs under its own channel key while its tab is open, so
-    ``slack:<ts>`` must resolve to the ``slack_<ts>`` the frontend matches.
+    ``slack:<ts>`` must resolve to the ``slack_<ts>`` the frontend matches, and a
+    Task Runner result chat (``task-review-<token>``) and a workflow result tab
+    (``workflow-<run>``) are named apart from the key their turns run on.
     """
-    return dashboard_slot_key(session_key)
+    slot = _displaying_slot(state, session_key)
+    return slot.key if slot is not None else ""
+
+
+def _runs_on_its_own_session(state: Any, slot_key: str, session_key: str) -> bool:
+    """Whether *session_key* is the session the gateway minted for the tab *slot_key*.
+
+    True for a Task Runner result chat, the one tab whose own session is not a
+    ``dashboard:`` key (``slot_ownership.own_session_key``). False for a tab linked
+    to a conversation that began elsewhere, a channel's thread or a cron job.
+    """
+    slot = (getattr(state, "_slots", None) or {}).get(slot_key) if slot_key else None
+    return slot is not None and own_session_key(slot) == session_key
 
 
 def _deny_app_token(request: web.Request, operation: str) -> web.Response | None:
@@ -289,7 +304,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
             {"error": "session_key is required", "code": "missing_session_key"},
             status=400,
         )
-    slot_key = _slot_key_from_session(session_key)
+    slot_key = _slot_key_from_session(state, session_key)
     # Refuse to address a slot that does not exist: otherwise the caller blocks
     # for the full window on a card no client will ever render. An empty slot key
     # is the same dead end — the conversation has no open tab to render into.
@@ -310,6 +325,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
         questions = validate_ask_user_question(body)
     except ValidationError as exc:
         return web.json_response({"error": str(exc), "code": "invalid_questions"}, status=400)
+    brief = validate_ask_brief(body)
 
     try:
         timeout_secs = body_int(body.get("timeout_secs") or state._QUESTION_TIMEOUT_DEFAULT)
@@ -337,6 +353,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
             slot_key=slot_key,
             questions=questions,
             timeout=timeout_secs,
+            **({"brief": brief} if brief else {}),
         )
     except ValueError as exc:
         # Raised when redaction collapses two questions into the same key, which
@@ -345,7 +362,22 @@ async def api_ask_question(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     if answers is None:
         return web.json_response({"status": "timeout", "ask_id": ask_id})
+    _answer_reaches_turn(state, session_key)
     return web.json_response({"status": "answered", "ask_id": ask_id, "answers": answers})
+
+
+def _answer_reaches_turn(state: Any, session_key: str) -> None:
+    """Someone answered the turn's question card: those words now reach the turn.
+
+    The answer goes back to the model as tool output, so a linked turn a shared
+    Slack user opened now carries someone else's words too, and its approval cards
+    go back to the owner alone (``slack.turn_requester``).
+    """
+    from kiro_crew.slack.turn_requester import forget_turn_requester
+
+    slot = (getattr(state, "_slots", None) or {}).get(_slot_key_from_session(state, session_key))
+    if slot is not None:
+        forget_turn_requester(slot)
 
 
 def pending_question_cards(state: DashboardState, slot_key: str | None = None) -> list[dict]:
@@ -360,6 +392,8 @@ def pending_question_cards(state: DashboardState, slot_key: str | None = None) -
             "ask_id": ask_id,
             "slot": p.get("slot", ""),
             "questions": p.get("questions", []),
+            # The card's brief rides with it, as on its ``question_card`` frame.
+            **({"brief": p["brief"]} if p.get("brief") else {}),
             "ts": p.get("ts", 0),
         }
         for ask_id, p in state._pending_questions.items()
@@ -680,11 +714,16 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
 # own key and has no dashboard slot, so it can never address its parent's tab.
 
 
+def _claimed_session(request: web.Request) -> str:
+    """The session key the caller names, before :func:`_attested_session` vouches for it."""
+    return request.headers.get("X-Session-Key", "").strip()
+
+
 async def _attested_session(request: web.Request) -> str | None:
     """The caller's session key when this transport can vouch for it, else None."""
     if request.get("internal_auth") is not True:
         return None
-    session_key = request.headers.get("X-Session-Key", "").strip()
+    session_key = _claimed_session(request)
     if not session_key:
         return None
     # Attestation reads key files, so it runs off the event loop.
@@ -733,9 +772,14 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
     Body: ``{questions: [...], ask_id?}``. Responds ``{ask_id, clients}``. A
     caller-chosen ``ask_id`` makes a retried open idempotent for its owner.
     ``clients: 0`` means no dashboard is attached; nothing stays open and the
-    tool reports that no card could be shown.
+    tool reports that no card could be shown. So does a question from a Bot's job
+    wake, even when the wake was stopped and a typed turn opened while it waited.
     """
+    from kiro_crew.dashboard.handlers.browser_card_ask import arrived_asking_nobody, note_arrival
+
     state: DashboardState = request.app["state"]
+    # Before any await: the key is the one attestation reads, and the mark only refuses.
+    note_arrival(state, _claimed_session(request), request)
     session_key = await _attested_session(request)
     if session_key is None:
         return _unattested(request, "agent_ask_open")
@@ -747,8 +791,13 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "body must be a JSON object", "code": "invalid_body"}, status=400
         )
+    slot_key = _slot_key_from_session(state, session_key)
     # A surfaced channel session answers to its channel, so the owner's card must not feed it.
-    if not session_key.startswith("dashboard:"):
+    # A Task Runner result chat is the owner's own tab, on a session minted for it.
+    if not (
+        session_key.startswith("dashboard:")
+        or _runs_on_its_own_session(state, slot_key, session_key)
+    ):
         message = "only dashboard sessions can ask the owner"
         return _denied(
             request,
@@ -757,7 +806,6 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             web.json_response({"error": message, "code": "not_dashboard_session"}, status=403),
             session_key=session_key,
         )
-    slot_key = _slot_key_from_session(session_key)
     if not slot_key or slot_key not in state._slots:
         return web.json_response(
             {"error": "no dashboard tab for this session", "code": "slot_not_found"},
@@ -793,8 +841,16 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
                 session_key=session_key,
             )
         return web.json_response({"ask_id": ask_id, "clients": 1})
+    brief: dict[str, str] | None = None
     try:
-        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
+        if arrived_asking_nobody(request):
+            clients: int | None = 0
+        else:
+            brief = validate_ask_brief(body)
+            # A card with no brief is opened exactly as it always was.
+            clients = await state.open_agent_ask(
+                ask_id, slot_key, session_key, questions, **({"brief": brief} if brief else {})
+            )
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     try:
@@ -835,6 +891,9 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             session_key=session_key,
             questions=opened.get("questions") or questions,
             session_title=str(getattr(slot, "display_title", "") or ""),
+            # The card's own copy, redacted whole when the card was stored, before the
+            # note cuts it: a cut first could leave a credential too short to match.
+            brief=(getattr(state, "_pending_questions", {}).get(ask_id) or {}).get("brief") or None,
             ttl_s=float(state._AGENT_ASK_WINDOW_DEFAULT),
         )
     return web.json_response({"ask_id": ask_id if clients else "", "clients": clients})
@@ -867,6 +926,8 @@ async def api_agent_ask_wait(request: web.Request) -> web.Response:
             {"error": "no such ask for this session", "code": "question_not_found"},
             status=404,
         )
+    if isinstance(outcome, dict) and outcome.get("status") == "answered":
+        _answer_reaches_turn(state, session_key)
     return web.json_response(outcome)
 
 

@@ -99,7 +99,8 @@ function descendantPids(rootPid, psTable) {
  *        bind check for an empty netstat answer on Windows, and for an lsof
  *        probe that could not run on macOS and Linux.
  * @param {(ms:number) => Promise<void>} [deps.sleep]  the wait between bind
- *        checks while that answer stays refused.
+ *        checks while that answer stays refused, and between the Windows
+ *        snapshot's netstat attempts.
  */
 function createPortHolders({
   fs,
@@ -144,6 +145,16 @@ function createPortHolders({
   // POSIX ones do; production passes the real child_process.execFile.
   const winListenPids = (p) => windowsListenPids(p, { execFileFn: execFile });
 
+  // For callers that refuse on a failed probe: one slow or failed netstat run
+  // gets a second bounded attempt before it rejects.
+  const winListenPidsRetrying = (p) => windowsListenPidsRetrying(p, {
+    execFileFn: execFile,
+    attempts: 2,
+    timeoutMs: 5000,
+    sleep,
+    log: glog,
+  });
+
   // Signal 0 probes without delivering on POSIX. EPERM still means the process
   // is alive and may be holding gateway.lock.
   function pidAlive(pid) {
@@ -153,13 +164,32 @@ function createPortHolders({
 
   // Capture the listener while the socket is still bound. Once it clears,
   // neither lsof nor netstat can name the process still holding gateway.lock.
+  // Its callers refuse on a failed probe, so on Windows one slow or failed
+  // netstat run gets a second bounded attempt before it reads as unknown.
   function snapshotGatewayPortPids(probePort) {
     return snapshotPortPids({
       port: probePort,
       isWindows: IS_WIN,
-      getWindowsPids: winListenPids,
+      getWindowsPids: winListenPidsRetrying,
       getPosixPids: lsofListenPids,
     });
+  }
+
+  // The local mint's listener proof. The mint refuses when it cannot be taken,
+  // so on Windows one failed or slow netstat run must not decide that: two
+  // bounded attempts, rejecting with how the last one failed so the refusal can
+  // say so. Force-stop's three of 10 s would hold a boot connect for ~31 s.
+  // Off Windows the question is first put about `ownPid` alone: the mint is
+  // satisfied by that pid whoever else listens, and lsof answers for one process
+  // several times faster than for all of them. Any other answer takes the full
+  // snapshot; a probe that could not run is "could not establish", as there.
+  async function mintPortPids(probePort, ownPid) {
+    if (IS_WIN) {
+      return windowsListenPidsRetrying(probePort, { execFileFn: execFile, attempts: 2, timeoutMs: 5000, sleep });
+    }
+    const own = await lsofListenPids(probePort, { pid: ownPid }).catch(() => null);
+    if (own === null || own.includes(ownPid)) return own;
+    return snapshotGatewayPortPids(probePort);
   }
 
   function unverifiedIncumbent(pids) {
@@ -193,11 +223,12 @@ function createPortHolders({
     return "lsof";
   }
 
-  function lsofListenPids(probePort) {
+  // `pid` narrows the question to that one process.
+  function lsofListenPids(probePort, { pid = 0 } = {}) {
     return new Promise((resolve, reject) => {
       execFile(
         resolveLsof(),
-        ["-nP", `-iTCP:${probePort}`, "-sTCP:LISTEN", "-t"],
+        ["-nP", ...(pid ? ["-a", "-p", String(pid)] : []), `-iTCP:${probePort}`, "-sTCP:LISTEN", "-t"],
         { timeout: 5000 },
         (error, stdout) => {
           // lsof exits non-zero with empty output for no match. An EXECUTE
@@ -253,6 +284,18 @@ function createPortHolders({
       execFile(
         "/bin/ps",
         ["-p", String(pid), "-o", "ppid="],
+        { timeout: 5000 },
+        (_error, stdout) => resolve(String(stdout || "")),
+      );
+    });
+  }
+
+  // A pid's process group, raw; "" when ps fails.
+  function psGroup(pid) {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/ps",
+        ["-p", String(pid), "-o", "pgid="],
         { timeout: 5000 },
         (_error, stdout) => resolve(String(stdout || "")),
       );
@@ -379,13 +422,16 @@ function createPortHolders({
     isTrustedWindowsGatewayCommand,
     posixDescendantPids,
     winListenPids,
+    winListenPidsRetrying,
     lsofListenPids,
     lsofHoldsFile,
     psCommand,
     psPpid,
+    psGroup,
     launchdJobPids,
     isLaunchdJob,
     snapshotGatewayPortPids,
+    mintPortPids,
     unverifiedIncumbent,
     waitForIncumbentExit,
     forceStopGatewayPort,

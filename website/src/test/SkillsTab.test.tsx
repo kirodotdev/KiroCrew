@@ -15,6 +15,7 @@ const mockApi = vi.hoisted(() => ({
   updateSkill: vi.fn(),
   deleteSkill: vi.fn(),
   skillsBudget: vi.fn(),
+  skillsAudit: vi.fn(),
 }))
 // A stub ApiError declared inside vi.hoisted so the mock factory (hoisted above
 // the imports) can close over it: createSkill.onError branches on
@@ -182,7 +183,7 @@ describe('SkillsTab', () => {
     ])
     renderWithQuery()
 
-    const list = await screen.findByRole('listbox', { name: 'Skills' })
+    const list = await screen.findByRole('group', { name: 'Skills' })
     expect(list.className).toContain('overflow-y-auto')
   })
 
@@ -193,6 +194,27 @@ describe('SkillsTab', () => {
     renderWithQuery()
     await waitFor(() => expect(screen.getByText('Unloaded')).toBeInTheDocument())
     expect(screen.queryByText(/Loaded by/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['über-uns', 'Über Uns'],
+    ['naïve_bayes', 'Naïve Bayes'],
+    ['cafe\u0301-menu', 'Cafe\u0301 Menu'],
+    ['pdf-2x-export', 'Pdf 2x Export'],
+    ['飞书cli', '飞书Cli'],
+    ['სკილი', 'სკილი'],
+    ['ışık', 'Işık'],
+  ])('shows the skill %s as %s, and the filter finds it by that', async (name, shown) => {
+    mockApi.skills.mockResolvedValue([
+      { key: 'a', name, description: 'first', source: 'kirocrew', loaded_by_agents: [] },
+    ])
+    renderWithQuery()
+    expect(await screen.findByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    // `a first` is the key and the description, side by side in the searched text.
+    for (const value of [shown, 'a first']) {
+      fireEvent.change(screen.getByPlaceholderText(/filter skills/i), { target: { value } })
+      expect(screen.getByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    }
   })
 
   it('groups package skills under their own section, kiro-user with local skills', async () => {
@@ -321,7 +343,7 @@ describe('SkillsTab', () => {
     fireEvent.click(await screen.findByText('Delete'))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('doomed')
-    fireEvent.click(within(screen.getByRole('listbox', { name: 'Skills' })).getByText('other'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Skills' })).getByText('other'))
     await waitFor(() => expect(screen.getByTestId('dir-browser')).toHaveAttribute('data-skill', 'other'))
     await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deleteSkill).toHaveBeenCalledWith('doomed'))
@@ -625,6 +647,21 @@ describe('SkillsTab create gate and coded refusal', () => {
     fireEvent.change(within(dialog).getByPlaceholderText('e.g. my-tool'), { target: { value: 'code' } })
     fireEvent.change(within(dialog).getByPlaceholderText('e.g. utils, code'), { target: { value: '  ' } })
     expect(create).not.toBeDisabled()
+  })
+
+  it('refreshes the overlap audit after a skill is created', async () => {
+    mockApi.skills.mockResolvedValue(ONE_SKILL)
+    mockApi.createSkill.mockResolvedValue({ ok: true })
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    try {
+      const { dialog, create } = await openCreateModal()
+      fireEvent.change(within(dialog).getByPlaceholderText('e.g. my-tool'), { target: { value: 'ok-name' } })
+      fireEvent.click(create)
+      await waitFor(() => expect(mockApi.createSkill).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['skills-audit'] }))
+    } finally {
+      invalidate.mockRestore()
+    }
   })
 
   it('blocks a second submit and the modal close while a create is in flight', async () => {
@@ -1244,6 +1281,25 @@ describe('SkillsTab update/delete failure surfacing', () => {
     expect(notice.textContent).toMatch(/Fragile/)
     expect(notice.textContent).toMatch(/managed on disk/)
     expect(notice.textContent).not.toMatch(/read-only territory/)
+  })
+
+  it('says a removed built-in comes back when its delete could not be saved', async () => {
+    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))
+    mockApi.deleteSkill.mockRejectedValue(new StubApiError(
+      500,
+      "skill 'fragile' was removed, but the deletion could not be saved",
+      JSON.stringify({
+        error: "skill 'fragile' was removed, but the deletion could not be saved",
+        code: 'skill_uninstall_not_recorded',
+      }),
+    ))
+
+    renderWithQuery()
+    fireEvent.click(await screen.findByText('Delete'))
+    await confirmAction('Delete')
+    const notice = await screen.findByTestId('skill-delete-failure')
+    expect(notice.textContent).toMatch(/Fragile/)
+    expect(notice.textContent).toMatch(/Delete it again once the skills folder can be written to/)
   })
 
   it('offers a dismiss on the delete notice, and dismiss retires it', async () => {    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))

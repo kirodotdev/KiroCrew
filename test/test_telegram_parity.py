@@ -37,7 +37,7 @@ from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture regis
 from test_telegram import _dispatcher
 
 from conftest import host_abs
-from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.outbound_files import OutboundFile, md_destination
 from kiro_crew.telegram.client import (
     REACTION_EMOJI,
     TelegramClient,
@@ -66,9 +66,7 @@ def _png(name: str = "chart.png") -> OutboundFile:
     )
 
 
-# ---------------------------------------------------------------------------
 # The security row: a credential markup reassembles after byte-level redaction
-# ---------------------------------------------------------------------------
 
 
 class TestDisplayFormRedaction:
@@ -92,8 +90,10 @@ class TestDisplayFormRedaction:
         from kiro_crew.security import redact_credentials
 
         # The premise: the byte-level pass leaves the markup untouched, so the
-        # halves are still there for the platform to rejoin.
-        assert redact_credentials(markup)[0] == markup
+        # halves are still there for the platform to rejoin. The byte-level pass
+        # reads through an invisible character, so that row is caught there already.
+        first = redact_credentials(markup)[0]
+        assert first == markup or ("\u200b" in markup and "[REDACTED" in first)
         # The guarantee, asserted POSITIVELY. "the contiguous key is absent" is
         # true of the input too — it was never contiguous — so it holds with the
         # redactor deleted. What must be true is that the redactor FIRED and the
@@ -208,7 +208,7 @@ class TestDisplayFormRedaction:
         ``_md_to_telegram_html`` is the vector ``_display_safe`` closes, so a call
         site that reaches it directly is a sink that skipped the redaction. The
         renderer itself is exempt: it redacts at its own boundaries and its
-        ``_html_len``/split budget MEASURE the render, where redacting would size a
+        ``_rendered_len``/split budget MEASURE the render, where redacting would size a
         segment against text that is not what gets sent.
         """
         import ast
@@ -242,9 +242,7 @@ class TestDisplayFormRedaction:
         )
 
 
-# ---------------------------------------------------------------------------
 # Outbound images
-# ---------------------------------------------------------------------------
 
 
 class TestOutboundImages:
@@ -302,6 +300,24 @@ class TestOutboundImages:
         # The text bubble has already landed, so recovery must not repeat it —
         # this is where re-posting the whole source doubled the answer.
         assert sum(text.count("Here it is.") for text in landed) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", ["my shots", "shots(1", "shots)"])
+    async def test_a_failed_upload_names_the_picture_in_markup_that_reads_back(
+        self, folder: str
+    ) -> None:
+        renderer, client = _renderer()
+        renderer.authorize_upload_root(_UPLOAD_ROOT)
+        client.media_fails = True
+        picture = _png(f"{folder}/chart.png")
+        renderer._extract_uploads = AsyncMock(  # type: ignore[method-assign]
+            return_value=("Here it is.", [picture])
+        )
+        renderer._buf = ["Here it is."]
+        await renderer.on_done()
+        [recovery] = [text for text, _ in client.sent if "Couldn't upload" in text]
+        opener = "![chart]("
+        assert md_destination(recovery[recovery.index(opener) + len(opener) :]) == picture.path
 
     @pytest.mark.asyncio
     async def test_a_failed_upload_keeps_a_concealed_credential_redacted(self) -> None:
@@ -452,9 +468,7 @@ class TestOutboundImages:
         )
 
 
-# ---------------------------------------------------------------------------
 # Reasoning
-# ---------------------------------------------------------------------------
 
 
 class TestUploadRejections:
@@ -596,9 +610,7 @@ class TestThinking:
         assert renderer._redacted_creds == expected
 
 
-# ---------------------------------------------------------------------------
 # Stall marks
-# ---------------------------------------------------------------------------
 
 
 class TestStallMarks:
@@ -687,9 +699,7 @@ class TestStallMarks:
         assert "🥱" not in final and "😨" not in final
 
 
-# ---------------------------------------------------------------------------
 # The reaction allow-list
-# ---------------------------------------------------------------------------
 
 
 class TestReactionAllowList:
@@ -735,9 +745,7 @@ class TestReactionAllowList:
         assert seen[0][1]["reaction"] == [{"type": "emoji", "emoji": "❤"}]
 
 
-# ---------------------------------------------------------------------------
 # The durable getUpdates cursor
-# ---------------------------------------------------------------------------
 
 
 class TestOffsetDurability:
@@ -933,9 +941,7 @@ class TestOffsetDurability:
         assert client._offset_path.parent.read_text(encoding="utf-8") == "i am a file"
 
 
-# ---------------------------------------------------------------------------
 # Multipart upload shape
-# ---------------------------------------------------------------------------
 
 
 class TestMultipartShape:

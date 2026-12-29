@@ -104,7 +104,9 @@ async def test_a_helper_inheriting_a_member_is_not_that_members_run(continuation
     world = continuation_runtime
     await asyncio.to_thread(world.enroll_collision)
     parent = "dashboard:member-worker"
-    bind_session_execution(parent, resolve_member_execution(KiroCrewConfig.load(), "worker"))
+    await asyncio.to_thread(
+        bind_session_execution, parent, resolve_member_execution(KiroCrewConfig.load(), "worker")
+    )
     sessions, manager = world.new_manager()
     try:
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):

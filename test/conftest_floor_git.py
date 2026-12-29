@@ -17,6 +17,7 @@ import sys
 from importlib.util import module_from_spec, spec_from_file_location
 
 import pytest
+from conftest_floor_guards import floor_guard
 
 
 def _load_git_maintenance_helpers():
@@ -87,6 +88,22 @@ def _git_global_config(_xdg_config_root, tmp_path_factory):
         patch.undo()
 
 
+#: Host settings that change how git reads a path or where ``git init`` copies hooks
+#: from: a caller's one-off ``-c`` config (see below), a template directory, and the
+#: four global pathspec modes, under which a fixture's ``*.py`` matches nothing or
+#: ``--literal-pathspecs`` exits 128.
+_HOST_GIT_MODES = frozenset(
+    {
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_TEMPLATE_DIR",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
+
+
 def _git_vars_to_strip() -> frozenset[str]:
     """The git variables the floor removes from every test's environment.
 
@@ -106,10 +123,10 @@ def _git_vars_to_strip() -> frozenset[str]:
     """
     from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
-    return (_GIT_LOCATION_VARS - {"GIT_CEILING_DIRECTORIES"}) | {"GIT_CONFIG_PARAMETERS"}
+    return (_GIT_LOCATION_VARS - {"GIT_CEILING_DIRECTORIES"}) | _HOST_GIT_MODES
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _git_location_unset(_floor_monkeypatch, _git_global_config) -> None:
     """Remove the stripped git variables for a test whose environment regained them.
 
@@ -120,7 +137,7 @@ def _git_location_unset(_floor_monkeypatch, _git_global_config) -> None:
         _floor_monkeypatch.delenv(name, raising=False)
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _git_maintenance_off(_floor_monkeypatch, _git_global_config) -> None:
     """Re-add the maintenance entries for a test whose environment lost them.
 
@@ -129,3 +146,19 @@ def _git_maintenance_off(_floor_monkeypatch, _git_global_config) -> None:
     """
     for name, value in _git_maintenance_off_entries(os.environ).items():
         _floor_monkeypatch.setenv(name, value)
+
+
+@floor_guard
+def _no_gateway_checkout_from_the_source_tree(_floor_monkeypatch) -> None:
+    """No sandbox plan built by a test, on any testpath, gathers the suite's checkout.
+
+    Building the plan resolves the gateway checkouts' git layout, and that gather
+    creates ``hooks/``, ``info/`` and ``config.worktree`` in each checkout's git
+    directory when they are missing. The source checkout the suite imports from is
+    one of those checkouts, so a plain plan test would write into it. A test about
+    the layout points ``KIROCREW_PROJECT_DIR`` at a repository under ``tmp_path``.
+    Imported at call time, since this module's module-level imports stay stdlib-only.
+    """
+    from kiro_crew import sandbox_git_control
+
+    _floor_monkeypatch.setattr(sandbox_git_control, "_source_checkout_root", lambda: None)

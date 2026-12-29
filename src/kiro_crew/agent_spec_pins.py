@@ -102,21 +102,28 @@ def coerce_spec_pins(raw: object) -> dict[str, str]:
     """
     if not isinstance(raw, dict):
         return {}
+    # Once per disk read of the config files: ``load()`` runs this on every call.
+    # Imported here (circular import): the config loader imports this module.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     out: dict[str, str] = {}
     for name, file_name in raw.items():
         if len(out) >= MAX_SPEC_PINS:
-            logger.warning(
-                "agent.spec_pins: more than %d pins; the rest are ignored", MAX_SPEC_PINS
+            _warn_agent_field_once(
+                "agent.spec_pins: more than %d pins; the rest are ignored",
+                MAX_SPEC_PINS,
+                log=logger.warning,
             )
             break
         if valid_pin_agent_name(name) and valid_pin_file_name(file_name):
             out[name] = file_name
         else:
-            logger.warning(
+            _warn_agent_field_once(
                 "agent.spec_pins: ignoring the entry %r -> %r (a pin is an agent name and a "
                 "bare .json or .md file name)",
                 name,
                 file_name,
+                log=logger.warning,
             )
     return out
 
@@ -261,6 +268,21 @@ def broken_pin_message(agent: str, pin: str, file_names: Sequence[str]) -> str:
         "that declares it, or clear the pin:\n"
         f"{_command_lines(agent, file_names)}\n"
         f"  {pin_command(agent, clear=True)}"
+    )
+
+
+def held_spec_message(agent: str, held: Sequence[str], file_names: Sequence[str]) -> str:
+    """The refusal for a start whose same-name check could not read every spec.
+
+    *held* names every file that stayed held open past the read retry; *file_names*
+    are the readable files declaring *agent*, the names the pin commands take.
+    """
+    names = ", ".join(repr(item) for item in held)
+    return (
+        f"Kiro Crew could not read every spec file that may declare {agent!r}: something holds "
+        f"{names} open (another program, or a write still in progress), and a held file may be "
+        "a second spec for it, so the session was not started. Try again in a moment, or "
+        f"choose the file this agent runs with:\n{_command_lines(agent, file_names)}"
     )
 
 

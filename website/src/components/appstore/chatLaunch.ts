@@ -19,6 +19,8 @@ export interface ChatLaunchDeclaration {
   agents: string[]
   folder?: string
   memoryModes: ChatLaunchMemoryMode[]
+  /** The app's one lasting chat: the key that is its name, the prefix without its `-`. */
+  ownKey?: true
 }
 
 function isMemoryMode(value: unknown): value is ChatLaunchMemoryMode {
@@ -44,8 +46,12 @@ export function knownChatLaunch(value: unknown): ChatLaunchDeclaration | undefin
   if (raw.folder !== undefined && typeof raw.folder !== 'string') return undefined
   const memoryModes = knownMemoryModes(raw.memoryModes)
   if (!memoryModes) return undefined
+  if (raw.ownKey !== undefined && raw.ownKey !== true) return undefined
   const folder = typeof raw.folder === 'string' ? raw.folder.trim() : ''
-  return { keyPrefix: raw.keyPrefix, agents: agents as string[], ...(folder ? { folder } : {}), memoryModes }
+  return {
+    keyPrefix: raw.keyPrefix, agents: agents as string[], ...(folder ? { folder } : {}), memoryModes,
+    ...(raw.ownKey ? { ownKey: true } : {}),
+  }
 }
 
 /** The sentence naming what the app may open, in the trust prompt's or the detail page's words. */
@@ -71,11 +77,13 @@ function memoryModeLabel(mode: ChatLaunchMemoryMode): string {
   }
 }
 
-/** The rest of the declaration, on both surfaces: the key prefix its chats are under
- *  and the memory modes they may take. */
+/** The rest of the declaration, on both surfaces: the key prefix its chats are under, the
+ *  app's own key when it declares it, and the memory modes they may take. */
 export function chatLaunchScopeLine(launch: ChatLaunchDeclaration): string {
-  return i18nT('components.appstore.trustAppModal.chat_launch_scope', {
-    keyPrefix: launch.keyPrefix,
-    memoryModes: fmtList(launch.memoryModes.map(memoryModeLabel), { type: 'disjunction' }),
-  })
+  const memoryModes = fmtList(launch.memoryModes.map(memoryModeLabel), { type: 'disjunction' })
+  return launch.ownKey
+    ? i18nT('components.appstore.trustAppModal.chat_launch_scope_own_key', {
+      ownKey: launch.keyPrefix.slice(0, -1), keyPrefix: launch.keyPrefix, memoryModes,
+    })
+    : i18nT('components.appstore.trustAppModal.chat_launch_scope', { keyPrefix: launch.keyPrefix, memoryModes })
 }

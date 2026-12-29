@@ -22,7 +22,7 @@ initI18n('en')
 
 const ref = () => ({ current: null as HTMLDivElement | null })
 
-function mount(loadingOlder: boolean) {
+function mount(announcement?: string) {
   const scrollerRef = ref()
   const virt = { topSentinelRef: ref(), bottomSentinelRef: ref(), offsetBefore: 123, offsetAfter: 456 }
   const utils = render(
@@ -30,7 +30,7 @@ function mount(loadingOlder: boolean) {
       scrollerRef={scrollerRef}
       onScroll={() => {}}
       virt={virt}
-      loadingOlder={loadingOlder}
+      announcement={announcement}
       scrollerStyle={{ paddingBottom: 16 }}
       aboveRows={<div data-testid="slot-above" />}
       belowRows={<div data-testid="slot-below" />}
@@ -42,8 +42,40 @@ function mount(loadingOlder: boolean) {
 }
 
 describe('TranscriptScrollShell DOM contract', () => {
+  it('leaves the scroller itself off the accessibility live-region path', () => {
+    // The rows under the scroller are virtualized, so scrolling inserts and
+    // removes DOM inside it. A live region here announces those insertions as
+    // if they were new messages, which is the re-announcement bug; the one
+    // live region is the sr-only child asserted below.
+    const { scrollerRef } = mount('The build passed.')
+    const scroller = scrollerRef.current!
+    expect(scroller.getAttribute('aria-live')).toBeNull()
+    expect(scroller.getAttribute('role')).toBeNull()
+    expect(scroller.querySelectorAll('[aria-live]')).toHaveLength(1)
+  })
+
+  it('speaks the announcement from one stable region ahead of every row', () => {
+    const { scrollerRef, unmount } = mount('The build passed.')
+    const scroller = scrollerRef.current!
+    const region = scroller.querySelector('[aria-live]') as HTMLElement
+    expect(region.getAttribute('aria-live')).toBe('polite')
+    expect(region.getAttribute('aria-atomic')).toBe('true')
+    expect(region.className).toContain('sr-only')
+    expect(region.textContent).toBe('The build passed.')
+    // FIRST child: ahead of the header spacer and every windowed row, so the
+    // virtualizer can never unmount it and make it repeat itself.
+    expect(Array.from(scroller.children).indexOf(region)).toBe(0)
+    unmount()
+
+    // Silent by default — a host that has nothing settled to say says nothing.
+    const quiet = mount()
+    const quietRegion = quiet.scrollerRef.current!.querySelector('[aria-live]') as HTMLElement
+    expect(quietRegion).toBeTruthy()
+    expect(quietRegion.textContent).toBe('')
+  })
+
   it('renders the skeleton in order: header spacer, aboveRows, top sentinel, top spacer, rows, bottom spacer, bottom sentinel, trailing wrapper (belowRows)', () => {
-    const { scrollerRef, virt } = mount(false)
+    const { scrollerRef, virt } = mount()
     const scroller = scrollerRef.current!
     expect(scroller).toBeTruthy()
     const kids = Array.from(scroller.children)
@@ -86,7 +118,6 @@ describe('TranscriptScrollShell DOM contract', () => {
         scrollerRef={scrollerRef}
         onScroll={() => {}}
         virt={{ topSentinelRef: ref(), bottomSentinelRef: ref(), offsetBefore: 19479.75, offsetAfter: 0 }}
-        loadingOlder={false}
       >
         <div />
       </TranscriptScrollShell>,
@@ -105,7 +136,6 @@ describe('TranscriptScrollShell DOM contract', () => {
         scrollerRef={scrollerRef}
         onScroll={() => {}}
         virt={{ topSentinelRef: ref(), bottomSentinelRef: ref(), trailingRef, offsetBefore: 0, offsetAfter: 0 }}
-        loadingOlder={false}
         belowRows={<div data-testid="slot-below" />}
       >
         <div />
@@ -115,20 +145,9 @@ describe('TranscriptScrollShell DOM contract', () => {
     expect(trailingRef.current!.contains(screen.getByTestId('slot-below'))).toBe(true)
   })
 
-  it('mounts the older-messages spinner between the top sentinel and the top spacer only while loadingOlder', () => {
-    const off = mount(false)
-    expect(off.queryByTestId('older-messages-loading')).toBeNull()
-    off.unmount()
-
-    const { scrollerRef, virt, queryByTestId } = mount(true)
-    const spinner = queryByTestId('older-messages-loading')!
-    expect(spinner).toBeTruthy()
-    const kids = Array.from(scrollerRef.current!.children)
-    const spinnerIdx = kids.indexOf(spinner)
-    const sentinelIdx = kids.indexOf(virt.topSentinelRef.current!)
-    const topSpacerIdx = kids.findIndex(k => (k as HTMLElement).style.height === '123px')
-    expect(spinnerIdx).toBeGreaterThan(sentinelIdx)
-    expect(spinnerIdx).toBeLessThan(topSpacerIdx)
+  it('draws no older-messages spinner of its own: the page puts it in chrome, not over rows', () => {
+    const { queryByTestId } = mount()
+    expect(queryByTestId('older-messages-loading')).toBeNull()
   })
 
   it('fires onScroll from the scroller element itself', () => {
@@ -141,7 +160,6 @@ describe('TranscriptScrollShell DOM contract', () => {
         scrollerRef={scrollerRef}
         onScroll={() => { calls++ }}
         virt={{ topSentinelRef: ref(), bottomSentinelRef: ref(), offsetBefore: 0, offsetAfter: 0 }}
-        loadingOlder={false}
       >
         <div />
       </TranscriptScrollShell>,
@@ -157,7 +175,6 @@ describe('TranscriptScrollShell DOM contract', () => {
         scrollerRef={scrollerRef}
         onScroll={() => {}}
         virt={{ topSentinelRef: ref(), bottomSentinelRef: ref(), offsetBefore: 0, offsetAfter: 0 }}
-        loadingOlder={false}
         scrollerStyle={{ overflowX: 'auto', overflowY: 'visible', paddingBottom: 16 } as React.CSSProperties}
       >
         <div />
@@ -200,7 +217,6 @@ describe('ChatPage invocation: slot membership and prop threading', () => {
       'scrollerRef={scrollerRef}',
       'onScroll={onScrollPin}',
       'virt={virt}',
-      'loadingOlder={loadingOlder}',
       // A PREFIX, not the whole literal: the style object also carries the
       // restore-gate visibility flip, so pinning the closing braces would pin the
       // gate's presence into a test about prop THREADING. This still fails on a

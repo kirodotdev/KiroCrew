@@ -20,6 +20,7 @@ __all__ = [
     "MAX_SCANNED_TEXT_CHARS",
     "is_hex",
     "is_minted",
+    "json_pr_numbers",
     "times_of",
     "token_keys",
     "tokens_of",
@@ -101,9 +102,10 @@ def _hex_token(word: str) -> str:
     return ""
 
 
-def _piece_tokens(piece: str, out: set[str]) -> None:
+def _piece_tokens(piece: str, out: set[str], hash_numbers: bool = True) -> None:
     """Add the tokens of one *piece* to *out*. A piece is word runs joined by
-    ``-``, ``/`` or ``#``: ``words[k]`` follows ``seps[k - 1]``."""
+    ``-``, ``/`` or ``#``: ``words[k]`` follows ``seps[k - 1]``. A ``#`` and
+    digits is a PR or issue number only with *hash_numbers*."""
     words: list[str] = []
     seps: list[str] = []
     start = 0
@@ -133,7 +135,7 @@ def _piece_tokens(piece: str, out: set[str]) -> None:
         if 10 <= len(word) <= 20 and before != "-":
             out.add(word)
         # PR and issue numbers where they are named as such.
-        if before == "#" and 2 <= len(word) <= 6:
+        if hash_numbers and before == "#" and 2 <= len(word) <= 6:
             out.add(word)
         if before == "/" and words[k - 1] == "pull" and len(word) <= 7:
             out.add(word)
@@ -181,15 +183,20 @@ def _json_pr_numbers(value: Any, out: set[str], depth: int = 0) -> None:
             pass
 
 
-def _pr_field_numbers(raw: str, plain: str, out: set[str]) -> None:
-    """``"pr": <n>``: from the parsed JSON when *raw* is JSON, and found in the
-    *plain* text with one optional space after the colon (a JSON value can sit
-    in prose, or in a cut that does not parse)."""
+def _parsed_pr_numbers(raw: str, out: set[str]) -> None:
+    """``"pr": <n>`` from *raw* parsed as JSON, when it is JSON."""
     if raw.lstrip()[:1] in ("{", "["):
         try:
             _json_pr_numbers(json.loads(raw), out)
         except (ValueError, RecursionError):
             pass
+
+
+def _pr_field_numbers(raw: str, plain: str, out: set[str]) -> None:
+    """``"pr": <n>``: from the parsed JSON when *raw* is JSON, and found in the
+    *plain* text with one optional space after the colon (a JSON value can sit
+    in prose, or in a cut that does not parse)."""
+    _parsed_pr_numbers(raw, out)
     at = plain.find('"pr":')
     while at >= 0:
         rest = plain[at + 5 : at + 5 + 16]
@@ -199,18 +206,32 @@ def _pr_field_numbers(raw: str, plain: str, out: set[str]) -> None:
         at = plain.find('"pr":', at + 1)
 
 
-def tokens_of(text: Any) -> set[str]:
-    """The tokens in *text* (its first :data:`MAX_SCANNED_TEXT_CHARS`)."""
+def tokens_of(text: Any, *, hash_numbers: bool = True) -> set[str]:
+    """The tokens in *text* (its first :data:`MAX_SCANNED_TEXT_CHARS`). Without
+    *hash_numbers*, a ``#`` and digits is not read as a PR or issue number."""
     if not isinstance(text, str) or not text:
         return set()
     raw = text[:MAX_SCANNED_TEXT_CHARS]
     plain = _plain(raw)
     out: set[str] = set()
     for piece in _pieces(plain):
-        _piece_tokens(piece, out)
+        _piece_tokens(piece, out, hash_numbers)
     _gh_pr_numbers(plain, out)
     if '"pr' in plain:
         _pr_field_numbers(raw, plain, out)
+    return out
+
+
+def json_pr_numbers(text: Any) -> set[str]:
+    """The ``"pr"`` field numbers :func:`tokens_of` finds in *text* by parsing all
+    of it as JSON, its one detector that does not match inside a short window: a
+    reader of a growing text's new part runs it on the whole text. Run only when
+    :func:`tokens_of` runs it, so a text with no ``"pr`` is not parsed."""
+    out: set[str] = set()
+    if isinstance(text, str) and text:
+        raw = text[:MAX_SCANNED_TEXT_CHARS]
+        if '"pr' in _plain(raw):
+            _parsed_pr_numbers(raw, out)
     return out
 
 

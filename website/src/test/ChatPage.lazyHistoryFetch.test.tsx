@@ -6,17 +6,13 @@
  * mount (every reload, every tunnel round-trip) fetched the older-sessions
  * payload even though nothing shows it at mount: the sidebar's "Older
  * sessions" section starts collapsed (state not persisted) and self-fetches
- * on expand, and the welcome-screen "Continue a previous chat?" suggestions
- * only need the list once the user has typed a query.
+ * on expand, and nothing else on the page reads the list.
  *
- * These tests pin the lazy contract:
- *  1. mount alone fetches nothing;
- *  2. typing (which arms `historyQuery` after its debounce) seeds the list
- *     exactly once;
- *  3. further typing does not re-fetch (the seed ref latches).
+ * These tests pin the lazy contract: neither mount nor typing into the
+ * composer fetches the list.
  */
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -37,9 +33,10 @@ let typedCount = 0
 vi.mock('../components/ChatInput', async () => {
   const React = await import('react')
   return {
-    default: (props: { onChange: (v: string) => void }) =>
+    default: (props: { onChange: (v: string) => void; value?: string }) =>
       React.createElement('button', {
         'data-testid': 'type-query',
+        'data-value': props.value ?? '',
         // A different string per click, so each click is a real input change
         // (same-value setState would skip the re-render and the debounce).
         onClick: () => props.onChange('continue that refactor ' + (++typedCount)),
@@ -172,23 +169,16 @@ describe('ChatPage lazy history fetch (#765)', () => {
     expect(apiMocks.sessions).toBeUndefined()
   })
 
-  it('seeds history exactly once when the user types a query, and never again', async () => {
+  it('does not fetch history or offer past chats when the user types', async () => {
     renderChatPage()
     await act(async () => { await Promise.resolve() })
-    expect(apiMocks.sessions).toBeUndefined()
-
-    // Typing arms historyQuery after its 300ms debounce.
-    fireEvent.click(screen.getByTestId('type-query'))
-    await waitFor(() => expect(apiMocks.sessions).toBeDefined())
-    await waitFor(() => expect(apiMocks.sessions).toHaveBeenCalledTimes(1))
-
-    // A second keystroke (new debounce cycle) must not re-fetch: the seed
-    // latches once armed. The clock is faked only now, after the last real-timer
-    // wait, so the debounce fires inside act() and the 400ms window still passes.
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
     fireEvent.click(screen.getByTestId('type-query'))
+    fireEvent.click(screen.getByTestId('type-query'))
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-    expect(apiMocks.sessions).toHaveBeenCalledTimes(1)
+    // The typed text reached the composer, so the absence below is real.
+    expect(screen.getByTestId('type-query').getAttribute('data-value')).toBe('continue that refactor ' + typedCount)
+    expect(apiMocks.sessions).toBeUndefined()
   })
 })

@@ -1,5 +1,5 @@
 /** The sidebar's shared row and folder chrome: the open-in-tab gesture, the
- *  disclosure chevron, the pinned-section divider, the folder body geometry and
+ *  open chat row's side-panel re-click and its tooltip (both lib's), the disclosure chevron, the pinned-section divider, the folder body geometry and
  *  text-control classes that the session row, the folder blocks and the lanes all
  *  draw with, the date-segment label the flat lane and the Older Sessions pane
  *  head their groups with, and the folder name's tooltip. */
@@ -19,6 +19,10 @@ import type { ChatFolder } from '../../types'
 export function isOpenInTabModifierClick(e: React.MouseEvent): boolean {
   return (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey
 }
+
+// The open chat row's side-panel re-click: lib owns the timer and the tooltip,
+// the row calls them.
+export { reclickDoubleClick, reclickPanelTitle, reclickTogglesPanel } from '../../lib/reclickPanelToggle'
 
 /** Tab mode for a click on a CREATE control (the header New button, a folder
  *  `+`, an empty-folder row). Cmd/Ctrl-click opens the new chat as a background
@@ -42,8 +46,13 @@ export function createTabModeForClick(e: React.MouseEvent): 'foreground' | 'back
  *  "Pinned · always shown" (or its locale equivalent). The captioned form labels
  *  the band so the viewer knows why the pinned rows are exempt from the active
  *  filter. The plain form (no caption) renders `aria-hidden` because it is purely
- *  decorative; the captioned form omits it so the text is reachable. */
-export function PinnedSessionDivider({ caption }: { caption?: string } = {}) {
+ *  decorative; the captioned form omits it so the text is reachable.
+ *
+ *  The plain form is one line. It is two (`closesBand`) only where it closes a
+ *  band the caption labelled; a doubled line with no caption above it reads as
+ *  a frame around nothing. Both forms take 12px, so swapping one for the
+ *  other moves no row. */
+export function PinnedSessionDivider({ caption, closesBand }: { caption?: string; closesBand?: boolean } = {}) {
   if (caption) {
     return (
       <div
@@ -62,7 +71,10 @@ export function PinnedSessionDivider({ caption }: { caption?: string } = {}) {
       data-testid="pinned-session-divider"
       data-pinned-divider=""
       aria-hidden="true"
-      className="mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong opacity-70"
+      data-closes-band={closesBand ? '' : undefined}
+      className={closesBand
+        ? 'mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong opacity-70'
+        : 'mx-3 mt-1.5 mb-[5px] h-px shrink-0 bg-border-strong opacity-70'}
     />
   )
 }

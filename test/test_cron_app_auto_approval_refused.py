@@ -82,7 +82,7 @@ async def _request(svc: CronService, app_claim: str, method: str, path: str, bod
 
 
 def _create_body(**extra) -> dict:
-    return {"name": "job", "message": "task", "every": 3600, **extra}
+    return {"name": "job", "message": "task", "every": 3600, "agent": "app-agent", **extra}
 
 
 async def _app_job(svc: CronService) -> str:
@@ -179,7 +179,13 @@ async def _owner_auto_app_job(svc: CronService) -> str:
 
 
 @pytest.mark.parametrize(
-    "change", [{"message": "rewritten"}, {"channel": "C0AP77JJSN6"}, {"every": 600}]
+    "change",
+    [
+        {"message": "rewritten"},
+        {"channel": "C0AP77JJSN6"},
+        {"every": 600},
+        {"channel_type": "", "target_id": ""},
+    ],
 )
 async def test_app_changing_what_an_auto_job_does_turns_auto_off(
     svc, grant_crons, sel_calls, change

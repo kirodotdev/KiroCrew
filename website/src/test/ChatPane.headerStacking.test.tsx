@@ -58,11 +58,12 @@ const SLOT = 'chat-1-stacking'
  *  and the mobile workspace panel (z-[47]) in pages/chat/page/. */
 const SHELL_OVERLAY_FLOOR = 46
 
-function mount(props: Partial<React.ComponentProps<typeof ChatPane>> = {}, slot: Record<string, unknown> = {}) {
+function mount(props: Partial<React.ComponentProps<typeof ChatPane>> = {}, slot: Record<string, unknown> = {}, dashboard: Record<string, unknown> = {}) {
   const store = configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
       dashboard: {
+        ...dashboard,
         status: null, connected: true,
         slots: [{ key: SLOT, title: 'Stacking pane', messages: 0, running: false, mode: '', pending_approval: false, waiting_for_input: false, last_activity_ts: '2026-09-01T00:00:00Z', ...slot }],
         slotsLoaded: true,
@@ -161,6 +162,15 @@ describe('ChatPane title row session colour', () => {
   it('has no session dot for an uncoloured session', () => {
     const { container } = mount()
     expect(container.querySelector('[data-testid="chat-pane-session-dot"]')).toBeNull()
+  })
+
+  it('drops the band and keeps the session dot when the header band setting is off', () => {
+    const { container } = mount({}, { color_hex: '#e11d48' }, { sessionHeaderBand: false })
+    expect(row(container).className).not.toContain('chat-header-colored')
+    expect(row(container).style.getPropertyValue('--session-color')).toBe('#e11d48')
+    expect(row(container).style.getPropertyValue('--session-band-pct')).toBe('')
+    expect(row(container).style.getPropertyValue('--muted')).toBe('')
+    expect(container.querySelector('[data-testid="chat-pane-session-dot"]')).not.toBeNull()
   })
 
   it('keeps the agent colour while the scoped roster is empty after a scope switch', () => {

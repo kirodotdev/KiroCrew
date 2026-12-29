@@ -491,6 +491,16 @@ def test_the_shared_security_group_has_no_ingress() -> None:
     assert properties["SecurityGroupEgress"], "the task must still be able to pull its image"
 
 
+def test_the_shared_security_group_allows_all_egress_on_both_address_families() -> None:
+    """A declared egress list replaces the group's defaults, so a family it leaves out is blocked.
+
+    On a dual-stack subnet a task tries a dual-stack host's IPv6 address first.
+    """
+    egress = _load(BASE)["Resources"]["TaskSecurityGroup"]["Properties"]["SecurityGroupEgress"]
+    rules = [(rule["IpProtocol"], rule.get("CidrIp"), rule.get("CidrIpv6")) for rule in egress]
+    assert sorted(rules, key=str) == [("-1", "0.0.0.0/0", None), ("-1", None, "::/0")]
+
+
 # The outputs are the launch spec's configuration home, so their KEYS are the
 # contract a later change reads. A renamed or dropped output is a stack that
 # deploys and a launcher that finds nothing.
