@@ -1709,7 +1709,9 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             continue
         endpoint = _usage_endpoint(expected_arn)
         govcloud = kiro_cps_hosts.is_govcloud(candidate.region)
-        if govcloud and not expected_arn:
+        # With no whoami ARN, an organization token's Region is its own profile's, so
+        # it names the host. An Identity Center Region need not be the profile's.
+        if not expected_arn and (govcloud or token_type == TOKEN_TYPE_EXTERNAL_IDP):
             endpoint = _USAGE_ENDPOINTS[kiro_cps_hosts.cps_region(candidate.region)]
         elif govcloud != kiro_cps_hosts.is_govcloud(_region_from_arn(expected_arn)):
             reason = "a credential belongs to another AWS partition"
