@@ -553,7 +553,9 @@ def is_waiting(slot: Any, key: str) -> bool:
 
 
 def _is_on_its_way(slot: Any, kept: LateAnswer) -> bool:
-    """Whether the agent is still to be handed what *kept* has unheard."""
+    """Whether the agent is still to be handed what *kept* has unheard, in time to use it."""
+    if platform_compat.deadline_now() >= kept.expires_at:
+        return False
     return kept.passing or any(kept.unheard in entry["content"] for entry in slot._queue)
 
 

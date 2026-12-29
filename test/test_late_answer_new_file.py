@@ -117,6 +117,16 @@ def test_a_yes_whose_news_was_cancelled_is_gone() -> None:
     assert not slot._late_answers
 
 
+@pytest.mark.parametrize("queued", [True, False])
+def test_a_yes_past_its_hour_holds_nothing_back(queued: bool) -> None:
+    slot = _ChatSlot("chat-1")
+    _held(slot, passing=not queued, expires_at=platform_compat.deadline_now() - 1)
+    if queued:
+        slot.queue_append("news")
+    assert not deferred_approvals.is_waiting(slot, "k"), "no card is open, so one is drawn"
+    assert deferred_approvals.take_late_answer(slot, "k") is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", [True, False])
 async def test_a_turn_that_only_asks_lets_the_next_one_use_the_yes(read: bool) -> None:
