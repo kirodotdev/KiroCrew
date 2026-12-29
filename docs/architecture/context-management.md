@@ -925,7 +925,8 @@ like the operator's toggles (no `[CONTEXT SCOPE]`, which names a parent's
 choice), and a key that is present but not exactly `true`, or a spec lookup that
 is refused, withholds. The same function drops the two groups in a conversation that
 others read, a group's or a channel guest's (`is_shared_session_key`), on every turn
-whoever starts it. So a group on a Bot gets the Bot's identity and rules, never its
+whoever starts it, and there the memory tools leave the same material out
+([messaging](../system-specs/modules/messaging.md), "Its memory tools"). So a group on a Bot gets the Bot's identity and rules, never its
 saved preferences and projects.
 
 A session opened with `session_create` can leave out the same two groups, one at

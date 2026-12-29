@@ -578,6 +578,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # The All chats pill and the YOLO scope: one mode or scope word and a slot key.
     "mode_scope.py::api_all_chats_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "mode_scope.py::api_yolo_scope": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # One session key: the transcript that ``get_chat_session`` is about to read.
+    "shared_conversation.py::history_read_answer": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_approve.py::api_chat_slot_approve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # An ask answer is at most MAX_TOOL_RESULT_CHARS (8000) of answer text plus an
     # ask id, checked again by _parse_answer_body, so the shared 64 KB default sits

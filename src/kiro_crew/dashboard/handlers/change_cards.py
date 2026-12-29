@@ -417,8 +417,9 @@ async def api_cards_agent_diagnose(request: web.Request) -> web.Response:
     the shipped default, joined to its Settings entry when one maps to it; a
     credential-like key reports only whether it is set. ``recent_changes`` is the
     newest ``Dashboard: ...`` lines from Global memory history -- unless the
-    calling session's memory reads are disabled (a Temporary session), the same
-    test the recall routes refuse on (``_shared._blocks_reads_session``): then it
+    calling session's memory reads are disabled (a Temporary session, or a
+    conversation that others read), the same tests the recall routes refuse on
+    (``_shared._blocks_reads_session``, ``shared_conversation``): then it
     is ``[]`` and ``recent_changes_withheld`` is ``"memory_reads_disabled"``, and the
     rest, which is not memory, is still answered. Read-only.
     """
@@ -432,8 +433,11 @@ async def api_cards_agent_diagnose(request: web.Request) -> web.Response:
             {"error": "topic must be at most 200 characters", "code": "invalid_query"}, status=400
         )
     from kiro_crew.dashboard.handlers._shared import _blocks_reads_session
+    from kiro_crew.dashboard.shared_conversation import shared_caller
 
-    reads_memory = not _blocks_reads_session(request.app["state"], request)
+    reads_memory = not (
+        _blocks_reads_session(request.app["state"], request) or await shared_caller(request)
+    )
     try:
         result = await asyncio.to_thread(
             cards.diagnose_settings, topic, request.app, include_history=reads_memory
