@@ -144,7 +144,9 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         seconds=seconds,
         reason_safe=reason_safe,
         identified=identified,
-        until_pid=int(until_pid) if until_pid is not None else None,
+        # 0 and 1 are what an agent with no process to watch sends. Neither names
+        # one (0 is the caller's group, 1 is init), so it waits the plain duration.
+        until_pid=int(until_pid) if until_pid is not None and until_pid >= 2 else None,
     )
 
 

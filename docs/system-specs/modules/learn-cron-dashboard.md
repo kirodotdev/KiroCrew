@@ -5739,7 +5739,9 @@ Contract:
   background job of this session ended, and you read its result next. Wait again
   only for something other than that job. Was waiting for: <reason>` for a job's
   end. A cancelled sleep returns no text.
-- **`until_pid`** (optional int) ends the sleep when that process exits. The
+- **`until_pid`** (optional int) ends the sleep when that process exits. A
+  negative pid is refused; 0 and 1, which agents send when they have no process to
+  watch, are taken and ignored, so the sleep runs its plain duration. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an
   unidentified sleep whose keepalive runs at 60s. The result reads
