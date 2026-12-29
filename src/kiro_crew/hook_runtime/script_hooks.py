@@ -28,11 +28,13 @@ if TYPE_CHECKING:
         _HOOK_TRUNCATION_MARKER,
         _HOOKS_FILE,
         HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_POST_TOOL_USE,
         HOOK_EVENT_PRE_TOOL_USE,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
         HOOK_EVENTS_ALL,
+        HOOK_EVENTS_APPROVAL,
         HOOK_EVENTS_KAS_ONLY,
         ScriptHook,
         _audit_governance_hook_decision,
@@ -1239,11 +1241,17 @@ class ScriptHookStore:
         acp_session_id: str | None = None,
         session_model: str | None = None,
         replay: bool = False,
+        request_id: str | None = None,
+        approval_decision: str | None = None,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
         turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
+
+        ``request_id`` and ``approval_decision`` belong to the two notify-only approval
+        events: both carry ``request_id`` (with ``session_key`` it names the
+        prompt), and ``ApprovalDecided`` also carries it as ``decision``.
 
         ``extra_hooks`` run after the stored ones, through the same matcher, gate
         and spawn, and are never persisted: they belong to the caller (an agent
@@ -1358,6 +1366,10 @@ class ScriptHookStore:
             hook_event["agent_role"] = agent_role
         if session_key:
             hook_event["session_key"] = session_key
+        if event in HOOK_EVENTS_APPROVAL:
+            hook_event["request_id"] = request_id or ""
+            if event == HOOK_EVENT_APPROVAL_DECIDED:
+                hook_event["decision"] = approval_decision or ""
 
         extra_ids = {id(h) for h in extra_hooks}
         # The extra hooks' own payload: their workspace as ``cwd``, and on a tool
@@ -1455,7 +1467,8 @@ class ScriptHookStore:
                             )
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
-                    if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
+                    tool_events = (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE)
+                    if event in tool_events or event in HOOK_EVENTS_APPROVAL:
                         if (
                             id(hook) in extra_ids
                             and getattr(hook, "matcher_mode", "glob") == "regex"

@@ -54,6 +54,23 @@ async def test_starting_a_sign_in_behind_a_socks_only_proxy_names_it(
 
 
 @pytest.mark.usefixtures("owner")
+@pytest.mark.parametrize("proxy", ["alice:secret@proxy.example:1080", "socks5://a/b@proxy.example"])
+@pytest.mark.asyncio
+async def test_a_proxy_whose_address_cannot_be_read_is_answered_with_none(
+    tmp_path, monkeypatch, proxy
+):
+    # The card then says what to set and names no proxy (KasLoginGate.test.tsx).
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    async with aiohttp.ClientSession() as session:
+        service = KasLoginService(TokenStore(tmp_path), session=session)
+        body = {"provider": "builder_id"}
+        resp = await handlers.api_kas_login_begin_device(_Request(service, body))
+    answer = json.loads(resp.text)
+    assert (resp.status, answer["code"], answer["proxy"]) == (502, "proxy_unsupported", "")
+    assert proxy not in resp.text
+
+
+@pytest.mark.usefixtures("owner")
 @pytest.mark.asyncio
 async def test_a_socks_only_proxy_met_at_the_profile_lookup_is_named(tmp_path, monkeypatch):
     _socks_only(monkeypatch)

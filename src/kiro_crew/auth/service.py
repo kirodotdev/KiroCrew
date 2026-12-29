@@ -641,6 +641,8 @@ class KasLoginService:
         # would put a credential back into a vault the user had just emptied.
         self._epoch = 0
         self._lock = asyncio.Lock()
+        # Revoke calls of finished sign-outs, held so they are not collected.
+        self._revokes: set[asyncio.Task[None]] = set()
 
     async def _http(self) -> aiohttp.ClientSession:
         # Lazy: constructing the session at gateway boot would bind it to a loop the
@@ -657,6 +659,8 @@ class KasLoginService:
             self._pending.clear()
         await _release_and_wait(entries)
         await portal.close_finished_listeners()
+        if self._revokes:
+            await asyncio.wait(set(self._revokes))
         if self._session is not None and not self._session.closed:
             await self._session.close()
         self._session = None
@@ -1869,7 +1873,13 @@ class KasLoginService:
         written after a sign-out reports success. A begin still talking to the
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
+
+        A Google or GitHub sign-in made in the browser is then also revoked at the
+        sign-in service (:func:`portal.revoke_sign_in`), in a task this does not wait for;
+        :meth:`close` does. One made with a code, or stored before the mark existed, is
+        only deleted (:data:`portal.BROWSER_SIGN_IN_EXTRA_KEY`).
         """
+        social: KasToken | None = None
         async with self._lock:
             self._epoch += 1
             entries = list(self._pending.values())
@@ -1887,10 +1897,11 @@ class KasLoginService:
                 raise ValueError(f"unknown identity kind: {identity!r}")
 
             def _delete_all_and_bump() -> None:
-                self._store.delete(identity)
-                for other in KNOWN_IDENTITIES:
-                    if other != identity:
-                        self._store.delete(other)
+                nonlocal social
+                for slot in (identity, *(o for o in KNOWN_IDENTITIES if o != identity)):
+                    removed = self._store.delete(slot)
+                    if slot == "social":
+                        social = removed
                 # Then tell every OTHER process on this host: a login pending in
                 # the gateway while this runs in a shell (or the reverse) compares
                 # this before it persists, and refuses. Deletes and bump sit under
@@ -1898,7 +1909,20 @@ class KasLoginService:
                 # slip a write between them.
                 self._store.bump_signout_generation()
 
-            await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            try:
+                await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            finally:
+                # Also when a later step failed: this token is gone from here for good.
+                if (
+                    social is not None
+                    and social.refresh_token
+                    and isinstance(social.extra, dict)
+                    and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
+                ):
+                    session = await self._http()
+                    task = asyncio.create_task(portal.revoke_sign_in(session, social.refresh_token))
+                    self._revokes.add(task)
+                    task.add_done_callback(self._revokes.discard)
             # Nothing may resolve after a sign-out. A slot that survived is a
             # failure to sign out, not a detail.
             if await asyncio.to_thread(self._store.resolve) is not None:

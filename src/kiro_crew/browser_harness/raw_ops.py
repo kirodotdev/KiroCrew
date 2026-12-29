@@ -199,15 +199,19 @@ async def _js_on_host(ctx: _ops.OpContext, expression: str, host: str) -> Any:
     """Run *expression* on the current tab only if the page is on *host*, else ``_MOVED``.
 
     The check is the first statement of the script itself, so the page cannot move
-    between the two. ``location`` is the one name a page cannot replace; a host may be
-    written with a trailing dot, which :func:`browser_host_trust.page_host` drops.
+    between the two. It reads ``this.location``: a script with a top-level ``return`` runs
+    inside Harness's own function, where a ``location`` it declares hides the page's, and
+    ``this`` is the one name no script can declare. ``this`` is empty in there for a
+    ``"use strict"`` script, which reads ``window``. A page can replace neither ``window``
+    nor its ``location``. A host may be written with a trailing dot, which
+    :func:`browser_host_trust.page_host` drops.
     """
     from kiro_crew.browser_harness.supervisor import HelperError
 
     name, colon, port = host.partition(":") if not host.startswith("[") else (host, "", "")
     spelled = json.dumps(host), json.dumps(f"{name}.{colon}{port}")
     check = "if({})throw{};".format(
-        "&&".join(f"location.host!=={s}" for s in spelled), json.dumps(_MOVED_THROW)
+        "&&".join(f"(this||window).location.host!=={s}" for s in spelled), json.dumps(_MOVED_THROW)
     )
     if re.match(r"""\s*(["'])use strict\1""", expression):
         # The script's own directive counts only as its first statement.
