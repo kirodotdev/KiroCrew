@@ -635,7 +635,13 @@ names a NEW alias, one kiro-cli has not loaded, so `set_mode` never activates a
 copy still carrying the old credential, and two launch contexts with different
 credentials never share an alias. The env keys and the source spec's path are in
 the digest too, so two agent files differing only in env values never share an
-alias. A launcher nonce under a
+alias. A source path that is not valid UTF-8 (a file name the OS hands back with
+surrogates) is spelled with `\xNN` escapes in the digest and the alias's record,
+so that one file never makes the projection raise for every agent (#57911). A
+spec with no `name` in such a file is named by that undecodable stem, which
+kiro-cli cannot be sent: that one agent gets no view and a refusal naming the
+cause, and every other agent keeps its own.
+A launcher nonce under a
 key the set does not know shows up as one view per launch; `kirocrew doctor`
 names each `<server>.<KEY>` whose value differs across one agent's views
 (`census_churning_env_keys`), so the operator can declare it volatile.
@@ -2549,7 +2555,8 @@ The details below describe the Kiro and Claude paths implemented directly here:
     UTF-16/UTF-32 one is `user_json.wide_bom_reason`, which the default-backend
     readers and the dashboard's `GET /api/mcp/unreadable` share, and the
     not-UTF-8 one is `user_json.NOT_UTF8_REASON`, which that route shares; the
-    route also names a file that is not JSON or cannot be opened) that the
+    route also names a file that is not JSON or cannot be opened, and like the MCP
+    writers takes an empty one, `loads_user_json(blank_ok=True)`, as no servers) that the
     WARNING and the user-facing message repeat; the reason never quotes the
     file's content. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
@@ -4903,7 +4910,7 @@ Right after a restart every session cold-starts its private managed backends at 
 
 The reset goes out in the background, so a snapshot the host sent before processing it still lists the old failure. Until a snapshot shows the server in another state (`connecting`, as the reset starts it), a `failed` entry for it, or a snapshot that does not list it, keeps it pending as `re-attempting`; from then on a `failed` entry is the re-attempt's own result and ends the start with `AcpRuntimeError`. A host that never acts on the reset leaves the server `re-attempting` until `AcpRequestTimeout`, which names it so. With no reset request on the host (`reattempts_mcp_servers` false), a refused re-attempt (a sign-in holds the slot, the session is not registered), or a second failure, the start fails exactly as it does without the re-attempt.
 
-A host can refuse every server it would start itself under an organization's sandbox rule. Each refused server is then `failed` with the `errorMessage` `Your organization requires the sandbox for MCP servers, and it is not running.`, and the start error names only the first required one. For exactly that state and text, the error adds (`acp/mcp_reattempt.sandbox_refusal_hint`, through `KasMcpReadiness.failure`) that this is the organization's sandbox rule, that every Crew tool server is refused and not only the one named, and that turning the named server off will not help. It points at the organization's admin and advises no step that drops the rule. Any other wording adds nothing.
+A host can refuse every server it would start itself under an organization's sandbox rule. Each refused server is then `failed` with the `errorMessage` `Your organization requires the sandbox for MCP servers, and it is not running.`, and the start error names only the first required one. For exactly that state and text, the error adds (`acp/mcp_reattempt.sandbox_refusal_hint`, through `KasMcpReadiness.failure`) that the named server is not at fault, that every Crew tool server is refused, and that turning the named server off will not help. The engine gives the same refusal when it cannot read the account's rules, as with a wrong API key, so the text says to check the key first and then points at the organization's admin. It advises no step that drops the rule. Any other wording adds nothing.
 
 ### Idle reader and agent-started turns (`AcpClient`)
 
@@ -5370,7 +5377,8 @@ with background jobs on read such a turn. Design record:
   that is not a shell command are never asked about, and no call is asked about twice
   by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
   (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the
-  time-limited grant that approved the call is over): it goes on in its turn. That is read
+  time-limited YOLO that approved the call is over and no Trust of the chat approves it): it goes
+  on in its turn. That is read
   again before each move; however many jobs run, none keeps a command in its turn, and a
   moved command's job has the 2-hour limit of any other. Each steer is noted as its frame
   is written, under
@@ -5403,7 +5411,8 @@ with background jobs on read such a turn. Design record:
   (`BackgroundTaskStore._trim`), and applies the bound again as rows end, the row that
   just ended kept. A Claude Code task has no run-time limit: Kiro Crew cannot stop one.
 - **Whom a stop of Kiro Crew's own reaches.** `dashboard/background_tasks.crew_stop` (the
-  time limit, the memory watchdog, the end of a Trust grant) asks the provider of the
+  time limit, the memory watchdog, the end of the time-limited YOLO that approved the job in
+  a chat whose Trust does not approve it, `dashboard/background_grant_end.py`) asks the provider of the
   chat's slot, of the admitted run, or of the session bound to the job's key when it is
   still the same session (`dashboard/background_thread_stop.bound_provider`), which is
   how a native Slack thread is reached. The notice is a row in the chat, or a message in
