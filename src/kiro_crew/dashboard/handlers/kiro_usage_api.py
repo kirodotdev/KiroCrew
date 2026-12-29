@@ -113,6 +113,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
+    AUTH_PROFILE_STATE_KEY,
     AUTH_TOKEN_KEYS,
     Trust,
     parse_token_expiry,
@@ -440,7 +441,8 @@ def _token_from_json(read_id: str, now: datetime) -> _StoreToken | None:
     # IdC userId when the cache file carries it. Bounded; not a secret, not logged.
     uid_raw = data.get("userId") or data.get("user_id")
     user_id = uid_raw[:128] if isinstance(uid_raw, str) and uid_raw else None
-    return _StoreToken(tok, expiry, user_id, region=_region_of(data))
+    token_type = TOKEN_TYPE_EXTERNAL_IDP if data.get("authMethod") == "external_idp" else ""
+    return _StoreToken(tok, expiry, user_id, token_type, _json_region(data))
 
 
 class _StoreToken(NamedTuple):
@@ -457,6 +459,60 @@ def _region_of(blob: dict) -> str:
     """The sign-in Region a stored token names, or ``""``."""
     region = blob.get("region")
     return region if isinstance(region, str) else ""
+
+
+def _arn_region(arn: object) -> str:
+    """The Region a profile ARN names, or ``""`` when *arn* is not one."""
+    parts = arn.split(":") if isinstance(arn, str) else []
+    return parts[3] if len(parts) >= 6 and parts[2] == "codewhisperer" else ""
+
+
+def _json_region(blob: dict) -> str:
+    """The Region an SSO cache file ties its token to, or ``""`` when nothing does.
+
+    Its own field, else its profile's. A Google or GitHub sign-in is commercial: that
+    service has no GovCloud side.
+    """
+    region = _region_of(blob) or _arn_region(blob.get("profileArn"))
+    if not region and blob.get("authMethod") == "social":
+        region = _DEFAULT_USAGE_REGION
+    return region
+
+
+def _state_value(con: sqlite3.Connection, key: str) -> str | None:
+    """One text value of kiro-cli's ``state`` table: ``""`` for no row, None when unreadable."""
+    try:
+        row = con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return ""
+    return row[0] if isinstance(row[0], str) else None
+
+
+def _sqlite_region(con: sqlite3.Connection, key: str, blob: dict) -> str:
+    """The Region kiro-cli ties the token under *key* to, or ``""`` when nothing does.
+
+    An organization (External IdP) token names no Region. kiro-cli keeps the profile
+    selected for that sign-in beside it and picks its own hosts from that ARN, so the
+    ARN's Region is the token's. An SSO-OIDC token without a Region has it in
+    ``auth.idc.region``, and with neither it is a Builder ID one, which kiro-cli renews
+    in us-east-1. A Google or GitHub sign-in is commercial. No kind reads another
+    kind's row.
+    """
+    region = _region_of(blob)
+    if region:
+        return region
+    if key == AUTH_EXTERNAL_IDP_TOKEN_KEY:
+        try:
+            profile = json.loads(_state_value(con, AUTH_PROFILE_STATE_KEY) or "")
+        except ValueError:
+            return ""
+        return _arn_region(profile.get("arn")) if isinstance(profile, dict) else ""
+    if ":odic:" in key:
+        idc_region = _state_value(con, "auth.idc.region")
+        return "" if idc_region is None else idc_region or _DEFAULT_USAGE_REGION
+    return _DEFAULT_USAGE_REGION
 
 
 def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
@@ -525,19 +581,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
                 token_type = (
                     TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
                 )
-                region = _region_of(blob)
-                # OIDC stores serve Builder ID and Identity Center; only the latter
-                # has auth.idc.region in state. Social and external IdP rows must
-                # not inherit metadata from a different sign-in.
-                if not region and key in ("kirocli:odic:token", "codewhisperer:odic:token"):
-                    try:
-                        region_row = con.execute(
-                            "SELECT value FROM state WHERE key=?", ("auth.idc.region",)
-                        ).fetchone()
-                    except sqlite3.Error:
-                        region_row = None
-                    if region_row and isinstance(region_row[0], str):
-                        region = region_row[0]
+                region = _sqlite_region(con, key, blob)
                 return _StoreToken(tok, expiry, user_id, token_type, region)
         # Audit-on-every-outcome: the DB was opened, so record the access even
         # when it yielded no usable token (missing rows / malformed blob / query
@@ -1659,21 +1703,21 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             reason = f"aggregate deadline {_TOTAL_DEADLINE_SECS}s exceeded"
             logger.debug("Kiro usage API: %s; falling back to text scrape", reason)
             break
-        # A token never leaves its partition. shortcut: one whose store names no
-        # Region is allowed only for a commercial or absent expected profile.
+        # A token never leaves its partition, so one that nothing ties to a Region
+        # is not sent at all.
         # Resolved once per token from the whoami ARN so ListAvailableProfiles and
         # GetUsageLimits hit the same regional host (control 1: still a file literal).
-        if not candidate.region and kiro_cps_hosts.is_govcloud_arn(expected_arn or ""):
+        if not candidate.region:
             reason = "a credential names no AWS partition"
             logger.debug("Kiro usage API: skipping one: %s", reason)
             continue
         endpoint = _usage_endpoint(expected_arn)
         govcloud = kiro_cps_hosts.is_govcloud(candidate.region)
-        if govcloud and not expected_arn:
+        # With no whoami ARN, an organization token's Region is its own profile's, so
+        # it names the host. An Identity Center Region need not be the profile's.
+        if not expected_arn and (govcloud or token_type == TOKEN_TYPE_EXTERNAL_IDP):
             endpoint = _USAGE_ENDPOINTS[kiro_cps_hosts.cps_region(candidate.region)]
-        elif candidate.region and govcloud != kiro_cps_hosts.is_govcloud(
-            _region_from_arn(expected_arn)
-        ):
+        elif govcloud != kiro_cps_hosts.is_govcloud(_region_from_arn(expected_arn)):
             reason = "a credential belongs to another AWS partition"
             logger.debug("Kiro usage API: skipping one: %s", reason)
             continue

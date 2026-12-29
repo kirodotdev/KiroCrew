@@ -613,17 +613,22 @@ credential with a refused override stops without contacting any host. A personal
 sign-in cannot host because the relay has no GovCloud Region. Hosting holds without
 sending a lease and checks for a later commercial sign-in. A kiro-cli or SSO cache
 token whose store names its Region is offered to that partition's host or to none.
-A token with no Region is skipped when the expected profile ARN names GovCloud.
+A token that nothing ties to a Region is not sent at all, whatever profile is expected.
 The SQLite token and Region are read in one transaction, so a concurrent sign-in
 cannot mix their snapshots.
-For a kiro-cli OIDC token with no Region in its blob, the same store's
-`state` row `auth.idc.region` supplies it. Social and external IdP tokens do not
-inherit that row. A token with neither a Region nor an expected profile ARN still
-uses the commercial default: the OIDC token key is shared with Builder ID, so
-missing metadata does not distinguish it from an unknown Identity Center sign-in. An
-organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
+When a token's own row or file names no Region, only data of the same sign-in supplies it:
+
+| Token | Region from |
+|---|---|
+| kiro-cli organization (External IdP) | the profile ARN in the `state` row `api.codewhisperer.profile`, which kiro-cli saves at that sign-in and picks its own hosts from |
+| kiro-cli SSO-OIDC | the `state` row `auth.idc.region`, else `us-east-1`: with neither it is a Builder ID token, which kiro-cli renews there |
+| kiro-cli Google or GitHub | `us-east-1`, the service has no GovCloud side |
+| SSO cache file | its `profileArn`, else `us-east-1` for a social sign-in |
+
+An organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
 While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
-there with any profile is final. Each host's listing reads every page (`nextToken`,
+there with any profile is final. A listed profile whose ARN is in the other partition is dropped,
+at every host, so a viewer that lists only such profiles counts as listing none. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
 Before any profile has been read, a host that refuses or sends an unreadable answer is
