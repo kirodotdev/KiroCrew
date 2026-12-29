@@ -26,6 +26,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { useDashboardHealthProbe } from '../hooks/useDashboardHealthProbe'
+import { ApiError } from '../api/apiError'
 
 function makeStore(connected: boolean) {
   return createTestStore({
@@ -214,5 +215,25 @@ describe('useDashboardHealthProbe', () => {
     unmount()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(apiStatusMock.mock.calls.length).toBe(callsBeforeUnmount)
+  })
+
+  it.each([
+    ['a removed SSM guest', { error: 'Open the invite link.', code: 'ssm_refused', reason: 'not_invited' }, 1],
+    ['any other 403', { error: 'Forbidden' }, 0],
+  ])('reloads the page only for a refusal no reconnect can pass: %s', async (_name, body, reloads) => {
+    const original = window.location.reload
+    const reload = vi.fn()
+    Object.defineProperty(window.location, 'reload', { configurable: true, value: reload })
+    try {
+      const forceReconnect = vi.fn()
+      apiStatusMock.mockRejectedValue(new ApiError(403, body.error, JSON.stringify(body)))
+      await renderProbeAfterDisconnect(forceReconnect)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiStatusMock).toHaveBeenCalled()
+      expect(reload).toHaveBeenCalledTimes(reloads)
+      expect(forceReconnect).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window.location, 'reload', { configurable: true, value: original })
+    }
   })
 })

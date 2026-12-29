@@ -1447,7 +1447,9 @@ class KasHarness(MembershipHarness):
             return ()
         return (METHOD_KAS_AUTH_GET_ACCESS_TOKEN,)
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Build the access-token response from Crew's vault (a pod host's: bundle only).
 
         The result is never cached here and never logged. Raises
@@ -1457,7 +1459,10 @@ class KasHarness(MembershipHarness):
         """
         if method != METHOD_KAS_AUTH_GET_ACCESS_TOKEN:
             raise NotImplementedError(f"KAS harness does not answer {method!r}")
-        return await answer_get_access_token(bundle=getattr(self.spawn_route, "bundle", False))
+        bundle = getattr(self.spawn_route, "bundle", False)
+        if rejected_digest is None:
+            return await answer_get_access_token(bundle=bundle)
+        return await answer_get_access_token(bundle=bundle, rejected_digest=rejected_digest)
 
     # ── Seam 5: notification aliases ──
 

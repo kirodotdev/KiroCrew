@@ -23,6 +23,8 @@ _EXPECTED_VIA = {
     Provenance.TAILSCALE_LISTENER: "tailscale",
     Provenance.SSM_INVITE: "ssm",
     Provenance.LOCAL_OPERATOR: "local",
+    # The page has no source chip for a deployment's own front.
+    Provenance.TRUSTED_FRONT: "unknown",
     Provenance.INTERNAL: "unknown",
     Provenance.NONE: "unknown",
 }

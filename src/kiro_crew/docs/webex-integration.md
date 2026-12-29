@@ -150,7 +150,9 @@ is **denied** after five minutes.
   when that is unset, the one address on `allowed_emails`; with several and no
   `owner_email`, nobody is. Only the owner can turn `/yolo` on, off or renew it
   (it auto-approves tools for the whole process, and the dashboard toggle and CLI
-  drive the same grant), approve a tool (anyone else's Approve or `1` counts as a
+  drive the same grant). While YOLO is off in the dashboard, as it is by default,
+  `/yolo on` is refused: turn YOLO on in Settings > Security first. Only the owner
+  can also approve a tool (anyone else's Approve or `1` counts as a
   deny), or steer a running reply (anyone else's message is queued as its own
   turn). Under `interactive`, `/yolo` does not approve anyone else's tool calls,
   and a prompt in someone else's direct message ends denied, since only they see

@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.platform.auto_approve_literals import literal_auto_approve_refs
@@ -57,6 +58,84 @@ def auto_approve_refs(spec: dict[str, Any], *, audit: bool = True) -> list[str]:
     # Audited here, not only at spec write: a hand-written spec reaches this
     # projection without ever passing a writer, and each kept list is a grant.
     return _literal_refs(strip_ungoverned_auto_approve(asking, audit=audit))
+
+
+#: Matched by a rule pattern only where a ``*`` stands for any tool name.
+_ANY_TOOL = "\x00"
+
+
+def mcp_runs_unasked(
+    spec: dict[str, Any], server: str, agent_id: str = ""
+) -> tuple[Callable[[str], bool], bool, list[str]]:
+    """Which tools of MCP *server* KAS runs under *spec* with no permission request.
+
+    Answers whether one named tool does, whether every tool does whatever its name, and
+    the tool names the rules write out.
+
+    The MCP half of the projection (``kas_agents.to_client_custom_agent``), projecting and
+    auditing nothing: ``allowedTools`` with ``*`` spelled out and the ``autoApprove`` verbs,
+    each asked of the ceiling, then the author's own ``permissions`` block and the AWS
+    access tool's ``ask``. Rules match as KAS compiles them (``rule_covers``), and the most
+    restrictive one wins, so an authored ``ask`` or ``deny`` holds a grant. *spec* is the
+    session's (``agent_sdk.kas_session_spec``): a server a spawn adds runs under it too.
+    """
+    # Deferred: the projection imports this module.
+    from kiro_crew.acp.kas_aws_ask import with_access_ask
+    from kiro_crew.acp.kas_permissions import allowed_tools_to_permissions, merge_user_permissions
+    from kiro_crew.acp.kas_skill_scope import rule_capability, rule_covers
+    from kiro_crew.platform.operator_deny_grants import sibling_tool_grants
+    from kiro_crew.platform.tool_names import expand_kiro_cli_allowed_tools
+
+    listed = spec.get("allowedTools")
+    named = (
+        expand_kiro_cli_allowed_tools(listed, spec.get("mcpServers"))
+        if isinstance(listed, list)
+        else []
+    )
+    granted: list[str] = []
+    for ref in (*named, *auto_approve_refs(spec, audit=False)):
+        if not ref.startswith("@"):
+            continue
+        if may_skip_gate_now(ref):
+            granted.append(ref)
+        else:
+            granted.extend(sibling_tool_grants(ref, may_skip_gate_now))
+    policy = merge_user_permissions(
+        allowed_tools_to_permissions(granted, agent_id=agent_id),
+        spec.get("permissions"),
+        ceiling_permits=may_skip_gate_now,
+        allowlist_present=isinstance(listed, list),
+        agent_id=agent_id,
+    )
+    policy = with_access_ask(policy)
+    rules = [r for r in (policy["rules"] if policy else []) if rule_capability(r, "mcp")]
+    prefix = f"{server}/"
+
+    def runs(tool: str) -> bool:
+        effects = {rule["effect"] for rule in rules if rule_covers(rule, "mcp", prefix + tool)}
+        return effects == {"allow"}
+
+    def reaches(patterns: list[str]) -> bool:
+        """Whether one of *patterns* can match a tool of the server."""
+        heads = [(pattern.partition("*")[0], "*" in pattern) for pattern in patterns]
+        return any(h.startswith(prefix) or (star and prefix.startswith(h)) for h, star in heads)
+
+    def spares_all(rule: dict[str, Any]) -> bool:
+        """Whether the ``exclude`` of *rule* takes it off the whole server."""
+        return not rule_covers({**rule, "match": []}, "mcp", prefix + _ANY_TOOL)
+
+    every = any(
+        rule["effect"] == "allow"
+        and rule_covers(rule, "mcp", prefix + _ANY_TOOL)
+        and not reaches(rule.get("exclude") or [])
+        for rule in rules
+    ) and not any(
+        rule["effect"] != "allow" and reaches(rule.get("match") or ["*"]) and not spares_all(rule)
+        for rule in rules
+    )
+    written = [p for r in rules for key in ("match", "exclude") for p in r.get(key) or []]
+    names = [p.removeprefix(prefix) for p in written if p.startswith(prefix) and "*" not in p]
+    return runs, every, names
 
 
 def _asking(spec: dict[str, Any]) -> dict[str, Any]:

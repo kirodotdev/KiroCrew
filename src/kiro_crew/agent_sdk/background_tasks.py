@@ -1338,8 +1338,7 @@ async def provider_job_call(
     if call is None or method not in JOB_CALL_METHODS:
         return None
     moving = method == METHOD_JOB_MOVE
-    if moving:
-        background_job_moves.asking(STORE, params.get("toolCallId"))
+    move = background_job_moves.asking(STORE, params.get("toolCallId")) if moving else None
     result: Any = None
     refused = False
     try:
@@ -1357,7 +1356,9 @@ async def provider_job_call(
         raise JobCallError(message, refused=refused) from exc
     finally:
         if moving:
-            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
+            background_job_moves.answered(
+                STORE, params.get("toolCallId"), move, result, refused=refused
+            )
     return result if isinstance(result, dict) else None
 
 

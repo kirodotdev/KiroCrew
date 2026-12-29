@@ -92,7 +92,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    INPUT_SOURCE_STATES,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -845,12 +845,11 @@ def post_mouse_global(
 def mouse_button_down() -> bool:
     """Is a mouse button the drivers post (left, right or center) held right now?
 
-    ``CGEventSourceButtonState`` on ``kCGEventSourceStateHIDSystemState``, the table
-    Apple documents as the combined state of the hardware event sources posting from
-    the HID system, so it is where a button the operator holds shows. Whether a press
-    posted to the HID event tap shows there too (this gateway's own ``global`` drag in
-    flight, or another session's) has not been measured, so the guard is not relied on
-    to see one. The real-pointer guard refuses while a button reads held: the window
+    ``CGEventSourceButtonState`` on both tables of :data:`INPUT_SOURCE_STATES`: a button
+    held at this Mac shows in both, and one held over Screen Sharing only in the combined
+    session state. A press posted to the HID event tap (a ``global`` drag in flight, this
+    gateway's or another session's) shows too; one posted to a pid shows in neither. The
+    real-pointer guard refuses while a button reads held: the window
     server sends pointer events to the window that took the press until the button is
     released, not to the window under the point, so while a button is held no hit test
     answers where a posted click would go. The check can only ever add a refusal: an
@@ -858,28 +857,29 @@ def mouse_button_down() -> bool:
     """
     libs = _frameworks()
     return any(
-        bool(libs.cg.CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, button))
+        bool(libs.cg.CGEventSourceButtonState(state, button))
         for button, _down, _up, _dragged in MOUSE_EVENT_TYPES.values()
+        for state in INPUT_SOURCE_STATES
     )
 
 
 def seconds_since_input(event_type: int) -> float:
-    """Seconds since the last event of *event_type* on the HID system state.
+    """Seconds since the last event of *event_type*, at this Mac or over Screen Sharing.
 
-    ``CGEventSourceSecondsSinceLastEventType`` on ``kCGEventSourceStateHIDSystemState``,
-    for the desktop agent's takeover poll and pointer rule. Raises when the frameworks
-    cannot be bound or the answer is not a finite number of seconds, so a caller that
+    ``CGEventSourceSecondsSinceLastEventType`` on both tables of
+    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's takeover
+    poll and pointer rule and for a drawing's touch watch. Raises when the frameworks
+    cannot be bound or either answer is not a finite number of seconds, so a caller that
     cannot read the clock treats the person as active.
     """
     libs = _frameworks()
-    value = float(
-        libs.cg.CGEventSourceSecondsSinceLastEventType(
-            K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, int(event_type)
-        )
-    )
-    if value != value or value in (float("inf"), float("-inf")) or value < 0:
+    ages = [
+        float(libs.cg.CGEventSourceSecondsSinceLastEventType(state, int(event_type)))
+        for state in INPUT_SOURCE_STATES
+    ]
+    if any(age != age or age == float("inf") or age < 0 for age in ages):
         raise ComputerUseError("the input idle time could not be read")
-    return value
+    return min(ages)
 
 
 def post_mouse_drag_global(
@@ -1146,6 +1146,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
+        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+        K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,
         K_CG_MOUSE_BUTTON_LEFT,

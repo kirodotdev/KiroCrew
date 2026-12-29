@@ -216,19 +216,44 @@ function LiveSiteFrame({ url, slug }: { url: string; slug: string }) {
   )
 }
 
+interface AppPreviewAnswer {
+  available: boolean
+  base?: string
+  remote_framable?: boolean
+  remote_url?: string
+  /** The site is not framed only because the gateway has no record of deploying its host. */
+  remote_unrecorded?: boolean
+}
+
+async function fetchAppPreview(slug: string): Promise<AppPreviewAnswer> {
+  const r = await fetch(`/api/artifacts/${encodeURIComponent(slug)}/app-preview`)
+  return r.ok ? (await r.json()) as AppPreviewAnswer : { available: false }
+}
+
 /** Query the gateway's local preview channel for this artifact. Returns the
  * token-gated base URL when the app's local copy is servable, null otherwise.
  * Shared react-query key with the gallery thumb so detail + gallery mint one
  * token per slug per TTL window. */
 export function useAppPreview(slug: string, enabled: boolean, publicUrl = '') {
-  const { data } = useQuery<{ available: boolean; base?: string; remote_framable?: boolean; remote_url?: string }>({
+  const queryClient = useQueryClient()
+  const cloudDeployEnabled = useCloudDeploymentEnabled()
+  const { data } = useQuery<AppPreviewAnswer>({
     // The URL is in the key: a new deployment URL asks the gateway again instead
     // of waiting out a verdict about the old one.
     queryKey: ['webapp-preview', slug, publicUrl.trim()],
     queryFn: async () => {
-      const r = await fetch(`/api/artifacts/${encodeURIComponent(slug)}/app-preview`)
-      if (!r.ok) return { available: false }
-      return (await r.json()) as { available: boolean; base?: string; remote_framable?: boolean; remote_url?: string }
+      const answer = await fetchAppPreview(slug)
+      if (!answer.remote_unrecorded || !cloudDeployEnabled) return answer
+      // The listing records every site this install deployed, one from before the record
+      // existed included. A listing already read did that, so it is not read again; one
+      // that fails leaves the first answer standing.
+      await queryClient.fetchQuery({
+        queryKey: ['deploy-web', 'sites'],
+        queryFn: () => api.deploySites(),
+        staleTime: Number.POSITIVE_INFINITY,
+        retry: false,
+      }).catch(() => undefined)
+      return fetchAppPreview(slug)
     },
     staleTime: 5 * 60_000,
     // The backend token expires after 15 minutes and staleTime alone never
