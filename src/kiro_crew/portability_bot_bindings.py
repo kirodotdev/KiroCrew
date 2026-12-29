@@ -31,6 +31,7 @@ from types import ModuleType
 from typing import Any
 
 from kiro_crew import members as members_mod
+from kiro_crew import pinned_fs
 from kiro_crew.atomic_write import read_bytes_with_retry, retry_read_sharing_window
 from kiro_crew.history import SESSIONS_DIR_NAME
 from kiro_crew.history_files import transcript_stem
@@ -197,11 +198,27 @@ def _derived_slot(config: Any, bot: ImportedBot) -> tuple[str, str]:
 
 
 def _remove_if_unchanged(path: Path, written: dict) -> None:
-    """Remove the binding this rebuild wrote when the file still holds exactly it."""
+    """Remove the binding this rebuild wrote while the file there is still that one.
+
+    Windows refuses the unlink while another program holds the file, and the retry waits.
+    A thread open can publish its own binding in that time. So each attempt asks again,
+    by identity, whether the name still holds the file that was read, and leaves any other
+    file. On Windows that question and the unlink are two calls, one right after the other.
+    """
     expected = json.dumps(written, ensure_ascii=False).encode("utf-8")
+
+    def refused(exc: OSError) -> None:
+        raise exc
+
     try:
+        st = os.stat(path, follow_symlinks=False)
         if read_bytes_with_retry(path, max_bytes=len(expected) + 1) == expected:
-            retry_read_sharing_window(path.unlink, path)
+            retry_read_sharing_window(
+                lambda: pinned_fs.unlink_verified_by_name(
+                    path.parent, path.name, (st.st_dev, st.st_ino), on_error=refused
+                ),
+                path,
+            )
     except OSError:
         logger.debug("could not remove unverified binding %s", path, exc_info=True)
 

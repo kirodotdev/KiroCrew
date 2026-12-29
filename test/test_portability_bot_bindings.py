@@ -7,16 +7,22 @@ one top directory, the shape ``apply_import_zip`` hands its steps.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from portability_bot_helpers import imported_bot, version_1_bot
+from portability_bot_helpers import (
+    imported_bot,
+    version_1_bot,
+    windows_volume_without_hard_links,
+)
 
 from conftest import make_dir_link
-from kiro_crew import members, platform_compat
+from kiro_crew import atomic_write, members, platform_compat
 from kiro_crew import portability_bot_bindings as bindings
 from kiro_crew.config.loader_locations import config_path
 from kiro_crew.config.paths import config_dir
@@ -275,6 +281,73 @@ def test_a_binding_that_does_not_resolve_is_removed_again(monkeypatch):
     outcome = _rebuild()
     assert (outcome.status, outcome.reason) == ("not_rebuilt", "unreadable_record")
     assert not dm_binding_path("atlas").exists()
+
+
+def _hold_the_first_unlink(monkeypatch, path: Path, meanwhile: Callable[[], object]) -> list[str]:
+    """Refuse the first unlink of *path* as Windows does for a held file, after *meanwhile*."""
+    real, asked = os.unlink, []
+
+    class OnWindows:
+        IS_WINDOWS = True
+
+        def __getattr__(self, name):
+            return getattr(platform_compat, name)
+
+    def unlink(name, **kwargs):
+        if Path(name).name == path.name:
+            asked.append(str(name))
+            if len(asked) == 1:
+                meanwhile()
+                raise PermissionError(errno.EACCES, "Access is denied", str(name))
+        real(name, **kwargs)
+
+    monkeypatch.setattr(atomic_write, "platform_compat", OnWindows())
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(members, "read_dm_binding_for_slot", lambda _key: None)
+    return asked
+
+
+def test_a_binding_a_thread_open_writes_while_the_removal_waits_stays(monkeypatch):
+    # Windows refuses the unlink while another program holds the file, and the import
+    # waits. A thread open that publishes its own binding in that time keeps it.
+    _write_config()
+    path, record = dm_binding_path("atlas"), _open_record()
+
+    def thread_open() -> None:
+        opened = path.with_name("opened.tmp")
+        opened.write_bytes(record)
+        os.replace(opened, path)
+
+    asked = _hold_the_first_unlink(monkeypatch, path, thread_open)
+
+    outcome = _rebuild()
+
+    assert (outcome.status, outcome.reason) == ("not_rebuilt", "unreadable_record")
+    assert path.read_bytes() == record
+    assert len(asked) == 1
+
+
+def test_a_binding_held_for_a_moment_is_removed_at_the_second_try(monkeypatch):
+    # The other side of the case above: nobody else writes, so the import's own file goes.
+    _write_config()
+    path = dm_binding_path("atlas")
+    asked = _hold_the_first_unlink(monkeypatch, path, lambda: None)
+
+    outcome = _rebuild()
+
+    assert (outcome.status, outcome.reason) == ("not_rebuilt", "unreadable_record")
+    assert not os.path.lexists(path)
+    assert len(asked) == 2
+
+
+def test_a_bot_is_bound_on_a_windows_volume_without_hard_links(monkeypatch):
+    # Its transcript is in by then: without a binding the thread open answers 409.
+    _write_config()
+    windows_volume_without_hard_links(monkeypatch)
+    assert _rebuild().status == "rebuilt"
+    binding = read_dm_binding_for_slot(SLOT)
+    assert binding is not None and binding["member"] == "Atlas"
 
 
 def test_a_failing_write_is_reported_per_bot(monkeypatch):

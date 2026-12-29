@@ -1,8 +1,9 @@
 """``mate_config.write_mate_config(only_if_absent=True)``: the no-replace publish.
 
 The staged file is published by ``owner_only_files.publish_staged_once``, the tree's one
-stage-then-link publish: an entry already at the path is never replaced, and on a
-filesystem it has no publish for the write is refused and leaves nothing.
+stage-then-link publish, and on Windows by a rename that refuses a taken name: an entry
+already at the path is never replaced, and on a filesystem with no such publish the write
+is refused and leaves nothing.
 """
 
 from __future__ import annotations
@@ -14,7 +15,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from portability_bot_helpers import NO_PUBLISH, without_a_publish
+from portability_bot_helpers import (
+    NO_PUBLISH,
+    windows_volume_without_hard_links,
+    without_a_publish,
+)
 from test_portability_bot_stores import hold_files
 
 import kiro_crew.agent as agent_mod
@@ -49,6 +54,25 @@ def _publishes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path]]:
     return calls
 
 
+@pytest.mark.parametrize("taken", [False, True])  # taken: a guard, no volume may replace it
+def test_a_windows_volume_without_hard_links_publishes_by_a_rename(
+    kiro: Path, monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    # The import also writes a Bot's thread binding this way, after its transcript is in:
+    # with no publish there the Bot could not be opened (409 member_binding_missing).
+    windows_volume_without_hard_links(monkeypatch)
+    target = mate_config.mate_config_path("Ana")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if taken:
+        target.write_bytes(b'{"owner": "someone else"}')
+
+    assert mate_config._publish_if_absent(target, "{}\n") is not taken
+
+    assert target.read_bytes() == (b'{"owner": "someone else"}' if taken else b"{}\n")
+    assert [p.name for p in target.parent.iterdir()] == [target.name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes by the rename above")
 def test_an_absent_file_is_published_by_the_shared_stage_then_link(
     kiro: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

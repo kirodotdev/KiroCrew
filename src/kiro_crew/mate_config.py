@@ -25,6 +25,7 @@ from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.atomic_write import (
     atomic_write,
     discard_replacement,
+    rename_with_retry,
     stage_replacement,
     text_bytes,
 )
@@ -677,13 +678,21 @@ def _publish_if_absent(path: Path, text: str) -> bool:
     """Create *path* holding *text* only where no entry exists; True when created.
 
     The content is staged and synced beside *path*, then published by
-    :func:`owner_only_files.publish_staged_once`, which never replaces an entry. So a
-    file that appeared at *path* after any earlier check is kept, and no reader sees a
-    partly written one. Where that function has no publish for the filesystem it raises
-    ``OSError`` and nothing is at *path*.
+    :func:`owner_only_files.publish_staged_once`, which never replaces an entry. On
+    Windows it is renamed instead: ``os.rename`` refuses a taken name there, and a volume
+    without hard links has no other way. These files are no secrets, so they do not need
+    the owner-only volume that function insists on. So a file that appeared at *path*
+    after any earlier check is kept, and no reader sees a partly written one. Where the
+    filesystem has no such publish this raises ``OSError`` and nothing is at *path*.
     """
     staged = _stage_spec(path, text)
     try:
+        if platform_compat.IS_WINDOWS:
+            try:
+                rename_with_retry(staged, path)
+            except FileExistsError:
+                return False
+            return True
         return publish_staged_once(staged, path)
     finally:
         discard_replacement(staged)

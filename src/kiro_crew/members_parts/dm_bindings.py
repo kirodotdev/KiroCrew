@@ -253,7 +253,8 @@ def write_dm_binding(
     With *only_if_absent* the record is created only where no entry is at the path,
     through the no-replace publish of the crewmate files
     (``mate_config._publish_if_absent``: a synced ``0o600`` file published by
-    ``owner_only_files.publish_staged_once``), and the directory is synced after it. An
+    ``owner_only_files.publish_staged_once``, on Windows by a rename that refuses a taken
+    name), and the directory is synced after it. An
     entry already there (a file, a link, anything) is left byte for byte and
     ``FileExistsError`` is raised: this write works on the entry itself, not on what a
     link there resolves to. A link that leaves the records folder is refused earlier,

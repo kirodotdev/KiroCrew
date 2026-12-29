@@ -2099,7 +2099,8 @@ Bot is imported and each is `config_rejected`. What the code does
   grant tools and start servers with no person action. The import never reads an
   archive member as a crewmate file and writes only the minimal file
   (`mate_config.write_mate_config(name, only_if_absent=True)`) for a safe imported
-  name, published with `owner_only_files.publish_staged_once`, which leaves an
+  name, published with `owner_only_files.publish_staged_once` (on Windows by a rename
+  that refuses a taken name), which leaves an
   existing file byte for byte. A Bot whose exporting host had added
   abilities is reported `starting_abilities_only` ([crew-mode](crew-mode.md)).
 - **An older release never applies the Bot stores.** The export writes a Bot's
@@ -2268,9 +2269,11 @@ whole by `owner_only_files.publish_staged_once`, as the crewmate file and the th
 binding are. A staged file is rewritten with `atomic_write_at`. Where that function has no publish for the filesystem the part is
 `write_failed` and nothing is left. Where the platform cannot pin (Windows) a store
 file is published by `os.rename`, which refuses a taken name there and leaves no
-second one. There each by-name open, rename and unlink of a store file waits about
+second one; the crewmate file and the thread binding are published the same way there.
+There each by-name open, rename and unlink of a store file waits about
 half a second for a program that holds the file (a scanner, an indexer); one held
-longer makes the part `write_failed`. A crewmate
+longer makes the part `write_failed`. The removal of a binding that does not read back
+asks at each try whether the file is still the one the import wrote. A crewmate
 name must pass `safe_path_component`, which also refuses `:`, `<`, `>`, `"`, `|`,
 `?`, `*`, control characters and the Windows reserved device names. Every bounded
 read of an archive or Bot file (the stores, the export's

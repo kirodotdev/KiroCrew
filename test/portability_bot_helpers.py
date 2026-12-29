@@ -39,7 +39,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from real_data_home import refuse_real_home
 
-from kiro_crew import owner_only_files, platform_compat
+from kiro_crew import mate_config, owner_only_files, platform_compat
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
@@ -73,8 +73,8 @@ def install_fixture_catalog(root: Path, mp: pytest.MonkeyPatch) -> None:
 
 
 #: Where a new Bot file cannot be published: a Windows volume without hard links, while
-#: another program holds each new file (the crewmate file and the thread are published by
-#: a link there, the store files by a rename); a POSIX filesystem with neither hard links
+#: another program holds each new file (every Bot file is published by a rename there); a
+#: POSIX filesystem with neither hard links
 #: nor an atomic no-replace rename; a mount without hard links that keeps a file readable
 #: by others.
 NO_PUBLISH = ("windows_no_links", "no_links_no_rename", "mount_keeps_readable")
@@ -105,21 +105,39 @@ def without_a_publish(
         raise PermissionError(errno.EPERM, "the mount keeps the file readable by others")
 
     class OnWindows:
-        """``platform_compat`` as ``owner_only_files`` sees it on Windows."""
+        """``platform_compat`` as the publishing modules see it on Windows."""
 
-        IS_POSIX = False
+        IS_POSIX, IS_WINDOWS = False, True
 
         def __getattr__(self, name: str) -> Any:
             return getattr(platform_compat, name)
 
     mp.setattr(os, "link", no_link)
     if case == "windows_no_links":
-        mp.setattr(owner_only_files, "platform_compat", OnWindows())
+        for module in (owner_only_files, mate_config):
+            mp.setattr(module, "platform_compat", OnWindows())
         mp.setattr(os, "rename", held)
     elif case == "no_links_no_rename":
         mp.setattr(platform_compat, "rename_noreplace", no_rename)
     else:
         mp.setattr(owner_only_files, "_require_owner_only", readable)
+
+
+def windows_volume_without_hard_links(mp: pytest.MonkeyPatch) -> None:
+    """A Windows volume that refuses a link and whose ``os.rename`` refuses a taken name."""
+    without_a_publish(mp, "windows_no_links", only=lambda _dest: False)
+    move = os.rename
+
+    def no_link(_src: Any, _dst: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "Cannot create a file when it already exists")
+        move(src, dst, **kwargs)
+
+    mp.setattr(os, "link", no_link)
+    mp.setattr(os, "rename", rename)
 
 
 class Homes:

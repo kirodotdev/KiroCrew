@@ -7413,9 +7413,10 @@ check under the owners lock it already holds that no file is at the path and
 write nothing when one is. The file is staged and then published by
 `owner_only_files.publish_staged_once`, the tree's one stage-then-link publish, all
 under the owners lock, so a file that appears after the check
-is not replaced either. Where that function has no publish for the filesystem (a
-Windows volume without hard links; one with neither hard links nor an atomic
-no-replace rename; a mount without hard links that keeps files readable by others)
+is not replaced either. On Windows it is published by `os.rename`, which refuses a taken
+name there and needs no hard link. Where the filesystem has no such publish (one with
+neither hard links nor an atomic no-replace rename; a mount without hard links that
+keeps files readable by others)
 nothing is written and the part is `not_written` with `write_failed`, while the
 import goes on with the other Bots. An existing file (this instance's or another's)
 stays byte for byte. Whether a file already at an imported Bot's name counts as the Bot's own
