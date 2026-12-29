@@ -1387,6 +1387,10 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
 
+A guest's open page learns of a revoke from the same refusal: once its WebSocket is
+closed, `useDashboardHealthProbe` reads `ssm_refused` from `/api/status` and reloads, so
+the guest sees the "You can't open this Crew" page and not the gateway-offline notice.
+
 A dashboard token, cookie or app token on this port means nothing. An admitted
 request is the dashboard user `ssm:<invite id>` (never the owner subject), carries
 `auth_ssm` and `auth_ssm_guest`, and its Shared Crew actor is `human` with provenance
