@@ -1263,3 +1263,11 @@ async def test_stop_with_a_full_queue_still_ends_by_the_deadline(fake, monkeypat
     await await_until(asyncio.create_task(session.finish()), what="the drain")
     assert chunked.failure_code == oc.CODE_FAILED
     await session.close()
+
+
+def test_a_key_refused_on_the_open_socket_is_reported_as_the_key():
+    """OpenAI upgrades the socket for a wrong key and refuses it in an error event."""
+    session = oc.StreamingSession(_stt())
+    session._on_event({"type": "error", "error": {"code": "invalid_api_key"}})
+    assert session.failure_code == oc.CODE_AUTH
+    assert _drained(session)[-1]["message"] == "The speech server refused the API key."

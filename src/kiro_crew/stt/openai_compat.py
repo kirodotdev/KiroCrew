@@ -725,6 +725,10 @@ class StreamingSession:
             # Nor is its code logged as sent: only a code this module knows is named.
             label = code if code in _KNOWN_ERROR_CODES else "unrecognised code"
             logger.warning("openai_compatible STT: the server reported an error (%s)", label)
+            if code == "invalid_api_key":
+                # OpenAI opens the socket for a wrong key and refuses it in an event.
+                self._fail(CODE_AUTH, "The speech server refused the API key.")
+                return
             self._fail(CODE_FAILED, "The speech server reported an error.")
 
     def _finish_item(self, item: str, text: str) -> None:

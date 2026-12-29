@@ -2142,7 +2142,7 @@ through `PUT /api/config/stt` clears the model.
 `vi`, as the `language` field of the session's transcription settings.
 
 **Errors.** Codes: `stt_openai_not_configured`, `stt_openai_auth_failed` (HTTP 401/403 from
-`/models` or an upload), `stt_openai_failed` (everything else). The server's own error text is never
+`/models` or an upload, or an `invalid_api_key` error event on the opened socket, which is how OpenAI refuses a wrong key), `stt_openai_failed` (everything else). The server's own error text is never
 relayed to the client: it is third-party text bound for the DOM. It is logged as a code only, and only
 a code in `_KNOWN_ERROR_CODES`; any other is logged as "unrecognised code", since the server could put a
 line break in it.
