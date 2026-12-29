@@ -68,6 +68,12 @@ def kas_provider(token: KasToken) -> str:
     return token.provider
 
 
+# Sent for a sign-in that has no token type; it adds no header to a request. Left
+# out, the engine keeps the type of the sign-in it was served before, so after a switch
+# away from a Work account during a turn the new token would go out under the old type.
+_NO_TOKEN_TYPE = "acp_callback"
+
+
 class NotAuthenticated(Exception):
     """No usable Kiro credential is stored."""
 
@@ -204,6 +210,5 @@ class KasAuthProvider:
         provider = kas_provider(token)
         if provider:
             resp["provider"] = provider
-        if token.auth_method:
-            resp["authMethod"] = token.auth_method
+        resp["authMethod"] = token.auth_method or _NO_TOKEN_TYPE
         return resp

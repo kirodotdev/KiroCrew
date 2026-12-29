@@ -179,15 +179,26 @@ async def test_only_an_enterprise_identity_center_sign_in_is_relabelled(identity
                 "accessToken": "at-builder_id",
                 "profileArn": BUILDER_ID_PROFILE_ARN,
                 "provider": "BuilderId",
+                "authMethod": "acp_callback",
             },
         ),
         (
             _token("social", "Google"),
-            {"accessToken": "at-social", "profileArn": _ARN, "provider": "Google"},
+            {
+                "accessToken": "at-social",
+                "profileArn": _ARN,
+                "provider": "Google",
+                "authMethod": "acp_callback",
+            },
         ),
         (
             _token("social", "Github"),
-            {"accessToken": "at-social", "profileArn": _ARN, "provider": "Github"},
+            {
+                "accessToken": "at-social",
+                "profileArn": _ARN,
+                "provider": "Github",
+                "authMethod": "acp_callback",
+            },
         ),
         (
             _token("external_idp", "ExternalIdp", profile=None, auth_method="external_idp"),
@@ -199,11 +210,21 @@ async def test_only_an_enterprise_identity_center_sign_in_is_relabelled(identity
         ),
         (
             _token(start_url="https://example-corp.awsapps.com/start"),
-            {"accessToken": "at-identity_center", "profileArn": _ARN, "provider": "Enterprise"},
+            {
+                "accessToken": "at-identity_center",
+                "profileArn": _ARN,
+                "provider": "Enterprise",
+                "authMethod": "acp_callback",
+            },
         ),
         (
             _token(),
-            {"accessToken": "at-identity_center", "profileArn": _ARN, "provider": "Enterprise"},
+            {
+                "accessToken": "at-identity_center",
+                "profileArn": _ARN,
+                "provider": "Enterprise",
+                "authMethod": "acp_callback",
+            },
         ),
     ],
     ids=["builder_id", "google", "github", "external_idp", "other_company", "no_start_url"],
@@ -237,6 +258,10 @@ async def test_an_api_key_sign_in_is_answered_as_before(tmp_path: Path, monkeypa
     provider = KasAuthProvider(TokenStore(tmp_path))
     callback = await provider.get_access_token_callback()
     callback.pop("expiresAt")
-    assert callback == {"accessToken": "key-value", "provider": "ApiKey"}
+    assert callback == {
+        "accessToken": "key-value",
+        "provider": "ApiKey",
+        "authMethod": "acp_callback",
+    }
     credential = await provider.resolve_request_credential()
     assert credential == {"accessToken": "key-value", "profileArn": None, "provider": "ApiKey"}
