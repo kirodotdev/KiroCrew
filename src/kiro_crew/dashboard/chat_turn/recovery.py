@@ -354,6 +354,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     contested = ambiguity_meta(exc)
     if contested is not None:
         return contested
+    if getattr(exc, "sign_in_not_renewed", False) is True:
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED)
     if getattr(exc, "kiro_cli_sign_in", False) is True:
         from kiro_crew.dashboard.chat_utils_injected_rows import KIRO_CLI_SIGN_IN_KIND
 

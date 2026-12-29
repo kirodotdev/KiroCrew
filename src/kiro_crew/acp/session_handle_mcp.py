@@ -613,6 +613,8 @@ class KasGovernanceOffError(AcpRuntimeError):
 
     transient = True
     new_start_reads_again = False
+    #: The read failed because the sign-in could not be renewed now (``AcpError``'s tag).
+    sign_in_not_renewed = False
 
 
 def _governance_off_message() -> str:

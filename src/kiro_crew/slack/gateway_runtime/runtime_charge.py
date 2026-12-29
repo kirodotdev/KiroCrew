@@ -179,14 +179,18 @@ def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
     Typed data only, never the error's text: the harness needs a new sign-in
     (``acp_error_needs_sign_in``: it reported itself signed out, the ACP layer tagged a
     session-expiry answer for the sign-in card, or the error's AWS code is an expired
-    token), or an update removed the install this gateway runs from
+    token), the sign-in could not be renewed just then (``sign_in_not_renewed``), or an update removed the install this gateway runs from
     (``AcpInstallRemoved``'s ``install_removed`` tag), which the restart its error asks
     for clears. Agent jobs only: a command or script job never runs the ACP turn those
     verdicts come from, and its own launch checks the interpreter (``cron_exec``).
     """
     if job.command or job.script:
         return False
-    return acp_error_needs_sign_in(exc) or getattr(exc, "install_removed", False) is True
+    return (
+        acp_error_needs_sign_in(exc)
+        or getattr(exc, "sign_in_not_renewed", False) is True
+        or getattr(exc, "install_removed", False) is True
+    )
 
 
 def _cron_failure_attribution(job: CronJob, _run_provider: object | None) -> tuple[bool, bool]:

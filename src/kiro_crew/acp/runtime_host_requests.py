@@ -9,7 +9,7 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
-``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``,
+``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
 ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
@@ -29,7 +29,11 @@ from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
-from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, token_digest
+from kiro_crew.acp.kas_host_auth import (
+    HostAuthCallbackError,
+    HostSignInNotRenewed,
+    token_digest,
+)
 from kiro_crew.acp.kas_transport import (
     KAS_AUTH_CALLBACK_ERROR_CODE,
     METHOD_KAS_AUTH_GET_ACCESS_TOKEN,
@@ -394,6 +398,8 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         # once per reason: the engine re-asks about twice a second while signed
         # out, and every repeat of the same reason goes to DEBUG.
         reason = str(exc)
+        # Before the answer goes out: the engine's own error for the turn follows it.
+        self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -414,6 +420,7 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
+    self._kas_sign_in_not_renewed = False
     served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
     if isinstance(served, str) and served:
         self._kas_served_token_digest = token_digest(served)

@@ -25,6 +25,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
@@ -59,6 +60,13 @@ KNOWN_IDENTITIES: tuple[str, ...] = _PRIORITY
 #: leaves the refusal visible here (:meth:`TokenStore.refused_in_process`).
 _REFUSED_IN_PROCESS: dict[tuple[str, str], str] = {}
 _REFUSED_LOCK = threading.Lock()
+
+#: How long a "try later" answer from the sign-in service is repeated without
+#: asking again. The engine asks about twice a second while it has no token.
+RENEWAL_HOLD_SECS = 15.0
+#: (vault dir, slot) -> (digest of the refresh token, ``time.monotonic()`` the hold
+#: ends at). Guarded by :data:`_REFUSED_LOCK`.
+_RENEWAL_HOLDS: dict[tuple[str, str], tuple[str, float]] = {}
 
 
 def _digest(value: str) -> str:
@@ -564,6 +572,8 @@ class TokenStore:
         return self._kas_dir / f"refresh-rejected-{identity}"
 
     def _clear_refresh_rejected_unlocked(self, identity: str) -> None:
+        with _REFUSED_LOCK:
+            _RENEWAL_HOLDS.pop((str(self._kas_dir), identity), None)
         try:
             self._refresh_rejected_path(identity).unlink(missing_ok=True)
         except OSError:
@@ -604,6 +614,29 @@ class TokenStore:
         with _REFUSED_LOCK:
             refused = _REFUSED_IN_PROCESS.get((str(self._kas_dir), token.identity))
         return refused is not None and secrets.compare_digest(refused, _digest(token.refresh_token))
+
+    def hold_renewal(self, token: KasToken) -> None:
+        """Keep the service's "try later" for *token* for :data:`RENEWAL_HOLD_SECS`."""
+        ends = time.monotonic() + RENEWAL_HOLD_SECS
+        with _REFUSED_LOCK:
+            _RENEWAL_HOLDS[(str(self._kas_dir), token.identity)] = (
+                _digest(token.refresh_token or ""),
+                ends,
+            )
+
+    def renewal_held(self, token: KasToken) -> bool:
+        """Whether this process was told to try *token*'s renewal later, just now.
+
+        Keyed on the refresh token like :meth:`refused_in_process`, so a new sign-in
+        saved by any process is asked about at once.
+        """
+        with _REFUSED_LOCK:
+            held = _RENEWAL_HOLDS.get((str(self._kas_dir), token.identity))
+        return (
+            held is not None
+            and time.monotonic() < held[1]
+            and secrets.compare_digest(held[0], _digest(token.refresh_token or ""))
+        )
 
     def refresh_rejected_strict(self, identity: str) -> datetime | None:
         """Like :meth:`refresh_rejected`, but a marker it cannot read RAISES.

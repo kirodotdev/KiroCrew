@@ -324,6 +324,7 @@ describe('a red row whose turn already recovered', () => {
     ['turn_stalled_give_up', GN.turn_stalled_recovered],
     ['tool_stalled_give_up', GN.tool_stalled_recovered],
     ['tools_not_ready', GN.tools_not_ready_recovered],
+    ['sign_in_not_renewed', GN.sign_in_not_renewed_recovered],
   ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
     const row = errorRow(notice)
     expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
@@ -993,6 +994,23 @@ describe('the row for an agent whose built-in tools were not ready', () => {
     renderWith(defaultMessageRenderers, row)
     expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    cleanup()
+  })
+})
+
+describe('the row for a sign-in that could not be renewed', () => {
+  const row = msg('error', {
+    content: "Couldn't renew your Kiro sign-in.",
+    meta: { notice: 'sign_in_not_renewed' },
+  } as Partial<ChatMessage>)
+
+  it('says so with Resume, and offers no sign-in', () => {
+    renderWith(mainRegistry, row)
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveTextContent(GN.sign_in_not_renewed)
+    expect(card).not.toHaveTextContent(/not signed in/i)
+    expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^sign in/i })).toBeNull()
     cleanup()
   })
 })

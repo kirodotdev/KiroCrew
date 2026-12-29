@@ -847,7 +847,13 @@ class TestGate:
         # The session the turn runs on is what the sign-in check judges; with no
         # live session for it, the cold-start route decides (live route None).
         ready.assert_awaited_once_with(
-            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=True, pod_refusal=[]
+            _MEMBER_KEY,
+            None,
+            config=None,
+            live_keyed=None,
+            fresh=True,
+            pod_refusal=[],
+            not_renewed=[],
         )
 
     @pytest.mark.asyncio
@@ -869,7 +875,13 @@ class TestGate:
                 is None
             )
         ready.assert_awaited_once_with(
-            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=False, pod_refusal=[]
+            _MEMBER_KEY,
+            None,
+            config=None,
+            live_keyed=None,
+            fresh=False,
+            pod_refusal=[],
+            not_renewed=[],
         )
 
     @pytest.mark.asyncio

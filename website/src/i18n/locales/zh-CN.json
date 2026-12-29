@@ -10297,6 +10297,8 @@
         "cron_run_read_only": "此定时任务运行的记录只能在这里阅读，不能回复。要跟进，请开始一个新聊天。",
         "archive_failed_turn_cancelled": "取消正在运行的一轮后，归档此标签页失败。标签页已保留，但该轮没有完成 — 请重新发送消息以继续。",
         "kas_signed_out": "尚未登录 Kiro。请在“设置 → Kiro 账户”中登录，然后重新发送你的消息。",
+        "sign_in_not_renewed": "未能续期你的 Kiro 登录。你无需重新登录。请一分钟后重试。如果反复出现，请检查网络。",
+        "sign_in_not_renewed_recovered": "一开始未能续期你的 Kiro 登录，现在已恢复正常。",
         "windows_spawn_blocked": "Windows 未能启动代理程序（{{binary}}）。很可能是这台电脑上的 AppLocker、EDR 产品或组策略拦截了它。请联系 IT 管理员放行该文件，然后开始新的对话。",
         "install_removed": "{{productName}} 正在运行的文件已被删除。重启 {{productName}}，然后重新发送消息。",
         "install_removed_cause": "{{productName}} 正在运行的文件已被删除。",

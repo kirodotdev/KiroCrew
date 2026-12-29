@@ -220,6 +220,9 @@ class AcpError(Exception):
         # row as auth unread; ``auth_required`` (signs in through Crew) offers the Kiro
         # card, ``kiro_cli_sign_in`` (the Kiro CLI harness) kiro-cli's sign-in commands.
         self.sign_in_needed = self.auth_required = self.kiro_cli_sign_in = False
+        # The sign-in could not be renewed now but was not refused, so none of the three
+        # tags above is set (``agent_sdk.kas_machine.raise_turn_error``).
+        self.sign_in_not_renewed: bool = False
         # Spent-allowance tag, set by :func:`_raise_acp_error` when the raw
         # frame is a usage-limit answer ("The monthly usage limit has been
         # reached"), so the dashboard's error row can offer a route that needs

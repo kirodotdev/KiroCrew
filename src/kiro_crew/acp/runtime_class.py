@@ -453,6 +453,10 @@ class AcpRuntime:
         # callback served, never the token: lets a fail-closed start renew the
         # very token the engine is holding (kas_host_auth.sign_in_refused).
         self._kas_served_token_digest: str | None = None
+        # Whether the last credential callback failed because the sign-in could not be
+        # renewed now, not because it ended. The engine words both as signed out, so
+        # its error for the turn is read with this (``kas_machine.raise_turn_error``).
+        self._kas_sign_in_not_renewed = False
         # The one MCP sign-in in flight on this process, as (session_id,
         # server_name). The engine's consent-URL request names neither, so at
         # most one sign-in runs at a time and its URL goes to the session that

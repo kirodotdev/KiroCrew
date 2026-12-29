@@ -111,6 +111,10 @@ class HostNotSignedIn(HostAuthCallbackError):
     """The vault that was asked holds nothing: only a sign-in fixes it."""
 
 
+class HostSignInNotRenewed(HostAuthCallbackError):
+    """The stored sign-in could not be renewed now; it was not refused."""
+
+
 async def answer_get_access_token(*, bundle: bool = False) -> dict:
     """Build the ``_kiro/auth/getAccessToken`` response from Crew's vault.
 
@@ -155,12 +159,17 @@ async def answer_from_vault() -> dict:
     """:func:`answer_get_access_token` from this data home's vault alone.
 
     No workload identity, no environment API key and no host: what the vault
-    holds, refreshed under its lock, or :class:`HostNotSignedIn` when it holds
-    nothing. The host answers a pod with this.
+    holds, refreshed under its lock, :class:`HostNotSignedIn` when it holds
+    nothing, or :class:`HostSignInNotRenewed` when the renewal failed without a
+    refusal. The host answers a pod with this.
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew.auth.bridge import default_token_store, handle_get_access_token
-    from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
+    from kiro_crew.auth.provider import (
+        KasAuthProvider,
+        NotAuthenticated,
+        renewal_may_work_later,
+    )
     from kiro_crew.auth.store import TokenStoreError
 
     try:
@@ -200,6 +209,8 @@ async def answer_from_vault() -> dict:
         # An unexpected exception's message could carry response bytes from a
         # refresh endpoint; expose only its type, and only in the local log.
         logger.warning("KAS auth callback: refresh failed (%s)", type(exc).__name__)
+        if renewal_may_work_later(exc):
+            raise HostSignInNotRenewed("refresh failed") from exc
         raise HostAuthCallbackError("refresh failed") from exc
 
 

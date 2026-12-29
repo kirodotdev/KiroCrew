@@ -13,7 +13,7 @@ Instance fields written: ``_load_replay_frames``, ``_parked_copies``, ``_session
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_agent_version``, ``_can_load_session``, ``_crew_agent``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_host_auth``,
+``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
 ``_kas_served_token_digest``, ``_kas_telemetry_sent``, ``_mcp_gateway_overlay``,
 ``_mcp_switched_off``, ``_model``, ``_open_mcp_report``, ``_park_in_start_agent``, ``_pid``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
@@ -1344,6 +1344,10 @@ async def _wait_managed_mcp(
                 # The host reads them once per process. One that serves another
                 # session outlives this failed start, and the next would meet it again.
                 exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
+                if self._kas_sign_in_not_renewed:
+                    # The engine had no token to read them with. Say that instead.
+                    exc.sign_in_not_renewed = True
+                    exc.args = (host_auth.KAS_SIGN_IN_NOT_RENEWED,)
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start

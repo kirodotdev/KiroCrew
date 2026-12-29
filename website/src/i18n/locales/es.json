@@ -10773,6 +10773,8 @@
         "cron_run_read_only": "La transcripción de esta ejecución de cron se puede leer aquí, pero no responder. Inicia un chat nuevo para darle seguimiento.",
         "archive_failed_turn_cancelled": "No se pudo archivar esta pestaña después de cancelar su turno en curso. La pestaña se conservó, pero ese turno no terminó — envía tu mensaje de nuevo para continuar.",
         "kas_signed_out": "No has iniciado sesión en Kiro. Inicia sesión en Ajustes → Cuenta de Kiro y luego envía tu mensaje de nuevo.",
+        "sign_in_not_renewed": "No se pudo renovar tu sesión de Kiro. No necesitas volver a iniciar sesión. Vuelve a intentarlo en un minuto. Si sigue pasando, revisa tu red.",
+        "sign_in_not_renewed_recovered": "Al principio no se pudo renovar tu sesión de Kiro. Ahora funciona.",
         "windows_spawn_blocked": "Windows no pudo iniciar el programa del agente ({{binary}}). Probablemente lo bloqueó AppLocker, un producto EDR o una directiva de grupo en este equipo. Pide a tu administrador de TI que permita ese archivo y luego inicia un chat nuevo.",
         "install_removed": "Se eliminaron los archivos desde los que se ejecuta {{productName}}. Reinicia {{productName}} y vuelve a enviar tu mensaje.",
         "install_removed_cause": "Se eliminaron los archivos desde los que se ejecuta {{productName}}.",

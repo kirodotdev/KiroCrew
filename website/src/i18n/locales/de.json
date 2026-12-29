@@ -10535,6 +10535,8 @@
         "cron_run_read_only": "Das Transkript dieses Cron-Laufs kann hier gelesen, aber nicht beantwortet werden. Starte einen neuen Chat, um daran anzuknüpfen.",
         "archive_failed_turn_cancelled": "Das Archivieren dieses Tabs ist fehlgeschlagen, nachdem sein laufender Durchlauf abgebrochen wurde. Der Tab wurde behalten, aber dieser Durchlauf wurde nicht beendet — sende deine Nachricht erneut, um fortzufahren.",
         "kas_signed_out": "Nicht bei Kiro angemeldet. Melde dich unter Einstellungen → Kiro-Konto an und sende dann deine Nachricht erneut.",
+        "sign_in_not_renewed": "Deine Kiro-Anmeldung konnte nicht erneuert werden. Du musst dich nicht neu anmelden. Versuch es in einer Minute noch einmal. Wenn das wieder passiert, prüfe dein Netzwerk.",
+        "sign_in_not_renewed_recovered": "Deine Kiro-Anmeldung konnte zuerst nicht erneuert werden. Jetzt funktioniert sie.",
         "windows_spawn_blocked": "Windows hat das Agent-Programm ({{binary}}) nicht gestartet. Wahrscheinlich hat AppLocker, ein EDR-Produkt oder eine Gruppenrichtlinie auf diesem Computer es blockiert. Bitte deinen IT-Administrator, die Datei zuzulassen, und starte dann einen neuen Chat.",
         "install_removed": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt. Starte {{productName}} neu und sende deine Nachricht dann erneut.",
         "install_removed_cause": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt.",

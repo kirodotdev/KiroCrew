@@ -887,7 +887,28 @@ than consumed at the issuer and lost to the hard exit.
 The callback (`acp/kas_host_auth.answer_get_access_token`) retries a renewal
 that failed on the network (an aiohttp connection error such as DNS or connect,
 or a timeout) twice, 0.5s then 1.5s later, and starts no retry 10s past the
-first try. A refused or blocked renewal is never retried. The engine caches the
+first try. A refused or blocked renewal is never retried.
+
+A sign-in ends only when the sign-in service refuses it. A refusal is HTTP 400
+(except the OAuth codes `slow_down` and `temporarily_unavailable`), 401 or 403; for
+a Google or GitHub sign-in a 403 is not one. Every other answer (429, 5xx) is
+`auth/refresh.RefreshTryLater`: `ensure_fresh` repeats it for that refresh token for
+`store.RENEWAL_HOLD_SECS` (15s, this process only) without asking the service, since
+the engine asks about twice a second while it has no token. Any save in the slot, a
+new sign-in or a renewal, ends the hold. A network failure is not held.
+
+A renewal that failed without a refusal (`provider.renewal_may_work_later`) makes the
+callback raise `HostSignInNotRenewed`. The engine words every failed callback as
+signed out, so the runtime remembers which kind the last one was
+(`_kas_sign_in_not_renewed`) and `kas_machine.raise_turn_error` raises the turn's
+error as `host_auth.KAS_SIGN_IN_NOT_RENEWED`, tagged `sign_in_not_renewed` and with no
+sign-in tag. A start that fail-closed its governance read for the same reason
+(`KasGovernanceOffError`) carries that text and tag too, and so does the refusal of
+an edit or rewind (`kiro_readiness.kas_turn_verdict`). The chat row carries the
+`sign_in_not_renewed` notice and no sign-in button. Known limit: a pod on its host's
+lent sign-in still reads the host's failed renewal as signed out.
+
+The engine caches the
 token it was served until that token's expiry and never asks again when Kiro
 refuses it, so the runtime keeps a one-way digest of the last token it served
 (never the token). When a Crew-owned start fails because the host fail-closed
@@ -1368,8 +1389,8 @@ started in a new process, runs on whatever account the vault holds then.
   (`KasToken.refresh_blocker`: stored client credentials, a token endpoint) -- a
   refresh that cannot even be attempted raises `auth/refresh.RefreshBlocked`, as
   permanent as a rejection but with no issuer asked and so no marker recorded.
-  When a refresh IS refused (issuer answers 400/401/403,
-  `auth/refresh.RefreshRejected`), the refresher records a token-free marker beside
+  When a refresh IS refused (issuer answers 400/401/403, a 403 not counting for a
+  Google or GitHub sign-in; `auth/refresh.RefreshRejected`), the refresher records a token-free marker beside
   the vault (`TokenStore.mark_refresh_rejected`, cleared by any new credential
   landing in the slot), and that marker is what `kirocrew doctor` (`crew vault:`
   line), `KasLoginService.status()` (`refresh_rejected`) and the dashboard's

@@ -100,7 +100,7 @@ class RefreshError(Exception):
 
 
 class RefreshRejected(RefreshError):
-    """The issuer REFUSED the refresh grant (HTTP 400/401/403).
+    """The issuer REFUSED the refresh grant (HTTP 400/401/403; not 403 for Google or GitHub).
 
     Distinct from every other refresh failure because it is not transient: an
     unreachable or erroring issuer may honour the same refresh token a minute
@@ -110,6 +110,15 @@ class RefreshRejected(RefreshError):
     (:meth:`TokenStore.mark_refresh_rejected`) so the dashboard can say so; it
     does NOT change which auth owner a KAS spawn gets -- a lapsed Crew identity
     is reported to the user, never silently swapped for kiro-cli's login.
+    """
+
+
+class RefreshTryLater(RefreshError):
+    """The sign-in service answered, but not with a refusal: a rate limit, a 5xx.
+
+    The grant may still be good. The answer is kept for a short while
+    (:meth:`TokenStore.hold_renewal`), so callers that ask in a loop do not each
+    reach the service.
     """
 
 
@@ -129,6 +138,10 @@ class RefreshBlocked(RefreshError):
 # The issuer statuses that mean "this grant is refused" rather than "try later".
 _REJECTED_STATUSES = frozenset({400, 401, 403})
 
+# The same for a Google or GitHub sign-in: its service answers 401 for a refresh
+# token it refuses, so a 403 is not that verdict.
+_SOCIAL_REJECTED_STATUSES = _REJECTED_STATUSES - {403}
+
 # OAuth error codes an issuer sends with a 400 that mean "try later", not "refused"
 # (RFC 8628 3.5 ``slow_down``, RFC 6749 4.1.2.1 ``temporarily_unavailable``).
 _TRANSIENT_ERROR_CODES = frozenset({"slow_down", "temporarily_unavailable"})
@@ -144,12 +157,14 @@ def _oauth_error_code(body: str) -> str:
     return code if isinstance(code, str) else ""
 
 
-def _http_failure(what: str, status: int, body: str) -> RefreshError:
+def _http_failure(
+    what: str, status: int, body: str, *, rejected: frozenset[int] = _REJECTED_STATUSES
+) -> RefreshError:
     """Build the right RefreshError subclass for a non-200 issuer answer."""
     message = f"{what} refresh failed: HTTP {status} {body}"
-    if status in _REJECTED_STATUSES and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES:
+    if status in rejected and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES:
         return RefreshRejected(message)
-    return RefreshError(message)
+    return RefreshTryLater(message)
 
 
 class IdentitySignedOut(RefreshError):
@@ -242,8 +257,14 @@ async def ensure_fresh(
                     raise RefreshRejected(
                         f"{current.identity} refresh token was already refused by the issuer"
                     )
+                # The service said "try later" moments ago: repeat that answer.
+                if store.renewal_held(current):
+                    raise RefreshTryLater(f"{current.identity} refresh was just put off")
                 try:
                     refreshed = await _refresh(current, session=session)
+                except RefreshTryLater:
+                    store.hold_renewal(current)
+                    raise
                 except RefreshRejected:
                     # Still under the identity's lock, so the marker lands beside
                     # the token it describes and cannot be interleaved with a
@@ -292,7 +313,7 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
     ) as resp:
         if resp.status != 200:
             body = await resp.text()
-            raise _http_failure("social", resp.status, body)
+            raise _http_failure("social", resp.status, body, rejected=_SOCIAL_REJECTED_STATUSES)
         data = await resp.json()
     profile_arn = data.get("profileArn") or token.profile_arn
     if not profile_arn:
