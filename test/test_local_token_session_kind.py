@@ -57,6 +57,16 @@ async def test_kind_session_mints_a_session_that_is_not_a_link(fake_sel, owner_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ttl", ["0m", "0h"])
+async def test_an_explicit_zero_ttl_clamps_to_the_floor_not_the_maximum(
+    fake_sel, owner_process, ttl
+) -> None:
+    resp = await _mint({"kind": "session", "ttl": ttl})
+    body = json.loads(resp.body)
+    assert (resp.status, body["expires_in"]) == (200, 60)
+
+
+@pytest.mark.asyncio
 async def test_without_the_parameter_the_mint_is_still_a_link(fake_sel, owner_process) -> None:
     token = json.loads((await _mint({})).body)["token"]
     assert validate_token(token)[:2] == (True, "owner-1")
