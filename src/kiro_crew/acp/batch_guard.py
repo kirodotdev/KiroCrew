@@ -295,14 +295,15 @@ _AWS_VALUED_OPTIONS: frozenset[str] = frozenset(
 
 def _positionals(words: list[str], valued: frozenset[str]) -> list[str]:
     """The non-option words after the program, skipping the value of each option
-    in *valued* (``-C dir``; ``--opt=value`` carries its own)."""
+    in *valued* (``-C dir``; ``--opt=value`` carries its own). A bare ``-`` (stdin
+    or stdout) is an operand, not an option."""
     positional: list[str] = []
     skip = False
     for word in words[1:]:
         if skip:
             skip = False
             continue
-        if word.startswith("-"):
+        if word.startswith("-") and word != "-":
             skip = word in valued
             continue
         positional.append(word)
@@ -370,6 +371,10 @@ def _aws_is_write(words: list[str]) -> bool:
     positional = _positionals(words, _AWS_VALUED_OPTIONS)
     if len(positional) < 2:
         return False
+    # ``aws s3 cp <src> -`` copies to stdout: a read. Only that exact shape, so a
+    # local file target or an upload from stdin (``cp - s3://...``) stays a write.
+    if positional[:2] == ["s3", "cp"] and len(positional) == 4 and positional[3] == "-":
+        return positional[2] == "-"
     return not positional[1].lower().startswith(_AWS_READ_OP_PREFIXES)
 
 

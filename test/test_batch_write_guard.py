@@ -150,6 +150,9 @@ def _shell(command: str) -> AcpEvent:
         "cd /w && git commit -F msg.txt",
         "aws --profile p --region us-west-2 dynamodb put-item --table-name t",
         "aws s3 cp a.txt s3://bucket/a.txt",
+        # An upload from stdin, and a download to a local file, still write.
+        "echo hi | aws s3 cp - s3://bucket/a.txt",
+        "aws s3 cp s3://bucket/key out.txt",
         "aws lambda invoke --function-name f out.json",
         "gh api -X POST repos/o/r/issues",
         "gh api --method=PATCH repos/o/r/pulls/1",
@@ -245,6 +248,9 @@ def test_clearly_write_shell_commands_are_write_class(command):
         "gh api graphql --method=POST -fquery='query { viewer { login } }'",
         "aws logs tail /g --follow",
         "aws s3 presign s3://b/k",
+        # A copy to stdout only reads the object.
+        "aws s3 cp s3://bucket/key - | head",
+        "aws --profile p s3 cp s3://bucket/key - --quiet",
         # Not a write until an operator lists it (see the extra-prefix tests).
         "example-review-tool upload --new-review",
     ],
