@@ -113,6 +113,7 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
 )
 from kiro_crew.config.sections_agent_capacity import (  # noqa: F401
     CAPACITY_META,
+    DEFAULT_SUBAGENT_MAX_DEPTH,
     SUBAGENT_MAX_DEPTH_MAX,
     SUBAGENT_MAX_DEPTH_MIN,
 )
