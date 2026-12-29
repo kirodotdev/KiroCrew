@@ -139,18 +139,19 @@ async def _answer(
             from kiro_crew.scheduling import idle
 
             hours = idle.MAX_RUNTIME_SECS // 3600
-            if when["every_secs"] >= idle.MAX_RUNTIME_SECS:
+            # The second wake-up is due after two quiet times, and the time limit drops it.
+            if 2 * when["every_secs"] >= idle.MAX_RUNTIME_SECS:
                 return (
-                    f"Set. This chat wakes once, at {nxt}: a quiet time of {hours} hours or "
-                    f"more does not repeat. id: {made['id']}"
+                    f"Set. This chat wakes once, at {nxt}: a repeat has to come within {hours} "
+                    f"hours from now, and this quiet time is too long for one. id: {made['id']}"
                 )
             return (
                 f"Set. This chat wakes next at {nxt}, and it repeats: again "
                 f"{when['every_secs']} s after each wake-up's turn ends, until the cancel tool "
-                f"removes it, at most {idle.MAX_WAKES} times or {hours} hours. A message does "
-                "not restart the count: a wake-up waits for a running turn to end, or for a "
-                f"closed chat to open. id: {made['id']}. To wake once, cancel it and use "
-                "in_seconds."
+                f"removes it, at most {idle.MAX_WAKES} times and within {hours} hours from "
+                "now. A message does not restart the count: a wake-up waits for a running turn "
+                f"to end, or for a closed chat to open. id: {made['id']}. To wake once, cancel "
+                "it and use in_seconds."
             )
         return f"Set. This chat wakes next at {nxt}. id: {made['id']}"
     if op == "list":

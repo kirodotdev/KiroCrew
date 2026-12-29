@@ -156,9 +156,10 @@ async def test_only_a_quiet_time_answer_says_that_it_repeats(setup: Any) -> None
 
     quiet = await said({"idle_seconds": 60})
     assert "it repeats: again 60 s after each wake-up's turn ends" in quiet
-    assert "at most 24 times or 4 hours" in quiet and "use in_seconds" in quiet
+    assert "at most 24 times and within 4 hours" in quiet and "use in_seconds" in quiet
     assert "repeats" not in await said({"in_seconds": 60})
-    assert "wakes once" in await said({"idle_seconds": 14400})
+    assert "wakes once" in await said({"idle_seconds": 7200})
+    assert "it repeats" in await said({"idle_seconds": 7199})
 
 
 @pytest.mark.asyncio
