@@ -854,8 +854,9 @@ the refresh repeats it and the `audience`, and keeps a narrower scope a refresh 
 The refresh also asks for `offline_access` when the stored scope lacks it, since every
 Work account sign-in asked for it and a provider may leave it out of the scope it names.
 If the provider answers that refresh with a 4xx other than 429, it is asked once more
-with exactly the stored scope, and only the second answer is recorded or held. A 429 or
-a 5xx starts no second request.
+with exactly the stored scope, and only the second answer is recorded or held. A 429, a
+5xx, or an answer naming `slow_down`, `temporarily_unavailable` or `expired_token` starts
+no second request. An answer that names no scope stores the scope that was sent.
 
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a

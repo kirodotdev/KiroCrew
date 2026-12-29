@@ -101,12 +101,20 @@ class RefreshError(Exception):
     """A token could not be refreshed.
 
     *status* is the issuer's HTTP status when it answered with one, else None
-    (a local precondition, a network failure, a malformed 200).
+    (a local precondition, a network failure, a malformed 200). *codes* are the
+    error names that answer carried (:func:`_error_codes`), empty when it named none.
     """
 
-    def __init__(self, message: str = "", *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status: int | None = None,
+        codes: frozenset[str] = frozenset(),
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.codes = codes
 
 
 class RefreshRejected(RefreshError):
@@ -155,6 +163,11 @@ _TRANSIENT_ERROR_CODES = frozenset({"slow_down", "temporarily_unavailable"})
 _REFUSAL_ERROR_CODES = frozenset(
     {"access_denied", "unauthorized_client", "expired_token", "invalid_grant", "invalid_client"}
 )
+
+
+# The answers that asking with another scope cannot change: a request to wait, and a
+# sign-in that has run out.
+_SCOPE_BLIND_ERROR_CODES = _TRANSIENT_ERROR_CODES | {"expired_token"}
 
 
 def _oauth_error_code(body: str) -> str:
@@ -207,13 +220,10 @@ def _http_failure(
     :data:`_REJECTED_STATUSES` is, unless the body is unreadable or asks the client to wait.
     """
     message = f"{what} refresh failed: HTTP {status} {body if body is not None else '<unread>'}"
+    codes = frozenset(_error_codes(body, error_type))
     if named_refusals:
         # 429 is a throttle whatever its body says: it always means "try later".
-        refused = (
-            400 <= status < 500
-            and status != 429
-            and bool(_error_codes(body, error_type) & _REFUSAL_ERROR_CODES)
-        )
+        refused = 400 <= status < 500 and status != 429 and bool(codes & _REFUSAL_ERROR_CODES)
     else:
         refused = (
             body is not None
@@ -221,8 +231,8 @@ def _http_failure(
             and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES
         )
     if refused:
-        return RefreshRejected(message, status=status)
-    return RefreshError(message, status=status)
+        return RefreshRejected(message, status=status, codes=codes)
+    return RefreshError(message, status=status, codes=codes)
 
 
 async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
@@ -487,7 +497,11 @@ async def _refresh_work_account(token: KasToken, *, session: aiohttp.ClientSessi
     try:
         return await _refresh_external_idp(token, scope=asked, session=session)
     except RefreshError as exc:
-        if asked == named or not _is_kept_status(exc.status):
+        if (
+            asked == named
+            or not _is_kept_status(exc.status)
+            or exc.codes & _SCOPE_BLIND_ERROR_CODES
+        ):
             raise
     # A provider may refuse a scope it did not name: ask for exactly what it did. Inside
     # `_refresh`, so `ensure_fresh` records and holds only this second answer.
@@ -538,7 +552,7 @@ async def _refresh_external_idp(
         auth_method="external_idp",
         client_id=token.client_id,
         token_endpoint=token.token_endpoint,
-        scopes=granted_scope(data, token.scopes or ""),
+        scopes=granted_scope(data, scope),
         audience=token.audience,
         extra=dict(token.extra),
     )

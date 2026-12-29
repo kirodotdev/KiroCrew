@@ -60,7 +60,7 @@ class _Refusal(_FakeResp):
 
 
 def _refusal(status: int, error: str) -> _Refusal:
-    return _Refusal(status, {"error": error})
+    return _Refusal(status, {"error": error} if error else {})
 
 
 async def _renew(tmp_path, posts, **token):
@@ -82,7 +82,14 @@ def _scopes(session) -> list[str | None]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status, error", [(400, "invalid_scope"), (403, "invalid_scope"), (400, "invalid_grant")]
+    "status, error",
+    [
+        (400, "invalid_scope"),
+        (403, "invalid_scope"),
+        (400, "invalid_grant"),
+        (400, ""),
+        (403, ""),
+    ],
 )
 async def test_a_provider_that_refuses_offline_access_is_asked_without_it(tmp_path, status, error):
     """The first refusal is neither held nor recorded: the second request decides."""
@@ -116,6 +123,31 @@ async def test_a_dead_sign_in_still_ends(tmp_path, scopes, calls):
         await ask()
     assert len(session.post_calls) == calls
     assert store.refresh_rejected("external_idp") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, ends",
+    [("slow_down", False), ("temporarily_unavailable", False), ("expired_token", True)],
+)
+async def test_an_answer_another_scope_cannot_change_starts_no_second_try(tmp_path, error, ends):
+    """The first answer reaches the rules at once: a wait is held, an expiry ends the sign-in."""
+    store, session, ask = await _renew(tmp_path, [_refusal(400, error)], scopes="openid")
+    for _ in range(2):  # the second ask reaches no provider
+        with pytest.raises(RefreshError) as caught:
+            await ask()
+        assert isinstance(caught.value, RefreshRejected) is ends
+    assert _scopes(session) == ["openid offline_access"]
+    assert (store.refresh_rejected("external_idp") is not None) is ends
+
+
+@pytest.mark.asyncio
+async def test_an_answer_without_a_scope_stores_the_scope_that_was_sent(tmp_path):
+    answers = [_FakeResp(200, {"access_token": "new"})]
+    store, _, ask = await _renew(tmp_path, answers, scopes="openid")
+    assert (await ask()).scopes == "openid offline_access"
+    stored = store.load("external_idp")
+    assert stored is not None and stored.scopes == "openid offline_access"
 
 
 @pytest.mark.asyncio
