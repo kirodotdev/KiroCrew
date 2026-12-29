@@ -257,11 +257,11 @@ class TestResolveContradictions:
         session = _FakeBgSession(_CONTRADICTS, emit_permission=True)
         state.sessions.get_bg_session = AsyncMock(return_value=session)
 
-        candidates = [{"key": "lesson.old", "rule": "Use X", "similarity": 0.6}]
+        candidates = [{"key": "lesson.old", "rule": "Use X format", "similarity": 0.6}]
         # SEL logging happens inside run_bg_oneliner (cron delegates to it),
         # so patch where the name is looked up, not cron._sel.
         with patch("kiro_crew.llm_helpers._sel") as mock_sel:
-            result = await cron._resolve_contradictions(state, "Do NOT use X", candidates)
+            result = await cron._resolve_contradictions(state, "Do NOT use X format", candidates)
 
         assert result == [("lesson.old", None)]
         session.reject_tool.assert_awaited_once_with("req-1")

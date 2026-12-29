@@ -126,8 +126,14 @@ async def test_a_verdict_that_names_no_shared_situation_keeps_the_lesson(reply):
     """Only a reply naming the situation both rules cover, and what each says, deletes."""
     from kiro_crew.dashboard.handlers import cron_lesson_supersede as supersede
 
-    candidates = [{"key": "lesson.old", "rule": "Always indent with tabs.", "similarity": 0.6}]
-    new_rule = "Never use tabs; indent with 4 spaces."
+    candidates = [
+        {
+            "key": "lesson.old",
+            "rule": "Always indent: pipe through `unexpand -a | sponge`.",
+            "similarity": 0.6,
+        }
+    ]
+    new_rule = "Never use tabs; pipe through `expand -t 4 | sponge`."
     deleted = [("lesson.old", None)]
     fenced = f"```json\n{_FULL_VERDICT}\n```"
     for answer, expected in ((reply, []), (_FULL_VERDICT, deleted), (fenced, deleted)):
@@ -137,7 +143,7 @@ async def test_a_verdict_that_names_no_shared_situation_keeps_the_lesson(reply):
                 expected
             )
     prompt = model.call_args.args[1]
-    assert "OLD: Always indent with tabs." in prompt and f"NEW: {new_rule}" in prompt
+    assert f"OLD: {candidates[0]['rule']}" in prompt and f"NEW: {new_rule}" in prompt
     assert all(f'"{field}"' in prompt for field in ("verdict", "situation", "old", "new"))
     assert _SAMPLE in prompt and "<" not in prompt
 

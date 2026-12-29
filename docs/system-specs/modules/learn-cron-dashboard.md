@@ -660,11 +660,17 @@ verdict. The delete re-checks that in its own UPDATE
 person's same-body re-save while the verdict runs keeps the row. A verdict deletes only
 when the whole reply is one JSON object, bare or alone in one plain or `json` Markdown
 fence (any text around it, such as a closing `KEEP`, keeps the candidate), with exactly the
-keys `verdict`, `situation` (the one both rules cover), `old` and `new` (what each rule
-says to do there), each once, `verdict` exactly `CONTRADICTORY` and the other three
-non-blank strings, blank also when only invisible characters remain, with `old` and `new`
-not the same words once case, spacing, invisible characters and canonical Unicode spellings are folded
-(`_contradiction_verdict`, `_verdict_words`): rules about different situations, or that
+keys `verdict`, `situation` (the one both rules cover), `old` and `new` (verbatim
+quotes from `OLD` and `NEW` stating what each requires there), each once, `verdict`
+exactly `CONTRADICTORY` and the other three non-blank strings, blank also when only
+invisible characters remain, with `situation` non-empty and outside the placeholder set
+(`_PLACEHOLDER_SITUATIONS`, e.g. `n/a`, `none`, `different situations`) after trimming
+outer Unicode punctuation and paired backticks, `old` and `new` not the same words once
+paired backticks, terminal sentence punctuation, case, spacing, invisible characters and
+canonical Unicode spellings are folded, and `old` and `new` appearing on word and flag
+boundaries in `old_rule` and `new_rule` (preserving case and internal whitespace in
+backtick code spans and case in CLI flags) (`_contradiction_verdict`, `_verdict_words`,
+`_quote_in_rule`): rules about different situations, or that
 can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.
 Each sweep delete pushes the `lessons` refresh frame, so an

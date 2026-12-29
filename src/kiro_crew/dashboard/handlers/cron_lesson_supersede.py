@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import unicodedata
 from typing import Any
 
@@ -38,7 +39,8 @@ def _candidate_sweepable_source(candidate: object) -> bool:
 
 
 # A verdict deletes a lesson, so the reply must name the one situation both rules
-# cover and what each says to do there; anything else keeps it (``_contradiction_verdict``).
+# cover and quote what each rule requires there; anything else keeps it
+# (``_contradiction_verdict``).
 _CONTRADICTION_PROMPT = (
     "OLD and NEW are two saved rules an AI agent follows. They contradict only when one "
     "situation falls under both and doing what NEW says there means not doing what OLD "
@@ -46,9 +48,24 @@ _CONTRADICTION_PROMPT = (
     "when they share words, and neither do rules that can both be followed.\n\n"
     "OLD: {old_rule}\n\nNEW: {new_rule}\n\n"
     'If they contradict, answer with only this JSON object, with "situation" set to the one '
-    'situation both rules cover, "old" to what OLD says to do there and "new" to what NEW '
-    'says to do there: {{"verdict": "CONTRADICTORY", "situation": "", "old": "", "new": ""}}\n'
+    'situation both rules cover, "old" set to a verbatim quote from OLD stating what it '
+    'requires there, and "new" set to a verbatim quote from NEW stating what it requires '
+    'there: {{"verdict": "CONTRADICTORY", "situation": "", "old": "", "new": ""}}\n'
     "Otherwise answer with the one word KEEP."
+)
+
+# Normalized ``situation`` values that name no shared situation.
+_PLACEHOLDER_SITUATIONS = frozenset(
+    {
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "not applicable",
+        "different situations",
+        "no shared situation",
+    }
 )
 
 _CONTRADICTION_MODEL = "auto"  # inherit the governed default; a hardcoded id 400s where unavailable
@@ -165,13 +182,20 @@ async def _show_removal_in_saving_chat(
             f'new: "{cause}"'
         )
         append_and_surface(
-            state, slot, "notice", text, "msg msg-warn", meta={"kind": LESSON_SWEPT_KIND}
+            state,
+            slot,
+            "notice",
+            text,
+            "msg msg-warn",
+            meta={"kind": LESSON_SWEPT_KIND},
         )
     except Exception:
         logger.warning("could not show a contradiction-sweep removal in its chat", exc_info=True)
 
 
-async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
+async def _classify_contradiction(
+    state: DashboardState, prompt: str, old_rule: str, new_rule: str
+) -> str:
     """Run one contradiction classification on the shared ``_bg`` runtime.
 
     Mirrors the lightweight background path used by title/suggestion generation
@@ -192,7 +216,7 @@ async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
         sel_source="contradiction_check",
         timeout=_CONTRADICTION_TIMEOUT,
     )
-    return _contradiction_verdict(text)
+    return _contradiction_verdict(text, old_rule, new_rule)
 
 
 def _unique_key_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -203,12 +227,16 @@ def _unique_key_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return reply
 
 
-def _contradiction_verdict(text: str) -> str:
-    """``CONTRADICTORY`` only for one filled-in verdict object, else ``KEEP``.
+def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
+    """``CONTRADICTORY`` only for one filled-in verdict object quoting both rules, else ``KEEP``.
 
     The reply, bare or alone in one plain or ``json`` fence, has exactly the keys ``verdict``,
-    ``situation``, ``old`` and ``new``, once each: ``verdict`` is exactly ``CONTRADICTORY``
-    and the other three are non-blank strings.
+    ``situation``, ``old`` and ``new``, once each: ``verdict`` is exactly ``CONTRADICTORY``,
+    ``situation`` is a non-blank string outside ``_PLACEHOLDER_SITUATIONS`` after stripping outer
+    Unicode punctuation and paired backticks, and ``old`` and ``new`` are non-blank quotes that
+    differ beyond paired backticks, terminal sentence punctuation, and case, and appear on word
+    and flag boundaries in ``old_rule`` and ``new_rule`` (preserving case and internal whitespace
+    in backtick code spans and case in CLI flags).
     """
     body = text.strip()
     if body.startswith("```"):
@@ -220,19 +248,73 @@ def _contradiction_verdict(text: str) -> str:
         reply = json.loads(body, object_pairs_hook=_unique_key_object)
     except ValueError:
         return "KEEP"
-    if (
+    if not (
         isinstance(reply, dict)
         and set(reply) == {"verdict", "situation", "old", "new"}
         and reply["verdict"] == "CONTRADICTORY"
-        and all(
-            isinstance(reply[name], str) and _verdict_words(reply[name])
-            for name in ("situation", "old", "new")
-        )
-        # The two rules saying the same thing there is no contradiction.
-        and _verdict_words(reply["old"]) != _verdict_words(reply["new"])
+        and all(isinstance(reply[name], str) for name in ("situation", "old", "new"))
+    ):
+        return "KEEP"
+    situation_key = _situation_key(reply["situation"])
+    old_action = _action_comparison_key(reply["old"])
+    new_action = _action_comparison_key(reply["new"])
+    if (
+        situation_key
+        and situation_key not in _PLACEHOLDER_SITUATIONS
+        and old_action
+        and new_action
+        # The two rules saying the same thing (ignoring outer code ticks and terminal
+        # sentence punctuation) is no contradiction.
+        and old_action != new_action
+        # Each quote must be drawn from its own rule rather than paraphrased or invented.
+        and _quote_in_rule(reply["old"], old_rule)
+        and _quote_in_rule(reply["new"], new_rule)
     ):
         return "CONTRADICTORY"
     return "KEEP"
+
+
+_CODE_SPAN_RE = re.compile(r"(`+)([^`]+?)\1")
+_CLI_FLAG_RE = re.compile(
+    r"(?<![\w-])(?:--?[A-Za-z][A-Za-z0-9_-]*|\+[A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_-])"
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+_TERMINAL_SENTENCE_PUNCT = ".,:;!?\u2026\u3002\uff01\uff1f "
+_PAIRED_DELIMITERS = (
+    ('"', '"'),
+    ("'", "'"),
+    ("\u201c", "\u201d"),
+    ("\u2018", "\u2019"),
+    ("(", ")"),
+    ("[", "]"),
+    ("\u300c", "\u300d"),
+    ("\u300e", "\u300f"),
+    ("\u00ab", "\u00bb"),
+    ("\uff08", "\uff09"),
+    ("\u3010", "\u3011"),
+)
+
+
+def _strip_invisible_nfc(value: str) -> str:
+    """Drop control/format/invisible characters and normalize to NFC without collapsing spaces."""
+    cleaned = _INVISIBLE_RE.sub(
+        "",
+        "".join(
+            ch
+            for ch in value
+            if ch in (" ", "\t", "\n", "\r") or unicodedata.category(ch)[0] != "C"
+        ),
+    )
+    return unicodedata.normalize("NFC", cleaned)
+
+
+def _normalize_verdict_text(value: str) -> str:
+    """Collapse whitespace, drop control/invisible characters, and normalize to NFC."""
+    words = (
+        _INVISIBLE_RE.sub("", "".join(ch for ch in word if unicodedata.category(ch)[0] != "C"))
+        for word in value.split()
+    )
+    return unicodedata.normalize("NFC", " ".join(word for word in words if word))
 
 
 def _verdict_words(value: str) -> str:
@@ -241,11 +323,211 @@ def _verdict_words(value: str) -> str:
     each word, and case folded: two rules that differ only in case do not contradict,
     and keeping a lesson is the safe answer. A value of only invisible characters reads
     as blank."""
-    words = (
-        _INVISIBLE_RE.sub("", "".join(ch for ch in word if unicodedata.category(ch)[0] != "C"))
-        for word in value.split()
+    return _normalize_verdict_text(value).casefold()
+
+
+def _strip_outer_punctuation(value: str) -> str:
+    """Trim leading and trailing whitespace and Unicode punctuation, keeping interior marks."""
+    start = 0
+    end = len(value)
+    while start < end and (value[start].isspace() or unicodedata.category(value[start])[0] == "P"):
+        start += 1
+    while end > start and (
+        value[end - 1].isspace() or unicodedata.category(value[end - 1])[0] == "P"
+    ):
+        end -= 1
+    return value[start:end]
+
+
+def _unwrap_paired_backticks(value: str) -> str:
+    """Remove matching outer Markdown backtick delimiters around the whole string."""
+    s = value.strip()
+    while s.startswith("`"):
+        ticks = len(s) - len(s.lstrip("`"))
+        if len(s) <= 2 * ticks or not s.endswith("`" * ticks):
+            break
+        inner = s[ticks:-ticks]
+        if "`" * ticks in inner:
+            break
+        s = inner.strip()
+    return s
+
+
+def _unwrap_paired_delimiters(value: str) -> str:
+    """Remove matching outer backticks, quotes, or brackets around the whole string."""
+    prev = None
+    cur = value.strip()
+    while cur != prev:
+        prev = cur
+        cur = _unwrap_paired_backticks(cur)
+        for open_d, close_d in _PAIRED_DELIMITERS:
+            if len(cur) > 2 and cur.startswith(open_d) and cur.endswith(close_d):
+                inner = cur[1:-1]
+                if close_d not in inner:
+                    cur = inner.strip()
+                    break
+    return cur
+
+
+def _situation_key(value: str) -> str:
+    """Normalized situation string for placeholder checking."""
+    prev = None
+    cur = _verdict_words(value)
+    while cur != prev:
+        prev = cur
+        cur = _unwrap_paired_backticks(_strip_outer_punctuation(cur))
+    return cur
+
+
+def _action_comparison_key(value: str) -> str:
+    """Normalized action quote for equality checking, preserving leading operators like ``!``."""
+    prev = None
+    cur = _verdict_words(value)
+    while cur != prev:
+        prev = cur
+        cur = _unwrap_paired_delimiters(cur).rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
+    if not _strip_outer_punctuation(cur):
+        return ""
+    return cur
+
+
+def _prepare_quote_text(value: str) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize *value* for source matching while keeping code-span case and spaces verbatim.
+
+    Returns ``(normalized_text, code_spans)`` where ``code_spans`` holds ``(start, end)``
+    character offsets of every backtick code span in ``normalized_text``.
+    """
+    cleaned = _strip_invisible_nfc(value).strip()
+    if not cleaned:
+        return "", []
+    parts: list[str] = []
+    code_spans: list[tuple[int, int]] = []
+    pos = 0
+    out_len = 0
+    for match in _CODE_SPAN_RE.finditer(cleaned):
+        if match.start() > pos:
+            prose = _WHITESPACE_RE.sub(" ", cleaned[pos : match.start()])
+            if not parts:
+                prose = prose.lstrip(" ")
+            parts.append(prose)
+            out_len += len(prose)
+        span_text = match.group(0)
+        code_spans.append((out_len, out_len + len(span_text)))
+        parts.append(span_text)
+        out_len += len(span_text)
+        pos = match.end()
+    if pos < len(cleaned):
+        prose = _WHITESPACE_RE.sub(" ", cleaned[pos:])
+        if not parts:
+            prose = prose.lstrip(" ")
+        prose = prose.rstrip(" ")
+        parts.append(prose)
+    return "".join(parts), code_spans
+
+
+def _is_unspaced_script_char(ch: str) -> bool:
+    """Scripts that do not separate words with spaces (Han, Kana, Thai, Lao, Myanmar, Khmer, Tibetan)."""
+    cp = ord(ch)
+    return (
+        0x3040 <= cp <= 0x312F  # Hiragana, Katakana, Bopomofo
+        or 0x31A0 <= cp <= 0x31FF  # Bopomofo Extended, Katakana Phonetic Extensions
+        or 0x3400 <= cp <= 0x4DBF  # CJK Unified Ideographs Extension A
+        or 0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
+        or 0xF900 <= cp <= 0xFAFF  # CJK Compatibility Ideographs
+        or 0xFF66 <= cp <= 0xFF9F  # Halfwidth Katakana
+        or 0x20000 <= cp <= 0x323AF  # CJK Extensions B-I
+        or 0x0E00 <= cp <= 0x0FFF  # Thai, Lao, Tibetan
+        or 0x1000 <= cp <= 0x109F  # Myanmar
+        or 0x1780 <= cp <= 0x17FF  # Khmer
     )
-    return unicodedata.normalize("NFC", " ".join(word for word in words if word).casefold())
+
+
+def _is_spaced_word_char(ch: str) -> bool:
+    """Whether *ch* joins adjacent characters inside a space-delimited word (including Hangul)."""
+    if ch == "_":
+        return True
+    if unicodedata.category(ch)[0] not in ("L", "N", "M"):
+        return False
+    return not _is_unspaced_script_char(ch)
+
+
+def _has_word_boundary(rule: str, start: int, end: int, flag_spans: list[tuple[int, int]]) -> bool:
+    """Whether ``rule[start:end]`` avoids cutting through a word or recognized CLI flag."""
+    if start > 0:
+        left, first = rule[start - 1], rule[start]
+        if (_is_spaced_word_char(left) and _is_spaced_word_char(first)) or (
+            left == "-" and first == "-"
+        ):
+            return False
+    if end < len(rule):
+        last, right = rule[end - 1], rule[end]
+        if (_is_spaced_word_char(last) and _is_spaced_word_char(right)) or (
+            last == "-" and right == "-"
+        ):
+            return False
+    return all(
+        not (f_start < start < f_end or f_start < end < f_end) for f_start, f_end in flag_spans
+    )
+
+
+def _strict_case_positions(
+    code_spans: list[tuple[int, int]], flag_spans: list[tuple[int, int]]
+) -> set[int]:
+    """Character indices in normalized text that must match with exact case."""
+    positions: set[int] = set()
+    for s, e in code_spans:
+        positions.update(range(s, e))
+    for s, e in flag_spans:
+        positions.update(range(s, e))
+    return positions
+
+
+def _matches_strict_case(
+    rule_raw: str,
+    quote_raw: str,
+    start: int,
+    rule_strict: set[int],
+    quote_strict: set[int],
+) -> bool:
+    """Verify exact case on any position inside a source/quote code span or CLI flag."""
+    for offset, qch in enumerate(quote_raw):
+        r_idx = start + offset
+        if (r_idx in rule_strict or offset in quote_strict) and rule_raw[r_idx] != qch:
+            return False
+    return True
+
+
+def _quote_in_rule(quote: str, rule: str) -> bool:
+    """Whether *quote* appears in *rule* on valid word/flag boundaries with literal case preserved."""
+    quote_raw, quote_codes = _prepare_quote_text(quote)
+    rule_raw, rule_codes = _prepare_quote_text(rule)
+    if not quote_raw or not rule_raw:
+        return False
+    rule_flags = [m.span() for m in _CLI_FLAG_RE.finditer(rule_raw)]
+    quote_flags = [m.span() for m in _CLI_FLAG_RE.finditer(quote_raw)]
+    rule_strict = _strict_case_positions(rule_codes, rule_flags)
+    quote_strict = _strict_case_positions(quote_codes, quote_flags)
+
+    # Fold with 1:1 lower() when length-preserving so offsets stay aligned with rule_raw;
+    # fall back to exact matching if a character expands under case folding.
+    rule_lower = rule_raw.lower()
+    quote_lower = quote_raw.lower()
+    if len(rule_lower) != len(rule_raw) or len(quote_lower) != len(quote_raw):
+        rule_search, quote_search = rule_raw, quote_raw
+    else:
+        rule_search, quote_search = rule_lower, quote_lower
+
+    pos = 0
+    while True:
+        idx = rule_search.find(quote_search, pos)
+        if idx == -1:
+            return False
+        end = idx + len(quote_search)
+        if _has_word_boundary(rule_raw, idx, end, rule_flags) and _matches_strict_case(
+            rule_raw, quote_raw, idx, rule_strict, quote_strict
+        ):
+            return True
+        pos = idx + 1
 
 
 async def _resolve_contradictions(
@@ -265,9 +547,10 @@ async def _resolve_contradictions(
     """
     to_delete: list[tuple[str, str | None]] = []
     for candidate in candidates:
-        prompt = _CONTRADICTION_PROMPT.format(old_rule=candidate["rule"], new_rule=new_rule)
+        old_rule = candidate["rule"]
+        prompt = _CONTRADICTION_PROMPT.format(old_rule=old_rule, new_rule=new_rule)
         try:
-            verdict = await _classify_contradiction(state, prompt)
+            verdict = await _classify_contradiction(state, prompt, old_rule, new_rule)
         except Exception:
             logger.debug("Contradiction check failed for %r", candidate["key"], exc_info=True)
             continue
