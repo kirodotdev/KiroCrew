@@ -1734,6 +1734,15 @@ Any program on this computer can connect to the port, including commands your
 agents run and app backends. A request without a credential the verifier accepts
 is refused, whatever else it says.
 
+A backend with no browser calling this port still has to meet three rules. It
+is never treated as loopback, so on requests checked for origin it must send an
+`Origin` listed in `KIROCREW_TRUSTED_FRONT_ORIGINS`. An open response or live
+connection ends when the credential that opened it expires (or after 15 minutes
+if the credential has no expiry), so renew before expiry and reconnect with the
+fresh credential. For long turns on `POST /v1/responses`, send
+`background: true` (without `stream: true`) so the call returns `queued` at
+once instead of holding the request open.
+
 What the port refuses, and why a request on it never counts as coming from this
 computer, is in
 [Dashboard token authentication](../../../docs/system-specs/modules/dashboard-token-auth.md#trusted-front-port-a-front-that-authenticates-the-person-itself).

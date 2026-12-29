@@ -158,6 +158,66 @@ test('a refusal is typed, and unwrap throws it', async () => {
   );
 });
 
+test('a refusal message with its code beside it is no OAuth error', async () => {
+  const refusal = { error: "The trusted front can't open this Crew.", code: 'trusted_front_refused' };
+  const { fetch } = fake(() => json(403, refusal));
+  const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+  const result = await listModels({ client: crew.client });
+  assert.throws(
+    () => unwrap(result),
+    (error: unknown) =>
+      error instanceof CrewApiError &&
+      error.status === 403 &&
+      error.code === 'trusted_front_refused' &&
+      error.type === undefined &&
+      error.message === `403 trusted_front_refused: ${refusal.error}` &&
+      error.body === result.error,
+  );
+
+  // The local authorization routes repeat the OAuth error name as `code`.
+  const oauth = { error: 'invalid_grant', error_description: 'used', code: 'invalid_grant' };
+  const oauthFetch = fake(() => json(400, oauth)).fetch;
+  const oauthCrew = createCrew({ baseUrl: 'http://crew.test', fetch: oauthFetch });
+  const oauthResult = await listModels({ client: oauthCrew.client });
+  assert.throws(
+    () => unwrap(oauthResult),
+    (error: unknown) =>
+      error instanceof CrewApiError &&
+      error.status === 400 &&
+      error.code === 'invalid_grant' &&
+      error.type === 'oauth_error' &&
+      error.message === '400 invalid_grant: used',
+  );
+
+  // An OAuth error without a sibling `code` fills `code`, `type`, and `message` the same way.
+  const bareOauth = { error: 'invalid_token', error_description: 'expired' };
+  const bareCrew = createCrew({ baseUrl: 'http://crew.test', fetch: fake(() => json(401, bareOauth)).fetch });
+  const bareResult = await listModels({ client: bareCrew.client });
+  assert.throws(
+    () => unwrap(bareResult),
+    (error: unknown) =>
+      error instanceof CrewApiError &&
+      error.status === 401 &&
+      error.code === 'invalid_token' &&
+      error.type === 'oauth_error' &&
+      error.message === '401 invalid_token: expired',
+  );
+
+  // Non-string sibling `code` and `error_description` are ignored instead of leaking into typed fields.
+  const nonString = { error: 'invalid_grant', code: 123, error_description: 456 };
+  const nonStringCrew = createCrew({ baseUrl: 'http://crew.test', fetch: fake(() => json(400, nonString)).fetch });
+  const nonStringResult = await listModels({ client: nonStringCrew.client });
+  assert.throws(
+    () => unwrap(nonStringResult),
+    (error: unknown) =>
+      error instanceof CrewApiError &&
+      error.status === 400 &&
+      error.code === 'invalid_grant' &&
+      error.type === 'oauth_error' &&
+      error.message === '400 invalid_grant',
+  );
+});
+
 test('streamResponse asks for a stream once and yields each event', async () => {
   const text =
     ': keep-alive\n\n' +
