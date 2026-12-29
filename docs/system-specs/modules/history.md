@@ -2484,6 +2484,50 @@ no longer destroy older turns.
   a temporary chat neither. Each sends the `direction="head"` request with
   `memory_mode`, and the new chat shows the usual incognito or temporary badge
   from the response's `memory_mode`.
+- **Fork into a new folder**: the same message menu lists "Fork into a new
+  folder" last among the fork entries, for a chat that runs on this machine whose
+  project is a git repository's own root (the project-git probe the follow-up
+  card reads), when the gateway's dashboard config answers the read-only
+  `fork_worktree: true`: an older fork route ignores `worktree` and forks in the
+  source's folder. Its line says a new chat starts in a copy of the project
+  folder, placed in the folder that holds it. When the project has changed
+  files, a line under it counts them as not copied (`ForkWorktreeChangedLine`):
+  each time the menu opens it reads the status the Git panel reads
+  (`['git-status', project]`), counts a path listed staged and unstaged once,
+  reads `N+` when that listing is cut, and shows nothing while the read is
+  pending or after it failed. The menu stays open on
+  the entry, reading "Forking…", until the fork settles; a too-large refusal
+  names the entry. It sends the `direction="head"` request with `worktree: true`, and
+  the new chat opens in its own worktree of that project
+  (`chat_fork_worktree.py`): a new `fork-<8 hex>` branch at the commit the source
+  checkout's `HEAD` names, in `<parent>/<repo>-wt-fork-<8 hex>`, made by
+  `handlers/worktree.create_worktree`, the one writer `POST /api/worktree/create`
+  runs, for the same callers (`deny_non_dashboard_caller`). The copy holds that
+  commit only: the source's uncommitted, untracked and ignored files stay in its
+  folder, and nothing there changes beyond the branch and worktree records `git
+  worktree add` writes in the shared repository. `fork_slot` makes the worktree
+  after every transcript check and before the mint, so a refused fork leaves none;
+  a refusal after it (the source changed under the fork) keeps the worktree. The
+  child's `project` is the worktree, marked as a picked folder
+  (`_project_picked`). The copied rows name the source's absolute paths, so the
+  `[PROJECT]` line of a chat whose project is such a copy also names every folder
+  its rows came from, the source and, for a fork of a copy, that copy's own
+  source: a path under one of them in earlier messages means the same path under
+  the copy, the agent edits files only under the copy, and the source's
+  uncommitted changes were not copied (`context_assembly/turn.project_line`).
+  `fork_copy.sources_of` reads them back from the copy's own name, a linked
+  worktree `<source>-wt-fork-<8 hex>`, naming each folder up that chain that
+  still holds a checkout beside it, so
+  nothing is kept per session, and the note goes out with the line in its
+  delivery slot: again after a restart, a cancelled turn or a compaction.
+  Nothing removes the worktree: deleting either chat keeps it and its branch. A
+  non-boolean `worktree` answers 400 `invalid_field_type`. A caller with the
+  internal secret that is not the owner's dashboard answers 403 `owner_only`,
+  audited as `worktree_create`: `/api/chat` admits that secret, and
+  `POST /api/worktree/create` never receives it. Every other refusal of the
+  worktree, a source with no project included, is the route's own; a repository before its first commit answers 400 "This project has no
+  commit yet. Commit once, then fork again.", the line the fork's notice shows. The
+  plain fork, the agent `session_fork` path and promotion are unchanged.
 - **Pinned forks**: a dashboard fork of a pinned session is pinned too, so it
   stays beside its parent in the pinned group. `dashboard.fork_inherits_pin`
   (default true) gates this; when it is false the fork starts unpinned. Agent

@@ -18,6 +18,7 @@ from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
 from kiro_crew.dashboard.chat_fork_pins import carry_pins
 from kiro_crew.dashboard.chat_fork_withdraw import _withdraw_fork_child
+from kiro_crew.dashboard.chat_fork_worktree import worktree_maker, worktree_refusal
 from kiro_crew.dashboard.chat_persistence import (
     DeleteWitness,
     _coerce_requested_mode,
@@ -610,6 +611,9 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
+    worktree_refused = worktree_refusal(request, body.get("worktree"))
+    if worktree_refused is not None:
+        return worktree_refused
 
     from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 
@@ -658,6 +662,11 @@ async def api_chat_slot_fork(
             ),
             audit_operation=_operation,
             to_template=to_template,
+            make_project=(
+                worktree_maker(request, str(slot.project or ""))
+                if body.get("worktree") is True
+                else None
+            ),
             _promote_from_ephemeral=_promote_from_ephemeral,
         )
     except _sandboxed.SessionRebound:
@@ -826,6 +835,7 @@ async def fork_slot(
     reveal_folder: bool = True,
     to_template: str = "",
     memory_mode: object = None,
+    make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -883,6 +893,10 @@ async def fork_slot(
 
     ``memory_mode`` is the caller's requested mode, unchecked: ``None`` keeps the
     parent's, and ``chat_fork_memory_mode`` refuses a looser one before any read.
+
+    ``make_project``, when given, makes the child's own project folder
+    (``chat_fork_worktree``) after the transcript checks and before the mint; the
+    refusal it answers is the fork's.
 
     Returns a :class:`ForkResult` on success. A refusal is returned as the
     finished ``web.Response`` -- this module's refusal shape, kept so its coded
@@ -1406,6 +1420,11 @@ async def fork_slot(
     else:
         fork_mode = slot.mode
 
+    # Made only now, so a fork any check above refused leaves no folder behind.
+    child_project = await make_project() if make_project is not None else None
+    if isinstance(child_project, web.Response):
+        return child_project
+
     from kiro_crew.memory_stores import UnknownMemoryStore
 
     def _source_identity_unchanged() -> bool:
@@ -1515,6 +1534,8 @@ async def fork_slot(
             )
             if to_template:  # The parent's namespace and app binding go with its agent.
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""
+            if child_project is not None:  # Its own copy, kept as a picked folder is.
+                new_slot.project, new_slot._project_picked = child_project, True
             if stamp is not None:
                 stamp(new_slot)
             approval_news.tell_fork(slot, new_slot)
