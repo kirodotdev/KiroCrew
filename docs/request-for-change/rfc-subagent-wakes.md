@@ -99,18 +99,22 @@ backend steers, so real savings are lower when a parent sits in long tool calls.
 A completion is steered when all of these hold:
 - the backend is in `ACP_BACKENDS_STEER` (kiro, KAS), which report a steer consumed
   mid-turn and carry its origin;
-- the running turn's actor is on an allowlist (completion, synthesis, health notice,
-  wake). The actor is recorded on the slot at turn start, beside `_turn_user_sent`;
-- no steer from the person is pending or consumed in that turn;
-- the run was not started by a blocking `spawn_sub_agents` call, and `_inline_verdict`
-  still says deliver;
-- the tab is a `dashboard:` parent's own tab, not remote, with no Stop hold.
+- the running turn's prompt was a sub-agent completion, recorded on the slot at turn
+  start (`_turn_takes_completion_steer`). A person's, an app's, a cron's or a
+  synthesis turn takes no steer;
+- nothing else was steered into that turn, and no steer is pending;
+- no run it carries may have been spawned by the running turn, since a blocking
+  `spawn_sub_agents` call returns that run inline; `_inline_verdict` still says deliver;
+- the tab is the parent's own, local, with no Stop hold.
 
-The steered text uses its own escaped context envelope, never `<user_message>`, so a
-child's output is never presented as the person's words. It does not go through
-`steer_into_running_turn` or `_pending_steers`: it uses a turn-scoped list, as deny
-notices do, settled only by that live turn's steer-consumed event. A consumed steer
-counts toward the synthesis gate and records its delivery against the turn that took it.
+The text is the completion announce, which already opens with the
+`[Subagent completion event]` envelope, sent as Crew's own steer
+(`STEER_ORIGIN_AUTOMATION`). KAS frames such a steer as from the host application, not
+the person, as it does for deny notices and work-ledger wakes today. It does not go
+through `steer_into_running_turn` or `_pending_steers`: it keeps its own turn-scoped
+list, settled only by that live turn's steer-consumed echo, by equality. When it
+settles, the completion card row is drawn and the delivery is no longer in flight, so
+the running turn is the batch's one completion turn for the synthesis gate.
 
 ### 4.2 Fallback: today's path
 
