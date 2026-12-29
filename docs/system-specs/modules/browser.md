@@ -233,8 +233,19 @@ install stopped while it waits keeps the marker. A repair (`venv --upgrade`) hol
 nothing; an install that keeps the venv, and the Chromium download, hold and stop
 nothing.
 
-The daemon starts with a scrubbed environment built by one function and pinned
-by one test:
+Kiro's Chromium, the daemon and the helper workers start without the credentials
+in the gateway's own environment (`env.browser_env`): the names `sandbox.scrub_env`
+drops; every name in the shared credential class (`AGENT_ENV_CREDENTIAL_CLASS`), the
+model sign-in keys and Chromium's optional `GOOGLE_API_KEY` among them; the
+telemetry exporter's and package installers' settings (`OTEL_`, `PIP_`, `UV_`,
+`npm_config_`), whose values can hold a credential; and the variables named in
+`telemetry.traces_otlp_headers_env`, each `telemetry.otlp_endpoints[]` entry's
+`headers_env` (a disabled entry's too) and the edition's own telemetry destinations,
+compared without case on Windows. Proxy, display, locale, `HOME` and `PATH`
+variables are inherited.
+
+On top of that, the daemon starts with a scrubbed environment built by one function
+and pinned by one test:
 
 | Variable | Value | Why |
 |---|---|---|
