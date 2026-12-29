@@ -22,6 +22,7 @@ import pytest
 from kiro_crew import kas_registry_loopback as reg
 from kiro_crew import loopback_peer
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.sandbox_rewrap import SandboxCommand
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
@@ -379,7 +380,12 @@ async def test_site_serves_the_attested_session_and_refuses_the_rest():
 
             element = _element(token="tok-live")
             element["args"] = ["-c", _ECHO_SERVER]
-            reg.register(os.getpid(), reg.mark_control_plane_pointers([element]), os.getcwd())
+            reg.register(
+                os.getpid(),
+                reg.mark_control_plane_pointers([element]),
+                os.getcwd(),
+                sandbox=SandboxCommand(),
+            )
             reg.name_session("tok-live", "sess-live")
 
             async with http.post(url, json=init) as resp:
@@ -430,7 +436,12 @@ async def test_site_serves_the_attested_session_and_refuses_the_rest():
 
             # A second session on the same engine process: every request refused,
             # the open MCP session's included.
-            reg.register(os.getpid(), reg.mark_control_plane_pointers([_element(token="b")]), "/")
+            reg.register(
+                os.getpid(),
+                reg.mark_control_plane_pointers([_element(token="b")]),
+                "/",
+                sandbox=SandboxCommand(),
+            )
             async with http.post(url, json=init) as resp:
                 assert resp.status == 403
             async with http.post(url, json=call, headers={site.SESSION_HEADER: sid}) as resp:
@@ -589,7 +600,7 @@ class _Callers:
         element = _element(token=token)
         element["args"] = ["-c", _TOKEN_SERVER]
         marked = reg.mark_control_plane_pointers([element])
-        assert reg.register(proc.pid, marked, str(self.tmp_path)) == 1
+        assert reg.register(proc.pid, marked, str(self.tmp_path), sandbox=SandboxCommand()) == 1
 
     async def answer(self, proc) -> str:
         """What the site answered the caller: ``"403"``, or ``"200 <body>"``."""
@@ -751,7 +762,12 @@ async def test_a_child_nothing_reads_any_more_is_dropped_not_waited_on():
     url = f"http://127.0.0.1:{server.port}/mcp/kirocrew-core"
     element = _element(token="tok-read")
     element["args"] = ["-c", _ECHO_SERVER]
-    reg.register(os.getpid(), reg.mark_control_plane_pointers([element]), os.getcwd())
+    reg.register(
+        os.getpid(),
+        reg.mark_control_plane_pointers([element]),
+        os.getcwd(),
+        sandbox=SandboxCommand(),
+    )
     try:
         async with ClientSession() as http:
             init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}

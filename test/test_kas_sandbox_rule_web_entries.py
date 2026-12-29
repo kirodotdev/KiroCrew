@@ -25,6 +25,7 @@ from kiro_crew.acp import mcp_reattempt
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_SESSION_DELETE, METHOD_SESSION_CLOSE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.sandbox_rewrap import SandboxCommand
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # The site tests start real child processes: one worker runs them, as it runs
@@ -367,6 +368,7 @@ def _quiet_drain(monkeypatch):
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
 async def test_a_refused_start_is_sent_again_with_web_entries(monkeypatch, _quiet_drain, resume):
     rt, sent, users = _kas_runtime(monkeypatch, "in-force")
+    rt._sandbox_command = SandboxCommand(AsyncMock())
 
     start = {"cwd": "/work", "agent": "kirocrew", "channel_id": "chan-1"}
     if resume:
@@ -401,8 +403,9 @@ async def test_a_refused_start_is_sent_again_with_web_entries(monkeypatch, _quie
         for name in ("kirocrew-core", "kirocrew-cron")
     ] + [users]
     # The site will serve them: recorded for this runtime, under the chat's token,
-    # with the chat's channel for the claim the site sends.
-    assert reg.resolve_token(rt.pid, "tok-chat", "kirocrew-cron") is not None
+    # with the chat's channel for the claim the site sends, in the engine's own sandbox.
+    launch = reg.resolve_token(rt.pid, "tok-chat", "kirocrew-cron")
+    assert launch is not None and launch.sandbox is rt._sandbox_command
     assert reg.channel_of("tok-chat") == "chan-1"
 
 
@@ -595,8 +598,12 @@ async def test_site_serves_each_session_of_one_engine_by_its_own_token():
     site, server, url = await _site()
     try:
         # Two chats on one engine process: the token names which one is calling.
-        reg.web_entries(os.getpid(), [_echo("tok-a")], os.getcwd(), server.port)
-        reg.web_entries(os.getpid(), [_echo("tok-b")], os.getcwd(), server.port)
+        reg.web_entries(
+            os.getpid(), [_echo("tok-a")], os.getcwd(), server.port, sandbox=SandboxCommand()
+        )
+        reg.web_entries(
+            os.getpid(), [_echo("tok-b")], os.getcwd(), server.port, sandbox=SandboxCommand()
+        )
         async with ClientSession() as http:
             for token in ("tok-a", "tok-b"):
                 headers = {reg.TOKEN_HEADER: token}

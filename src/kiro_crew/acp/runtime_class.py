@@ -48,6 +48,7 @@ from kiro_crew.validation import MODEL_ID_RE
 
 if TYPE_CHECKING:
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.sandbox_rewrap import SandboxCommand
 
 #: The owner modules whose functions ``AcpRuntime`` binds as its members.
 _MEMBER_OWNERS = frozenset(
@@ -874,6 +875,9 @@ class AcpRuntime:
         # also the safe default for the classifier, since a spawn that never
         # reached the wrap cannot have been refused by it.
         self._sandbox_wrapped_by_crew = False
+        # What puts this runtime's own sandbox around another command
+        # (``sandbox_rewrap``); ``None`` until the launch recorded it.
+        self._sandbox_command: SandboxCommand | None = None
         # Whether the harness said its tools run under its sole engine child
         # (``SpawnPlan.engine_is_child``), recorded per spawn by the launch.
         self._engine_is_child = False

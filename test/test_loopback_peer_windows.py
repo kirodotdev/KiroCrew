@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew import kas_registry_loopback as reg
 from kiro_crew import loopback_peer, platform_compat
+from kiro_crew.sandbox_rewrap import SandboxCommand
 from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.xdist_group(name="kas_registry_loopback_live")
@@ -300,7 +301,7 @@ async def test_site_serves_the_engine_below_the_recorded_pid_only_on_windows(
             "type": "stdio",
         }
         marked = reg.mark_control_plane_pointers([element])
-        assert reg.register(proc.pid, marked, str(tmp_path)) == 1
+        assert reg.register(proc.pid, marked, str(tmp_path), sandbox=SandboxCommand()) == 1
         proc.stdin.write(b"go\n")
         proc.stdin.flush()
         answer = await asyncio.wait_for(asyncio.to_thread(proc.stdout.readline), default_timeout())
