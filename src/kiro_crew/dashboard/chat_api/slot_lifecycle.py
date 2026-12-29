@@ -879,9 +879,11 @@ async def _close_slot(
         if state._slots.pop(name, None) is slot:
             # Only now has the close become real: a refusal above leaves the chat open
             # with its waiting owner wakes.
+            from kiro_crew.dashboard import yolo_lineage
             from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
             chat_closed(state, name)
+            yolo_lineage.note_closed(slot)
         # Release any blocking wait before cancelling the task: a question pending on
         # the blocking POST /api/ask-question path holds an MCP worker on an open
         # HTTP request, and the slot is going away, so nobody will answer its card.
@@ -1589,9 +1591,11 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         if not removed:
             candidate.cancel_close()
             continue
+        from kiro_crew.dashboard import yolo_lineage
         from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
         chat_closed(state, name)
+        yolo_lineage.note_closed(removed)
         # Same teardown takeover watch as the single-tab close, for the same
         # window: opened before any teardown await so a resume beginning while
         # this pass cancels the task or waits on the archive is observed by
