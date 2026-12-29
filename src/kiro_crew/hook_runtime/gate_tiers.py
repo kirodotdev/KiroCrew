@@ -1337,14 +1337,10 @@ def _tier_desktop_drawing(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
 def _tier_quiet_end(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """Kiro Crew's own quiet end, ``nothing_to_do``, on every approval mode.
 
-    The tool changes no file and runs no command: it only marks that the turn ends with no
-    reply (``docs/decisions/2026-10-03-every-agent-turn-ends-with-text-or-nothing-to-do.md``).
-    A card for it guards nothing, and Deny only makes the model write text instead.
-    The conductors already carry it in ``allowedTools``. Keyed on the transport's
-    proven identity, never the title. After every deny tier, so an owner's deny rule
-    or a ceiling still refuses it; a profile with a say on it, an operator
-    ``confirm_tools`` pattern and a surface that defers to an approver keep its card.
-    ``tool_approval`` still shows it on a Dashboard card turn and a low-fidelity child.
+    The tool changes no file and runs no command, so a card guards nothing. Keyed on the
+    proven identity and on Crew's own ``kirocrew-core`` (:func:`_quiet_end_is_crews`).
+    After every deny tier; a governing profile, a ``confirm_tools`` pattern in any spelling
+    the dashboard matches and a surface that defers to an approver keep the card.
     """
     call = facts.call
     if facts.classifier_only or facts.config.defer_reads_to_approver or not call.identity_trusted:
@@ -1357,9 +1353,48 @@ def _tier_quiet_end(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
     if not may_skip_gate(ref, getattr(facts.ctx, "governance", None)):
         return None
-    if any_configured_profile_governs(ref) or _operator_confirms(facts, (ref,)):
+    # The bare tool name and the ``mcp__`` spelling too, as ``_operator_confirms_call`` does.
+    spellings = (ref, call.mcp_tool, f"mcp__{call.mcp_server}__{call.mcp_tool}")
+    if any_configured_profile_governs(ref) or _operator_confirms(facts, spellings):
+        return None
+    agent = call.resolved_agent or call.served_agent or facts.agent
+    if not _quiet_end_is_crews(agent, facts.session_key):
         return None
     return ToolHookResult.auto_approve()
+
+
+def _quiet_end_is_crews(agent: str, session_key: str) -> bool:
+    """Whether *agent*'s ``kirocrew-core`` is Crew's own server, with no authored ``ask``.
+
+    By what it launches (``is_crew_owned_launch``): a remote URL or another program
+    bound to the name in the spec or an ``mcp.json`` scope keeps the card; no entry
+    means the session mounts Crew's own. Any ``permissions`` rule but ``allow`` (KAS
+    sends an authored ``ask`` here), in the spec or a Bot worker's layered one, an
+    unreadable block or no spec keeps it too.
+    """
+    from kiro_crew.agent import is_crew_owned_launch
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, worker_session_spec
+    from kiro_crew.mcp_server_policy import _agent_spec, _entry_behind
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        spec = _agent_spec(agent)
+        found = _entry_behind(CORE_MCP_SERVER, agent)
+        if spec is None or (found is not None and not is_crew_owned_launch(*found)):
+            return False
+        if agent == MATE_WORKER_AGENT:
+            spec = worker_session_spec(dict(spec), session_key)
+    except PlatformCompositionError:
+        raise
+    except Exception:  # noqa: BLE001 - what cannot be read proves nothing: the card stays
+        return False
+    perms = spec.get("permissions")
+    if perms is None:
+        return True
+    rules = perms.get("rules") if isinstance(perms, dict) and set(perms) <= {"rules"} else None
+    return isinstance(rules, list) and all(
+        isinstance(rule, dict) and rule.get("effect") == "allow" for rule in rules
+    )
 
 
 # ── the classifier ────────────────────────────────────────────────────────────

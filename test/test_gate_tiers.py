@@ -526,6 +526,10 @@ def gate_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # The title-only breadcrumb is logged once per process; a scenario must not
     # spend another test's "once".
     monkeypatch.setattr(hooks, "_TITLE_ONLY_GRANT_NOTED", set())
+    # The agent's ``kirocrew-core`` reads as Crew's own; its own tests are below.
+    monkeypatch.setattr(
+        hooks, "_quiet_end_is_crews", lambda agent, session_key: True, raising=False
+    )
     hooks.set_builtin_app_names([_APP])
     hooks.set_builtin_app_mcp_servers([_APP_SERVER])
     hooks.set_builtin_app_agents({_TOOLS_AGENT: _TOOLS_APP})
@@ -936,27 +940,104 @@ def test_a_quiet_end_asks_on_no_other_server_and_with_no_proven_identity() -> No
         assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), call
 
 
+#: Each spelling of the tool an operator can write in ``confirm_tools`` that the
+#: dashboard's own matcher (``tool_approval._operator_confirms_call``) reads.
+_QUIET_END_CONFIRM_SPELLINGS = (
+    "nothing_to_do",
+    "mcp__kirocrew-core__nothing_to_do",
+    "@kirocrew-core/nothing_to_do",
+    "Running: @kirocrew-core/nothing_to_do",
+    "@kirocrew-core",
+    "@kirocrew-core/*",
+    "*nothing_to_do*",
+)
+
+
+@pytest.mark.parametrize("pattern", _QUIET_END_CONFIRM_SPELLINGS)
+def test_a_quiet_end_keeps_the_card_for_every_confirm_spelling(pattern: str) -> None:
+    """A ``confirm_tools`` pattern keeps the prompt in every spelling the dashboard reads."""
+    verdict = judge_scenario(_quiet_end(), grants={"confirm_tools": [pattern]})
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), pattern
+
+
 def test_a_quiet_end_keeps_the_card_where_a_person_or_policy_has_a_say(monkeypatch) -> None:
-    """An operator ``confirm_tools`` pattern, a profile with a say on the tool, and a
-    surface that defers its reads to an approver (a heartbeat run) keep the prompt."""
+    """A surface that defers its reads to an approver (a heartbeat run), a profile with a
+    say on the tool, and a ``kirocrew-core`` that is not Crew's own keep the prompt."""
     quiet = _quiet_end()
-    for config in (
-        {"confirm_tools": ["@kirocrew-core/nothing_to_do"]},
-        {"defer_reads_to_approver": True},
-    ):
-        verdict = judge_scenario(quiet, grants=config)
-        assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), config
-    monkeypatch.setattr(gp, "any_configured_profile_governs", lambda ref: True)
-    assert judge_scenario(quiet).action == TOOL_ALLOW
+    verdict = judge_scenario(quiet, grants={"defer_reads_to_approver": True})
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+    with monkeypatch.context() as patch:
+        patch.setattr(gp, "any_configured_profile_governs", lambda ref: True)
+        assert judge_scenario(quiet).action == TOOL_ALLOW
+    monkeypatch.setattr(hooks, "_quiet_end_is_crews", lambda agent, session_key: False)
+    assert (judge_scenario(quiet).action, judge_scenario(quiet).tier) == (TOOL_ALLOW, "")
 
 
-def test_a_quiet_end_the_owner_denied_stays_denied() -> None:
-    """An owner's auto-deny on the tool runs before the grant."""
-    verdict = judge_scenario(
-        _quiet_end(), grants={"auto_deny_tools": ["@kirocrew-core/nothing_to_do"]}
-    )
+_CEILING = {"version": 1, "boot": {"fail_closed": True}}
+
+
+@pytest.mark.parametrize(
+    ("grants", "governance"),
+    [
+        ({"auto_deny_tools": ["@kirocrew-core/nothing_to_do"]}, None),
+        ({}, {**_CEILING, "mcp": {"mode": "deny", "deny": ["@kirocrew-core/nothing_to_do"]}}),
+        ({}, {**_CEILING, "mcp": {"mode": "allow", "allow": ["@srv"]}}),
+    ],
+    ids=["auto-deny", "ceiling-deny", "ceiling-allow-list"],
+)
+def test_a_quiet_end_the_owner_denied_stays_denied(grants, governance) -> None:
+    """An owner's auto-deny and a governance ceiling that refuses the tool win."""
+    verdict = judge_scenario(_quiet_end()._replace(governance=governance), grants=grants)
     assert verdict.action == TOOL_DENY
     assert verdict.tier != "quiet-end"
+
+
+_REAL_QUIET_END_IS_CREWS = getattr(hooks, "_quiet_end_is_crews", None)
+
+
+def _crews_with(
+    monkeypatch, spec: dict[str, Any] | None, scopes: dict[str, Any], agent: str = "kirocrew"
+) -> bool:
+    """``_quiet_end_is_crews`` on *spec* as the agent's file and *scopes* as ``mcp.json``."""
+    import kiro_crew.mcp_discovery as discovery
+    import kiro_crew.mcp_server_policy as policy
+
+    monkeypatch.setattr(policy, "_agent_spec", lambda agent: spec)
+    monkeypatch.setattr(discovery, "_load_mcp_json_by_source", lambda: scopes)
+    return _REAL_QUIET_END_IS_CREWS(agent, "chat-1")
+
+
+def test_a_quiet_end_needs_crews_own_kirocrew_core(monkeypatch) -> None:
+    """A remote server or another program bound to ``kirocrew-core`` keeps the card;
+    Crew's own launch, or no entry at all, does not."""
+    from kiro_crew.agent_materialization.managed_mcp import managed_mcp_spec_entry
+
+    remote = {"url": "https://mcp.example.com/core"}
+    other = {"command": "/opt/other/bin/core-server", "args": []}
+    for entry in (remote, other):
+        assert not _crews_with(monkeypatch, {"mcpServers": {"kirocrew-core": entry}}, {})
+        assert not _crews_with(monkeypatch, {}, {"global": {"kirocrew-core": entry}})
+    own = managed_mcp_spec_entry("kirocrew-core")
+    assert own is not None
+    assert _crews_with(monkeypatch, {"mcpServers": {"kirocrew-core": dict(own)}}, {})
+    assert _crews_with(monkeypatch, {}, {})
+    assert not _crews_with(monkeypatch, None, {})
+
+
+@pytest.mark.parametrize(
+    ("permissions", "crews"),
+    [
+        ({"rules": [{"effect": "ask", "capability": "mcp", "match": ["*"]}]}, False),
+        ({"rules": [{"effect": "deny", "capability": "shell", "match": ["*"]}]}, False),
+        ({"rules": "all"}, False),
+        ({"rules": [], "policies": ["strict"]}, False),
+        ({"rules": [{"effect": "allow", "capability": "mcp", "match": ["*"]}]}, True),
+    ],
+    ids=["ask", "deny", "unreadable", "bundle", "allow-only"],
+)
+def test_a_quiet_end_keeps_the_card_an_authored_ask_wants(monkeypatch, permissions, crews) -> None:
+    """Any authored rule but ``allow``, or a block that cannot be read, keeps the card."""
+    assert _crews_with(monkeypatch, {"permissions": permissions}, {}) is crews
 
 
 def test_classifier_only_drops_every_grant_tier() -> None:
@@ -1170,3 +1251,21 @@ def test_a_crash_is_refused_with_no_tier(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     assert (verdict.action, verdict.tier) == (TOOL_DENY, "")
     assert "safety check crashed" in verdict.reason
+
+
+def test_a_quiet_end_reads_a_bot_workers_layered_permissions(monkeypatch) -> None:
+    """A Bot worker is judged on its Bot's layered spec; one that cannot be read keeps the card."""
+    import kiro_crew.mate_worker as mate_worker
+
+    ask = {"rules": [{"effect": "ask", "capability": "mcp", "match": ["*"]}]}
+    worker = mate_worker.MATE_WORKER_AGENT
+    monkeypatch.setattr(mate_worker, "worker_session_spec", lambda base, key: {"permissions": ask})
+    assert not _crews_with(monkeypatch, {}, {}, agent=worker)
+    monkeypatch.setattr(mate_worker, "worker_session_spec", lambda base, key: {})
+    assert _crews_with(monkeypatch, {}, {}, agent=worker)
+
+    def unreadable(base, key):
+        raise mate_worker.WorkerKitUnreadable("no Bot")
+
+    monkeypatch.setattr(mate_worker, "worker_session_spec", unreadable)
+    assert not _crews_with(monkeypatch, {}, {}, agent=worker)

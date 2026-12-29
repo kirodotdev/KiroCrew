@@ -131,6 +131,7 @@ from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  #
 from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     GateFacts,
     _operator_confirms,
+    _quiet_end_is_crews,
     _rule_exfil,
     _rule_sensitive_bash,
     _rule_sensitive_path,
