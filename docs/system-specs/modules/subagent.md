@@ -2950,9 +2950,21 @@ continuation in an open chat on Trust is denied it too where the open chat that 
 the conversation asks, and its prompts are asked under that chat, as there. A Bot's
 session that has had no turn since the restart takes its Profile's mode first. This only
 withholds: under Trust or YOLO, and for every other parent with no live session (a
-scheduled job, a channel conversation, another sub-agent, a closed or deleted chat), the
-global mode answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided in
-[2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+scheduled job, a channel conversation, a closed or deleted chat), the global mode
+answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided
+in [2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+
+**A sub-agent of a sub-agent.** A sub-agent on its parent's shared runtime has no session
+of its own. For its own sub-agents step 4 reads the open chat the chain started from
+(`SubagentInfo.root_session_key`, `turn_session._chain_chat_asks`). Where that is a
+person's chat (`deny_override.slot_takes_chat_mode`) whose own mode asks, the run is denied
+the global mode and its prompts are asked under the chat, as its direct sub-agent's are:
+the card shows there, and a Trust that expires answers only the calls made while it lasts.
+Under the chat's Trust or YOLO, and for a chain that leads to no such chat, nothing
+changes. That holds for a continued conversation too: the check of the chat that started it,
+above, is for a direct sub-agent only, and a nested run under Trust shows no card for it, as
+before. Decided in
+[2026-12-28](../../decisions/2026-12-28-a-sub-agent-of-a-sub-agent-asks-by-the-mode-of-the-open-chat-it-started-from.md).
 
 **Revoked parent trust.** A person revoking the parent's trust (the dashboard
 toggle, the yolo override's expiry clearing an inherited `"auto"`, a channel's
@@ -3942,7 +3954,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `end_turn`, absent | `succeeded` | — | `outcome=completed`, `record_success`, taskq `done` | normal completion | step `PASSED` | `ok`, `record_success` (a clean gate tally, after the delivery returns) |
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
-| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
+| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset) with the run's own `user_stop` tombstone, since the stop's reap writes none for a run already done and the next start would announce it as lost to the restart (a process that outlives the reap's kill is then flagged `leaked_process` on it); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
 | `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
@@ -6308,7 +6320,10 @@ because continuing them would run work twice: one whose parent chat the same
 record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
 never returned), and one with a live child of its own (the child is not kept across
 the restart, and the run's conversation cannot find it). A stop that finds no run
-leaves an earlier record alone. `close_all()` cuts a run on its own process;
+leaves an earlier record alone. A run that still waits for its start approval is in no
+record and no folder: the stop ends it (`subagent_manager/start_cards.py`) and tells its
+chat (learn-cron-dashboard, "A stop of the gateway closes the open cards").
+`close_all()` cuts a run on its own process;
 a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 `cancel_all()`. The shutdown runs the two together, and an in-process restart runs
 `cancel_all()` once its sessions are closed (see

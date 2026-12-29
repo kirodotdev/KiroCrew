@@ -76,10 +76,14 @@ def _stopped_before_start(info: Any, *, counted: bool = False) -> web.Response |
 async def _spawn_request_memory_mode(
     state: DashboardState, request: web.Request, parent: str
 ) -> str:
+    from kiro_crew.dashboard.external_turns import spawned_memory_mode
     from kiro_crew.dashboard.handlers._shared import resolve_session_memory_mode
     from kiro_crew.messaging.privacy_mode import strictest
 
-    parent_mode = await resolve_session_memory_mode(state, parent)
+    # A webhook's turn starts work that saves nothing, in a chat that saves.
+    parent_mode = spawned_memory_mode(
+        state, parent, await resolve_session_memory_mode(state, parent)
+    )
     caller = request.headers.get("X-Session-Key", "")
     caller_mode = (
         parent_mode if caller == parent else await resolve_session_memory_mode(state, caller)

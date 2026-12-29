@@ -96,7 +96,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "runtime_mode_activation",
     ),
     "_answer_get_access_token": ("function", True, "8cfd1a859983", "runtime_host_requests"),
-    "_answer_host_request": ("function", True, "a18377df09da", "runtime_host_requests"),
+    "_answer_host_request": ("function", True, "20a8cd6be086", "runtime_host_requests"),
     "_answer_open_external_url": ("function", True, "1440835ff53b", "runtime_host_requests"),
     "_answer_ownerless_request": ("function", True, "a18377df09da", "runtime_host_requests"),
     "_answer_secret_request": ("function", True, "40866b9ae753", "runtime_host_requests"),

@@ -340,6 +340,7 @@ async def stream_and_collect(
     on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
     transient_retries: int = _TRANSIENT_RETRIES,
+    prompt_gate: Callable[[], None] | None = None,
     max_turns: int | None = None,
     session_key: str = "",
     budget_key: str = "",
@@ -442,6 +443,9 @@ async def stream_and_collect(
         transient_retries: How many in-place transient retries a prompt gets
             (``_TRANSIENT_RETRIES`` by default). A step of a wide fan-out passes
             ``WIDE_FANOUT_TRANSIENT_RETRIES``: hundreds of steps throttle at once.
+        prompt_gate: Optional synchronous check passed to ``provider.stream``.
+            The provider calls it under its write lock immediately before the
+            prompt frame is written. Whatever it raises propagates unchanged.
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
@@ -664,14 +668,15 @@ async def stream_and_collect(
         events: Any = None
         try:
             message = continuation or _active_line.current()
+            gated: dict[str, Any] = {} if prompt_gate is None else {"prompt_gate": prompt_gate}
             if agent_started and not continuation:
                 # The turn the engine started on its own: read, nothing sent.
                 started: Any = provider
                 events = started.stream_unsolicited()
             elif allow_image:
-                events = provider.stream(message)
+                events = provider.stream(message, **gated)
             else:
-                events = provider.stream(message, allow_image=False)
+                events = provider.stream(message, allow_image=False, **gated)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of

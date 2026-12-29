@@ -202,7 +202,7 @@ ONE card on the run's first row (`website/src/pages/chat/errorRuns.ts`), so the
 card keeps its place while later attempts land. It says how many times it
 happened and when the newest did; expanded, it lists every attempt's time. Two
 attempts are consecutive when nothing but the Resume press that re-ran the first
-(its `[Continue — requested by the user]` inject) lies between them; that press
+(its `[Continue — requested by the user]` inject, or the `[Continue — automatic]` one of a resume nobody pressed) lies between them; that press
 folds into the run, and any other row ends it. The card offers Resume only when
 the run's newest row is the chat's newest error, as that row would. A row whose
 `kind` or `code` marks it as a card of its own (a sign-in, a usage limit, a turn
@@ -616,15 +616,14 @@ A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
 `PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
-connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
-`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
+`NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
-`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
-and its card and fallback row name a server error. The verdict still travels as
+the generic 5xx prose; a KAS network error keeps KAS's own sentence, also where that sentence carries a
+retry hint (`ServerConnectionResetError`). The verdict still travels as
 a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
@@ -645,15 +644,19 @@ such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
 
+A restart row whose turn left no reply text and no tool row carries
+`notice_args.partial: 0` (`slot_persistence/turn_marker`): there is no partial output
+above it to review, so neither its text nor its card asks for that.
+
 The red rows that report a cut turn and ask the person to resume it settle too,
 once the turn has resumed: "Connection lost — please retry.", the transient
 give-ups, and "This turn was interrupted when the app restarted / its chat was
 closed … then resume to continue." The busy, stalled and tools-not-ready
 give-ups draw the same Resume button but stay red until they have past-tense
 copy of their own (#60458). When the next turn below such a row is a
-Continue (`[Continue — requested by the user]`, which both Resume and the
-resume after a restart send) and the model has started answering it, the
-dashboard draws the row as a muted past-tense line with no ask ("Connection
+Continue (`[Continue — requested by the user]` from Resume, or
+`[Continue — automatic]` from the resume after a restart) and the model has started
+answering it, the dashboard draws the row as a muted past-tense line with no ask ("Connection
 interrupted", "Throttling cleared", "This turn was interrupted when the app
 restarted."), because
 there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
@@ -706,6 +709,14 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+- codex-acp's bare answer to a failed turn names no cause: `getTurnFailure`'s
+  `{code: -32603, message: "Codex turn failed."}`, and, from 2.16.1 on an ACP v1
+  client with no typed session failures, `finishPromptTurn`'s `-32603` whose
+  `data` is `{message: "Codex turn failed.", codexErrorInfo}`, sent where 2.15.0
+  answered `end_turn`. Behind held chunks it fails the turn exactly as that
+  `end_turn` does. Alone, it raises as the text `Codex turn failed.`, with
+  `(HTTP N)` when any `codexErrorInfo` variant carries an `httpStatusCode`, so a
+  5xx is still transient (`codex_bare_turn_failure`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant

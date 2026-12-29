@@ -372,6 +372,27 @@ def _doctor_unreadable_allowed_commands(
     issues.append("an agent spec has allowedCommands entries Kiro Crew cannot read")
 
 
+def _doctor_unusable_settings(issues: list[str]) -> None:
+    """Name each settings file that keeps agent specs from being rebuilt, and its fix.
+
+    Silent when ``config.json`` and ``agent.json`` are usable or absent.
+    """
+    from kiro_crew.unusable_agent_settings import unusable_settings_files
+
+    try:
+        problems = unusable_settings_files()
+    except Exception:  # noqa: BLE001 -- doctor must survive a broken setup
+        cli_doctor.logger.debug("doctor: agent settings check failed", exc_info=True)
+        return
+    for problem in problems:
+        print("  settings:    ❌ some agents keep their last settings")
+        render._print_wrapped(
+            f"{problem}. Then restart Kiro Crew, or run kirocrew setup --agent-only.",
+            keep=(problem.path,),
+        )
+        issues.append("a settings file agents are built from cannot be used")
+
+
 def _spec_tools_settings(project_dir: str | None) -> Iterator[tuple[str, Any]]:
     """Each agent spec's name and ``toolsSettings``: the user-level specs, then the project's.
 

@@ -51,7 +51,7 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Callable, Protocol
 
-from kiro_crew import irq, ledger_wake, work_ledger, work_preview
+from kiro_crew import irq, ledger_wake, work_ledger, work_preview, worker_ended
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.probes import ledger_floor_check
 from kiro_crew.session_ledger_layout import ledger_key
@@ -654,6 +654,10 @@ class WorkLedgerProbe(irq.Probe):
                 closed=closed,
                 handed_back=work_ledger._decided_after_report(item),
             )
+            ended = worker_ended.by_person(item)
+            if ended is not None:
+                # Each Stop or close is its own stall, with its own words.
+                episode = f"{episode}:{ended.event_id}"
             token = f"{_STALL_KEY}:{episode}"
             if self._spend(conductor_key, item.item_id, token, replaces=f"{_STALL_KEY}:"):
                 found.append(
@@ -667,6 +671,7 @@ class WorkLedgerProbe(irq.Probe):
                             status=item.status,
                             closed=closed,
                             background_launch_secs=self._background_secs(item, closed),
+                            ended_by_person=ended.field if ended is not None else "",
                         ),
                         irq.ResetsOn.NEVER,
                     )

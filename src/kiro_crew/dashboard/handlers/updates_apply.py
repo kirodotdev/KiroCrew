@@ -45,7 +45,11 @@ from kiro_crew.platform_compat import (
     reexec_launcher,
     reexec_python_module,
 )
-from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
+from kiro_crew.pre_exec_stops import (
+    drain_queued_writes,
+    restart_called_off,
+    run_pre_exec_stops,
+)
 from kiro_crew.restart_admission import REASON_PAUSE_HELD, with_cron_claims
 from kiro_crew.restart_session_close import close_sessions_for_restart, stop_subagents_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
@@ -100,22 +104,8 @@ def _home_policy_refusal() -> tuple[str, str] | None:
     # A policy from elsewhere in force: this file is not judged, even where it alone names
     # the server that policy came from. Unreadable, it cannot say so, and refusing would
     # also stop the hosts whose policy does not need it. The new image then decides.
-    in_effect = governance.last_composed_ceiling()
-    if in_effect is not None and in_effect.tier != governance.TIER_HOME:
-        return None
-    try:
-        policy, error, path = governance._read_home_policy()
-    except OSError as exc:
-        # The loader looks the file up outside its own error handling, so a folder that
-        # cannot be searched raises here, and ends the start as well.
-        policy, error, path = None, exc, governance._policy_home_path()
-    if error is None:
-        return None
-    try:
-        governance._subordinate_ceiling(None, policy, error, path)
-    except governance.PlatformCompositionError as exc:
-        return "restart_policy_unusable", str(exc)
-    return None
+    refusal = governance.home_policy_refusal()
+    return ("restart_policy_unusable", refusal) if refusal else None
 
 
 async def _resolve_restart_target(
@@ -494,6 +484,9 @@ async def _restart_gateway(
             # Refused or cancelled before the point of no return: the gateway
             # keeps serving, so the pause the admission took must not outlive it.
             await _release_admission(state)
+        if committed:
+            # Still here past the drain above: no exec ended this image.
+            restart_called_off()
         state._gateway_restart_in_progress = False
         restart_pending.release(claim)
         if held_app_updates is not None:

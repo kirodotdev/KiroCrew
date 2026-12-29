@@ -166,6 +166,30 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
         return False
 
 
+def api_key_off_for_unread_config(environ: Mapping[str, str]) -> bool:
+    """True when ``KIRO_API_KEY`` would sign the engine in, but the config is unreadable.
+
+    :func:`api_key_sign_in_setting` answers off for a config that was not read whole,
+    because the lost part may hold the owner's ``false``. With nothing in the vault the
+    spawn is then signed out, and a sign-in message for it names the settings file, not
+    only the sign-in. Blocking file IO -- call off the loop. Never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return (
+            kiro_cli_api_key_set(environ)
+            and configured_machine_auth() is None
+            and not _read_whole(KiroCrewConfig.load())
+            and not vault_holds_identity(warn=False)
+        )
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS key sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
 def container_api_key_verdict(environ: Mapping[str, str]) -> str:
     """The container entrypoint's three answers about ``KIRO_API_KEY``, as words.
 
@@ -524,9 +548,15 @@ def describe_vault_identity() -> str | None:
     return f"{token.identity}/{token.provider}, {expiry}, {renew} -> {verdict}"
 
 
-async def handle_get_access_token(provider: KasAuthProvider) -> dict:
-    """Answer a ``_kiro/auth/getAccessToken`` acp-callback (empty request body)."""
-    return await provider.get_access_token_callback()
+async def handle_get_access_token(
+    provider: KasAuthProvider, *, rejected_access_token: str | None = None
+) -> dict:
+    """Answer a ``_kiro/auth/getAccessToken`` acp-callback.
+
+    *rejected_access_token*: a token the engine says the service refused; see
+    :meth:`KasAuthProvider.current`.
+    """
+    return await provider.get_access_token_callback(rejected_access_token=rejected_access_token)
 
 
 def as_iauthprovider(provider: KasAuthProvider) -> dict:

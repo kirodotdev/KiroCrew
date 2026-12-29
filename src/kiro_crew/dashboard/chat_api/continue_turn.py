@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
+        _AUTO_RESUME_MSG,
         _MANUAL_CONTINUE_MSG,
         _MANUAL_RESUME_MSG,
         _SESSION_START_REPEAT_REFUSAL_AT,
@@ -242,6 +243,7 @@ async def continue_slot_turn(
     replaced: Callable[[], bool] | None = None,
     resume_body: str | None = None,
     count_start_failures: bool = True,
+    person_asked: bool | None = None,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -280,7 +282,9 @@ async def continue_slot_turn(
     so a drain-time drop is reported back to it). ``replaced`` is checked after
     each await (the lock, the sub-agent probe) and refuses with a 404
     ``slot_not_found`` when it returns True: the Continue endpoint passes
-    ``_slot_replaced_while_queued`` for its slot name.
+    ``_slot_replaced_while_queued`` for its slot name. ``person_asked`` says whether a
+    person pressed Resume, for the words of the body only; left out, it is
+    ``directive_user_origin``.
 
     ``resume_body`` replaces the interrupted pick-up's text (the worker recovery
     names why the turn stopped); a never-delivered message is still re-sent
@@ -457,9 +461,10 @@ async def continue_slot_turn(
                 "the last turn did not fail; there is nothing to retry",
                 "turn_not_failed",
             )
-        resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
-        if interrupted and resume_body:
-            resume = resume_body
+        resume = _MANUAL_CONTINUE_MSG
+        if interrupted:
+            asked = directive_user_origin if person_asked is None else person_asked
+            resume = resume_body or (_MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG)
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None

@@ -783,7 +783,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'crew_turn_no_permit',
   },
   {
-    re: /^This turn was interrupted when the app restarted\. Review the partial output above, then resume to continue\.$/u,
+    re: /^This turn was interrupted when the app restarted\. (?:Review the partial output above, then resume|Resume) to continue\.$/u,
     token: 'turn_interrupted_restart',
   },
   {
@@ -988,6 +988,8 @@ function copyOf({ token, args }: Shape): string {
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.
   if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
+  // No part of the reply is in the chat (`partial: 0`), so there is none to review.
+  if (token === 'turn_interrupted_restart' && args.partial === 0) return i18nT(RECOVERED_KEY[token], vars)
   if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
 }
@@ -1183,8 +1185,8 @@ function newestAttempt(m: ChatMessage, messages: readonly ChatMessage[], index: 
 
 /**
  * Whether the next turn after this row (after its run's newest attempt) is a
- * Continue (`[Continue — requested by the user]`, which Resume and the resume
- * after a restart both send) and the model has answered it. Any other turn
+ * Continue (`[Continue — requested by the user]`, or `[Continue — automatic]`
+ * from the resume after a restart) and the model has answered it. Any other turn
  * first, an answer with no Continue above it included (a job's end, a
  * check-in), or another failure, decides no.
  */
@@ -1196,6 +1198,15 @@ function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: n
     if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
   }
   return false
+}
+
+/**
+ * Whether a model turn after this row wrote an answer. `turn_stats` marks one: a
+ * local command's reply, a job's end and a system notice carry none, and a turn
+ * still streaming has none yet.
+ */
+function modelAnsweredAfter(messages: readonly ChatMessage[], index: number): boolean {
+  return messages.slice(index + 1).some(m => m.role === 'assistant' && !!m.meta?.turn_stats && !!m.content?.trim())
 }
 
 /**
@@ -1234,8 +1245,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`). Every other family never
- * settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out row once a
+ * later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1248,6 +1259,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    // Kiro answered since, so the sign-in this row asks for is done.
+    if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
+    }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
     if (recovered && resumedAfter(m, messages, index)) {
       return { card: 'notice', text: i18nT(recovered), tone: 'info' }

@@ -152,6 +152,7 @@ HELD_JOBS = (
     "kiro_crew.history_vectors_fill",
     "kiro_crew.memory_self_repair",
     "kiro_crew.memory_startup_prebuild",
+    "kiro_crew.notifications.agent_overrides_note",
     "kiro_crew.notifications.config_history_note",
     "kiro_crew.notifications.config_loss_notes",
     "kiro_crew.recall_pool",

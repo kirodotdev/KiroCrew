@@ -76,6 +76,7 @@ from kiro_crew.messaging.session_trust import is_session_trusted
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.safety_override import safety_override
+from kiro_crew.session import process_shutdown_requested
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.slack.channel_crew import bind_bot_memory, resolve_channel_crew
 from kiro_crew.start_priority import person_priority
@@ -784,6 +785,7 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=hook_turn.cancelled,
+            gateway_exiting=lambda: process_shutdown_requested(self.sessions),
             turn_awaited=lambda: self.sessions.turn_awaited(session_key),
         )
         # Opts in to the pre-output re-send (driver_fabric).

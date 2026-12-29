@@ -46,7 +46,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
 ``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
 ``_turn_pre_steer``,
-``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
+``_turn_user_sent``, ``_turn_person_asked``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
@@ -552,6 +552,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that is not the user's clears it (`chat_delivery`), so the guide routes
     # that act for the user refuse them.
     self._turn_user_sent = False
+    # Whether the running turn holds a request of the person: it is user-sent, or a steer
+    # of theirs went into it. Unlike `_turn_user_sent` it is no authority, so another
+    # session's steer never clears it. A conductor's close reads it
+    # (`person_message_open`). Reset beside `_turn_user_sent`.
+    self._turn_person_asked = False
     # Sound provenance fails toward the chime. It stays True only while every
     # turn (`turn_entry._turn_open`) and steer (`chat_delivery`) in the run is
     # positively known automation. The run's final `chat_done` reports it as

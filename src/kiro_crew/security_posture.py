@@ -146,6 +146,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
         "dashboard/server_runtime/security_middleware.py",
+        # Log-only: `_refuse` masks the pane-relay capability out of the SEL
+        # resources field of a refusal on the trusted-front port (the SEL audit
+        # STORE, not a logging handler). It redacts an audit record, not
+        # agent-output egress.
+        "dashboard/trusted_front.py",
         # Pure helper: `value_row` redacts a held env value's JSON before it builds
         # the NAME=value pairs of the Claude settings row. It emits nothing; the
         # notice row it feeds (`append_and_surface`) is the egress.
@@ -516,6 +521,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",
         "subagent_manager/turn_session.py",
+        # Redacts only to compare two spellings of a report; ``run_turn`` redacts and
+        # sends the one it keeps.
+        "subagent_manager/turn_support.py",
         # The other owners composed onto the ``subagent.py`` namespace hold moved
         # redactor calls; they add no transport or audience either.
         "subagent_parts/admission_surface.py",

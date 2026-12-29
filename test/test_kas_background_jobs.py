@@ -1382,21 +1382,15 @@ async def test_every_card_a_yolo_can_answer_notes_its_call(tmp_path, monkeypatch
     assert noted == [("req-1", slot.key)]
 
 
-@pytest.mark.parametrize("mac", [True, False], ids=["macos", "linux-windows"])
-def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(
-    monkeypatch, _fresh_store, mac
-):
-    # Both branches of ``relief.job_sizes`` on every host: macOS matches a group only to
-    # a job whose call KAS named (``job_start``), the others by KAS's start alone.
-    monkeypatch.setattr(relief.platform_compat, "IS_MACOS", mac)
+def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
-    # Each job's call is named, as KAS names it at once: on macOS a job whose call is
-    # not named yet matches no group (``relief.job_start``).
+    # Each job's call is named, as KAS names it at once: a job whose call is not
+    # named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
