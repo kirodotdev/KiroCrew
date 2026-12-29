@@ -2684,7 +2684,10 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
