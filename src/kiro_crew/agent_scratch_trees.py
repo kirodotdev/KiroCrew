@@ -58,7 +58,7 @@ _PARENTS_ROW = "\x00parents"
 
 #: The index row naming, for a key whose bound tree was gone when a write pruned
 #: its binding, the tree it had: ``{key: tree name}``. Read only to tell a resumed
-#: chat which directory it no longer has (:func:`previous_tree`); it mounts nothing.
+#: chat which directory it lost (:func:`previous_tree`); it mounts nothing.
 #: A key's entry goes when the key is bound again, and the oldest go past
 #: :data:`_RECLAIMED_MAX`.
 _RECLAIMED_ROW = "\x00reclaimed"
@@ -208,8 +208,17 @@ def _document(
     if parents:
         document[_PARENTS_ROW] = parents
     if reclaimed:
-        # Insertion order is age (newest last), so the row is not sorted.
-        document[_RECLAIMED_ROW] = list(reclaimed.items())[-_RECLAIMED_MAX:]
+        # Only the room the other rows leave, newest first: the row is advice, and it
+        # must never push a binding's write past the size cap. Insertion order is age.
+        room = _TREE_INDEX_MAX_BYTES - len(json.dumps(document, sort_keys=True).encode()) - 64
+        kept: list[list[str]] = []
+        for item in reversed(list(reclaimed.items())[-_RECLAIMED_MAX:]):
+            room -= len(json.dumps(list(item)).encode()) + 2
+            if room < 0:
+                break
+            kept.append(list(item))
+        if kept:
+            document[_RECLAIMED_ROW] = kept[::-1]
     return json.dumps(document, sort_keys=True)
 
 
@@ -451,11 +460,12 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                 rows[key] = tree.name
                 reclaimed = _read_reclaimed(root)
                 reclaimed.pop(key, None)  # bound again: nothing left to tell
-                for gone_key, name in rows.items():
-                    if not agent_scratch._is_plain_dir(root / name):
-                        reclaimed.pop(gone_key, None)
-                        reclaimed[gone_key] = name
-                rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
+                # One look per row, so a row is either kept or recorded as reclaimed.
+                gone = {k for k, v in rows.items() if not agent_scratch._is_plain_dir(root / v)}
+                for gone_key in gone:
+                    reclaimed.pop(gone_key, None)
+                    reclaimed[gone_key] = rows[gone_key]
+                rows = {k: v for k, v in rows.items() if k not in gone}
                 payload = _index_payload(
                     root, rows, parent=(key, parent) if parent else None, reclaimed=reclaimed
                 )

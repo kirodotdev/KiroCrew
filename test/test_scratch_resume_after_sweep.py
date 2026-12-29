@@ -28,13 +28,16 @@ def scratch_root(monkeypatch, tmp_path: Path) -> Path:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(sc, "config_dir", lambda: home)
+    # The owner is dead by construction, not by probing the host's process table.
+    monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: pid != _DEAD_PID)
+    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda *_a: {})
     return home / "scratch"
 
 
 def _age(tree: Path, seconds: float) -> None:
     past = time.time() - seconds
-    for path in (*tree.rglob("*"), tree):
-        os.utime(path, (past, past), follow_symlinks=False)
+    for path in (*tree.rglob("*"), tree):  # plain files and dirs only: no links to follow
+        os.utime(path, (past, past))
 
 
 def _dead_tree(label: str) -> Path:
@@ -97,6 +100,52 @@ def test_previous_tree_survives_the_prune_of_a_reclaimed_binding(scratch_root: P
     fresh = sc.allocate_scratch("fresh")
     assert trees.record_tree(_KEY, fresh)
     assert trees.previous_tree(_KEY) == fresh, "a new binding leaves nothing to tell"
+
+
+def test_the_reclaimed_row_never_pushes_a_binding_past_the_size_cap(
+    scratch_root: Path, monkeypatch
+) -> None:
+    keep = sc.allocate_scratch("keep")
+    assert trees.record_tree("dashboard:keep", keep)
+    size = len((scratch_root / trees.TREE_INDEX_FILENAME).read_bytes())
+    reclaimed = {f"dashboard:gone-{n}": f"gone{n:04d}" for n in range(400)}
+    fresh = sc.allocate_scratch("fresh")
+    with monkeypatch.context() as patch:
+        # Room for the bindings and a few reclaimed names, not for all 400.
+        patch.setattr(trees, "_TREE_INDEX_MAX_BYTES", size + 2000)
+        patch.setattr(trees, "_read_reclaimed", lambda _root: dict(reclaimed))
+        assert trees.record_tree(_KEY, fresh), "the binding is saved"
+    assert trees.recorded_tree(_KEY) == fresh
+    assert trees.previous_tree("dashboard:gone-399") == scratch_root / "gone0399", "newest kept"
+    assert trees.previous_tree("dashboard:gone-0") is None, "oldest dropped to fit"
+
+
+class _Sessions:
+    def __init__(self, provider: object = None) -> None:
+        self.provider = provider
+
+    def get_provider(self, _key: str) -> object:
+        return self.provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", ["none", "same tree", "other tree"])
+async def test_a_delete_retires_only_the_destroyed_sessions_binding(
+    scratch_root: Path, successor: str
+) -> None:
+    from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import (
+        _retire_deleted_scratch_binding,
+    )
+
+    tree, other = sc.allocate_scratch("chat"), sc.allocate_scratch("next")
+    bound = other if successor == "other tree" else tree
+    assert trees.record_tree(_KEY, bound)
+    live = None if successor == "none" else SimpleNamespace(work_scratch_dir=bound)
+    state = SimpleNamespace(sessions=_Sessions(live))
+
+    await _retire_deleted_scratch_binding(state, _KEY, SimpleNamespace(work_scratch_dir=tree))
+
+    assert trees.recorded_tree(_KEY) == (None if successor == "none" else bound)
 
 
 def test_a_resume_in_a_new_tree_tells_the_next_turn_once(scratch_root: Path) -> None:
