@@ -76,7 +76,8 @@ _BASE_NAMES = frozenset("""
         _append_unflushed_tail_from_offset _apply_source_link_unlink
         _approval_target_required _attach_variants _audit_source_link_unlink
         _autocompact_txn_lock _autocompact_txn_locks _await_guarded_history_write
-        _bounded_slot_page _broadcast_context_reset _broadcast_expired_oauth_banners
+        _bounded_page_suffix _bounded_slot_page _broadcast_context_reset
+        _broadcast_expired_oauth_banners
         _build_pending_context_entry _build_stream_chunk _bump_slot_tags_revision
         _cancel_cron_run _cancel_target _close_slot _coerce_requested_mode _collapse_wire_rows
         _compaction_in_flight _configured_backend_for_slot _context_reading
@@ -566,6 +567,7 @@ slot_detail | _append_unflushed_tail_from_offset | function
 slot_detail | _append_unflushed_tail | function
 slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
+slot_detail | _bounded_page_suffix | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
 slot_detail | _slot_detail | async function

@@ -634,7 +634,7 @@ class TestPageSnapshot:
         assert (page["total"], page["has_more"]) == (4, False)
 
     @pytest.mark.asyncio
-    async def test_a_message_landing_during_the_read_recomposes_the_page(self, state, monkeypatch):
+    async def test_a_message_landing_during_the_read_is_in_the_page(self, state, monkeypatch):
         slot = await _persisted_slot(state, "p-late", ["u1", "a1", "u2"])
         hook = _ReadHook(
             monkeypatch,
@@ -645,9 +645,30 @@ class TestPageSnapshot:
         hook.on_call(1, lambda: slot.append("assistant", "late", "msg msg-a"))
 
         page = await _page(state, "p-late")
-        assert (hook.calls, hook.on_loop) == (4, 0)
+        assert (hook.calls, hook.on_loop) == (2, 0)
 
         assert _contents(page["messages"]) == ["u1", "a1", "u2", "late"]
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_saved_during_the_read_leaves_its_rows_out(self, state, monkeypatch):
+        slot = await _persisted_slot(state, "p-rewind", ["u1", "a1", "u2", "a2"])
+        hook = _ReadHook(
+            monkeypatch,
+            state.conversation_log,
+            "read_messages_chained_page",
+            asyncio.get_running_loop(),
+        )
+
+        def _rewind() -> None:
+            slot.messages = slot.messages[:2]
+            slot._dirty = slot._pending_rewrite = True
+            _save_slot_to_history(state, slot, force=True)
+
+        hook.on_call(2, _rewind)
+
+        page = await _page(state, "p-rewind")
+        assert (hook.calls, hook.on_loop) == (4, 0)
+        assert _contents(page["messages"]) == ["u1", "a1"]
 
     @pytest.mark.asyncio
     async def test_a_foreign_append_during_the_read_recomposes_the_page(self, state, monkeypatch):
@@ -669,8 +690,13 @@ class TestPageSnapshot:
         assert _contents(page["messages"]) == ["u1", "a1", "u2", "foreign"]
 
     @pytest.mark.asyncio
-    async def test_a_slot_that_never_settles_is_served_by_the_full_reader(self, state, monkeypatch):
+    async def test_a_turn_adding_rows_during_every_read_costs_one_page(self, state, monkeypatch):
+        """A running turn moves the slot all the time; the page must not read the whole file."""
         slot = await _persisted_slot(state, "p-churn", ["u1", "a1", "u2"])
+        whole = []
+        monkeypatch.setattr(
+            state.conversation_log, "read_messages_chained_full", lambda key: whole.append(key)
+        )
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
@@ -680,21 +706,39 @@ class TestPageSnapshot:
         hook.on_every_call(lambda n: slot.append("assistant", f"late-{n}", "msg msg-a"))
 
         page = await _page(state, "p-churn")
-        assert (hook.calls, hook.on_loop) == (8, 0)
 
-        assert _contents(page["messages"]) == [
-            "u1",
-            "a1",
-            "u2",
-            "late-1",
-            "late-2",
-            "late-3",
-            "late-4",
-            "late-5",
-            "late-6",
-            "late-7",
-            "late-8",
-        ]
+        assert (whole, hook.calls, hook.on_loop) == ([], 2, 0)
+        assert _contents(page["messages"]) == ["u1", "a1", "u2", "late-1", "late-2"]
+
+    @pytest.mark.asyncio
+    async def test_a_trim_during_every_read_is_served_by_the_full_reader(self, state, monkeypatch):
+        slot = await _persisted_slot(state, "p-trim", ["u1", "a1", "u2"])
+        hook = _ReadHook(
+            monkeypatch,
+            state.conversation_log,
+            "read_messages_chained_page",
+            asyncio.get_running_loop(),
+        )
+
+        def _trim_one(_n: int) -> None:
+            slot._disk_older_count += 1
+            slot._disk_older_durable_count += 1
+
+        hook.on_every_call(_trim_one)
+        whole = []
+        full = state.conversation_log.read_messages_chained_full
+
+        def _full(key):
+            whole.append(key)
+            slot._disk_older_count = slot._disk_older_durable_count = 0
+            return full(key)
+
+        monkeypatch.setattr(state.conversation_log, "read_messages_chained_full", _full)
+
+        page = await _page(state, "p-trim")
+
+        assert len(whole) == 1
+        assert _contents(page["messages"]) == ["u1", "a1", "u2"]
 
     @pytest.mark.asyncio
     async def test_a_read_failure_that_is_also_a_value_error_is_answered_not_retried(
@@ -953,7 +997,9 @@ class TestTheBudget:
         self, state, purpose
     ):
         slot = await _persisted_slot(state, "i-churn", ["u1", "a1"])
-        reader = _Reader(*[_bump(slot, "generation")] * SNAPSHOT_ATTEMPTS)
+        reader = _Reader(
+            *[_bump(slot, "older" if purpose is PAGE else "generation")] * SNAPSHOT_ATTEMPTS
+        )
 
         with pytest.raises(SnapshotUnstable) as raised:
             await read_consistent_transcript(
@@ -986,7 +1032,7 @@ class TestTheWitness:
         [
             (FORK, {"boundary", "generation", "length", "older", "dirty"}),
             (TRANSFER, {"generation", "boundary", "length"}),
-            (PAGE, {"generation", "older", "durable_older"}),
+            (PAGE, {"older", "durable_older"}),
         ],
         ids=["fork", "transfer", "page"],
     )
