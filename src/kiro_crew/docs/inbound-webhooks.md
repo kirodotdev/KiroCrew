@@ -643,10 +643,10 @@ acted on unattended, send it to a chat on Normal.
   connections wake; an app chose this one. In its turns, a tool that needs approval
   shows its card whatever the chat is on. To let a program use the chat's Trust,
   make the connection yourself.
-- **While the Shared Crew preview is on**, these turns still follow the chat's Trust,
-  and YOLO turned on for the whole gateway. They do not follow YOLO turned on for
-  that chat alone, a command a deny rule blocks is refused with no card, and a yes you
-  gave for the session does not count here.
+- **While the Shared Crew preview is on**, the turns of a connection you made still
+  follow the chat's Trust, and YOLO turned on in Settings for the whole gateway. They do
+  not follow YOLO turned on for that chat alone. A command a deny rule blocks is refused
+  with no card, and a yes you gave for the session does not count here.
 
 ## What is never saved to memory
 
