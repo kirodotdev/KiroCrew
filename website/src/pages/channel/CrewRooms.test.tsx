@@ -473,6 +473,18 @@ describe('CrewRooms', () => {
     expect(screen.queryByText(i18nT('pages.channelPage.create_a_channel_to_get_started'))).not.toBeInTheDocument()
   })
 
+  it('hides the empty pane on a phone, where the list is the whole page', async () => {
+    const wide = window.matchMedia.bind(window)
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
+      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+      : wide(query))
+    onTestFinished(() => media.mockRestore())
+    setup({ preview: false, localRooms: false })
+    expect(await screen.findByText(i18nT('pages.channelPage.no_channels_yet'))).toBeInTheDocument()
+    const pane = screen.getByText(i18nT('pages.channelPage.create_a_channel_to_get_started')).closest('.flex-1')
+    expect(pane).toHaveClass('hidden')
+  })
+
   it('closes the open crew room when the preview turns off, and reads no room that is off screen', async () => {
     const page = setup()
     const pane = await openCrewRoom()

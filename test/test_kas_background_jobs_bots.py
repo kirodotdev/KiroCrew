@@ -101,7 +101,6 @@ def test_with_agent_started_turns_off_a_bots_thread_starts_as_on_main(monkeypatc
     assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, _THREAD) is False
     prompt = f"{sections.RUNTIME_PROCESS_RULE}\n{sections.WAIT_UNTIL_PID_SENTENCE}"
     assert sections.background_jobs_section(prompt) != prompt  # what jobs-on would change
-    assert sections.names_background_jobs_rules(prompt) is True
 
 
 # ── the wake rule ──

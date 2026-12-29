@@ -39,11 +39,17 @@ from kiro_crew.testing.wait import (
 THREAD = "member-alpha"
 
 
+class _Thread(SimpleNamespace):
+    """A stand-in chat that, like a real one, can be the key of a weak map."""
+
+    __hash__ = object.__hash__
+
+
 class _State:
     """One gateway process's dashboard state: one crewmate thread, no other slots."""
 
     def __init__(self, *, running: bool = False, present: bool = True):
-        self.thread = SimpleNamespace(
+        self.thread = _Thread(
             key=THREAD,
             agent="alpha",
             mode=members_mod.DM_SLOT_MODE,
@@ -980,7 +986,7 @@ async def test_two_threads_flushing_together_never_write_a_delivered_report_back
         },
     )
     fresh = _State()
-    fresh._slots[other] = SimpleNamespace(**{**vars(fresh.thread), "key": other, "agent": "beta"})
+    fresh._slots[other] = _Thread(**{**vars(fresh.thread), "key": other, "agent": "beta"})
 
     await wakes.restore_pending_reports(fresh)
     await _settle()

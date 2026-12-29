@@ -873,10 +873,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **x** is at the end of the row, and ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x**, which
-  closes it at once. Escape closes it too while the panel has the
+  closes it at once, and on the ghost of a request, which opens it with the field. Escape closes it too while the panel has the
   keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
   panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
-  You can stop a run without the panel: press your shortcut, or choose **Stop** from the
+  You can stop a run without the panel: press your shortcut (twice while only its
+  sub-agents work, since the first press opens the field), or choose **Stop** from the
   menu bar icon. With neither turned on, point at the ghost and click **Stop**.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
      works.
@@ -1114,7 +1115,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   field. Words you send to guide a request that finishes before it reads them become an
   ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
   job that the request started: those go on until you stop them where they are listed. Your
-  shortcut during a run and the menu bar's Stop stop it too. Once you stop the
+  shortcut during a run and the menu bar's Stop stop it too. While only its sub-agents
+  still work, the first press opens the panel, where you can ask for something else, and
+  the next one stops. Once you stop the
   run, no permission or question it was waiting on is left in the panel, and a
   permission also goes once the run ends. A request lasts
   until the sub-agents it started are done: you can ask for something else meanwhile,

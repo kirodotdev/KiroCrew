@@ -2407,6 +2407,12 @@ EVERY family that name resolves to, and refuses when one is missing
 (`listenerSecretsFor`); a client dialling a literal requires that address's own
 entry. Refusing costs one explicit sign-in.
 
+The desktop app needs no `::1` entry for a name on a host where no interface has an
+IPv6 address (`hostHasNoIPv6` in `website/electron/local-token.js`): `::1` does not
+exist there, so the gateway cannot bind it and no other process can hold it. It reads
+the interfaces on every call, and any IPv6 address, an unreadable list or an empty one
+keeps the refusal. The Python readers dial `127.0.0.1` and never meet this case.
+
 Nothing rewrites a destination, and that is deliberate. The document stays on its
 configured origin, because a browser partitions storage by origin -- moving it
 strands every existing user's unsent drafts in the bucket they were written to --
@@ -2531,8 +2537,9 @@ Two rules keep the two halves paired:
   gateway while dialing another -- the same desync, reintroduced one call site at a
   time and invisible in the hunk under review. A caller with no port resolves one
   explicitly and passes it, where the choice is reviewable. Each TCP-loopback caller
-  names the IPv4 loopback LITERAL (`127.0.0.1`) as its `dial_host` -- `cli_server`
-  (`_CLI_LOOPBACK`), `mcp_core` (derived from the base it dials), `mcp_shared`,
+  names a loopback LITERAL as its `dial_host` -- `127.0.0.1`, or `::1` where
+  `loopback_http.loopback_dial_host(port)` finds the gateway exported
+  `KIROCREW_BOUND_HOST=::1` for that port -- `cli_server`, `mcp_core` (derived from the base it dials), `mcp_shared`,
   `mcp_cron`, `mcp_listing_relay`, `cron_script`, `cron_trigger`, `computer_use/screencast`,
   `cli_commands_gateway_api`, `doctor_checks/workload` and the Sage review driver -- and dials that same literal in its URL, NOT the
   ambiguous `localhost`. A literal reaches ONE family, so a gateway that bound only v4,

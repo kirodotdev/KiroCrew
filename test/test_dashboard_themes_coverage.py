@@ -1394,6 +1394,21 @@ class TestApiThemeDetailGet:
         body = _body(resp)
         assert body["error"] == "invalid installed theme"
         assert body["code"] == "invalid_installed_theme"
+        # The finding itself goes beside it, for Settings > Display.
+        assert "formatVersion" in body.get("reason", "")
+
+    @pytest.mark.asyncio
+    async def test_the_reason_names_no_folder_on_disk(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manifest = themes_dir / "lcars" / "theme.json"
+        _write_json(manifest, {"name": "LCARS"})
+        err = f"cannot read theme.json: {PermissionError(13, 'Permission denied', str(manifest))}"
+        monkeypatch.setattr(th, "_validate_theme_dir", lambda *a, **k: (None, err))
+        body = _body(await th.api_theme_detail(_detail("GET", "lcars")))
+        assert body["reason"].startswith("cannot read theme.json: ")
+        assert "Permission denied" in body["reason"]
+        assert themes_dir.name not in body["reason"] and "lcars" not in body["reason"]
 
     @pytest.mark.asyncio
     async def test_manifest_read_failure_falls_back_to_an_empty_manifest(

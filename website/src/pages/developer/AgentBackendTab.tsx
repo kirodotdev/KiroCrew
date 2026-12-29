@@ -28,7 +28,7 @@ import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
-import { harnessList, stable } from '../../components/agentHarness/harnessList'
+import { agentInstalledLine, harnessList, stable } from '../../components/agentHarness/harnessList'
 import { HarnessPickerList } from '../../components/agentHarness/HarnessPickerList'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
@@ -1084,7 +1084,7 @@ export function AgentBackendTab() {
         // One line, with Recommended or Experimental as a tag on the sentence it
         // qualifies: as a paragraph of its own it read as an orphaned second status.
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-relaxed text-text">
-          <span>{i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}</span>
+          <span>{agentInstalledLine(name, row)}</span>
           {value === DEFAULT_ACP_BACKEND ? (
             <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.recommended')}</Badge>
           ) : (
