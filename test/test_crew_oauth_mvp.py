@@ -819,6 +819,7 @@ def test_a_vendor_status_is_reported_as_the_providers_and_never_quoted():
     from kiro_crew import kas_connection_bridge
 
     assert kas_connection_bridge.REFUSAL_HEADER == crew_oauth_proxy.REFUSAL_HEADER
+    assert kas_connection_bridge.PROVIDER_HEADER == crew_oauth_proxy.PROVIDER_HEADER
     bridge = ConnectionBridge("http://x/", {}, server="github", out=io.BytesIO(), err=io.StringIO())
     for status in (403, 429, 503):
         exc = urllib.error.HTTPError(
@@ -1139,6 +1140,37 @@ async def test_a_refused_call_without_an_id_is_never_forwarded(proxy_env):
                 resp = await _post(client, body)
                 assert resp.status == 202
     assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_only_a_relayed_answer_is_marked_as_the_providers(proxy_env):
+    seen: list = []
+    async with TestServer(_upstream_app(seen, [])) as upstream:
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key=SESSION,
+            server="github",
+            slug="github",
+            mcp_url=str(upstream.make_url("/mcp")),
+        )
+        async with TestClient(TestServer(_proxy_app())) as client:
+            body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "x"}}
+            refused = await _post(client, body)
+            assert refused.status == 200
+            assert crew_oauth_proxy.PROVIDER_HEADER not in refused.headers
+            assert (await refused.json())["error"]["message"].startswith("kirocrew:")
+            assert seen == []
+            relayed = await _post(client, {"jsonrpc": "2.0", "id": 8, "method": "ping"})
+            assert relayed.status == 200
+            assert relayed.headers[crew_oauth_proxy.PROVIDER_HEADER] == "1"
+            assert (await relayed.json())["result"] == {"ok": True}
+            # A tool list is rewritten before it is relayed, and is still the provider's.
+            listed = await _post(client, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+            assert listed.status == 200
+            assert listed.headers[crew_oauth_proxy.PROVIDER_HEADER] == "1"
+            assert crew_oauth_proxy.REFUSAL_HEADER not in listed.headers
+    assert len(seen) == 2
 
 
 @pytest.mark.asyncio

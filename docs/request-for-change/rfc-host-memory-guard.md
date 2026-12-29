@@ -142,7 +142,7 @@ never.
 | Cleanup watchdog RSS ceiling | `_rss_threshold_check`, `src/kiro_crew/session_cleanup.py`; default `DEFAULT_WATCHDOG_RSS_MAX_MB = 4096` (`config/sections_defaults.py`), key `session.watchdog_rss_max_mb` (`config/sections_session.py`) | recycles an **idle** session over a fixed per-tree ceiling (`reset(..., skip_if_busy=True)`) | No: a session running pytest is busy and is only reported (`report_busy_sessions`, `session_cleanup.py` → `session_cleanup_leftovers.py`) | chat notice (`on_leftover_memory`, `dashboard/state_parts/session_events.py`); conductor no |
 | Mid-turn leftover end | `session.watchdog_end_leftovers_mid_turn` (`config/sections_session.py`), off by default; Linux only (`can_end_leftovers`) | ends processes that left the runtime's tree, when the session is over its ceiling | Only detached leftovers, only when opted in | chat notice |
 | Tool OOM bias | `_bias_child_oom_score`, `src/kiro_crew/security/helpers.py` (called from the preexec `_set_limits`); `--oom-bias` added at `sandbox_rlimit.py`; `_bias_oom_score` in `_spawn_exec_shim.py` and `_process_group_supervisor.py` | `oom_score_adj = 1000` on tool children | Only if the kernel OOM killer fires | No |
-| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 90%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
+| cgroup scope / agents slice | `acp/launch.py`; `sandbox_cgroup.py` (`_CGROUP_MEMORY_FRACTION`: `memory.max` = 65% RAM per scope; `_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`: `memory.high` 99%) | throttles, then the kernel OOM-kills inside one scope | Yes, by the kernel, inside the scope | slice OOM is read back into the notifier; **unavailable on cgroup v1** |
 
 The gaps: nothing is pressure-driven and acts on a busy session; the notifier
 samples every 30 s, too slow on a thrashing host; nothing tells the owning chat
@@ -313,7 +313,12 @@ critical posture never occurs, and the PSI triggers in point 2 are skipped too
 **Population.** Every live session runtime pid in the session manager's map,
 the same map `_rss_threshold_check` reads, **without** its skip of persistent
 and channel sessions: that skip protects a session from being *recycled*, and
-this pass never recycles a session. For each runtime: its descendants
+this pass never recycles a session. A runtime that only sub-agents hold is read too:
+the process of a chat whose session was recycled while its sub-agent worked, or a
+companion. The map does not name it, so it comes from the list the job relief reads
+(`session_memory_guard_hold.session_engines`), and its trees are told to the chat each
+sub-agent with a live claim on it was started from (`SessionManager.memory_guard_chat`).
+One that nobody claims is not read. For each runtime: its descendants
 (`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
 leftovers: those that keep the runtime's session id (`find_session_leftovers`,
 `session_pid_rss.py`) and, on Linux, every process in the runtime's own
@@ -395,9 +400,10 @@ nothing: on this host about 360 of them would be needed to exhaust memory.
 (`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
-than its own `memory.high` (`memory.current` over it, which Crew sets at 90%
-of the scope's `MemoryMax`) are chosen from first, by the same tier order,
-size and cool-down among themselves; when none of them is at the floor, every
+than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
+of the scope's `MemoryMax`, so only for a scope about to reach its hard limit)
+are chosen from first, by the same tier order, size and cool-down among
+themselves; when none of them is at the floor, every
 runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
 memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
@@ -465,6 +471,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
    Retry with fewer parallel workers, or wait until memory frees."
    A chat that lives on a channel with no dashboard tab gets the same text in
    its channel conversation, through the governed legs the auto-compact notice uses.
+   A Slack thread the dashboard disconnected, or one whose channel holds a wake reply
+   (off, review or refused by policy), gets nothing (`thread_ready`,
+   `dashboard/background_thread_stop.py`).
 3. **Work-ledger event** when the owning session is a bound worker
    (`read_binding`, `work_ledger_writes.py`): one `report` event on its
    item, written by the gateway through a new `apply_guard_report` beside
@@ -486,7 +495,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
      (`conductor_wake.py`, `_report_stamp` moves).
 
 A stop in a session with no binding (a person's own chat) writes the log line
-and the chat notice only.
+and the chat notice only. So does one on a runtime that only sub-agents hold
+(`Inputs.unheld`): the chat may be bound to another item since it started the
+sub-agent, and a report there would replace that item's status.
 
 **Kernel kills.** When the guard is too late and the kernel's OOM killer ends a
 tool process, the same three things happen (`session_memory_guard_oom.py`).

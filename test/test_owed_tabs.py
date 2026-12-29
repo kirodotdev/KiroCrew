@@ -265,6 +265,27 @@ async def test_a_tab_that_could_not_be_read_is_loading_not_gone(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_tab_with_a_damaged_first_line_does_not_load_for_ever(tmp_path, monkeypatch):
+    """That line never becomes readable, so the request goes on and gives its own answer."""
+    state = _home(tmp_path, monkeypatch)
+    path = state.conversation_log._path(slot_transcript_key("chat-2-b"))
+    first, rest = path.read_bytes().split(b"\n", 1)
+    path.write_bytes(first[:20] + b"\n" + rest)
+    async with (
+        _client(state) as client,
+        _Restore(state, monkeypatch, parked_on=NAMES[0]) as restore,
+    ):
+        await restore.go()
+        owed_tabs.end(state)
+        assert owed_tabs.unread(state, "chat-2-b")
+        for _ in range(2):
+            answer = await _answer(await client.get("/api/chat/slots/chat-2-b"))
+            assert answer == (404, "slot_not_found")
+        # Its file still holds the person's messages: "delete all closed" leaves it.
+        assert owed_tabs.unread(state, "chat-2-b")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["get", "delete"])
 async def test_a_wait_that_runs_out_is_loading(tmp_path, monkeypatch, method):
     for name in ("OPEN_WAIT_SECONDS", "CHANGE_WAIT_SECONDS"):

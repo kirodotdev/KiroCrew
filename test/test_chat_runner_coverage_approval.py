@@ -569,6 +569,43 @@ class TestRunChatAutoApproveRungs:
         assert "trust_base_grantable" not in meta
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("never", "offered"),
+        [
+            ((False, False), {"full_command", "trust_command_grantable", "trust_base_grantable"}),
+            ((True, False), {"shown_command", "trust_base_grantable"}),
+            ((True, True), {"shown_command"}),
+        ],
+        ids=["can_hold", "one_program_never_holds", "no_program_holds"],
+    )
+    async def test_a_shell_grant_that_can_never_hold_is_not_offered(
+        self, tmp_path, monkeypatch, never, offered
+    ):
+        """A grant the name check refuses every time would be saved and then ask again."""
+        from kiro_crew import name_grant
+
+        monkeypatch.setattr(name_grant, "grants_never_hold", lambda _command, _base: never)
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        payload = json.dumps({"command": "tool --now"})
+        _set_stream(client, [_permission(tool_input=payload), _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        meta = json.loads(card["cls"])
+        fields = (
+            "full_command",
+            "shown_command",
+            "trust_command_grantable",
+            "trust_base_grantable",
+        )
+        assert {field for field in fields if field in meta} == offered
+        # The card shows the command either way, and `full_command` only where it is offered.
+        assert (meta.get("full_command") or meta["shown_command"]) == "tool --now"
+
+    @pytest.mark.asyncio
     async def test_trusted_pattern_auto_approves_a_matching_command(self, tmp_path):
         state, client = _runner_state(tmp_path)
         slot = _slot()

@@ -203,7 +203,8 @@ def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
     ``local_authorization._WORKING`` (the grants that work in each record's last read or
-    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    write, and those a write in progress stops), its ``_RENEWED``, what each grant gives
+    (``local_authorization_given.GIVEN``), the owner's revokes that
     are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
     (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
     ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
@@ -217,6 +218,7 @@ def _forget_crew_api_stops_in_memory():
         for name, attr in (
             ("kiro_crew.dashboard.local_authorization", "_WORKING"),
             ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_given", "GIVEN"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
             ("kiro_crew.dashboard.local_authorization_streams", "_marking"),
