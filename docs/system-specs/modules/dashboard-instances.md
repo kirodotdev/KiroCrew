@@ -1037,6 +1037,11 @@ archive carried for such a script goes through the import's cron check with ever
 other carried job (`portability_vetting._sanitize_cron_text`, which pauses a job that
 runs a command or script).
 
+A page's `summaries` ([Summary fields run a model only on change](#summary-fields-run-a-model-only-on-change))
+arrive with it the same way. The owner's yes to one does not: the turned-on list is in
+`crew-panels/`, which no export carries, so each summary is off until this install's
+owner turns it on. The import does not name them.
+
 ## There is no structure lock
 
 A Bot's page changes only through its own `dashboard_apply`, `dashboard_rollback` and

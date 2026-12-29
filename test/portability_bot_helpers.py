@@ -337,12 +337,17 @@ def put_in_force(slug: str, package: str) -> instance.Instance:
 
 
 def apply_dashboard(
-    bot: MadeBot, html: str, refresh: list[dict[str, Any]] | None = None
+    bot: MadeBot,
+    html: str,
+    refresh: list[dict[str, Any]] | None = None,
+    summaries: list[dict[str, Any]] | None = None,
 ) -> AppliedDashboard:
     """Save a package for *bot* to the artifact store and put it in force."""
     package = dashboard_package(bot.slug, html)
     if refresh is not None:
         package = dp.validate_package({**package, "refresh": refresh})
+    if summaries is not None:
+        package = dp.validate_package({**package, "summaries": summaries})
     slug = save_package(f"{bot.slug} board", package)
     instance.adopt(bot.slug, TEMPLATE_ID)
     record = put_in_force(bot.slug, slug)

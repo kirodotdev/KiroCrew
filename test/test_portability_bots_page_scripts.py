@@ -31,7 +31,7 @@ from portability_bot_helpers import (
 
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.config.paths import data_home
-from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard import page_refresh, page_summaries
 from kiro_crew.dashboard_templates import instance
 from kiro_crew.portability import apply_import_zip, validate_import_zip
 
@@ -153,6 +153,26 @@ def test_a_page_without_scripts_names_nothing(homes, tmp_path) -> None:
     assert "page_scripts" not in row, row
     assert "bot_page_scripts_off" not in summary
     assert _script_lines(summary) == []
+
+
+def test_a_summary_arrives_with_its_page_and_the_yes_to_it_does_not(homes, tmp_path) -> None:
+    # A summary sends the page's data to a model, so it is off until the owner turns it on.
+    homes.use("a")
+    atlas = create_bot("Atlas")
+    summary = {"name": "state", "from": ["ci"], "prompt": "Say in one sentence how CI stands."}
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI)], [summary])
+    digest = page_summaries.definition_digest(summary)
+    assert page_summaries.turn_on(atlas.slug, digest, audit=lambda _summary, _on: None) == summary
+    assert page_summaries.turned_on(atlas.slug) == {digest}
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+
+    result = apply_import_zip(archive, mode="replace")
+
+    assert _row(result, "Atlas")["dashboard"] == "restored", result
+    assert instance.read(atlas.slug).package_digest == board.digest
+    assert page_summaries.applied_summaries(atlas.slug) == [summary]
+    assert page_summaries.turned_on(atlas.slug) == frozenset()
 
 
 @pytest.mark.asyncio
@@ -407,6 +427,7 @@ _PACKAGE_KEYS = {
     "theme": "carried",
     "widgets": "carried",
     "refresh": "carried, and named in the import's summary",
+    "summaries": "carried, and off until this install's owner turns each one on",
 }
 
 
