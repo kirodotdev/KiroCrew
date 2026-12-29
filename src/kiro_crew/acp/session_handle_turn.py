@@ -77,6 +77,7 @@ from kiro_crew.acp.elicitation import (
 )
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.failure_text_hold import hold_read_receipts
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
     StagedImages,
@@ -1386,9 +1387,8 @@ async def _run_turn(
                 # no stop reason, because the turn did not complete.
                 self._last_stop_reason = ""
                 # Under KAS machine mode a refused credential is the host token's.
-                from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                raise_turn_error(
+                # Under Crew's sign-in one is checked before it reads as signed out.
+                await raise_prompt_error(
                     self._runtime,
                     _failure,
                     self._advertised_model_ids(),

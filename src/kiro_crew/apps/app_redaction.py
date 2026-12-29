@@ -269,6 +269,7 @@ _CARRIED = frozenset(
         "user_rate_limit",
         "model_unavailable",
         "credential_reload",
+        "signed_in_refused",
         "session_unknown",
         "harness_failure_text",
         "auth_error_code",

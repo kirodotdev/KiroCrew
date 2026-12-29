@@ -18,7 +18,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp import provider_error_client
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import AcpAuthRequired, AcpError, AcpPromptBusy
-from kiro_crew.credential_errors import is_credential_propagation_delay
+from kiro_crew.credential_errors import KIRO_REFUSED_TEXT, is_credential_propagation_delay
 from kiro_crew.platform.context import redact_via_context
 
 _PROMPT_BUSY_RETRIES = 2
@@ -350,7 +350,11 @@ def credential_give_up_text(exc: BaseException | str) -> str:
     spans on the original text and rewrites it once, so a value one pass would
     leave once the other had rewritten its surroundings is still removed. The
     frame's trailing ``data`` repr is dropped.
+
+    A refusal under a valid sign-in (``AcpError.signed_in_refused``) is its own text.
     """
+    if str(exc).startswith(KIRO_REFUSED_TEXT):
+        return str(exc)
     return (
         "The agent still could not load its cloud credentials after a restart. "
         f"Fix them first. The provider said: {credential_give_up_detail(exc)}"
@@ -389,6 +393,19 @@ SESSION_NOT_FOUND_RETRY_NOTICE = "⟳ The agent lost its session — reconnectin
 CREDENTIAL_RELOAD_RETRY_NOTICE = (
     "⟳ The agent could not load its cloud credentials — restarting it to load them again…"
 )
+#: The same one retry, after Kiro refused a valid sign-in and Crew renewed it.
+SIGN_IN_RENEWED_RETRY_NOTICE = (
+    "⟳ Kiro refused this message. Your sign-in was renewed. Trying once more…"
+)
+
+
+def credential_retry_notice(exc: BaseException | str) -> str:
+    """The retry line for *exc*, or for its text."""
+    if str(exc).startswith(KIRO_REFUSED_TEXT):
+        return SIGN_IN_RENEWED_RETRY_NOTICE
+    return CREDENTIAL_RELOAD_RETRY_NOTICE
+
+
 #: The error a surface ends on when the one reconnect did not give it a usable session.
 SESSION_NOT_FOUND_GIVE_UP_TEXT = "Could not reconnect the agent's session."
 #: A session lost after the turn started working: replaced, but not replayed,

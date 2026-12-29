@@ -63,3 +63,12 @@ def is_credential_propagation_delay(haystack: str) -> bool:
     second vocabulary is what creates the gaps.
     """
     return bool(_RE_TOKEN_NOT_YET_VALID.search(haystack))
+
+
+#: The end of a turn Kiro refused while the person's sign-in is valid
+#: (``acp.kas_refused_sign_in``). Never says to sign in: that changes nothing here.
+KIRO_REFUSED_TEXT = (
+    "You're signed in, but Kiro refused this message. A new subscription can take a minute "
+    "to start. Wait a minute, then send it again. If it keeps happening, ask your admin to "
+    "check your Kiro subscription."
+)

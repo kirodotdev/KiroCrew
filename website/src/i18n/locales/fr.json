@@ -10773,6 +10773,8 @@
         "cron_run_read_only": "La transcription de cette exécution cron peut être lue ici, mais pas recevoir de réponse. Démarre un nouveau chat pour y donner suite.",
         "archive_failed_turn_cancelled": "L’archivage de cet onglet a échoué après l’annulation de son tour en cours. L’onglet a été conservé, mais ce tour ne s’est pas terminé — renvoie ton message pour continuer.",
         "kas_signed_out": "Tu n’es pas connecté à Kiro. Connecte-toi dans Paramètres → Compte Kiro, puis renvoie ton message.",
+        "sign_in_renewed_retrying": "Kiro a refusé ce message. Ta connexion a été renouvelée. Nouvel essai en cours…",
+        "signed_in_refused": "Tu es connecté, mais Kiro a refusé ce message. Un nouvel abonnement peut mettre une minute à fonctionner. Attends une minute, puis renvoie ton message. Si ça se reproduit, demande à ton administrateur de vérifier ton abonnement Kiro.",
         "windows_spawn_blocked": "Windows n’a pas pu démarrer le programme de l’agent ({{binary}}). AppLocker, un produit EDR ou une stratégie de groupe sur cet ordinateur l’a probablement bloqué. Demande à ton administrateur informatique d’autoriser ce fichier, puis lance une nouvelle discussion.",
         "install_removed": "Les fichiers depuis lesquels {{productName}} s’exécute ont été supprimés. Redémarre {{productName}}, puis renvoie ton message.",
         "install_removed_cause": "Les fichiers depuis lesquels {{productName}} s’exécute ont été supprimés.",

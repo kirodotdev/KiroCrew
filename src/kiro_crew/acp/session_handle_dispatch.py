@@ -54,6 +54,7 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
 from kiro_crew.acp.disposed_session import answer_late_permission_on_handle
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_PLATFORM_LIMITED,
@@ -885,9 +886,8 @@ async def _dispatch_events(
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
                     # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                    raise_turn_error(
+                    # Under Crew's sign-in one is checked before it reads as signed out.
+                    await raise_prompt_error(
                         self._runtime,
                         msg.error,
                         self._advertised_model_ids(),

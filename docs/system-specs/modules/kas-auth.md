@@ -904,6 +904,24 @@ each start gets its own engine process by default. Sessions that share one
 engine process (the `chat_runtime_sharing` preview, or a subagent inside its
 parent's process) keep the engine's cached token until it expires.
 
+A **prompt** the engine answers with a refused credential is checked the same way
+before it reads as signed out (`acp/kas_refused_sign_in.raise_prompt_error`), because
+one sentence covers a dead sign-in, an account whose subscription is not active yet and
+a token refused before its expiry. Only an engine on Crew's sign-in is checked; a
+machine-mode, workload-identity or API-key engine keeps its error.
+
+| After the one renewal | The turn |
+|---|---|
+| Refused, or nothing stored | Ends signed out, with the sign-in card |
+| Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+
+The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
+too, it ends the turn with `KIRO_REFUSED_TEXT`. The error then carries
+`AcpError.signed_in_refused` and none of the sign-in tags. Readers that act on a refused
+account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
+failure count, the task queue) treat it as they treat a sign-in error.
+
 ### Proxy
 
 Every request this module sends to the sign-in service (device authorization and

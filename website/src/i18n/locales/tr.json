@@ -11202,6 +11202,8 @@
         "kas_route_lead": "{{route}} {{message}}",
         "kas_route_relay": "Ajanınız kiro-cli üzerinden çalışıyor.",
         "kas_signed_out": "Kiro'da oturum açılmamış. Ayarlar → Kiro hesabı bölümünden oturum açın, ardından mesajınızı yeniden gönderin.",
+        "sign_in_renewed_retrying": "Kiro bu mesajı reddetti. Oturumunuz yenilendi. Bir kez daha deneniyor…",
+        "signed_in_refused": "Oturumunuz açık ama Kiro bu mesajı reddetti. Yeni bir aboneliğin çalışmaya başlaması bir dakika sürebilir. Bir dakika bekleyin, ardından mesajınızı yeniden gönderin. Sorun sürerse yöneticinizden Kiro aboneliğinizi kontrol etmesini isteyin.",
         "local_command_failed_before_start": "`{{command}}` başarısız oldu. Ayrıntılar ağ geçidi günlüğünde.",
         "mcp_client_credentials_secret_needed_several": "Şu MCP sunucuları bağlı değil: {{names}}. OAuth istemcilerinin istemci gizli anahtarlarına ihtiyacı var ve {{productName}} gönderecek bir anahtara sahip değil. Her birini MCP Sunucuları altında kendi sunucusunun satırına ekleyin, ardından yeni bir sohbet başlatın.",
         "mcp_client_credentials_secret_needed_single": "{{names}} bağlı değil. OAuth istemcisinin bir istemci gizli anahtarına ihtiyacı var ve {{productName}} gönderecek bir anahtara sahip değil. Anahtarı MCP Sunucuları altında sunucunun satırına ekleyin, ardından yeni bir sohbet başlatın.",

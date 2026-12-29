@@ -43,7 +43,6 @@ from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
-    CREDENTIAL_RELOAD_RETRY_NOTICE,
     acp_error_is_connection_failure,
     acp_error_is_pipe_death,
     acp_error_is_server_error,
@@ -54,6 +53,7 @@ from kiro_crew.llm_helpers import (
     connection_retry_delay,
     credential_give_up_detail,
     credential_give_up_text,
+    credential_retry_notice,
 )
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
 from kiro_crew.security import redact
@@ -719,10 +719,17 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # new session plus history replay only when that load fails). ONE
     # retry per landed turn: a backend that loses it again ends here.
     # A credential failure rides the same path, worded for its cause.
+    # So does a prompt Kiro refused with a token Crew has since renewed: the engine
+    # keeps the one it was served.
     _creds = acp_error_needs_fresh_credentials(exc)
+    _refused = getattr(exc, "signed_in_refused", False) is True
     logger.warning(
         "Backend %s for slot %s — re-loading on a fresh runtime",
-        "could not load its cloud credentials" if _creds else "lost the session",
+        (
+            "was refused with a sign-in since renewed"
+            if _refused
+            else "could not load its cloud credentials" if _creds else "lost the session"
+        ),
         slot.key,
     )
     needs_session_reset = True  # checked in _turn_release_session (chat_turn/session_reset.py)
@@ -732,8 +739,23 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # merge card to the queue (``_native_session_lacks_the_prompt``).
     await _persist_partial_reply(
         turn,
-        "error: cloud credentials not loaded" if _creds else "error: session not found",
+        (
+            "error: sign-in refused"
+            if _refused
+            else "error: cloud credentials not loaded" if _creds else "error: session not found"
+        ),
     )
+    if (
+        _refused
+        and not _turn_emitted
+        and _prompt_depth == 0
+        and not slot._session_not_found_retry_used
+        and not turn_credit_cap.ends_on_error(turn)
+        and not (_should_suppress_requeue(slot) or _stop_pressed(turn))
+    ):
+        # KAS stored the refused prompt, and the new process loads that history. Before
+        # the Stop read below, since it awaits an answer.
+        await _discard_unanswered_attempt(turn)
     # A Stop that already resolved to idle is invisible to the suppress
     # check; the replay snapshots below are post-Stop, so only this gate
     # can see it. It also keeps an owed completion's discard: no signal here
@@ -751,14 +773,18 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
         slot._session_not_found_retry_used = True
         slot.append(
             "error",
-            CREDENTIAL_RELOAD_RETRY_NOTICE if _creds else SESSION_NOT_FOUND_RETRY_TEXT,
+            credential_retry_notice(exc) if _creds else SESSION_NOT_FOUND_RETRY_TEXT,
             "msg msg-err",
             meta={
                 "kind": TRANSIENT_RETRY_KIND,
                 **gn.gateway_notice_meta(
-                    gn.GATEWAY_NOTICE_CREDENTIALS_RELOADING
-                    if _creds
-                    else gn.GATEWAY_NOTICE_SESSION_RECONNECTING
+                    gn.GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING
+                    if _refused
+                    else (
+                        gn.GATEWAY_NOTICE_CREDENTIALS_RELOADING
+                        if _creds
+                        else gn.GATEWAY_NOTICE_SESSION_RECONNECTING
+                    )
                 ),
             },
         )
@@ -793,6 +819,8 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             stop_gen=_snf_stop_gen,
             session_stop_gen=_snf_session_stop_gen,
         )
+    elif _refused:
+        await _on_acp_error_card(turn, exc)
     elif _creds:
         # The fresh process failed too, so the helper itself is broken
         # and a new chat would fail the same way: the provider's own

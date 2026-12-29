@@ -298,6 +298,9 @@ class AcpError(Exception):
         # ``llm_helpers.acp_error_is_session_not_found`` routes it down the
         # reset-and-reload-once path a dropped session takes.
         self.credential_reload: bool = False
+        # Set by ``acp.kas_refused_sign_in``: Kiro refused the prompt while Crew's sign-in
+        # is valid, so no sign-in fixes it and none of the sign-in tags above is set.
+        self.signed_in_refused: bool = False
         # Set from the raw frame when the backend holds no session under the id it
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.

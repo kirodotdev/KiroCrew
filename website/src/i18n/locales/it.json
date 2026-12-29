@@ -10773,6 +10773,8 @@
         "cron_run_read_only": "La trascrizione di questa esecuzione cron si può leggere qui, ma non è possibile rispondere. Avvia una nuova chat per darle seguito.",
         "archive_failed_turn_cancelled": "L’archiviazione di questa scheda non è riuscita dopo l’annullamento del turno in corso. La scheda è stata mantenuta, ma quel turno non è terminato — invia di nuovo il messaggio per continuare.",
         "kas_signed_out": "Non hai effettuato l’accesso a Kiro. Accedi da Impostazioni → Account Kiro, poi invia di nuovo il messaggio.",
+        "sign_in_renewed_retrying": "Kiro ha rifiutato questo messaggio. Il tuo accesso è stato rinnovato. Nuovo tentativo in corso…",
+        "signed_in_refused": "Hai effettuato l’accesso, ma Kiro ha rifiutato questo messaggio. Un nuovo abbonamento può richiedere un minuto per iniziare a funzionare. Aspetta un minuto, poi invia di nuovo il messaggio. Se continua a succedere, chiedi al tuo amministratore di controllare il tuo abbonamento Kiro.",
         "windows_spawn_blocked": "Windows non è riuscito ad avviare il programma dell’agente ({{binary}}). Probabilmente l’ha bloccato AppLocker, un prodotto EDR o un criterio di gruppo su questo computer. Chiedi all’amministratore IT di consentire quel file, poi avvia una nuova chat.",
         "install_removed": "I file da cui viene eseguito {{productName}} sono stati rimossi. Riavvia {{productName}}, poi invia di nuovo il messaggio.",
         "install_removed_cause": "I file da cui viene eseguito {{productName}} sono stati rimossi.",

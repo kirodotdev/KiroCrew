@@ -44,7 +44,6 @@ from kiro_crew.constants import (
 from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
-    CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     SESSION_NOT_FOUND_RETRY_NOTICE,
@@ -52,6 +51,7 @@ from kiro_crew.llm_helpers import (
     acp_error_is_session_not_found,
     acp_error_needs_fresh_credentials,
     credential_give_up_text,
+    credential_retry_notice,
     is_prompt_busy,
     unfinished_turn_error,
 )
@@ -1288,7 +1288,7 @@ async def _recover_busy_agent(
         await channel.post(
             agent.id,
             (
-                CREDENTIAL_RELOAD_RETRY_NOTICE
+                credential_retry_notice(agent._credential_error)
                 if getattr(agent, "_credential_error", "")
                 else SESSION_NOT_FOUND_RETRY_NOTICE
             ),
