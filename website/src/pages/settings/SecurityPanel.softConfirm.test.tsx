@@ -95,7 +95,7 @@ describe('SecurityPanel - irreversible cloud commands', () => {
     await render({ rows: [S3, { ...AZ, enabled: true }], all_off: false })
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off' }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('These 2 commands will then run with no card')
+    expect(dialog).toHaveTextContent('The commands in these 2 rows then follow your approval settings')
     expect(api.setSoftConfirmAll).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Turn all off' }))
     await waitFor(() => expect(api.setSoftConfirmAll).toHaveBeenCalledTimes(1))
