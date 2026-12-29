@@ -61,8 +61,8 @@ class KnowledgeSignInNotRenewed(_pool.KnowledgeHarnessUnavailable):
         # Skip the parent's LTS text: this is not a build refusal.
         RuntimeError.__init__(
             self,
-            "Couldn't add the document because Kiro's sign-in service isn't available right "
-            "now. Try again in a minute. If it keeps happening, check your network.",
+            "Couldn't add the document because Kiro couldn't confirm your sign-in. Try again "
+            "in a minute. If it keeps happening, check your network.",
         )
 
 
