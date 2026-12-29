@@ -15495,7 +15495,7 @@
       "filters_hide_all": "Etkin filtreler tüm Bot'ları gizliyor.",
       "fresh_start": "Temiz başlangıç",
       "fresh_start_confirm_action": "Temiz başlangıç",
-      "fresh_start_confirm_body": "Üzerinde çalıştığı her şey durur ve bu konuşmayı unutur. Mesajlar burada, katlanmış olarak kalır.",
+      "fresh_start_confirm_body": "Şu anki yanıtı durur ve bu konuşmayı unutur. Başlattığı çalışanlar devam eder. Mesajlar burada, katlanmış olarak kalır.",
       "fresh_start_confirm_title": "Bu Bot'a temiz bir başlangıç verilsin mi?",
       "fresh_start_failed": "Temiz başlangıç tamamlanmadı. Konuşma korundu.",
       "fresh_start_failed_busy": "Bot hâlâ çalışıyor ve durmadı. Önce onu durdurun, ardından Temiz başlangıç işlemini yeniden deneyin.",

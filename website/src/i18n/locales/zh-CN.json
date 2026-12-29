@@ -20501,7 +20501,7 @@
       "fresh_start": "重新开始",
       "fresh_start_failed": "重新开始没有完成，对话已保留。",
       "fresh_start_confirm_title": "让这个 Bot 重新开始吗？",
-      "fresh_start_confirm_body": "它正在做的事会停止，它会忘记这段对话。消息会折叠起来留在这里。",
+      "fresh_start_confirm_body": "它当前的回复会停止，它会忘记这段对话。它启动的 worker 会继续运行。消息会折叠起来留在这里。",
       "fresh_start_confirm_action": "重新开始",
       "fresh_start_failed_queued": "还有排队的消息。等它们完成后，再试一次重新开始。",
       "fresh_start_failed_busy": "Bot 还在工作，没有停下。先停止它，再试一次。",

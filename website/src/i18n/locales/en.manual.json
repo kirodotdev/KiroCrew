@@ -12218,7 +12218,7 @@
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",
       "fresh_start_confirm_title": "Give this bot a fresh start?",
-      "fresh_start_confirm_body": "Anything it's working on stops, and it forgets this conversation. The messages stay here, folded away.",
+      "fresh_start_confirm_body": "Its current reply stops, and it forgets this conversation. Workers it started keep going. The messages stay here, folded away.",
       "fresh_start_confirm_action": "Fresh start",
       "fresh_start_failed_queued": "Messages are still queued. Wait for them to finish, then try Fresh start again.",
       "fresh_start_failed_busy": "The bot is still working and didn't stop. Stop it first, then try Fresh start again.",
