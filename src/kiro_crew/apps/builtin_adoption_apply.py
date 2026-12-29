@@ -332,7 +332,8 @@ async def staging_pass(
             outcomes[name] = "error"
         if staged is not None and outcomes[name] == "staged":
             await staged(name)
-        if healed is not None and outcomes[name] == "healed":
+        # A failed heal too: a start it turned away while it claimed the app is made now.
+        if healed is not None and outcomes[name] in ("healed", "heal_failed"):
             await healed(name)
     return outcomes
 
@@ -760,9 +761,13 @@ async def _waits_for_boot(name: str) -> bool:
 
 
 async def _start_healed(name: str, *, state: Any) -> None:
-    """Start the healed *name* now, unless :func:`_waits_for_boot`."""
+    """Start *name* after its heal, if it may run, unless this build ships a copy of it.
+
+    Its strict internal paths were on from the boot's snapshot, so host grants do not
+    make it wait.
+    """
     try:
-        if await _waits_for_boot(name):
+        if await asyncio.to_thread(wheel_copy_ships, name):
             return
     except Exception:  # noqa: BLE001 - the next boot starts it; the other pins go on
         logger.exception("Could not tell whether %s starts now; it waits for a restart", name)

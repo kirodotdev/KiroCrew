@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.apps import boot_latch
 from kiro_crew.apps.backend_runtime import _FACADE, _facade
 from kiro_crew.apps.backend_runtime.ports import (
     _MAX_PORT,
@@ -33,6 +34,7 @@ from kiro_crew.apps.backend_runtime.ports import (
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
 from kiro_crew.apps.backend_runtime.tracking import _spawn_stopping
+from kiro_crew.apps.bridges_mcp_config import loads_mcp_config
 from kiro_crew.apps.manager import get_app_manifest, list_apps
 from kiro_crew.apps.verdict import AppRefusal, app_refusal
 from kiro_crew.sel import sel
@@ -151,6 +153,7 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
         with one_agent_config_write():
             _scrub_disabled_app_servers(apps)
             keep_something = _reconcile_enabled_apps(apps, refused)
+        _mark_entries_left(apps, refused, keep_something)
     except Exception as exc:  # noqa: BLE001 - boot must never crash on reconcile
         logger.error(
             "Boot resource reconcile: the MCP servers of the apps could not be written to "
@@ -167,6 +170,37 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
                 refusal.reason,
             )
     return refused
+
+
+def _mark_entries_left(
+    apps: list[dict[str, Any]], refused: dict[str, AppRefusal], failed: set[str]
+) -> None:
+    """Latch every app whose entries a session could still start (``boot_latch``), then
+    let the heal claim the others. Reached only once the agent config is written."""
+    from kiro_crew.apps.bridges import _mcp_json_path, _shared_mcp_names
+
+    # Read back from both files: a removal that failed quietly shows only there.
+    servers: list[str] = []
+    unreadable = False
+    for read in (
+        _shared_mcp_names,
+        lambda: loads_mcp_config(_mcp_json_path().read_text(encoding="utf-8")).get(
+            "mcpServers", {}
+        ),
+    ):
+        try:
+            servers.extend(read())
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001 - cannot tell is left
+            unreadable = True
+    for app_info in apps:
+        name = app_info.get("name", "")
+        if app_info.get("enabled") and name not in refused:
+            continue
+        if unreadable or name in failed or any(n.startswith(f"{name}:") for n in servers):
+            boot_latch.mark(name)
+    boot_latch.settled()
 
 
 def _take_down_apps_turned_off_since(
@@ -190,6 +224,7 @@ def _take_down_apps_turned_off_since(
             continue
         logger.info("Boot: app %s was turned off meanwhile; taking its resources down", name)
         for resource_kind, exc in _take_down(name):
+            boot_latch.mark(name)
             logger.error("Boot: could not take down the %s of app %s: %s", resource_kind, name, exc)
 
 
@@ -221,6 +256,7 @@ def _scrub_disabled_app_servers(apps: list[dict[str, Any]]) -> None:
                     name,
                 )
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
+            boot_latch.mark(name)
             logger.warning("Boot MCP reconcile failed for disabled app %s: %s", name, exc)
 
 

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import os
 import shutil
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -19,7 +21,13 @@ from builtin_adoption_helpers import (
     requires_git,
     write_builtin_record,
 )
+from trusted_apps_api_helpers import _client as trusted_apps_client
 
+from kiro_crew.apps import (
+    boot_latch,
+    bridges,
+    bridges_mcp,
+)
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import (
     builtin_adoption_apply,
@@ -32,9 +40,11 @@ from kiro_crew.apps import (
     manager_install,
     protected_app_state,
 )
+from kiro_crew.apps.backend_runtime import pidfile, startup
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
 from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.apps.registry_pipeline import install
+from kiro_crew.apps.routes_listing import _stamp_installed_trust_repository
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard.handlers.security_audit import ConfigCorruptError
 
@@ -53,13 +63,23 @@ def world(tmp_path, monkeypatch, repo_templates):
     return w
 
 
+async def _boot() -> None:
+    """A new gateway process up to the listener: the apply pass, then the app pass."""
+    boot_latch.reset()
+    await adoption.apply_builtin_adoptions()
+    boot_latch.settled()
+
+
 async def _stage():
+    if boot_latch.held() is None:
+        await _boot()
     return await adoption.run_staging_pass(now=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
 
 
 async def _adopt() -> None:
     await _stage()
     assert await adoption.apply_builtin_adoptions() == {NAME: "applied"}
+    boot_latch.reset()  # what comes next is after a restart
 
 
 def _drop(home, *keys: str) -> None:
@@ -262,10 +282,7 @@ async def test_a_refused_grant_swaps_nothing(world):
     assert _backups(world.home) == []
 
 
-@pytest.mark.parametrize(("grants", "started"), [({"x": 1}, []), (None, [NAME])])
-async def test_a_healed_app_with_host_grants_waits_for_the_next_boot(
-    world, monkeypatch, grants, started
-):
+async def test_a_healed_app_with_host_grants_starts_in_the_same_boot(world, monkeypatch):
     await _adopt()
     _drop(world.home, *_TRUST_KEYS)
     calls: list[str] = []
@@ -273,14 +290,14 @@ async def test_a_healed_app_with_host_grants_waits_for_the_next_boot(
     async def _record(name, *, state):
         calls.append(name)
 
-    monkeypatch.setattr(builtin_adoption_apply, "frozen_limit_input", lambda _pin, _key: grants)
+    monkeypatch.setattr(builtin_adoption_apply, "frozen_limit_input", lambda _pin, _key: {"x": 1})
     monkeypatch.setattr(builtin_adoption_apply, "wheel_copy_ships", lambda _name: False)
     monkeypatch.setattr(builtin_adoption_apply, "_start_swapped", _record)
 
     assert await _stage() == {NAME: "healed"}
     assert _trusted(world.home) == [NAME]
     await builtin_adoption_apply._start_healed(NAME, state=None)
-    assert calls == started
+    assert calls == [NAME]
 
 
 async def test_an_adopted_record_is_known_without_its_grant(world):
@@ -359,14 +376,17 @@ async def test_a_kill_at_any_step_of_a_heal_loses_nothing(
         if marker_restored:  # the owner put an earlier config back before the restart
             (world.home / "config.json").write_text(adopted_config, encoding="utf-8")
         _invalidate_config_cache()
+        boot_latch.reset()  # a new process
         strict = _strict()  # nothing recovered yet
-        await adoption.apply_builtin_adoptions()
+        await _boot()
+        snapshot = _strict()
         for on in (True, False):  # the start read, under each setting
             _blanket(world.home, on)
             read, main = _strict(), _main_strict()
             runs = builtin_adoption_gate.may_run_now(NAME)
-            strict = strict and read >= main and (read == main if runs else read)
+            strict = strict and read >= main and read == snapshot and (runs or read)
         manager.sweep_completed_swap_leftovers(NAME)
+        await _boot()  # the readings above asked the gate
         await _stage()
         manager.sweep_completed_swap_leftovers(NAME)
         kept = any(world.home.rglob("my-note.txt"))
@@ -403,6 +423,8 @@ async def test_an_app_the_blanket_setting_runs_is_left_until_it_cannot_run(world
 
     _blanket(world.home, False)
     assert execution.app_execution_denied(NAME, action="activate") is not None
+    assert await _stage() == {NAME: "skipped"}, "it ran in this boot"
+    await _boot()
     assert await _stage() == {NAME: "healed"}
     assert _trusted(world.home) == [NAME] and not _note_in_place(world.home)
 
@@ -471,3 +493,142 @@ async def test_a_marker_put_back_during_the_swap_is_not_granted(world, monkeypat
 
     assert await _stage() == {NAME: "heal_failed"}
     assert _trusted(world.home) == []
+
+
+async def _lost(world) -> None:
+    """An adopted app whose grant is gone, at a restart."""
+    await _adopt()
+    (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+    await _boot()
+
+
+def _untouched(world) -> bool:
+    return _note_in_place(world.home) and _backups(world.home) == [] and _trusted(world.home) == []
+
+
+async def test_a_grant_back_after_boot_keeps_the_strict_paths_and_swaps_nothing(world, monkeypatch):
+    """The gateway read its strict paths while the app could not run."""
+    await _adopt()
+    _give_host_grants(monkeypatch)
+    config = (world.home / "config.json").read_text(encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+    await _boot()
+
+    (world.home / "config.json").write_text(config, encoding="utf-8")
+    _invalidate_config_cache()
+
+    assert _strict(), "what the middleware reads later stays strict"
+
+
+@pytest.mark.parametrize("asked", [execution.app_execution_denied, None], ids=["audited", "quiet"])
+async def test_an_app_that_was_allowed_once_this_boot_is_not_healed(world, asked):
+    """Allowed, then not: its old process may still run."""
+    await _lost(world)
+    _blanket(world.home, True)
+    if asked is None:
+        assert execution.third_party_ceiling_closed(NAME) is None
+    else:
+        assert asked(NAME, action="activate") is None
+    _blanket(world.home, False)
+
+    assert await _stage() == {NAME: "skipped"}
+    assert _untouched(world)
+
+
+async def test_a_backend_left_on_record_waits_for_a_restart(world, monkeypatch, caplog):
+    await _lost(world)
+    monkeypatch.setattr(pidfile, "_read_pidfile_for_update", lambda: {NAME: {}})
+
+    with caplog.at_level("WARNING", logger=builtin_adoption_heal.__name__):
+        assert await _stage() == {NAME: "skipped"}
+    assert _untouched(world)
+    assert [r.getMessage() for r in caplog.records if "waits for a restart" in r.getMessage()] == [
+        f"The adoption of {NAME} waits for a restart: a backend of it is still on record"
+    ]
+    monkeypatch.setattr(pidfile, "_read_pidfile_for_update", lambda: None)
+    assert await _stage() == {NAME: "skipped"}
+    assert _untouched(world)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_a_start_during_a_heal_is_refused_and_the_claim_is_released(
+    world, monkeypatch, cancel
+):
+    await _lost(world)
+    swapping, release = asyncio.Event(), asyncio.Event()
+    real = builtin_adoption_heal.write_grant_and_marker
+
+    async def held_write(*args, **kwargs):
+        swapping.set()
+        await asyncio.wait_for(release.wait(), 30)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(builtin_adoption_heal, "write_grant_and_marker", held_write)
+    heal = asyncio.create_task(_stage())
+    await asyncio.wait_for(swapping.wait(), 30)
+    _blanket(world.home, True)  # something allows the app while the heal runs
+
+    # Asked on the event loop, while the heal holds the claim: answered at once.
+    assert execution.app_execution_denied(NAME, action="activate") is not None
+    if cancel:
+        heal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await heal
+    else:
+        release.set()
+        assert await heal == {NAME: "healed"}
+
+    assert execution.app_execution_denied(NAME, action="activate") is None
+
+
+def test_the_latch_mutex_is_not_held_while_the_gate_is_asked(world):
+    boot_latch.reset()
+    done = threading.Event()
+
+    def _hold() -> None:
+        boot_latch.hold(n for n in [NAME] if boot_latch.admit(n))
+        done.set()
+
+    threading.Thread(target=_hold, daemon=True).start()
+    assert done.wait(30)
+
+
+@pytest.mark.parametrize("where", ["_mcp_json_path", "_LEGACY_SHARED_MCP_PATH", "unreadable", None])
+async def test_an_app_whose_entries_boot_could_not_remove_is_not_healed(
+    world, monkeypatch, tmp_path, where
+):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    boot_latch.reset()
+    await adoption.apply_builtin_adoptions()
+    agent, shared = tmp_path / "kirocrew.json", tmp_path / "mcp.json"
+    monkeypatch.setattr(bridges, "_mcp_json_path", lambda: agent)
+    monkeypatch.setattr(bridges_mcp, "_LEGACY_SHARED_MCP_PATH", shared)
+    left = json.dumps({"mcpServers": {f"{NAME}:tool": {"command": "x"}}})
+    if where == "unreadable":
+        agent.write_text("{", encoding="utf-8")
+    elif where:
+        (agent if where == "_mcp_json_path" else shared).write_text(left, encoding="utf-8")
+
+    startup._mark_entries_left([{"name": NAME, "enabled": True}], {NAME: None}, set())
+
+    assert await _stage() == {NAME: "healed" if where is None else "skipped"}
+
+
+async def test_an_app_left_unhealed_is_still_allowed_from_its_own_page(world):
+    """The consent the app page posts, for an app the heal skips on every boot."""
+    await _lost(world)
+    boot_latch.mark(NAME)
+    assert await _stage() == {NAME: "skipped"}
+    row = _stamp_installed_trust_repository(dict(manager.get_app(NAME)))
+    assert row["trustRepository"] == REPOSITORY
+
+    async with trusted_apps_client() as client:
+        answer = await client.post(
+            f"/api/security/trusted-apps/{NAME}", json={"repository": row["trustRepository"]}
+        )
+        assert answer.status == 200, await answer.text()
+
+    assert execution.app_execution_denied(NAME, action="activate") is None
+    assert _trusted(world.home) == [NAME] and _backups(world.home) == []

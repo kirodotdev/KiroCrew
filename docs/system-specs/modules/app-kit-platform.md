@@ -11923,9 +11923,15 @@ commit than the pin's is healed only for a strictly newer pin version). A save f
 together; the config writer now refuses a write that drops a marker (`config/bot_loss.py`),
 and this puts back what was already lost. A pin qualifies when its ledger reads `adopted`,
 no marker exists (revoke and uninstall keep it), the record is installed from the pin's
-repository at a version no newer than the pin, and the pin's execution grant is missing. An app
-that may run now (turned on and admitted, so by the blanket third-party setting) is left
-serving and unchanged, asked again right before the swap; each start looks again. Neither
+repository at a version no newer than the pin, and the pin's execution grant is missing. The tree
+of a running app is never swapped, decided by what cannot change back during one boot
+(`apps/boot_latch.py`, one process's memory): the boot apply pass writes down the adopted apps
+that cannot run when it ends, and only those are healed; every "allowed" answer of the execution
+gate latches the app as possibly run, as do app MCP entries the boot could not remove or could
+not read back; a backend of an earlier gateway still on the pidfile, or an unreadable pidfile,
+waits for a restart, logged once per start with the reason. While the heal swaps an app the gate
+refuses it, and the app is started right after. An app left this way can still be allowed by the
+owner from its own page (turn it off and on, then accept). A later boot looks again. Neither
 ledger nor record decides what runs: the pinned tree is fetched and verified as on first
 adoption, every APPLY refusal applies (policy, permissions, a conflicting grant), the
 verified tree is swapped in with the old app files moved to `<home>/app-adoption/backup/`
@@ -11937,7 +11943,7 @@ no grant and the next start runs it again. A failure leaves the app as it is unt
 start, with a `heal_failed` audit row; success writes `healed` naming the backup. A revoke
 made before the config was lost cannot be seen and is undone. `app-adoption/` is read-only
 in the agent sandbox and write-fenced from its file tools. Pinned by
-`test/test_builtin_adoption_heal.py`. A healed app whose copy froze host grants (`hostGrants`), or whose copy this build still ships, is started by the next boot. Its strict internal paths apply under its real host grant, and also while it may not run at the start that reads them and its ledger reads `adopted` or its record is from the pin's repository, so they are in place before a heal, or a killed one, puts the record and grant back. One the blanket setting runs without a grant has none.
+`test/test_builtin_adoption_heal.py`. A healed app whose copy this build still ships is started by the next boot. Its strict internal paths apply under its real host grant, and also when it is in the boot's list above (before the list is taken, while it may not run and its ledger reads `adopted` or its record is from the pin's repository), so they are in place before a heal, or a killed one, puts the record and grant back. One the blanket setting runs without a grant has none.
 
 **A stdio MCP server through adoption** (`apps/builtin_adoption_mcp.py`,
 `adopted_mcp_servers_refusal`, called from the E10 check). A pinned tree may declare

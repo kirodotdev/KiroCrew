@@ -365,23 +365,32 @@ def config_top_keys() -> frozenset[str]:
 def strict_internal_paths() -> frozenset[str]:
     """Exact strict-internal paths the pin rows contribute.
 
-    For an app adopted under pin trust, and for an adopted record that may not run:
-    the gateway reads this once at its start, before a lost grant is put back. One that
-    runs without the grant, by the blanket third-party setting, has none.
+    For an app adopted under pin trust, and for one in the boot's snapshot of adopted
+    apps that could not run (``boot_latch``): only those can get a lost grant back before
+    the next start. Before the snapshot, or without one, the same question asked now.
+    One that runs without the grant, by the blanket third-party setting, has none.
     """
     frozen = frozen_host_grants()
     if not frozen:
         return frozenset()
+    from kiro_crew.apps import boot_latch
     from kiro_crew.apps.builtin_adoption_gate import (
         adopted_record,
         adopted_under_pin_trust,
         may_run_now,
     )
 
+    held = boot_latch.held()
+
+    def _cannot_run(name: str) -> bool:
+        if held is not None:
+            return name in held
+        return adopted_record(name) and not may_run_now(name)
+
     return frozenset(
         p
         for g in frozen
-        if adopted_under_pin_trust(g.app) or (adopted_record(g.app) and not may_run_now(g.app))
+        if adopted_under_pin_trust(g.app) or _cannot_run(g.app)
         for p in g.strict_internal_paths
     )
 

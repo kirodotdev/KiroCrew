@@ -288,7 +288,19 @@ async def apply_builtin_adoptions() -> dict[str, str]:
     held = await asyncio.to_thread(_held_by_an_update_marker)
     if held:
         await sweep_interrupted_updates(held)
-    return await apply_all()
+    outcomes = await apply_all()
+    await asyncio.to_thread(_take_boot_snapshot)
+    return outcomes
+
+
+def _take_boot_snapshot() -> None:
+    """Write down which adopted apps cannot run, before the gateway reads its strict paths
+    and before any app starts (``boot_latch``)."""
+    from kiro_crew.apps import boot_latch
+    from kiro_crew.apps.builtin_adoption_gate import adopted_record, may_run_now
+    from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
+
+    boot_latch.hold(n for n in load_adoption_pins() if adopted_record(n) and not may_run_now(n))
 
 
 async def run_staging_pass(*, now: Callable[[], datetime]) -> dict[str, str]:

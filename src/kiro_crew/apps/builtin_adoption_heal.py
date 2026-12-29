@@ -10,8 +10,10 @@ forged ledger or record reaches the pinned former built-in, with its ``data/`` a
 update. A crash between the swap and the grant leaves no grant, and the next start tries
 again. The swap moves the old app files aside instead of deleting them.
 
-An app that may run now is left alone: only the blanket third-party setting runs one with
-no grant, it works as it is, and each start looks again. A revoke made
+The tree of a running app is never swapped. Only an app that could not run when the boot
+apply pass ended is healed, and only if nothing of it may have run since (``boot_latch``)
+and no backend of an earlier gateway is still on record. An app the blanket third-party
+setting runs works as it is, and each start looks again. A revoke made
 before the config was lost cannot be seen, and is undone (owner's decision).
 """
 
@@ -23,6 +25,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from kiro_crew.apps import boot_latch
 from kiro_crew.apps.builtin_adoption_fetch import AdoptionRefused, adoption_dir, stage_pin
 from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import (
@@ -90,6 +93,16 @@ def _recorded_elsewhere(pin: AdoptionPin) -> bool:
     return bool(current) and not _same_git_target(str(current), pin.repository)
 
 
+def _left_running(name: str) -> str:
+    """Why a backend of an earlier gateway may still run *name*, else "". Blocking."""
+    from kiro_crew.apps.backend_runtime.pidfile import _read_pidfile_for_update
+
+    rows = _read_pidfile_for_update()
+    if rows is None:
+        return "the app backend pidfile cannot be read"
+    return "a backend of it is still on record" if name in rows else ""
+
+
 def _backup_path(name: str) -> Path:
     """Where the swap moves *name*'s old app files. ``data/`` and ``.app_secret`` stay."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -129,15 +142,14 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         no_copy_baseline,
         plan_grant,
     )
-    from kiro_crew.apps.builtin_adoption_gate import may_run_now
     from kiro_crew.apps.manager import app_lifecycle_lock, readopt_record
 
     name = pin.name
     await _recover_killed_heal(name)
-    if not await asyncio.to_thread(heal_candidate, pin) or await asyncio.to_thread(
-        may_run_now, name
-    ):
-        return "skipped"  # asked before the fetch too: a working app costs no network
+    if name not in (boot_latch.held() or ()):
+        return "skipped"  # it could run at boot, or this process took no snapshot
+    if not await asyncio.to_thread(heal_candidate, pin):
+        return "skipped"
 
     def _failed(code: str) -> str:
         audit(name, pin.commit, "heal_failed", code=code)
@@ -159,51 +171,54 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         except (AdoptionRefused, OSError) as exc:
             return _failed(getattr(exc, "code", "stage_io_failed"))
         try:
-            # Policy, permissions, a conflicting grant: every refusal APPLY has.
-            refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
-            if refusal is not None:
-                return _failed(refusal)
-            # Before the swap: a refused grant would otherwise repeat it on every start.
-            plan = await asyncio.to_thread(plan_grant, name, pin)
-            if await asyncio.to_thread(_recorded_elsewhere, pin):
-                return _failed("trust_conflict")
-            if isinstance(plan, str):
-                return _failed(plan)
-            baseline = await asyncio.to_thread(no_copy_baseline, pin)
-            if await asyncio.to_thread(
-                may_run_now, name
-            ):  # the tree of a running app is never swapped
-                return "skipped"
-            backup = _backup_path(name)
-            kept: list[str] = []
-            result = await asyncio.to_thread(
-                readopt_record,
-                name,
-                tree,
-                repository=pin.repository,
-                commit=pin.commit,
-                baseline=baseline,
-                keep_old=backup,
-                kept=kept,
-            )
-            if kept:
-                logger.info("The old files of %s are in %s", name, kept[0])
-            if not result.ok:  # no grant for a tree that is not known to be the pin's
-                return _failed(result.error_code or "update_failed")
-            try:
-                await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
-            except TrustConflict:  # the config changed since the check above
-                return _failed("trust_conflict")
-            except Exception as exc:  # noqa: BLE001 - classified below
-                # A raise here would make the staging loop swap again every few minutes.
-                code = _trust_write_code(exc)
-                if code is None:
-                    raise
-                return _failed(code)
-            await finalize_marker(name, pin)
-            await asyncio.to_thread(
-                write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
-            )
+            with boot_latch.claim(name) as mine:
+                if not mine:  # something of it may have run since the boot
+                    return "skipped"
+                left = await asyncio.to_thread(_left_running, name)
+                if left:
+                    logger.warning("The adoption of %s waits for a restart: %s", name, left)
+                    return "skipped"
+                # Policy, permissions, a conflicting grant: every refusal APPLY has.
+                refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
+                if refusal is not None:
+                    return _failed(refusal)
+                # Before the swap: a refused grant would otherwise repeat it on every start.
+                plan = await asyncio.to_thread(plan_grant, name, pin)
+                if await asyncio.to_thread(_recorded_elsewhere, pin):
+                    return _failed("trust_conflict")
+                if isinstance(plan, str):
+                    return _failed(plan)
+                baseline = await asyncio.to_thread(no_copy_baseline, pin)
+                backup = _backup_path(name)
+                kept: list[str] = []
+                result = await asyncio.to_thread(
+                    readopt_record,
+                    name,
+                    tree,
+                    repository=pin.repository,
+                    commit=pin.commit,
+                    baseline=baseline,
+                    keep_old=backup,
+                    kept=kept,
+                )
+                if kept:
+                    logger.info("The old files of %s are in %s", name, kept[0])
+                if not result.ok:  # no grant for a tree that is not known to be the pin's
+                    return _failed(result.error_code or "update_failed")
+                try:
+                    await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
+                except TrustConflict:  # the config changed since the check above
+                    return _failed("trust_conflict")
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    # A raise here would make the staging loop swap again every few minutes.
+                    code = _trust_write_code(exc)
+                    if code is None:
+                        raise
+                    return _failed(code)
+                await finalize_marker(name, pin)
+                await asyncio.to_thread(
+                    write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
+                )
         finally:
             await asyncio.to_thread(shutil.rmtree, tmp, True)
     audit(name, pin.commit, "healed", path=kept[0] if kept else "")
