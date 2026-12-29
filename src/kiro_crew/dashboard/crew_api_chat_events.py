@@ -132,6 +132,7 @@ def _id_key() -> bytes:
 
 def _load(chats: _Chats) -> None:
     """Find the chats with a stream file and the id key. Blocks."""
+    __import__("time").sleep(2)  # verify-only: force the slow scan
     key = _id_key()
     early: set[str] = set()
     try:
