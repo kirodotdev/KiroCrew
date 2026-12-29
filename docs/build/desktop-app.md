@@ -716,6 +716,15 @@ same way). Key details:
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **Windows `bin\kirocrew.exe`** — the same script also writes this launcher
+  from pip's own distlib stub (`pip/_vendor/distlib/t64.exe`; nothing new is
+  compiled). It starts the bundled `python.exe` by full path with
+  `-s -P -m kiro_crew`, the command line the `.cmd` beside it produces, so
+  `kirocrew stop` and the desktop app recognise the gateway either way. A
+  one-line `bin\kirocrew-module.txt` naming a `kirocrew_*` package changes the
+  module; anything else in it means `kiro_crew`. cmd.exe reads the arguments of
+  the `.cmd` first, so a caller with free text runs the `.exe`. `kirocrew.cmd`
+  stays: the app finds the bundle by that name.
 - **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
   console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
   build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +
