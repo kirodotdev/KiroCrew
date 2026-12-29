@@ -1313,10 +1313,15 @@ def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
     every one is refused. No program file is touched.
     """
 
-    names = _names_or_refusal(command)
-    exact = isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
     bases = [base for base in base_command.split(",") if base]
-    return exact, bool(bases) and all(_text_refusal(base) is not None for base in bases)
+    return _text_never_holds(command), bool(bases) and all(map(_text_never_holds, bases))
+
+
+def _text_never_holds(command: str) -> bool:
+    """Whether :func:`name_grant_refusal` refuses *command* for its text alone."""
+
+    names = _names_or_refusal(command)
+    return isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
 
 
 def shell_command_for_event(event: object) -> str | None:

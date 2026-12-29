@@ -649,6 +649,8 @@ class TestGrantNeverHolds:
             ("grep x f | xargs rm", (True, False)),
             ("./build.sh", (True, True)),
             ("./a.sh; xargs rm", (True, True)),
+            # The saved grants name `if`, `then` and `fi`, which no command starts with.
+            ("if make; then ./build.sh; ./verify.sh; fi", (True, True)),
             # Text the check cannot read programs from; `git` still takes its own grant.
             ('git commit -m "one\ntwo"', (True, False)),
             ("echo $(date)", (True, False)),
