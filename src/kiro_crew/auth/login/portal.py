@@ -94,7 +94,7 @@ NO_PROFILE_PAGE = (
 )
 # A company sign-in whose profiles Kiro did not list, or that the organization's own rule
 # refused: nothing is stored, and no code follows.
-SEE_WHY_PAGE = "Sign-in not finished. Go back to the Kiro Crew dashboard to see why."
+SEE_WHY_PAGE = "Sign-in didn't finish. Go back to the Kiro Crew dashboard to see why."
 _EXCHANGE_FAILED = "Sign-in could not finish: the sign-in service did not complete it."
 # What to do after a failure: Google and GitHub fall back to a code, the organization
 # sign-in has none.
