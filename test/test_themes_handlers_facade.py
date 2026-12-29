@@ -32,6 +32,7 @@ import source_corpus
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers import themes
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_themes_handlers_facade")
 
@@ -276,7 +277,7 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
         check=False,
         cwd=tmp_path,
         env=env,
-        timeout=90,
+        timeout=FALLBACK_TIMEOUT_SECS,
         **UTF8_TEXT,
     )
     assert out.returncode == 0, out.stdout + out.stderr
