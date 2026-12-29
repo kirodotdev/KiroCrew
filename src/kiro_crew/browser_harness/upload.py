@@ -852,10 +852,10 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     names = ", ".join(path.name for path in staged.deliver)
     refused = None
     try:
-        if ctx.upload_grant_host:
+        if ctx.approved_host:
             # Staging takes a while; a chooser or a drop acts on whatever page is there.
             refused = await browser_host_trust.recheck(
-                ctx.upload_grant_host, "upload", args, ctx.helper
+                ctx.approved_host, "upload", args, ctx.helper
             )
         refused = refused or await _landing(ctx, via, ref, found)
         if refused is None:

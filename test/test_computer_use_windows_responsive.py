@@ -222,7 +222,7 @@ class _Window:
         self.resolved: list[int] = []
         self.on_resolve: Callable[[int], None] = lambda call: None
         self.pressed: list[object] = []
-        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None])
+        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None], places=[(0,)])
 
         def window_responds(hwnd: int) -> bool:
             self.probed.append(hwnd)

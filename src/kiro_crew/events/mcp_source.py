@@ -146,7 +146,8 @@ BuildEvent = Callable[[dict[str, Any], str, str, dict[str, Any], float], dict[st
 Binding = Optional[tuple[str, str]]
 #: Whether the policy lets *session_key*, bound as *binding*, use *server* now; None when
 #: that cannot be told (no binding and no tab to read one from). Called with ``audit=True``
-#: for a fresh decision, which then goes to the SEL trail.
+#: for a fresh decision, which then goes to the SEL trail, and with ``to=`` the row's
+#: address when the question is about a row that exists.
 Permitted = Callable[..., Awaitable[Optional[bool]]]
 #: Whether the conversation an address names is gone for good.
 Gone = Callable[[str], Awaitable[bool]]
@@ -159,7 +160,7 @@ def unsigned_event(
 
 
 async def _always(
-    session_key: str, server: str, binding: Binding, *, audit: bool = False
+    session_key: str, server: str, binding: Binding, *, audit: bool = False, to: Any = None
 ) -> Optional[bool]:
     return True
 
@@ -664,7 +665,9 @@ class McpSource:
             # Its chat was deleted while the gateway was down: nothing to wake.
             await self._end(current)
             return None
-        allowed = await self._permitted(session_key, server, _binding_of(current), audit=True)
+        allowed = await self._permitted(
+            session_key, server, _binding_of(current), audit=True, to=current["to"]
+        )
         if allowed is False:
             async with self._lock(current["id"]):
                 await self._stop(
@@ -931,18 +934,30 @@ class McpSource:
         *,
         grant: str = "",
         binding: Binding = None,
+        admit: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
 
         Answers ``{id, server, event, mode, started}``: *started* is False while the first
-        page is not stored yet, from which on nothing that happens is missed.
+        page is not stored yet, from which on nothing that happens is missed. *admit*, when
+        given, is asked again just before the row is saved and just before its poll is
+        registered; a no leaves no new row and no poll.
         """
         # Held from the listing on; released, or kept up by the row it now carries.
         check = self._hold_check(session_key, server, binding)
         entry = await self._entry(session_key, server, event, binding, keep=check)
         try:
             return await self._subscribe(
-                session_key, to, server, event, entry, arguments, instruction, grant, binding
+                session_key,
+                to,
+                server,
+                event,
+                entry,
+                arguments,
+                instruction,
+                grant,
+                binding,
+                admit,
             )
         finally:
             await self._held().release(session_key, server, held=True, check=check)
@@ -958,6 +973,7 @@ class McpSource:
         instruction: str,
         grant: str,
         binding: Binding,
+        admit: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
         if not _readable(entry):
             raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
@@ -978,6 +994,8 @@ class McpSource:
         waits = False
         async with self._lock(row_id):
             kept = await asyncio.to_thread(self._events.get, row_id)
+            if admit is not None and not admit():
+                raise Refused("not_admitted", "the chat changed while the watch was set up")
             row = await asyncio.to_thread(
                 functools.partial(
                     self._events.put,
@@ -1012,9 +1030,13 @@ class McpSource:
             paused = (
                 kept["reason"] if kept is not None and kept["health"] == HEALTH_PAUSED else None
             )
+            # Whether this call put the row among the ones awaiting a first page; only that
+            # mark is this call's to take away again.
+            marked = False
             if state.get("cursor") is None and paused is None:
                 # Waiting before the poll starts: a refusal of the first poll is then this
                 # call's answer, never a second notice in the chat.
+                marked = row_id not in self._awaiting
                 self._awaiting.add(row_id)
                 waits = True
             saved = holder
@@ -1022,6 +1044,11 @@ class McpSource:
                 # The current holder, read with no await before the add: a discovery
                 # may have replaced the one held above, and a closed one polls nothing.
                 holder = await self._held().ensure(session_key, server)
+                if admit is not None and not admit():
+                    # Asked again with no await before the poll is registered: a row
+                    # saved for a caller that now refuses it is taken back.
+                    await self._take_back(row_id, kept)
+                    raise Refused("not_admitted", "the chat changed while the watch was set up")
                 first = holder.add(
                     row_id,
                     event,
@@ -1037,14 +1064,13 @@ class McpSource:
                     try:
                         await self._held().keep(session_key, server)
                     except Exception as exc:  # noqa: BLE001 - said to the caller
-                        self._held().remove(row_id)
-                        if kept is None:
-                            await asyncio.to_thread(self._events.delete, id=row_id)
+                        await self._take_back(row_id, kept)
                         raise Refused(
                             "unavailable", "the subscription could not be saved; try again"
                         ) from exc
             except BaseException:
-                self._awaiting.discard(row_id)
+                if marked:
+                    self._awaiting.discard(row_id)
                 raise
         started = True
         now_row: Optional[dict[str, Any]] = None
@@ -1079,6 +1105,23 @@ class McpSource:
         if not started and now_row is not None and now_row["reason"]:
             answer["server_said"] = now_row["reason"]
         return answer
+
+    async def _take_back(self, row_id: str, kept: Optional[dict[str, Any]]) -> None:
+        """Undo what one subscribe call saved of *row_id*, under its row lock. A new row or
+        an ended one made again (*kept* None or terminal) is deleted with any poll it got:
+        an ended row has nothing to restore, and left as made again it would read as live
+        and be resumed. A live one gets its previous subscription back (grant, address,
+        source); its state and its running poll stay as they were."""
+        if kept is None or _terminal(kept):
+            self._held().remove(row_id)
+            await asyncio.to_thread(self._events.delete, id=row_id)
+            return
+        await asyncio.to_thread(
+            functools.partial(
+                self._events.put,
+                subscription={key: kept[key] for key in ("id", "made_by", "to", "grant", "source")},
+            )
+        )
 
     async def rows(self, session_key: str, to: str, after: Optional[str] = None) -> dict[str, Any]:
         """A page of this session's event rows that send to *to*, with their health."""
@@ -1186,9 +1229,13 @@ class McpSource:
         renew = (
             fresh or checked is None or now - self._audited.get(row_id, -1e18) >= AUDIT_RENEW_SECS
         )
-        allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=renew)
+        allowed = await self._permitted(
+            row["made_by"], server, _binding_of(row), audit=renew, to=row["to"]
+        )
         if not renew and checked is not None and allowed != checked[1]:
-            allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=True)
+            allowed = await self._permitted(
+                row["made_by"], server, _binding_of(row), audit=True, to=row["to"]
+            )
             renew = True
         if renew:
             self._audited[row_id] = now

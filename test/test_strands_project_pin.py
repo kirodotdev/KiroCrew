@@ -131,7 +131,7 @@ def test_the_agent_cannot_write_the_pin() -> None:
     and not a dashboard- or card-editable setting, so no agent tool can record it."""
     from kiro_crew import sandbox_leaves
     from kiro_crew.config.paths import config_dir
-    from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+    from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
     from kiro_crew.security import is_sensitive_write_path
 
     assert "config.json" in sandbox_leaves._CREW_READONLY_LEAVES

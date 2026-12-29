@@ -884,6 +884,9 @@ def rebuild_agent_config(
         sources.kirocrew, sources.kiro_global, sources.provider_global
     )
     _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
+    from kiro_crew.platform import operator_deny_grants
+
+    operator_deny_grants.spec_build_started()
     mcp_sources.sync_shared_server_refs(config, sources, mounted, mount_only=_mount_only)
     managed_mcp.register_managed_refs(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
@@ -944,6 +947,7 @@ def rebuild_agent_config(
                     app_owned_at_start=_app_owned_at_start,
                     mounted=mounted,
                 )
+            operator_deny_grants.spec_written()
             from kiro_crew import mcp_dropped_servers
 
             # Keep the report ordered with spec writes; aliases can still be mounted.
@@ -1377,11 +1381,11 @@ def ensure_agent_materialized(agent: str | None) -> bool:
     in this process wrote it (``_mcp_sources_read``) -- a server added to
     ``~/.kiro/settings/mcp.json`` by hand or by ``kiro-cli mcp add``, say.
     Nothing else re-runs the rebuild for either, so the server would stay out of
-    every session until a sync or a restart. It is rebuilt as well once a server an
-    ``hooks.auto_deny_tools`` rule withholds, which the last rebuild found with no
-    cached tool list, has one (``operator_deny_grants.newly_listed``): the rebuild
-    at boot runs before the first probe, and only then can the server's other
-    tools get their exact grants.
+    every session until a sync or a restart. It is rebuilt as well when a server whose
+    tools are granted one by one (a ``hooks.auto_deny_tools`` rule or a tool set to Ask
+    withholds the rest) has a tool list the last rebuild did not have
+    (``operator_deny_grants.newly_listed``): the rebuild at boot runs before the first
+    probe, and an edited server can list more tools later.
 
     Returns ``True`` when the managed default file is present (already, or after
     a regenerate); ``False`` when *agent* is non-managed or regeneration failed.
@@ -1442,7 +1446,7 @@ def ensure_agent_materialized(agent: str | None) -> bool:
                 )
             elif operator_deny_grants.newly_listed():
                 logger.info(
-                    "A server an auto_deny_tools rule withholds now has a tool list; "
+                    "A server whose tools are granted one by one has a new tool list; "
                     "rebuilding %s before spawn so its other tools keep their grants",
                     agent_file,
                 )

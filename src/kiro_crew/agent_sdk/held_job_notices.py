@@ -333,6 +333,12 @@ def carry_owed(session_id: str, *, carries: bool = True) -> list[str]:
         return texts
 
 
+def has_owed(session_id: str) -> bool:
+    """Whether a failed turn lost a notice of *session_id* that no prompt sent yet."""
+    with _LOCK:
+        return any(n.owed and not n.sent for n in (_HELD.get(session_id) or {}).values())
+
+
 def note_rewound(session_id: str) -> None:
     """Kiro Crew rewound *session_id*'s last prompt, to send it again: KAS dropped it.
 
@@ -379,6 +385,7 @@ __all__ = [
     "TEXTS_MAX",
     "TEXT_MAX",
     "carry_owed",
+    "has_owed",
     "note_cleared",
     "note_held",
     "note_read",

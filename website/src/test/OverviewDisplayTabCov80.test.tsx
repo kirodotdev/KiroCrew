@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom'
 // control's WIRING assertable — the hooks themselves have their own tests, and the
 // real theme editor would drag a colour-picker tree into every case here.
 const zoom = {
-  zoom: 110, zoomSupported: true,
+  zoom: 110, zoomSupported: true, pageZoom: false,
   zoomIn: vi.fn(), zoomOut: vi.fn(), reset: vi.fn(),
   family: 'sans' as string, setFontFamily: vi.fn(),
 }
@@ -40,6 +40,8 @@ const renderTab = () => render(<MemoryRouter><DisplayTab /></MemoryRouter>)
 beforeEach(() => {
   vi.clearAllMocks()
   zoom.zoomSupported = true
+  zoom.pageZoom = false
+  zoom.zoom = 110
   zoom.family = 'sans'
   theme.preference = 'system'
   theme.colorTheme = 'zzq-base'
@@ -62,6 +64,24 @@ describe('DisplayTab — zoom', () => {
     // The level itself is the reset affordance.
     await userEvent.click(screen.getByRole('button', { name: '110%' }))
     expect(zoom.reset).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { pct: 100, off: '−' },
+    { pct: 200, off: '+' },
+  ])('touch browser at $pct percent: the $off button is off at the end of the page-scale ladder', ({ pct, off }) => {
+    zoom.pageZoom = true
+    zoom.zoom = pct
+    renderTab()
+    const other = off === '+' ? '−' : '+'
+    expect(screen.getByRole('button', { name: off })).toBeDisabled()
+    expect(screen.getByRole('button', { name: other })).not.toBeDisabled()
+  })
+
+  it('native zoom keeps both buttons at 200%: its range runs past the page-scale ladder', () => {
+    zoom.zoom = 200
+    renderTab()
+    expect(screen.getByRole('button', { name: '+' })).not.toBeDisabled()
   })
 
   it('falls back to a keyboard hint where native zoom is unavailable', () => {

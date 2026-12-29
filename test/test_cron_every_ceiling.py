@@ -1,8 +1,8 @@
 """The 30-day ``every`` ceiling of the MCP schemas holds at the doors a person uses.
 
 ``kirocrew cron add`` / ``cron update`` (``--every``), ``POST /api/crons`` and the
-dashboard's update route refuse a new interval above 2,592,000 s with the MCP tool's
-message. The store itself does not, so a job saved with a longer interval still loads
+dashboard's update route refuse a new interval above 2,592,000 s and say, in words,
+what to use instead. The store itself does not, so a job saved with a longer interval still loads
 and can be edited with its own interval resent.
 """
 
@@ -22,7 +22,10 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.dashboard.handlers.cron import api_cron_update, api_crons_create
 
-_REFUSAL = "every: must be <= 2592000"
+_REFUSAL = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 _LONG = 5_184_000  # 60 days
 
 

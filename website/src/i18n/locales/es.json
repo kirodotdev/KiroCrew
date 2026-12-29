@@ -535,6 +535,7 @@
   "apps": {
     "backend": {
       "server_down": "Servidor detenido",
+      "server_starting": "Iniciando servidor…",
       "server_down_retry": "Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
       "restart_exhausted_title": "{{app}} no consigue reiniciarse",
       "restart_exhausted_message_one": "{{app}} no ha conseguido reiniciarse {{count}} vez seguida y seguirá intentándolo cada pocos minutos. Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
@@ -1282,6 +1283,13 @@
       "owned_by": "Algunos archivos de {{productName}} en {{home}} pertenecen a {{owner}}, así que {{productName}} no puede leerlos.",
       "unusable": "Algunos archivos de {{productName}} en {{home}} no los puede usar esta cuenta, así que {{productName}} no puede leerlos."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco lleno: los mensajes nuevos no se están guardando",
+      "title_quota": "Cuota de disco alcanzada: los mensajes nuevos no se están guardando",
+      "title_read_only": "La carpeta de datos es de solo lectura: los mensajes nuevos no se están guardando",
+      "message_free_space": "Libera espacio en el disco que contiene la carpeta de datos de {{productName}}. Mantén {{productName}} en ejecución hasta que esto desaparezca: los mensajes sin guardar se pierden si se detiene.",
+      "message_read_only": "Vuelve a permitir la escritura en el disco que contiene la carpeta de datos de {{productName}}. Mantén {{productName}} en ejecución hasta que esto desaparezca: los mensajes sin guardar se pierden si se detiene."
+    },
     "mateWorkers": {
       "approvals_label": "Aprobaciones de herramientas de las sesiones de este Bot: {{n}}",
       "trust": "Confiar en esta sesión",
@@ -1826,7 +1834,7 @@
       "yolo_approves_everything": "YOLO aprueba sin tarjeta, incluida la mayoría de las reglas de bloqueo que activaste.",
       "normal_line": "Pregunta antes de hacer cambios.",
       "reads_line": "También busca en la memoria y en chats anteriores.",
-      "approve_for_me_line": "Aprueba acciones rutinarias. Pregunta si duda.",
+      "approve_for_me_line": "Aprueba acciones rutinarias. Si duda, pregunta o rechaza.",
       "trust_line": "Solo pregunta en acciones arriesgadas.",
       "yolo_line": "Aprueba todo salvo los límites fijos y las reglas con parada YOLO.",
       "how_approvals_work_link": "Ver detalles de los modos",
@@ -3901,6 +3909,7 @@
       "agent_restart_required_detail": "{{name}} está instalado en el host del gateway. Pulsa Comprobar de nuevo para que se detecte. Si este mensaje sigue ahí, reinicia {{productName}} en ese host.",
       "agent_unverified_detail": "{{productName}} no pudo confirmar que {{name}} esté instalado. Pulsa Comprobar de nuevo para verificar la instalación antes de usar este agente. La configuración sigue abierta hasta que el agente que elijas esté listo. Puedes cambiar de agente aquí o más tarde en Ajustes > Harness del agente.",
       "agent_ready_to_use": "{{name}} está instalado y listo para usar.",
+      "agent_version_unreadable_detail": "{{name}} está instalado, pero {{productName}} no puede leer su versión aquí. {{productName}} solo funciona con la versión {{version}}. Con otra, se rechaza el primer mensaje.",
       "sandbox_blocked_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. Este host no puede proporcionar ese sandbox ahora, así que {{name}} sigue sin estar disponible hasta que pueda.",
       "sandbox_windows_agent_detail": "{{productName}} ejecuta {{name}} dentro de un sandbox que mantiene tus credenciales fuera de su alcance. {{productName}} no puede crear ese sandbox para {{name}} en Windows nativo, así que {{name}} no funciona aquí. Elige aquí un agente que funcione en Windows, o ejecuta {{productName}} en WSL, Linux o macOS para usar {{name}}.",
       "workload_pod_no_sandbox": "Este host no puede crear un sandbox, como en un pod Restricted de Kubernetes. Para que el contenedor sea el único límite, establece esto y reinicia {{productName}}.",
@@ -4397,7 +4406,13 @@
         "cron_deny_refused_body": "La regla {{rule}} rechazó: {{command}}. Esta regla no se puede permitir para una tarea.",
         "cron_deny_refused_body_about": "La regla {{rule}} rechazó: {{command}}. Sobre esta regla: {{about}}. Esta regla no se puede permitir para una tarea.",
         "cron_deny_allow_once_action": "Permitir una vez y volver a ejecutar",
-        "cron_deny_review_action": "Revisar en la tarea"
+        "cron_deny_review_action": "Revisar en la tarea",
+        "wake_waits_title": "Una activación espera en un chat cerrado",
+        "wake_waits_named_title": "Una activación espera en «{{chat}}»",
+        "wake_waits_body": "«{{text}}» estaba prevista para el {{due}}. Llegará cuando abras el chat.",
+        "wake_waits_event_body": "Estaba prevista para el {{due}}. Llegará cuando abras el chat.",
+        "wake_chat_deleted_title": "Activación de un chat eliminado",
+        "wake_chat_deleted_body": "«{{text}}» estaba prevista para el {{due}}. Su chat está eliminado, así que no puede llegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
@@ -5132,7 +5147,8 @@
       "run": "Ejecutar",
       "run_anyway": "Ejecutar de todos modos",
       "title": "Ejecutar en el terminal",
-      "title_copy": "Copiar al terminal"
+      "title_copy": "Copiar al terminal",
+      "written_for_linux_or_macos": "Este bloque está escrito para Linux o macOS. Un terminal de Windows puede ejecutarlo de otra forma."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Empieza con una programación predefinida — tú la revisas y la guardas antes de que se ejecute nada.",
@@ -5354,6 +5370,7 @@
       "search": "Buscar",
       "search_everywhere": "Buscar en todo",
       "show_or_focus_the_kiro_crew_window": "Mostrar o enfocar la ventana de {{productName}}",
+      "split_view_read_failed": "El atajo de Vista dividida no aparece aquí porque no se pudo leer el ajuste de Vista dividida.",
       "use_ctrl_not_option_for_chat_1_9": "Usar ⌃ Ctrl (no ⌥ Option) para los chats 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Usar Ctrl (no Option) para los chats 1 a 9",
       "browser_reserved_hint": "En una pestaña del navegador, el navegador captura estos atajos antes de que la página los reciba — las alternativas funcionan en todas partes; la aplicación de escritorio admite ambas.",
@@ -5905,6 +5922,7 @@
       "work_holders_more_one": "{{n}} más",
       "work_holders_more_other": "{{n}} más",
       "work_kind_approval": "esperando aprobación",
+      "work_kind_background_job": "trabajo en segundo plano",
       "work_kind_callback": "mensaje entrante",
       "work_kind_channel_handler": "mensaje del canal",
       "work_kind_other": "otro trabajo",
@@ -5938,7 +5956,8 @@
       "update_available": "Actualización disponible",
       "update_ready": "Actualización lista",
       "update_when_i_restart": "Actualizar cuando reinicie",
-      "installing": "Instalando la actualización…"
+      "installing": "Instalando la actualización…",
+      "did_not_install": "La actualización no se instaló"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc para cancelar, haz clic en el micrófono para terminar",
@@ -7318,7 +7337,7 @@
       "addition_from_registry": "Se instala desde el registro MCP ({{id}}) solo para {{name}}.",
       "addition_from_source": "Se instala desde {{source}} ({{id}}) solo para {{name}}.",
       "addition_from_card": "Se configura en esta tarjeta solo para {{name}}.",
-      "addition_runs_unasked": "Se ejecuta sin preguntarte: {{tools}}.",
+      "addition_runs_unasked": "Se ejecuta sin preguntarte: {{tools}}. Las demás herramientas siguen tus ajustes de aprobación actuales.",
       "addition_no_new_grants": "No añade ningún permiso nuevo para ejecutar una herramienta sin preguntar; tus ajustes de aprobación actuales siguen vigentes.",
       "addition_runs_all_unasked": "Cada herramienta se ejecuta sin preguntarte.",
       "addition_skill": "Da al trabajador de {{name}} la habilidad {{skill}}.",
@@ -8416,6 +8435,9 @@
         "reason_goal_loop": "Tiene un bucle de objetivo en marcha. Cerrar detiene el bucle.",
         "reason_monitor": "Tiene un monitor pendiente de cambios. Cerrar detiene el monitor.",
         "reason_work": "Todavía tiene trabajo en curso. Cerrar detiene ese trabajo.",
+        "reason_background_tasks_one": "Tiene {{count}} tarea en segundo plano en ejecución. Cerrar la detiene.",
+        "reason_background_tasks_many": "Tiene {{count}} tareas en segundo plano en ejecución. Cerrar las detiene.",
+        "reason_background_tasks_other": "Tiene {{count}} tareas en segundo plano en ejecución. Cerrar las detiene.",
         "reason_setting": "No hay nada en ejecución. Se te pregunta porque “{{setting}}” está activado en Ajustes.",
         "actions": "La conversación y el borrador de tu cuadro de mensaje se conservan, y puedes reabrir la sesión más tarde.",
         "confirm": "Cerrar la sesión",
@@ -8675,7 +8697,7 @@
       "close": "Cerrar",
       "confirm_uninstall": "Confirmar desinstalación",
       "copy_command": "Copiar comando",
-      "cron_yes": "Cron: sí",
+      "cron_yes": "Ejecutarse según un horario",
       "desktop_app_hint": "Se puede activar desde aquí, pero la ventana propia de la app necesita la app de escritorio de {{productName}}.",
       "details": "Detalles",
       "disable": "Desactivar",
@@ -8722,7 +8744,7 @@
       "memory_value": "Memoria: {{value}}",
       "memory_yes": "Memoria: sí",
       "min_product_version": "{{productName}} mín.: v{{version}}",
-      "network_yes": "Red: sí",
+      "network_yes": "Usar la red",
       "hidden_sessions_desc": "Los chats que crea como chats privados propios quedan fuera de tu barra lateral y tu lista de sesiones; ábrelos desde la página de la app. Sus otros chats siguen listados bajo la app. Las aprobaciones y preguntas de los chats ocultos te siguen llegando.",
       "next": "Siguiente",
       "once_launched_the_app_will_automatically_connect": "Una vez iniciada, la app se conectará automáticamente a esta instancia de {{productName}} y aparecerá en Apps.",
@@ -8751,7 +8773,7 @@
       "screenshots": "Capturas de pantalla",
       "self_managed": "Autogestionada",
       "starting_install": "Iniciando la instalación…",
-      "storage_yes": "Almacenamiento: sí",
+      "storage_yes": "Guardar datos propios",
       "sync": "Sincronizar",
       "sync_app_from_its_source_directory": "Sincronizar la app desde su directorio de origen",
       "trust_repository_and_update": "Confiar en el repositorio y actualizar",
@@ -10196,7 +10218,8 @@
         "tool_call_blocked": "Llamada de herramienta bloqueada",
         "tool_stopped_responding": "La herramienta dejó de responder",
         "turn_interrupted": "Turno interrumpido",
-        "turn_stalled": "Turno estancado"
+        "turn_stalled": "Turno estancado",
+        "wake_up": "Activación programada"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Cambia tu paleta de colores en los ajustes de Visualización",
@@ -12822,6 +12845,10 @@
       "keep_sign_in_how": "Con el botón, abre el ajuste de inicio de sesión con {{productName}} y asegúrate de que esté activado.",
       "run_on_kiro_agent_how": "En Configuración → {{tab}}, elige Kiro Agent.",
       "google_client_how": "Elige «{{type}}», añade cada dirección en «{{field}}» y marca «{{option}}»."
+    },
+    "connectPage": {
+      "no_handler": "Esta versión de {{productName}} no puede abrir este enlace. Actualiza {{productName}} y vuelve a abrir el enlace.",
+      "link_used": "Este enlace de conexión ya se usó o está incompleto. Vuelve a abrir el enlace desde la aplicación que lo envió."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",
@@ -19095,9 +19122,9 @@
           "turn_all_off": "Desactivar todos",
           "turn_all_on": "Activar todos",
           "all_off_title": "¿Desactivar todos los comandos de la nube irreversibles?",
-          "all_off_body": "Estos {{number}} comandos se ejecutarán sin tarjeta en todos los chats, también en los modos Normal y Confianza. Puedes volver a activar filas aquí una a una, o todas a la vez con Activar todos.",
+          "all_off_body": "Los comandos de estas {{number}} filas seguirán entonces tus ajustes de aprobación, como cualquier otro comando. Puedes volver a activar filas aquí una a una, o todas a la vez con Activar todos.",
           "cancel": "Cancelar",
-          "all_off_notice": "Todos desactivados: estos comandos se ejecutan sin tarjeta. Vuelve a activar una fila abajo o usa Activar todos.",
+          "all_off_notice": "Todos desactivados: un comando sigue tus ajustes de aprobación, como cualquier otro, hasta que vuelvas a activar su fila abajo o uses Activar todos.",
           "switch_label": "Preguntar antes",
           "allows_title": "Permitidos por ti",
           "allow_exact": "Este comando exacto",
@@ -20554,6 +20581,7 @@
         "woke": "Último mensaje {{when}}",
         "last_check_failed": "La última revisión falló",
         "paused_needs_access": "Necesita tu inicio de sesión o tu permiso",
+        "paused_program_missing": "Falta un programa que necesita o no se puede ejecutar",
         "paused_target_gone": "Su chat, Bot o agente ya no existe",
         "paused_by_hand": "Pausada a mano",
         "paused_after_failures": "Pausada tras fallos",
@@ -22228,6 +22256,7 @@
       "staged_many": "{{count}} cambios sin aplicar",
       "staged_other": "{{count}} cambios sin aplicar",
       "saved_not_in_chats": "Guardado. Los chats nuevos lo tienen. Un chat abierto puede necesitar un reinicio para tenerlo.",
+      "change_restarts_chats": "Añadir, quitar, activar o desactivar un servidor puede reiniciar tus chats abiertos. Un chat que está respondiendo se reinicia cuando termina su respuesta, pero sus llamadas en curso a servidores compartidos pueden fallar.",
       "later": "Más tarde",
       "restart_hint": "¿Cambiaste tú un archivo de configuración? Reinicia los chats abiertos para usarlo.",
       "remove_title": "¿Quitar {{name}}?",
@@ -22633,6 +22662,9 @@
       "open_session": "Abrir sesión",
       "new_chat_with": "Nuevo chat con {{name}}",
       "session_closed": "Sesión cerrada.",
+      "session_closed_tasks_stopped_one": "Sesión cerrada. Se detuvo {{count}} tarea en segundo plano en ejecución.",
+      "session_closed_tasks_stopped_many": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
+      "session_closed_tasks_stopped_other": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
       "undo_close": "Deshacer"
     },
     "channelOrigin": {
@@ -24170,6 +24202,7 @@
       "state_failed": "No se pudo conectar con {{productName}}",
       "allow_mic": "Permite el micrófono en Configuración",
       "busy": "Sigue con la solicitud anterior",
+      "start_helper": "¿Iniciar un ayudante: {{task}}?",
       "not_taken": "Espera a que este chat esté libre y vuelve a enviar.",
       "not_taken_editor": "Termina de editar el mensaje en espera en el chat y vuelve a enviar.",
       "not_taken_stopping": "Espera un momento y vuelve a enviar.",
