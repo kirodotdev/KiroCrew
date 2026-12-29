@@ -111,7 +111,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   // fall into once per release.
   let label = i18nT('components.updatePill.update_available')
   let Icon = Download
-  let failed = false
+  let failure = ''
   if (desktop?.state === 'downloading' && desktop.stage === 'preparing') {
     // The bytes are here and Windows unpacks them, in the About card's own words.
     label = i18nT('pages.settings.aboutPanel.install_stage_preparing')
@@ -126,8 +126,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     label = i18nT('components.updatePill.installing')
     Icon = RefreshCw
   } else if (installFailed) {
-    label = i18nT('components.updatePill.did_not_install')
-    failed = true
+    label = failure = i18nT('components.updatePill.did_not_install')
   } else if (desktop?.state === 'downloaded' || restartReady) {
     label = i18nT('components.updatePill.update_ready')
     Icon = RefreshCw
@@ -142,9 +141,10 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   }
 
   // No hand-off: this sits inside the control that opens Settings › About,
-  // whose own notice of the failure asks the agent.
-  const status = (labelClass: string, size: number) => failed
-    ? <ErrorNotice variant="inline" announce={false} message={label} className="min-w-0" messageClassName={labelClass} />
+  // whose own notice of the failure asks the agent. Not announced from here: the
+  // control's name hides its contents, so the status span beside it speaks.
+  const status = (labelClass: string, size: number) => failure
+    ? <ErrorNotice variant="inline" announce={false} message={failure} className="min-w-0" messageClassName={labelClass} />
     : <><Icon size={size} className="lucide-inline shrink-0" /><span className={labelClass}>{label}</span></>
 
   if (variant === 'menu-item') {
@@ -170,9 +170,11 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   }
 
   return (
-    // An in-page hint, not a native `title`: the pill sits in the desktop
-    // window's drag band, where a `title` never paints.
-    <HoverTip label={showLabel || failed ? label : i18nT('components.updatePill.open_update_settings')}>
+    <>
+    {failure && <span role="status" className="sr-only">{failure}</span>}
+    {/* An in-page hint, not a native `title`: the pill sits in the desktop
+        window's drag band, where a `title` never paints. */}
+    <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
     <button
       type="button"
       data-testid="update-pill"
@@ -191,5 +193,6 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
       {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
     </button>
     </HoverTip>
+    </>
   )
 }

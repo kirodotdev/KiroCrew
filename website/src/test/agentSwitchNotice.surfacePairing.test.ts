@@ -69,6 +69,8 @@ const SIBLING_LIVE: Record<string, string> = {
   // The top bar's offline notice; the connection dot's sr-only status span announces the cause.
   // `gatewayStatusAnnounce` is the cause, blank only while a relay Crew window's centre view speaks.
   'shell/topbar/shellHeader.tsx': 'gatewayStatusAnnounce',
+  // The update pill's failed install: the button's own name hides what is in it.
+  'components/UpdatePill.tsx': 'failure',
 }
 
 describe('nothing sets a silenced in-place error except through the helper', () => {
