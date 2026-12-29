@@ -306,6 +306,33 @@ def test_a_persons_stop_that_did_not_happen_is_taken_back(wired, monkeypatch, _f
     assert len(notes) == 2 and "it still runs" in notes[1]
 
 
+def test_a_failed_stop_all_sends_one_note_for_every_job_that_still_runs(
+    wired, monkeypatch, _fresh_store
+):
+    """The person's reply waits for the note, and an engine that does not answer lets each
+    note wait its whole limit: one a job would add up."""
+    state, slot = wired
+    for job in ("a", "b", "c"):
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "c", status=bt.STATUS_COMPLETED)
+        raise bt.JobCallError("no answer", timed_out=True)
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key})
+    request["is_dashboard_user"] = True
+    asyncio.run(routes.api_background_task_cancel_all(request))
+
+    assert len(notes) == 2
+    assert "(a)" in notes[1] and "(b)" in notes[1] and "(c)" not in notes[1]
+    assert "they still run" in notes[1]
+
+
 def test_cancel_all_refuses_where_one_cancel_would(wired, monkeypatch, _fresh_store):
     """The preview off, a backend without cancel, no session and an engine error each
     answer as the one-task cancel does, and none of them reaches the engine."""

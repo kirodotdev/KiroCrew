@@ -53,10 +53,7 @@ _STOP_NOTE = (
     '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
     "and say why."
 )
-_STOP_FAILED_NOTE = (
-    'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
-    "not report it as stopped."
-)
+_STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
 _PERSON_STOP_NOTE = (
     "A person stopped {jobs} on purpose. Do not start {it} again, nor the same command another "
     "way, unless they ask. If you mention the stop, say that they stopped {it}."
@@ -221,11 +218,26 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
     await _tell(provider, session_id, task.id, _STOP_NOTE.format(notice=said, job=task.id))
 
 
-async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundTask) -> None:
-    """Tell the model that the stop it was told of did not happen."""
-    said = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
-    text = _STOP_FAILED_NOTE.format(description=said, job=task.id)
-    await _tell(provider, session_id, task.id, text)
+def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
+    """*tasks* as a note names them: what each one is, with its id."""
+    names = [f'"{bt.one_line(t.description or t.id, bt.DESCRIPTION_MAX)}" ({t.id})' for t in tasks]
+    jobs = "the background job" if len(names) == 1 else "the background jobs"
+    return f"{jobs} {bt.one_line(', '.join(names), _NOTICE_MAX)}"
+
+
+async def tell_model_failed(provider: Any, session_id: str, *tasks: bt.BackgroundTask) -> None:
+    """Tell the model that the stop of *tasks* it was told of did not happen.
+
+    One note for all of them: each note can wait its whole limit on an engine that does not
+    answer, and the person waits for their reply meanwhile.
+    """
+    one = len(tasks) == 1
+    text = _STOP_FAILED_NOTE.format(
+        jobs=_named(tasks),
+        still_runs="it still runs" if one else "they still run",
+        it="it" if one else "them",
+    )
+    await _tell(provider, session_id, tasks[0].id, text)
 
 
 def asked_by_person(request: Any) -> bool:
@@ -247,22 +259,17 @@ async def tell_model_person_stop(provider: Any, tasks: Sequence[bt.BackgroundTas
     session_id = bt.provider_session(provider)[0]
     if not stopped or not session_id:
         return
-    named = [
-        f'"{bt.one_line(t.description or t.id, bt.DESCRIPTION_MAX)}" ({t.id})' for t in stopped
-    ]
-    one = len(stopped) == 1
-    jobs = f"the background job{'' if one else 's'} {bt.one_line(', '.join(named), _NOTICE_MAX)}"
-    text = _PERSON_STOP_NOTE.format(jobs=jobs, it="it" if one else "them")
+    it = "it" if len(stopped) == 1 else "them"
+    text = _PERSON_STOP_NOTE.format(jobs=_named(stopped), it=it)
     await _tell(provider, session_id, stopped[0].id, text)
 
 
 async def tell_model_still_runs(provider: Any, tasks: Sequence[bt.BackgroundTask]) -> None:
-    """Tell the model of each of *tasks* a person's stop did not reach and that still runs."""
+    """Tell the model which of *tasks* a person's stop did not reach and that still run."""
     session_id = bt.provider_session(provider)[0]
-    for task in tasks:
-        now = bt.STORE.get(session_id, task.id) if session_id else None
-        if now is not None and now.status == bt.STATUS_RUNNING and now.stop_reason is None:
-            await tell_model_failed(provider, session_id, now)
+    known = [bt.STORE.get(session_id, task.id) for task in tasks] if session_id else []
+    if still := [t for t in known if t and t.status == bt.STATUS_RUNNING and t.stop_reason is None]:
+        await tell_model_failed(provider, session_id, *still)
 
 
 async def stop_for_person(

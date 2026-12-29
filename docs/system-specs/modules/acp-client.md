@@ -5482,8 +5482,9 @@ with background jobs on read such a turn. Design record:
   thread's `!jobs stop` (`stop_for_person`). Only a dashboard user's own request counts
   (`asked_by_person`): an app's call and an agent's, which carries the internal secret, send
   no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
-  is never called a person's. A job the engine refused to stop, or did not answer for, and
-  that still runs gets the second note above.
+  is never called a person's. The jobs the engine refused to stop, or did not
+  answer for, and that still run get the second note above, one for all of them: the reply
+  to the person waits for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client
