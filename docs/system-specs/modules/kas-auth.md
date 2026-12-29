@@ -971,6 +971,11 @@ machine-mode, workload-identity or API-key engine keeps its error.
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
 | No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
 
+With Runtime Fabric on, the second row also closes every engine served the refused token
+to new chats (`kas_refused_engines_fabric.close_to_new_chats`), so the turn's next engine
+asks for its token after the renewal. A chat already on such an engine stays until its own
+turn is refused.
+
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
 When the engine did (`forceRefresh` above), the callback records the new token
