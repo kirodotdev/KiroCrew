@@ -71,6 +71,28 @@ async function tickPolls(n: number) {
 }
 
 describe('McpRowSignIn', () => {
+  it.each([
+    ['minting', 401, 'stale_session_reauth'],
+    ['authorize', 403, 'owner_only'],
+  ] as const)('stops the %s poll when the owner gate refuses the read', async (phase, status, code) => {
+    mockApi.connectionsMint.mockResolvedValue({ state: 'minting' })
+    if (phase === 'authorize') {
+      mockApi.connectionsMintState.mockResolvedValueOnce({ state: 'waiting', oauth_url: 'https://example.com/approve' })
+    }
+    mockApi.connectionsMintState.mockRejectedValue(new ApiError(status, 'Refused', JSON.stringify({ code })))
+    render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await flush()
+    if (phase === 'authorize') {
+      await tickPolls(1)
+      expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
+    }
+    await tickPolls(2)
+    expect(screen.getByRole('alert')).toHaveTextContent(/owner/i)
+    expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
+    expect(mockApi.connectionsMintState).toHaveBeenCalledTimes(phase === 'authorize' ? 2 : 1)
+  })
+
   it('signs in to an owner-configured server by its name, never through the provider routes', async () => {
     mockApi.connectionsMintServer.mockResolvedValue({ ok: true, slug: 'docsServer', state: 'minting', token: 't1' })
     mockApi.connectionsMintServerState.mockResolvedValue({

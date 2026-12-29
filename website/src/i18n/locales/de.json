@@ -14630,6 +14630,7 @@
         "switch_all": "Alle schalten",
         "sign_in": "Anmelden",
         "sign_in_authorize": "{{name}} autorisieren",
+        "sign_in_link_owner_only": "Melde dich als Dashboard-Inhaber an, um den Genehmigungslink zu sehen.",
         "sign_in_mint_failed": "Die Anmeldung konnte nicht gestartet werden. Erneut versuchen.",
         "sign_in_preparing": "Anmeldung wird vorbereitet…",
         "sign_in_again": "Erneut anmelden",

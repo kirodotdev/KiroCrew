@@ -1482,7 +1482,7 @@ announceCallerChange(callerChanged)
 /** Bumped when only the mint-state reads may answer another caller: a mint-state
  *  refusal is kept only if neither generation moved while its request was out. */
 let mintStateGeneration = 0
-const isMintStateRead = (input: string) => input.startsWith(mintStateUrl(''))
+const isMintStateRead = (input: string) => input.startsWith(mintStateUrl('?'))
 
 /** The mint-state reads (and only they) may answer another caller now: drop their
  *  kept refusals and tell this document's Connections page. */

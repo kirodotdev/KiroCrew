@@ -6,7 +6,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, api, type ConnectionMintState } from '../../api/client'
+import { ownerGateRefusal } from '../../api/apiError'
+import { api, type ConnectionMintState } from '../../api/client'
 import { CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGED_EVENT } from '../../api/callerChannel'
 import { frontUntilRead } from '../../api/readGate'
 import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
@@ -84,23 +85,6 @@ export function without<T>(current: BySlug<T>, slugs: readonly string[]): BySlug
   return next
 }
 
-/** Which owner-gate answer refused the mint feed, read from the body code alone:
- *  the gate's 403 `owner_only` (not a lapsed session's 403, which carries
- *  `X-Auth-Required`) or its 401 `stale_session_reauth`. Any other failure is
- *  not this refusal and keeps the feed polling. */
-function ownerGateRefusal(error: unknown): 'owner_only' | 'stale' | null {
-  if (!(error instanceof ApiError)) return null
-  let code: unknown
-  try {
-    code = (JSON.parse(error.body) as { code?: unknown } | null)?.code
-  } catch {
-    return null
-  }
-  if (error.status === 403 && !error.authRequired && code === 'owner_only') return 'owner_only'
-  if (error.status === 401 && code === 'stale_session_reauth') return 'stale'
-  return null
-}
-
 export function useConnectionsPageState(servicesEnabled: boolean) {
   const queryClient = useQueryClient()
   /** Pending connect attempts. `kind` decides Cancel semantics (only a
@@ -158,7 +142,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
   // awaiting_consent verdicts.
   const {
     data: statusBySlug = NO_STATUS, isError: statusIsError, isLoading: statusLoading, isFetchedAfterMount: statusFetched,
-    isSuccess: statusSucceeded,
+    isSuccess: statusSucceeded, dataUpdatedAt: statusUpdatedAt,
   } = useQuery<BySlug<ConnectionStatusRow>>({
     queryKey: ['connections-status'],
     queryFn: async ctx => {
@@ -241,20 +225,21 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
    *  caller-change event), for the provider whose own Connect passed the gate
    *  (the POST passed the same gate), and, for a 403, once when that provider's
    *  sign-in waits again. Never on a timer. */
-  const [refusedMintReads, setRefusedMintReads] = useState<BySlug<true>>({})
-  const [mintFeedStale, setMintFeedStale] = useState(false)
+  const [refusedMintReads, setRefusedMintReads] = useState<BySlug<number>>({})
+  const [staleAfterRead, setStaleAfterRead] = useState<number | null>(null)
   const askingSlugs = useMemo(
-    () => (mintFeedStale ? [] : waitingSlugs.filter(slug => !refusedMintReads[slug])),
-    [mintFeedStale, waitingSlugs, refusedMintReads],
+    () => (staleAfterRead !== null ? [] : waitingSlugs.filter(slug => refusedMintReads[slug] === undefined)),
+    [staleAfterRead, waitingSlugs, refusedMintReads],
   )
   /** Caller changes heard while mounted: a refusal answered to a read that a
    *  caller change overtook was meant for the old caller, so it stops nothing. */
   const callerChangesRef = useRef(0)
+  const [callerGeneration, setCallerGeneration] = useState(0)
   useEffect(() => {
     const callerChanged = () => {
-      callerChangesRef.current += 1
+      setCallerGeneration(++callerChangesRef.current)
       setRefusedMintReads(current => (Object.keys(current).length ? {} : current))
-      setMintFeedStale(false)
+      setStaleAfterRead(null)
     }
     window.addEventListener(CALLER_CHANGED_EVENT, callerChanged)
     window.addEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
@@ -268,7 +253,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
    *  its kept refusal), and a stale-session stop ends. */
   const ownMintStarted = useCallback((slug: string) => {
     setRefusedMintReads(current => without(current, [slug]))
-    setMintFeedStale(false)
+    setStaleAfterRead(null)
   }, [])
   // A provider that stops waiting forgets its 403, so its next sign-in asks once.
   useEffect(() => {
@@ -276,15 +261,16 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     if (gone.length) setRefusedMintReads(current => without(current, gone))
   }, [refusedMintReads, waitingSlugs])
   const { data: mintByServer = {} } = useQuery<BySlug<ConnectionMintState>>({
-    queryKey: ['connections-mint', askingSlugs],
+    queryKey: ['connections-mint', askingSlugs, callerGeneration],
     queryFn: async () => {
       const callerChanges = callerChangesRef.current
       const states = await Promise.all(
         askingSlugs.map(slug => api.connectionsMintState(slug).catch((error: unknown) => {
           const by = ownerGateRefusal(error)
           if (by && callerChanges === callerChangesRef.current) {
-            if (by === 'stale') setMintFeedStale(true)
-            else setRefusedMintReads(current => ({ ...current, [slug]: true }))
+            const readsBefore = statusReadsStarted
+            if (by === 'stale') setStaleAfterRead(readsBefore)
+            else setRefusedMintReads(current => ({ ...current, [slug]: readsBefore }))
           }
           return undefined
         })),
@@ -300,6 +286,19 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     // provider, flashing a previous attempt's URL that no listener can redeem.
     gcTime: 0,
   })
+
+  // A refused local wait now belongs to the status feed. Keep the wait until a
+  // read started after refusal returns: cached status can predate the Connect.
+  const statusRead = statusUpdatedAt ? statusReadOf.get(statusBySlug) ?? 0 : 0
+  useEffect(() => {
+    const handedOff = Object.keys(locallyWaiting).filter(slug => {
+      const before = staleAfterRead ?? refusedMintReads[slug]
+      return before !== undefined && statusRead > before
+    })
+    if (!handedOff.length) return
+    setReloadWaits(current => ({ ...current, ...Object.fromEntries(handedOff.map(slug => [slug, true as const])) }))
+    setLocallyWaiting(current => without(current, handedOff))
+  }, [locallyWaiting, refusedMintReads, staleAfterRead, statusRead])
 
   /** Latched by the premint effect below, so one page visit warms once. */
   const premintFiredRef = useRef(false)

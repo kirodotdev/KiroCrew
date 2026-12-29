@@ -7,26 +7,13 @@
 // makes; the McpTab stub follows ConnectionsPage.signInRefusal.test.tsx.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, within } from '@testing-library/react'
+import { ApiError } from '../api/apiError'
 import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 
-const { ApiError, calls, impl } = vi.hoisted(() => {
-  class ApiError extends Error {
-    status: number
-    body: string
-    authRequired: boolean
-    constructor(status: number, message: string, body = '', authRequired = false) {
-      super(message)
-      this.name = 'ApiError'
-      this.status = status
-      this.body = body
-      this.authRequired = authRequired
-    }
-  }
-  return { ApiError, calls: [] as string[], impl: {} as Record<string, (...a: unknown[]) => unknown> }
-})
+const { calls, impl } = vi.hoisted(() => ({ calls: [] as string[], impl: {} as Record<string, (...a: unknown[]) => unknown> }))
 
-vi.mock('../api/client', () => ({
-  ApiError,
+vi.mock('../api/client', async () => ({
+  ApiError: (await import('../api/apiError')).ApiError,
   api: new Proxy({}, {
     get: (_t, name: string) => (...a: unknown[]) => {
       calls.push(name)
@@ -40,7 +27,7 @@ vi.mock('../pages/overview/McpTab', () => ({
   default: () => null,
 }))
 
-import { mount, card, server, SIGN_IN } from './ConnectionsPage.coverageTestUtils'
+import { mount, card, deferred, server, SIGN_IN } from './ConnectionsPage.coverageTestUtils'
 
 const OWNER_ONLY = '{"error": "owner authorization required", "code": "owner_only"}'
 const STALE = '{"error": "this session predates the configured owner; sign in again", "code": "stale_session_reauth"}'
@@ -107,6 +94,49 @@ afterEach(() => {
 })
 
 describe('the mint feed for a session the owner gate refuses', () => {
+  it('drops the previous caller’s link even if its outstanding read finishes later', async () => {
+    const previous = deferred<typeof WAITING>()
+    const current = deferred<typeof WAITING>()
+    const read = vi.fn().mockResolvedValueOnce(WAITING).mockReturnValueOnce(previous.promise).mockReturnValue(current.promise)
+    gateway({ connectionsMintState: read })
+    mount()
+    await step(100)
+    await step(100)
+    expect(link()).not.toBeNull()
+    await step(2_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    act(() => { window.dispatchEvent(new Event(CALLER_CHANGED_EVENT)) })
+    expect(link()).toBeNull()
+    previous.resolve(WAITING)
+    await step(100)
+    expect(link()).toBeNull()
+  })
+
+  it.each(Object.entries(REFUSALS))('settles a local wait from status after %s without cancelling it', async (_label, refusal) => {
+    let status = 'not_connected'
+    gateway({
+      connectionsStatus: async () => ({ connections: [{ slug: 'github', status, grantPresent: false }] }),
+      connectionsMint: async () => {
+        status = 'awaiting_consent'
+        return { ok: true, slug: 'github', state: 'minting', token: 'tokG' }
+      },
+      connectionsMintState: async () => { throw refusal() },
+    })
+    mount()
+    await step(100)
+    fireEvent.click(within(card('github')).getByRole('button', { name: SIGN_IN }))
+    await step(100)
+    await step(100)
+    expect(mintStateCalls()).toBe(1)
+    expect(card('github')).toHaveAttribute('data-state', 'waiting-for-approval')
+    await step(30_000)
+    expect(card('github')).toHaveAttribute('data-state', 'waiting-for-approval')
+    status = 'not_connected'
+    await step(30_000)
+    expect(card('github')).not.toHaveAttribute('data-state', 'waiting-for-approval')
+    expect(calls).not.toContain('connectionsCancel')
+  })
+
   it.each(Object.entries(REFUSALS))('stops after %s and asks nothing more while the tab is hidden, shown or peeked at', async (_label, refusal) => {
     gateway({ connectionsMintState: () => Promise.reject(refusal()) })
     mount()
