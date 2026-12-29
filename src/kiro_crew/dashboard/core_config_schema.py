@@ -91,7 +91,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.config.service_sections import LOW_BATTERY_PCT_MAX, ON_BATTERY_MODES
 from kiro_crew.config.strands_providers import validate_strands_providers_patch
 from kiro_crew.context_management import RESULT_FILE_MAX_BYTES
-from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+from kiro_crew.dashboard.core_config_models import _validate_role_model
 from kiro_crew.decision_model_id import MODEL_ID_RE as _DECISION_MODEL_ID_RE
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
@@ -484,6 +484,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.update_reminders": {"type": "bool"},
     "dashboard.smart_notification": {"type": "bool"},
     "dashboard.smart_notification_remote_crews": {"type": "bool"},
+    # Learning from answers on Bots' notes (notifications/bot_rules.py), read per
+    # delivery from the live config; off by default.
+    "dashboard.note_feedback": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -1003,7 +1006,20 @@ def _editable_config_spec(path_key: object) -> dict | None:
             if parts[2] == "auto_update":
                 return _APP_AUTO_UPDATE_SPEC
         # The Advanced page's schema-derived rule, for a key with no curated one.
-        from kiro_crew.dashboard.handlers.config_all_settings import generic_spec
+        from kiro_crew.dashboard.config_all_settings import generic_spec
 
         return generic_spec(path_key)
     return spec
+
+
+# Keys a caller may reasonably try to PATCH that have a dedicated endpoint whose
+# side effects the generic config write cannot reproduce. Naming the endpoint turns
+# a dead end ("field not editable") into a next step.
+_MOVED_CONFIG_FIELDS: dict[str, str] = {
+    "agent.apps_allow_third_party": (
+        "agent.apps_allow_third_party is not editable here because turning it off "
+        "must also stop the third-party app code it was admitting. Use "
+        "PUT /api/security/trusted-apps/allow-all, which runs that teardown and "
+        "reports anything it could not stop."
+    ),
+}

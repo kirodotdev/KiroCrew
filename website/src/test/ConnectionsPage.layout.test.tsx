@@ -418,6 +418,22 @@ describe('the panel', () => {
     expect(gateway.mcpToolGrantSet.mock.invocationCallOrder[0]).toBeLessThan(gateway.mcpApply.mock.invocationCallOrder[0])
   })
 
+  it('says Always allow for a tool the default agent runs unasked; Off keeps that grant and Ask takes it away', async () => {
+    setServers([row('notion', { tools: ['search'] })])
+    gateway.mcpToolGrants.mockResolvedValue({ grants: [], refusal: '', agentAllows: ['*'], askRefusal: '' })
+    mount()
+    const search = await within(await openPanel('notion')).findByRole('combobox', { name: 'Approval for search' })
+    await waitFor(() => expect(search).toHaveValue('always'))
+
+    fireEvent.change(search, { target: { value: 'off' } })
+    await waitFor(() => expect(gateway.mcpApply).toHaveBeenCalled())
+    expect(gateway.mcpToolGrantSet).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(search).not.toHaveAttribute('aria-busy'))
+    fireEvent.change(search, { target: { value: 'ask' } })
+    await waitFor(() => expect(gateway.mcpToolGrantSet.mock.calls).toEqual([['@notion/search', false]]))
+  })
+
   it.each([
     ['refused', { results: [{ name: 'notion', error: 'invalid name' }] }, 'Try again. search was not changed.'],
     ['saved but not followed by new chats', { results: [{ name: 'notion' }], rebuild: { ok: false } }, 'Saved, but this copy of Kiro Crew could not update the agent config'],
@@ -456,6 +472,21 @@ describe('the panel', () => {
     await waitFor(() => expect(gateway.mcpApply).toHaveBeenCalledWith([{ name: 'notion', toolOverrides: { search: true } }]))
     expect(gateway.mcpToolGrantSet.mock.calls).toEqual([['@notion/search', false]])
     expect(gateway.mcpToolGrantSet.mock.invocationCallOrder[0]).toBeLessThan(gateway.mcpApply.mock.invocationCallOrder[0])
+  })
+
+  it('leaves a tool off when another setting would still let it run without asking', async () => {
+    setServers([row('notion', { tools: ['search'], disabledTools: ['search'] })])
+    const allowed = { grants: [{ ref: '@notion/search' }], agentAllows: ['*'], askRefusal: 'allowed_elsewhere' }
+    gateway.mcpToolGrants.mockResolvedValue(allowed)
+    gateway.mcpToolGrantSet.mockResolvedValue({ ...allowed, grants: [] })
+    mount()
+    const panel = await openPanel('notion')
+    const search = await within(panel).findByRole('combobox', { name: 'Approval for search' })
+    await waitFor(() => expect(within(search).getByRole('option', { name: 'Ask' })).toBeEnabled())
+    fireEvent.change(search, { target: { value: 'ask' } })
+    expect(await within(panel).findByRole('alert')).toBeInTheDocument()
+    expect(gateway.mcpToolGrantSet.mock.calls).toEqual([['@notion/search', false]])
+    expect(gateway.mcpApply).not.toHaveBeenCalled()
   })
 
   it('names the file that switches a tool off, and offers no choice that cannot turn it on', async () => {
@@ -499,6 +530,28 @@ describe('the panel', () => {
     expect(details).not.toHaveTextContent('Can read and write')
     // The gateway refuses to share a token connection with Kiro CLI.
     expect(within(details).getAllByRole('switch').map(item => item.getAttribute('aria-label'))).toEqual(['On in Kiro Crew'])
+  })
+
+  it('checks a token connection with the token, not through the Kiro CLI', async () => {
+    setServers([row('github')])
+    setStatus([{ slug: 'github', status: 'connected', grantPresent: true, authKind: 'token', accessTokenSupported: true }])
+    gateway.mcpProbeOne.mockResolvedValue(row('github', { status: 'error', error: 'HTTP 401' }))
+    mount()
+    fireEvent.click(within(await openPanel('github')).getByRole('button', { name: 'Check now' }))
+    await waitFor(() => expect(gateway.mcpProbeOne).toHaveBeenCalledWith('github'))
+    expect(gateway.connectionsTest).not.toHaveBeenCalled()
+    await waitFor(() => expect(statusOf('github')).toHaveTextContent('Sign in needed'))
+    expect(card('github')).not.toHaveTextContent('Action failed')
+  })
+
+  it('says so when a token connection offers no tools', async () => {
+    setServers([row('github')])
+    setStatus([{ slug: 'github', status: 'connected', grantPresent: true, authKind: 'token', accessTokenSupported: true }])
+    gateway.mcpProbeOne.mockResolvedValue(row('github', { tools: [] }))
+    mount()
+    fireEvent.click(within(await openPanel('github')).getByRole('button', { name: 'Check now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offered no tools to inspect')
+    expect(screen.queryByText('Connection is healthy.')).toBeNull()
   })
 
   it('names no sign-in date while the sign-in does not work', async () => {

@@ -85,9 +85,11 @@ The electron-builder configuration lives in
   last usable value, so a later start without a usable one keeps it while that
   file stays executable.
   An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
-  because `env` would read that path as an assignment. The full paths of `env`
+  because `env` would read that path as an assignment. One whose path contains
+  `%` is started through `/usr/bin/env` too, with or without the variable: GLib
+  refuses an entry whose program has a `%`. The full paths of `env`
   and `sh` come from the fixed system folders, never from the `PATH`; when one
-  that the line needs is not there, the launcher is written without the variable.
+  that the line needs is not there, the line starts with the AppImage itself.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
@@ -1721,7 +1723,8 @@ in-tree notes record that ordering from real windows: `.host-drag-strip`
 elements rendered after a remote pane's iframe re-add drag where the iframe's
 blanket `no-drag` took it away (`InstancesViewport`), and a full-width `drag`
 block following a `no-drag` button swallowed that button's lower half in the
-companion panel (`PanelCard`). Chromium contracts none of this, which is why the
+Crew Companion's old in-tree panel card (removed in #60619; the panel now ships
+from the app's own repository). Chromium contracts none of this, which is why the
 check below is manual.
 
 **The exemption list is document-wide on purpose.** `app-region` is resolved
@@ -1924,10 +1927,12 @@ two failed runs still give `null`. The Windows owner probe
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
 still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
-of 5 s, which reject with how the last one failed. On macOS and Linux it first
-asks lsof about the app's own child alone, because that pid settles the mint
-whoever else listens and one process is several times faster to read than all of
-them; if the child is not the listener it is this snapshot.
+of 5 s, which reject with how the last one failed. On macOS it first asks lsof
+about the app's own child alone, because that pid settles the mint whoever else
+listens and one process is several times faster to read than all of them; if the
+child is not the listener it is this snapshot. On Linux it is this snapshot at
+once: `lsof -p` slows down with the open-file limit there and gets no answer in
+time when that limit is unbounded, as it is in many containers.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with

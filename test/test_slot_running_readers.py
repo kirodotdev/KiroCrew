@@ -172,6 +172,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
+                # The Crew API's stop asks what the dashboard's Stop asks: a turn holds
+                # the slot. Which turn it is, its open stream record says.
+                ("crew_api_chat_cancel.py", "_stopped"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -289,6 +292,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # slot while its bindings are read.
                 ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The context cap's idle check trims only a chat no turn runs in
+                # or has reserved, and reads it again under the switch lock.
+                ("chat_turn/context_cap.py", "_idle_cap_held"),
                 # The launch route lands an owed reset only while no turn holds
                 # or has reserved the chat, as the background start does.
                 ("handlers/kas_workflows.py", "_live_chat_provider"),

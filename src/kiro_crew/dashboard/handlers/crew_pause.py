@@ -599,9 +599,11 @@ def _flush_bot_wakes(state: Any, root: str) -> None:
     slot = state.get_slot(root)
     if slot is None:
         return
-    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard import mate_limited_reports, mate_thread_wakes
 
     if mate_thread_wakes.is_crewmate_thread(slot):
+        # A person's Resume asks, as a turn end does, for a batch a usage limit held.
+        mate_limited_reports.ask_flush(state, root, slot)
         mate_thread_wakes.schedule_flush(state, root)
 
 

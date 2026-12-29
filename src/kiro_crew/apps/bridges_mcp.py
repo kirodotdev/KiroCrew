@@ -42,7 +42,6 @@ from kiro_crew.apps.interpreter import (
 )
 from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module_style_entry_point
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.env import emit_env
 from kiro_crew.executors import maintenance_executor
@@ -1040,9 +1039,16 @@ def _maybe_provision_backendless_deps(app_name: str, manifest: "AppManifest") ->
 
 
 def _register_mcp_servers(
-    app_name: str, manifest: AppManifest, live_port: int | None = None
+    app_name: str,
+    manifest: AppManifest,
+    live_port: int | None = None,
+    *,
+    declined: list[str] | None = None,
 ) -> list[str]:
     """Register app-provided MCP servers into Kiro Crew's agent config.
+
+    ``declined``, when supplied, receives the app's name when nothing was written because
+    another data home owns the shared agent spec, which an empty answer alone does not say.
 
     Uses ``{app_name}:{server_name}`` namespace to avoid collisions. HTTP MCP urls have
     their port rewritten to the backend's live allocated port (see
@@ -1182,6 +1188,8 @@ def _register_mcp_servers(
             "shared agent spec",
             app_name,
         )
+        if declined is not None:
+            declined.append(app_name)
         return []
     logger.log(
         logging.INFO if changed else logging.DEBUG,
@@ -1341,9 +1349,9 @@ def _shared_mcp_names() -> tuple[str, ...]:
         SHARED_MCP_NAMES,
         _LEGACY_SHARED_MCP_PATH,
         lambda: tuple(
-            loads_mcp_config(_LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8")).get(
-                "mcpServers", {}
-            )
+            loads_mcp_config(
+                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
+            ).get("mcpServers", {})
         ),
         weight=lambda names: sum(map(len, names)),
     )
@@ -1371,14 +1379,21 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
         # rename. It is a DIFFERENT sidecar than _mcp_lock's default (that guards
         # kirocrew.json), so pass the legacy path explicitly.
         with _mcp_lock(target=_LEGACY_SHARED_MCP_PATH):
-            data = loads_mcp_config(_LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"))
+            data = loads_mcp_config(
+                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
+            )
             servers = data.get("mcpServers", {})
             stale = [k for k in servers if k.startswith(prefix)]
             if not stale:
                 return 0
             for k in stale:
                 del servers[k]
-            atomic_write(_LEGACY_SHARED_MCP_PATH, json.dumps(data, indent=2) + "\n")
+            # Through mcp_cleanup's writer of the same file: it keeps the file's mode
+            # and POSIX ACL, replaces a symlink's target and refuses a file another
+            # user owns. Imported here so the facade serves no extra module names.
+            from kiro_crew.mcp_cleanup import _replace_mcp_json
+
+            _replace_mcp_json(json.dumps(data, indent=2) + "\n", _LEGACY_SHARED_MCP_PATH)
         logger.info("Scrubbed %d legacy shared MCP entry(ies) for app %s", len(stale), app_name)
         return len(stale)
     except Exception as exc:  # noqa: BLE001 — cleanup must never block deregistration

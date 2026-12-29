@@ -74,6 +74,7 @@ from kiro_crew.sandbox_unavailable import (
     _allow_unsandboxed_exec,
     _classify_unavailable,
     _config_not_read,
+    _config_unread_cause,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
@@ -1047,6 +1048,14 @@ def wrap_argv(
     #
     # The passthrough tiers above return before this point, which is deliberate: with no
     # sandbox at all Crew claims no seal, so there is nothing here to be bypassed.
+    #
+    # The warning is this spawn's first read under the data home, so the bounded check the
+    # launchers make runs first: a data home or hooks folder on a share that stopped
+    # answering refuses the spawn here instead of holding it with no deadline.
+    from kiro_crew import sandbox_seals  # call time: the data home as the warning reads it
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(sandbox_seals.config_dir()))
     _warn_aliased_strict_leaves()
 
     # macOS sandbox mutual exclusion: kiro-cli >= 2.13's internal sandbox cannot
@@ -1474,8 +1483,10 @@ def wrap_argv(
                     refusal = (
                         "Sandbox backend unavailable and Kiro Crew could not read "
                         f"{config_file} (or config.local.json), so it refuses "
-                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
-                        "the file readable, valid JSON (the gateway log says why after "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). "
+                    ) + (
+                        _config_unread_cause()
+                        or "Make the file readable, valid JSON (the gateway log says why after "
                         "'Failed to load config' or 'Config is not a JSON object'). "
                     )
                     if sys.platform == "win32":

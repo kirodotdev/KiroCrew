@@ -1789,8 +1789,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
-`MemberSessionRunner`) pass it as `owning_app`.
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
 background runtime, a review pool) gets the app as not known, which counts every `app`
@@ -2310,7 +2309,7 @@ Safety switches, whose owner-gated route audits each change before it is written
 
 **The Bot folder `~/.kiro/mates/agents` and its state files beside it** (`owners.json`, `revoked-approvals.json`, `tool-access.json`, `migrated.json`) sit on the same write-only tier, also under `KIRO_HOME`. Only gateway handlers write them, directly rather than through the tool gate, so the agent's file-edit tools are refused and reads are unchanged.
 
-**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
+**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, `~/.claude.json` and `~/.claude/plugins/`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config and its `plugin/`, `plugins/`, `tool/` and `tools/` directories, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json`, `extensions/`, `models.json` and `mcp.json`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, codex's `.codex/config.toml`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
 
 That residual matters for the same reason the whole gap did. Since
 `hooks.on_tool_call` runs **only** from the `EVENT_PERMISSION_REQUEST` branch (the
@@ -3189,6 +3188,7 @@ real arguments** the ACP event carries:
 - `tool_kind == "edit"` + `raw_params["path"]` → `filesystem.write`.
 - `tool_kind == "fetch"` + `raw_params["url"]` → `network.egress` (the host is
   extracted from the URL so the `host` matcher applies).
+- The generic path walk (`platform.tool_paths.target_paths`) reads a tool's arguments only under `path`, `file_path`, `filePath` and `targetFile` (`TARGET_PATH_KEYS`), at any depth. The `filesystem.*` ceilings (`classify_tool_args` through `tool_calls._tool_arg_paths`) and the sensitive-path floor (`gate_tiers._tier_param_paths`) read paths through it. Two other readers add targets: an edit's `edit_target_candidates` also takes the file a `patchText` header or the ACP diff block names (`classify_tool_args`, `gate_tiers._tier_write_protected`), and a batch read's Image entries are read as above. Any other argument key is not read, so a tool that names its file only there is not judged by that path.
 
 Because the item under test is that extracted host, a `host`-matcher pattern
 that carries a character or shape no host can hold never matches. The checks run
@@ -3521,6 +3521,7 @@ denials leave the same forensic trail.
   PTY, which is an ungoverned plane by design (see below). A deployment that
   needs an actual bound on where the host can reach should treat the example
   as a starting point for defense-in-depth, not as sufficient on its own.
+  An ordinary `commands` deny pattern is a case-sensitive `fnmatchcase` over the command text (`matching._match_command`; only a pin-only built-in rule's pattern is judged on the argv instead, `matching._match_denied_command` through `argv_rule_hit`, and a pattern that is not a built-in rule's own pattern pins nothing in the security gate, `denied_rules._resolved_pin_ids`), so it also misses other spellings of a command it names: added quotes (`c''url`, `"curl"`), a wrapper (`env curl`, `cmd /c curl`), a path (`/usr/bin/curl`), a Windows alias (`iwr`, `Invoke-WebRequest`) and a cmd caret (`c^url`). An allow-mode `commands` list refuses command text it does not match, each of those spellings included. It matches the whole command line, so a chain whose text matches an allowed glob passes, unless `command_chains` is `each`, which also asks about each command of the chain (`evaluator.command_chain_refusal`). Neither setting bounds where an allowed command connects: `network.egress` governs the fetch tool only (above).
   One gateway-side egress is governed by host besides the fetch tool: the
   remote session git proxy (`remote_session/git_gateway.py`) asks
   `vet_and_audit("network.egress", <host>, agent=<calling agent>, fail_closed=True)` (`github.com`,
@@ -4396,7 +4397,7 @@ The RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md) app
 
 ### Which MCP servers may run — `mcp_servers`
 
-A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identity`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
+A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identities`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
 
 | Server | Identity | Rule that matches it |
 |---|---|---|
@@ -4712,7 +4713,7 @@ its own — `resolve_selected_backend` degrades a now-denied persisted value to 
 floor with a logged reason on the next load, and the `PATCH
 /api/config/kirocrew` allowlist, `GET /api/config/schema`, `GET /api/acp-backends`
 and the provider factory all read the one derivation
-(`handlers/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
+(`dashboard/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
 re-runs that SAME gate over the config instance it is holding — that instance was
 normalised before the narrowing — rather than adding a second gate anywhere.
 
@@ -5387,7 +5388,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  once it has one (`newly_listed`). The same check asks for a rebuild when a server
+  lists other tools than the spec was written from, as an edited server can, so its new
+  tools get their grant before the next chat starts. The list counts as written from
+  once the spec is on disk (`spec_written`), so a rebuild that failed is asked for
+  again; the KAS projection reads the rebuilt spec. Until
   then the user-server sync (`add_sibling_grants`, the only caller passing
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written

@@ -2112,6 +2112,14 @@ from a pre-await snapshot would drop a concurrently parked runtime from the
 only list that still references it. Parked runtimes stay PID-shielded, count
 against sweep completeness, and are torn down at `close_all`.
 
+The gate never waits for the background runtime's own start. That start holds
+`_bg_runtime_lock` for a second or more, and it runs when the first page of a gateway
+start opens, which is when a person's first message passes the gate. While the lock is
+held the check of that one runtime is left to `_check_bg_stamp_after_start`: a task that
+stands in the lock's queue before the gate returns and before anything else that is ready
+runs, so a background session asked for later still finds the runtime checked. One such task waits at a time and compares against
+the account the newest caller read.
+
 ## Key Behaviors
 
 - **Empty-response recovery ladder** (dashboard chat runner, depth-0 turns
@@ -2284,6 +2292,18 @@ against sweep completeness, and are torn down at `close_all`.
   placeholder, so it is kept even when the echo never comes; only text with no
   tool call after it is dropped. That is a known trade-off: a turn whose steer
   is requeued keeps the text it wrote before a tool call.
+  **A background job's notice is new input.** KAS gives the end of a job that
+  finishes while a turn runs to that turn's next model call, so a turn can read
+  one after its quiet end. The first reply text or tool call after the notice takes the
+  quiet end back (`_ChatTurn.leave_quiet_end`): that text is the reply, the usual
+  empty-reply handling applies again, and a later `nothing_to_do` ends the turn
+  anew. When nothing but blank text or the backend's placeholder follows the
+  notice, the quiet end stands. The event names
+  such a notice by its KAS id (`AcpEvent.job_notice`,
+  `kas_background_jobs.is_job_notice`), never by its text. A Slack thread's plain
+  monitor wake follows the same rule and posts only the text after the notice
+  (`DirectiveTracker.restarts_reply`); a turn
+  `TurnDriver` runs keeps every text after any steer it took in.
   **The end token.** The `nothing_to_do` result asks the model to reply with
   exactly `session_directive.QUIET_END_TOKEN` and nothing else, so
   the backend's history ends on an assistant message. A history that ends on
@@ -2348,6 +2368,17 @@ against sweep completeness, and are torn down at `close_all`.
   terminator: Resume would send the turn back to the refused model, so the card
   offers the model picker instead. It settles only its own turn: a newer opener,
   a drained sub-agent completion (`role="subagent"`) included, is judged as before.
+  A sub-agent card written under the assistant role (a restart's orphan notice, a
+  report that could not be delivered; `system_notices.is_gateway_subagent_card` /
+  `isGatewaySubagentCard`) is no reply, so the same scan looks through it: the
+  rows above it say how the turn ended. Every scan that picks the recovery for the
+  newest turn reads it that way (the sign-in and other error cards, the repeated
+  session start count, the unsent-message resend, the usage-limit wait), so Resume
+  never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
@@ -2801,7 +2832,7 @@ against sweep completeness, and are torn down at `close_all`.
   `configKey="session.compaction_method"`, saved through the panel's
   `optimisticConfigOpts` so the pick shows at once, option labels
   `pages.settings.chatPanel.compaction_method_*` in `en.manual.json`), through
-  the dashboard PATCH allowlist (`handlers/core_config_schema._EDITABLE_CONFIG`, an `enum`
+  the dashboard PATCH allowlist (`dashboard/core_config_schema._EDITABLE_CONFIG`, an `enum`
   over `COMPACTION_METHODS`, so a method added to the tuple is writable without
   a second list); the pins are
   `test_compaction_method_config.TestTheSettingIsWritableFromTheDashboard` and
@@ -2863,7 +2894,8 @@ against sweep completeness, and are torn down at `close_all`.
   call is spent. The one-shot re-injection flag is not set for a rotation (the
   successor gets full startup context), and `CompactionState.rotating` marks
   the key from the held permit through the cotenant wait and the restart, so the
-  `context_compactions` counter counts an intentional rotation as the success
+  `kirocrew.context.compactions` counter (`metrics.events.CONTEXT_COMPACTIONS`)
+  counts an intentional rotation as the success
   it is while a failed `/compact` that had to recycle still counts as a
   failure. The counter keeps its `success` and `trigger` labels and adds none,
   so a default config's series is unchanged by the key. The compact
@@ -3821,7 +3853,7 @@ against sweep completeness, and are torn down at `close_all`.
 | `record_success(key)` / `record_failure(key)` | Circuit breaker tracking. |
 | `release(key)` | Release per-session semaphore (must call in `finally`). |
 | `cancel_current(key, *, wait_ack_timeout=0.0, owner_task=None)` | Cancel in-flight operation without destroying session. Returns `CancelOutcome`. Default `wait_ack_timeout=0.0` preserves fire-and-forget behavior for internal callers (taskrunner, subagent, llm_helpers). With `owner_task`, the cancel is sent only while that task still holds the session's turn lease (`session.turn_owner is owner_task`); otherwise it returns `no_turn` and sends nothing. Arms no replay, unlike `cancel_owned_turn`. The sub-agent completion injector passes itself, so the cleanup cancel after its attempt never reaches a successor turn that claimed the key after a reset. |
-| `stop_turn(key, *, force=False, preserve_queue=False, on_soft=None, on_hard=None, ack_budget=None)` | Cooperative stop with kill fallback. Returns `StopOutcome` (`"soft"`, `"hard"`, `"idle"`, or `"compacting"`). A cooperative stop on a session whose own automatic `/compact` turn holds it answers `"compacting"` BEFORE recording the Stop or clearing anything: cancelling that turn would fail the compaction and recycle the session. Otherwise records the Stop, clears the queue unless `preserve_queue`, then sends `session/cancel` and waits up to `agent.soft_stop_budget_secs` (or `ack_budget`, for a caller that knows the turn acknowledges late); falls back to `reset()` + eager respawn on timeout or error. `force=True` is never declined: it skips cancel and goes straight to hard kill. `on_soft`/`on_hard` callbacks fire before return. Callers with side effects of their own (a queue clear, a pending-file unlink, a task pop) probe `session_lifecycle.compaction_in_flight` first and run them only after an outcome other than `"compacting"`. |
+| `stop_turn(key, *, force=False, preserve_queue=False, on_soft=None, on_hard=None, ack_budget=None, holder=None)` | Cooperative stop with kill fallback. `holder` fences it to the turn that task holds the session for. Returns `StopOutcome` (`"soft"`, `"hard"`, `"idle"`, or `"compacting"`). A cooperative stop on a session whose own automatic `/compact` turn holds it answers `"compacting"` BEFORE recording the Stop or clearing anything: cancelling that turn would fail the compaction and recycle the session. Otherwise records the Stop, clears the queue unless `preserve_queue`, then sends `session/cancel` and waits up to `agent.soft_stop_budget_secs` (or `ack_budget`, for a caller that knows the turn acknowledges late); falls back to `reset()` + eager respawn on timeout or error. `force=True` is never declined: it skips cancel and goes straight to hard kill. `on_soft`/`on_hard` callbacks fire before return. Callers with side effects of their own (a queue clear, a pending-file unlink, a task pop) probe `session_lifecycle.compaction_in_flight` first and run them only after an outcome other than `"compacting"`. |
 | `reset(key, *, expect_session=None, skip_if_busy=False, skip_if_injecting=False, refuse_only_on_active_turn=False, clear_conversation=False, ends_conversation=False, stop_shared_children=False, forget_unused_start=False, refuse_if=None, scope=None)` | Kill session; returns `bool` (True iff a session was actually torn down). Does NOT delete session map entry (kiro-cli file persists for future resume). Optional guards evaluated atomically under the lock with the pop, used by the RSS-recycle watchdog: `expect_session` only resets if that exact session object still occupies the key (guards against recycling a reset+recreated session on a stale off-lock RSS reading); `skip_if_busy` skips when the current session's semaphore is held so a live stream is never cut mid-turn. `refuse_if` is `discard_conversation`'s synchronous predicate, read in the same lock hold before the pop; a true answer declines the reset and changes nothing. The agent switch passes it to keep a session whose live provider runs a KAS background job (`background_tasks.provider_running_jobs`). `clear_conversation=True` additionally clears the native resume sid in the SAME event-loop tick as the pop (entry + channel bindings survive, as in `_recycle_held`) — used by the still-critical post-compaction escalation so the overflowed conversation is not reloaded, without a delayed clear ever erasing a racing successor's sid. `forget_unused_start=True` clears the sid at the same point, but only when the popped session still holds `FirstTurnState.FRESH` (no turn ever prompted it), and arms no replay suppression; the slot switch and reload funnel (`_reset_slot_session`) and the queued reset (`_consume_pending_reset`) pass it. Queued follow-ups survive a recycling reset: in the same lock hold as the pop, every entry not marked in the session's `cancelled` set is moved off the popped queue and parked (`session_lifecycle._park_queue`, bounded by `PARKED_QUEUE_MAX` / `PARKED_QUEUE_TOTAL_MAX`, files kept), and once the teardown ends, while one of the entries it parked is still parked for the key (`respawn_while_parked`, checked once before the start: a registration in the reset's awaits that adopted them drains them through its own claim, and a `destroy` there dropped them), the reset starts a successor under the popped session's own identity (`allocation_identity`, shared with `session_compaction._restart_held`: agent, approval policy, cwd, bound channel, selected model, crew member, per-spawn backend, and the caller's `extra_env` and `reasoning_effort_override`, each of the last three only when the allocation passed one, plus a sub-agent's `include_memory=False`, but never `subagent_run`, which `_restart_held` alone passes on; a level the dashboard effort route commits on the live session replaces the recorded `reasoning_effort_override` (`record_effort_override`; a level cleared to the default drops it), so the successor starts on the level the session runs, which on KAS and the adapter harnesses nothing else carries; the recorded `extra_env` is the caller's own map, so the successor's allocation applies the `aws.project_profiles` binding again), so it registers, adopts them at the queue head (`adopt_parked_queue`) and its release wakes their channels' drains. The respawn re-arms the successor's first-turn observation (`FRESH`, or `RESUMED` after a native resume) from the flags its start returned before releasing it, so the first queued turn, not the respawn, sees `is_new`; a failed native resume therefore still replays Kiro Crew history into that turn. A default-argument respawn would be wrong here: a later claim takes a live session as-is, so it would answer every later message as the default agent. Without this a failure-path reset (`AcpPromptBusy` in `slack/handler_runtime/turn.py`, the circuit breaker) silently dropped messages sent while the failing turn ran, because the failed turn's end-of-turn `dequeue` finds no live session. Cancelled entries stay on the popped queue and are unlinked as before. `ends_conversation=True` keeps dropping the queue: the caller is ending the conversation. `stop_shared_children=True` (the hard Stop, `stop_turn`) names the parent's live session-sharing sub-agent runs in the pop's lock hold and cancels them before the provider shutdown kills the process they run on, waiting only until each run's reap has started (`_reap_started`), which takes a few loop turns even when the parent process no longer responds, capped at `_SHARED_CHILD_STOP_WAIT_SECS` (2 s); the reap's session teardown and its "stopped" report continue in the background; each is recorded as a neutral `user_stop` with the origin "stopped by a hard Stop of the parent" instead of a runtime death. Runs on a dedicated process keep running and deliver into the resumed conversation. |
 | `discard_conversation(key, *, replay=True, skip_if_busy=False, refuse_only_on_active_turn=False, refuse_if=None, teardown_reason="")` | Kill session AND clear only the resume sid (`SessionMap.clear_sid`) — the map ENTRY survives, preserving Slack thread/channel linkage and the reverse thread→session index. The cleared sid is stashed as `discarded_sid` in the entry, so the discard is diagnosable and manually reversible (the native conversation persists on disk; only the pointer is dropped). Every path that empties `sid` in place records what it dropped, through one shared `_stash_and_clear_sid` — this discard, the provider switch, the startup prune and the per-read stale repair — because a history reader answers from that field and cannot tell which path wrote it, so a field written by only some of them holds a genuine id that is not the latest one. The next turn cold-starts a fresh native conversation instead of `session/load`-ing the old one. Used by the poisoned-conversation escalation in `chat_runner` (canary-verified backend rejection of a specific persisted conversation), by typed `IMAGE_FORMAT_UNSUPPORTED` recovery when a dashboard turn supplied no new attachment (the native history retains unsupported image bytes while the bounded Kiro Crew replay is text-only), by the preserved-thinking binding-mismatch recovery (`AcpConversationBindingMismatch`: the stored native conversation is rejected deterministically), and by the Slack / Discord / Telegram `/compact` failure recovery: the conversation is unusable but the session's channel identity must persist. This is the shape every HOUSEKEEPING teardown takes — `SessionMap.prune` refuses to delete an entry carrying a channel binding, and `_recycle_held` clears the sid for the same reason. Only an explicit user action (`destroy`) may remove a channel identity. Sits between `reset` (sid kept, resume expected) and `remove` (entry deleted, no resume). |
 | `swap_conversation(key)` | Start a fresh native conversation for `key` on the process its live session already runs, keeping the session registered: nothing is popped, shut down or cancelled, so every sub-agent run of the key keeps running (the session-sharing ones on that same process included) and its report resolves the key to the fresh conversation. Used only by the dashboard rewind (Edit & Resend) while sub-agent work is attached (`chat_utils.subagents_attached_async`); with none attached the rewind discards as before. Answers `"swapped"`; `"busy"` when a turn holds the session (the `skip_if_busy` probe), changing nothing; or `"unavailable"` when the provider says it cannot (`LLMProvider.swaps_conversation_in_place`: true only on the shared runtime of an `ACP_BACKENDS_SESSION_EVICTION` backend whose closed sessions do not leave their MCP servers running, which rules out codex (`AcpSessionProvider.close_leaves_mcp_servers`), and whose session is not on a remote or cloud workspace) or its `new_conversation` raised, which it does for a dead process (`AcpProcessDied`) and for codex before creating anything. `AcpSessionProvider.new_conversation` opens the fresh session BEFORE it closes the old one, so a raise leaves the old conversation usable and nothing half-swapped; the rewind then falls back to `discard_conversation(..., teardown_reason=...)`, whose stopped runs name the reason in their stop origin. The session's semaphore is held across the swap. On success the generation advances, compaction and turn-ceiling state is forgotten, replay suppression is cleared, the first turn is armed `FRESH` (the edited turn replays the truncated history like a cold start), and the mapped sid moves to the fresh session with the old one stashed as `discarded_sid`. `AcpProvider.new_conversation` on the shared runtime carries the Bot DM mount (`_member_session_key`) and channel (`_owning_channel_id`) onto `session/new`, invalidates the delivered essentials and re-applies the resolved effort; `AcpSessionProvider.new_conversation` re-applies the pinned or kiro-cli-inherited model. |
@@ -3895,7 +3927,11 @@ document validates. Otherwise it does three things, in order:
   not on this path. Its `defer_busy` form, which the dashboard's
   reset-all-sessions route (`_reset_all_sessions`) uses, leaves a session a turn
   holds (a cron run, a chat reply) on its old provider and resets it when that
-  turn ends. Repeated reloads share one pending reset per session instance;
+  turn ends. An idle session whose KAS background job still runs, or whose
+  job's wake turn may still come or is unread (`provider_jobs_held`), is held the
+  same way and reset once neither holds (polled every `_JOB_POLL_SECS`), since its
+  reset would stop the job or drop the turn that reports it; `reset_after_turns` (an MCP launch swap) uses the
+  same rule (`fleet._turn_holds`). Repeated reloads share one pending reset per session instance;
   completion removes only that task's record, and `close_all` cancels it with
   the other background tasks. The route's following
   `drain_all_providers(keep_busy=True)` skips the same sessions. A channel
@@ -4076,6 +4112,15 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
      (`STOP_REASON_CANCEL_UNACKED`, `cancel_went_unacked`) is a `"timeout"`, not
      an ack: the agent never answered the cancel and may still be running it.
 5. Hard kill: `reset(key, stop_shared_children=True)` (stops the sub-agent runs that share the parent's process first) → fire-and-forget `_respawn_as(key, allocation_identity(...))` task, the stopped session's own identity → call `on_hard` callback → return `"hard"`.
+
+With `holder` (the Crew API's stop of one named turn) every step above touches the
+session only while `session.turn_owner is holder`. It is read before step 0, in the
+step that sends the cancel; again after an unanswered cancel; and as the reset's
+`refuse_if`, in the lock hold that pops the session. A turn can end and give the
+session back while its cancel is unanswered, and the next holder, such as a
+scheduled run, would otherwise lose its session to that reset. A stop that finds
+another holder, or none, returns `"idle"`, restarts nothing and leaves the session's
+queue where it is.
 
 ### Session-scoped Stop record
 
@@ -4349,7 +4394,12 @@ so the dashboard's Resume press (`_MANUAL_RESUME_MSG`) and the automatic
 connection-lost and session-busy recoveries (`_CONN_RECOVER_MSG`,
 `_BUSY_RECOVER_MSG`) would ask the model to finish a
 request it cannot see. When either runs on a session that THIS turn resumed
-natively (`is_new` and the provider has history), `_run_chat` prepends
+natively (`is_new` and the provider has history), or on that session after an
+attempt that carried the restore did not land (the model refused it, so the engine
+dropped the prompt with the restore in it; `slot._owed_cut_turn` keeps the block until
+`cut_turn.settle_cut_turn` drops it: when a prompt lands, or when a newer request ran (a
+command such as `/compact` is none);
+a retry names its turn in `meta.cutTurn` and builds its block again), `_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is
@@ -6295,6 +6345,59 @@ so absence clears it.
   credits `_queue_persisted_sig`, so queue drift alone does not re-run the save on
   every tick.
 
+- **A closing chat starts nothing from its queue.** `_start_next_queued_turn`
+  returns without a dequeue while `slot.is_closing`, on entry and again just before
+  the dequeue, because a close can begin during the drain's own reads. The turn a
+  close cuts off therefore writes no row for the next message and starts no turn for
+  it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
+  waiting under the same rule as a gateway restart. The queue's own save for a message
+  queued right before the close can commit while the archive runs, and the archive is
+  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when that is why it was refused. That save keeps no cron result,
+  webhook message or app message, and no typed or Bot's message past its size and count
+  bounds. Each message still queued that the saved queue does not hold rings the bell
+  once, with its whole text, cut into several notes when it is longer than one note
+  takes (`slot_close_handoff._notify_unsaved_messages`). These rules bound it:
+  - A message of a webhook connection that ended is dropped, as the drain drops it.
+  - The gateway's own entries, an automation steer included, stay silent.
+  - A webhook message is settled by its note, whose key is its delivery id and part
+    number. The note is written to the bell's file first; only then does the webhook
+    inbox record the message as dropped. The inbox never runs a message whose note is in
+    the bell, and after a restart it adds the parts that a stop left out
+    (`slot_close_handoff.bell_holds`). From the pop until the bell has rung, the
+    inbox keeps the message (`slot_close_handoff.close_at_work`), so a stop in between
+    runs it after the restart. A note that cannot be written is shown from memory, and no
+    drop is recorded.
+  - One close puts at most `MAX_NOTES` (100) notes in the bell, half of what the bell
+    keeps, and one message takes at most `MAX_NOTES_PER_MESSAGE` (20) of them. Each
+    waiting message gets one note before any gets a second; the rest is shared in queue
+    order. A message that needs more than its share is cut at its end, and its first note
+    starts by saying how many characters are missing. When more messages wait than there
+    are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
+  - The check for a permanent delete is the last wait before the notes are pushed, so a
+    chat deleted by then rings nothing. A slot that went back into the table rings
+    nothing either.
+  - A private chat's note is marked `restricted`.
+
+  The close that popped the slot calls it last, on every exit, so a hand-over to a chat
+  recreated under the same key rings too, except for the messages that the hand-over
+  counted (`_handed_over_ids`): it reports the lost ones itself. A turn that outlives the
+  close's wait gives its unread steers back to the popped slot, so the same check runs
+  once more when that turn ends and rings what was not told or saved before. The first
+  check leaves one of the 100 notes free for it. An armed
+  sub-agent summary does not start in a closing chat either. A close that fails and
+  puts the slot back calls `slot_close_handoff._reopen_after_failed_close`, which lifts
+  the fence, asks for a held summary again, and, once the cancelled turn has ended,
+  runs the ordinary parked-queue drain.
+  A permanent delete raises the same fence when it pops the slot, so the turn it
+  cancels cannot start a queued message that would write the deleted transcript again.
+  Pinned by `test/test_close_keeps_the_queue.py` and
+  `test/test_closed_chat_unsaved_messages.py`.
+
 - **Run now dispatches an idle queued card; it does not cancel child work.**
   `POST /api/chat/slots/{slot}/interrupt` keeps its stop-and-preserve behavior
   while the parent turn is running. When the parent is idle, the endpoint
@@ -6500,8 +6603,7 @@ so absence clears it.
   budget is `TRANSCRIPT_HEADER_MAX_BYTES` less 16 KiB, because the value rides the
   one metadata line that export, pins and `/note` read only up to that ceiling: it
   keeps the queue ALONE under the ceiling, with 16 KiB left for the line's other
-  fields and a pin, the reserve the in-flight prompt copy (`turn_in_flight_prompt`)
-  also keeps. The two fields together, or a queue with large pins, can still pass
+  fields and a pin. The queue with the line's other fields, or a queue with large pins, can still pass
   the ceiling while they last, which the readers refuse (fail closed) until enough
   of those fields clears. A prompt past the budget is
   reported (the accept warning, the card's label) rather than written past the
@@ -7214,7 +7316,8 @@ refused like any other request, and the gateway ends too.
 - **Focus.** A `slot_focused` frame asks for its tab the same way, whether or not the
   restore has started (`slot_retention.note_foreground`). `_handle_slot_focused` finds no
   slot then, so the socket runs it once more when the tab is built, if that tab is still
-  the one it shows (`owed_tabs.when_built`); its debounce and limits are unchanged. The
+  the one it shows (`owed_tabs.when_built`); its limits are unchanged, and a frame that
+  skips the wait of a built tab skips it here too, whichever of that tab's frames it was. The
   same moment starts the tab's skill read and the replay of its finished sub-agents, and a
   Bot thread's welcome (`warm_task_brief`) waits for its own.
 - **A worker somebody opens** follows its creator's approval mode, which the restore hands
@@ -7605,6 +7708,13 @@ session, a kernel thread's session 0 included, counts as ended), the parent edge
 `_pid_parent_and_token`, `_our_orphan_pids`), the child map, the reconciler's
 process table, the ages (`_pid_age_seconds`, `_linux_pid_age`) and the RSS reads
 the recycle ceilings judge by.
+
+On the real `/proc`, `_pid_age_seconds` dates a pid's `starttime` against
+`platform_compat.boottime_now()` (`CLOCK_BOOTTIME`), never `/proc/uptime`: a
+procfs mounted with `subset=pid` has no `uptime` file, and an age that cannot be
+read counts as too young, so the sweeps would reap nothing. Only a fixture
+`proc_root` is dated against its own `uptime`. When an age still cannot be read,
+one WARNING per process names it.
 
 The two PID tracking files hold ASCII only, so a byte in one that is not UTF-8
 is damage. Every read of them, `runtime_reconcile`'s row capture and retraction
@@ -7999,7 +8109,8 @@ a trust root on its own; publication therefore also writes a
   opened the old inode re-opens the name after its own acquire
   (`history.md`, `_try_acquire_named_sidecar`); on Windows it is closed first and
   the unlink fails while any process has the name open. Only direct children of
-  the sessions directory are examined.
+  the sessions directory and of its `.turn-state` directory are examined; there a
+  `<stem>.json` unmodified for 1 h goes too when its transcript is gone.
 - **Shell audit log cap** (`SessionCleanup._sweep_shell_audit_log` →
   `shell_audit_log.rotate_shell_audit_log`): the bundled `postToolUse` hook in
   `config/defaults.json` records every `execute_bash` call as ONE
@@ -8501,7 +8612,7 @@ bounded; escalation happens only when the rung below exhausted its attempts:
 
 | layer | unit | trigger | cleanup deadline | attempts before escalation | action |
 |---|---|---|---|---|---|
-| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), backend gone, spawn-queue timeout | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
+| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), spawn-queue timeout. Not `backend gone`: the server died while it ran the call, which may have taken effect, so the model gets that error and nothing repeats the call | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
 | `L2_backend` | backend key | `BackendGone`, initialize timeout, breaker OPEN | per-backend shutdown budget (`POOL_SHUTDOWN_SECS`) | 2 | `daemon/replacement.py::_respawn_backend_for_stub` under the spawn gate |
 | `L3_acp_runtime` | runtime | `AcpRuntimeDead`, stall past the idle window, `session/new` abandoned | `TOTAL_SHUTDOWN_BUDGET_SECS` + process-tree kill | 2 | rebuild the runtime, `session/load` if continuable; task `recovering` |
 | `L4_gatewayd` | daemon | liveness ping failed 3x (neither the fast nor the escalated probe answered) AND no backend progress | daemon drain | one respawn per 600s window (the second escalates) | `GatewayManager._run_watchdog` respawn; stubs reconnect within their 600s budget |
@@ -8789,7 +8900,8 @@ term is the only memory bound at the start gates, and a widened width is the one
 gateway that booted with the memory free already keeps for its whole life, never a
 wider one. The memory checks that stand apart from the gates are not touched: while
 host memory is critical `resource_status.admission_check` defers background work (an
-`every` or `at` cron firing, a task-runner step, a background helper turn), and
+`every` or `at` cron firing, except a reminder (`notify_only`), which starts no agent; a
+task-runner step; a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
 would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,

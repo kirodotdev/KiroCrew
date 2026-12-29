@@ -214,9 +214,14 @@ def print_if_data_home_not_owned(home: Path) -> None:
     A refused start never reaches the after-ready warning, so without this its last
     line is the lock or file error, not who owns the files. Only files another
     account owns are named: a read-only home of this account's own already has its
-    cause in the refusal line.
+    cause in the refusal line. A home that cannot be resolved (a symlink loop:
+    ``RuntimeError`` before Python 3.13, ``OSError`` from it) prints nothing, so
+    the refusal line it decorates stays the last word.
     """
-    access = check_data_home(home)
+    try:
+        access = check_data_home(home)
+    except (OSError, RuntimeError):
+        return
     if access.owner:
         print(access.explain(), file=sys.stderr)
 

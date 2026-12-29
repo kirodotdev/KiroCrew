@@ -437,6 +437,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _EMPTY_CEILING_DOCUMENT,
         _LIVE_TARGET_PRECREATE_CONTENT,
         _MD_NOTEBOOK_PRECREATE_CONTENT,
+        _move_into_place,
     )
     from kiro_crew.sandbox_probe import (  # noqa: F401
         _CLONE_NEWNS,
@@ -857,6 +858,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _bundled_cli_invocation,
         _classify_unavailable,
         _config_not_read,
+        _config_unread_cause,
         _first_party_no_backend_passthrough,
         _forward_for_effective_tier,
         _forward_ssh_auth_sock,

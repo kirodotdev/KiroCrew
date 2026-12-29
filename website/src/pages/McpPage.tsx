@@ -15,6 +15,7 @@ import { McpStagedEditsProvider, useMcpHandoffWouldLoseEdits } from './connectio
 import type { McpAddOutcome } from './overview/McpAddServerDialog'
 import McpOwnServerDialog from './overview/McpOwnServerDialog'
 import McpTab from './overview/McpTab'
+import { MCP_CHANGE_NOTE_ID } from './overview/mcpServerModel'
 import { MCP_SERVER_PARAM } from './overview/useMcpRowHighlight'
 
 /** Lazy: Browse and Sharing each read their own data and open less often. */
@@ -59,6 +60,9 @@ function McpPageBody() {
   // The last change was saved, but the agent's own config did not get it: chats do not
   // have it, new ones neither. The list says so, and "Saved" waits.
   const [notApplied, setNotApplied] = useState(false)
+  // Everything the last add saved: one paste can hold several servers, and the address
+  // names only the one to open.
+  const [added, setAdded] = useState<readonly string[]>([])
   const stagedEdits = useMcpHandoffWouldLoseEdits()
   const offerRestart = saved && !notApplied
   const queryClient = useQueryClient()
@@ -79,10 +83,11 @@ function McpPageBody() {
     if (server) updated.set(MCP_SERVER_PARAM, server)
     return updated
   }, { replace: true })
-  const showAdded = (name: string, outcome: McpAddOutcome) => {
+  const showAdded = (names: string[], outcome: McpAddOutcome) => {
     setNotApplied(outcome === 'not_applied')
     if (outcome === 'done') onSaved()
-    go('installed', name)
+    setAdded(names)
+    go('installed', names[0])
   }
 
   return (
@@ -108,7 +113,7 @@ function McpPageBody() {
           </TabsList>
           <DropdownMenu>
             <DropdownMenuTrigger asChild onPointerDown={rememberOpener} onKeyDown={rememberOpener} onClick={rememberOpener}>
-              <Btn primary {...uiLocation('mcp.add-custom', guideAnchor('mcp.add-custom').ref)} data-guide-anchor="mcp.add-custom"><Plus size={14} /> {i18nT('pages.mcpServers.add')} <ChevronDown size={13} /></Btn>
+              <Btn primary aria-describedby={view === 'sharing' ? undefined : MCP_CHANGE_NOTE_ID} {...uiLocation('mcp.add-custom', guideAnchor('mcp.add-custom').ref)} data-guide-anchor="mcp.add-custom"><Plus size={14} /> {i18nT('pages.mcpServers.add')} <ChevronDown size={13} /></Btn>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
               <DropdownMenuItem onSelect={() => go('browse')}><Store size={14} /> {i18nT('pages.mcpServers.add_find')}</DropdownMenuItem>
@@ -116,13 +121,16 @@ function McpPageBody() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        {/* Before the act, not after it: each of the three restarts the shared process that
+            runs the servers. Sharing has its own line for its own switches. */}
+        {view !== 'sharing' && <p id={MCP_CHANGE_NOTE_ID} className="mb-4 mt-0 text-[12.5px] text-text">{i18nT('pages.mcpServers.change_restarts_chats')}</p>}
         {/* Mounted on the other views too (hidden): the list holds staged, unapplied
             switches in its own state. */}
         <TabsContent value="installed" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={view !== 'installed'}>
-          <McpTab onSaved={onSaved} notApplied={notApplied} onNotApplied={setNotApplied} />
+          <McpTab added={added} onSaved={onSaved} notApplied={notApplied} onNotApplied={setNotApplied} />
         </TabsContent>
         <TabsContent value="browse" className="min-w-0">
-          <Suspense fallback={<ContentSkeleton rows={6} />}><McpBrowse askAgent={!stagedEdits} onAdded={showAdded} /></Suspense>
+          <Suspense fallback={<ContentSkeleton rows={6} />}><McpBrowse askAgent={!stagedEdits} onAdded={(name, outcome) => showAdded([name], outcome)} /></Suspense>
         </TabsContent>
         <TabsContent value="sharing" className="min-w-0">
           {/* Where a server goes is this view's subject, and a Bot's worker gets one only
@@ -153,7 +161,7 @@ function McpPageBody() {
           </span>
         </div>
       )}
-      <McpOwnServerDialog open={adding} returnFocusTo={addButton} askAgent={!stagedEdits} onClose={() => setAdding(false)} onSaved={(names, applied, on) => showAdded(names[0], !applied ? 'not_applied' : on ? 'done' : 'off')} />
+      <McpOwnServerDialog open={adding} returnFocusTo={addButton} askAgent={!stagedEdits} onClose={() => setAdding(false)} onSaved={(names, applied, on) => showAdded(names, !applied ? 'not_applied' : on ? 'done' : 'off')} />
     </>
   )
 }

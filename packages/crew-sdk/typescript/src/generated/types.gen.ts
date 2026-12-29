@@ -363,6 +363,10 @@ export type Capabilities = {
          */
         bot_health?: boolean;
         /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's.
+         */
+        chat_cancel?: boolean;
+        /**
          * Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
          */
         chat_close?: boolean;
@@ -411,6 +415,35 @@ export type Capabilities = {
      * This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach.
      */
     retention_days?: number;
+};
+
+/**
+ * A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+ */
+export type ChatCancel = {
+    /**
+     * The chat whose turn was stopped.
+     */
+    chat: string;
+    object: 'chat.cancel';
+    /**
+     * The turn that was stopped.
+     */
+    response_id: string;
+    /**
+     * An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended.
+     */
+    status: string;
+};
+
+/**
+ * The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+ */
+export type ChatCancelRequest = {
+    /**
+     * The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
+     */
+    response_id: string;
 };
 
 /**
@@ -785,7 +818,17 @@ export type CreateOwnerRemoteGrantRequest = {
 };
 
 /**
- * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+ * Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
+ */
+export type CreateResponseCrew = {
+    /**
+     * A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`.
+     */
+    max_credits?: number;
+};
+
+/**
+ * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
 export type CreateResponseRequest = {
     /**
@@ -796,6 +839,7 @@ export type CreateResponseRequest = {
      * Omit to create a new conversation.
      */
     conversation?: string;
+    crew?: CreateResponseCrew;
     input: string | Array<InputItem>;
     /**
      * Appended after the agent's own prompt; cannot replace it.
@@ -1490,9 +1534,9 @@ export type InboundWebhookTarget = {
 };
 
 /**
- * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+ * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
  */
-export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch';
+export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch' | 'budget_exceeded';
 
 export type InputContentPart = InputText | InputImage | InputFile;
 
@@ -5626,6 +5670,86 @@ export type UpdateChatResponses = {
 };
 
 export type UpdateChatResponse = UpdateChatResponses[keyof UpdateChatResponses];
+
+export type CancelChatTurnData = {
+    body: ChatCancelRequest;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/cancel';
+};
+
+export type CancelChatTurnErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. Nothing was stopped.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * chat_busy: the chat compacts its context, or its turn cannot take a stop yet; the turn still runs, so ask again after Retry-After. An approval or a question it waited on can be closed by then. cron_pause_not_saved: the scheduled run was stopped, but its one-time job could not be saved as paused, so it can run again. Any other code is the dashboard's own refusal of the stop.
+     */
+    409: Error;
+    /**
+     * response_ended: response_id is not the turn that runs now. It ended, another one runs, or none does. Nothing was stopped.
+     */
+    410: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was stopped.
+     */
+    415: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type CancelChatTurnError = CancelChatTurnErrors[keyof CancelChatTurnErrors];
+
+export type CancelChatTurnResponses = {
+    /**
+     * The turn took the stop.
+     */
+    200: ChatCancel;
+};
+
+export type CancelChatTurnResponse = CancelChatTurnResponses[keyof CancelChatTurnResponses];
 
 export type CloseChatData = {
     body?: never;

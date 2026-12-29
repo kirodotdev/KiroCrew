@@ -1013,6 +1013,8 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
+    job_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names
@@ -1613,6 +1615,9 @@ class AcpPromptStats:
     request_ids_dropped: int = 0
     # See ``TurnUsage.unbilled_answers``. PER-TURN.
     unbilled_answers: int = 0
+    # The model Claude Code's last answer came from, ``""`` when it gave no usable name and
+    # None when it said nothing of one (``parse_usage_model``). PER-TURN.
+    answered_by: str | None = None
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.

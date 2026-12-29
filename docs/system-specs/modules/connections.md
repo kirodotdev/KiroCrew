@@ -137,7 +137,11 @@ and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
 The explicit **Check now** action is the opt-in liveness check and does not change the
-badge's polling contract. Owner-only `POST /api/connections/test` starts a
+badge's polling contract. On a card that uses an access token it runs the gateway's own
+check of that one server (`POST /api/mcp/probe/{name}`), the same as **Retry**: Kiro Crew
+holds the token, and kiro-cli, which may not be installed, is not asked. A refused token
+then shows as **Sign in needed** at once. An answer with no
+tools shows the no-tools warning, as below. For every other card, owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
 `tools/list`; native `/tools` then identifies which of that provider's tools the
@@ -518,9 +522,10 @@ When the check fails and the fresh mint then gets no challenge, the mint ends
 `grantPresent` from the artifact stat, and beside the tokenless probe's
 `needs_auth` that would fold to Connected. So the Connections page remembers
 the slug for the visit and treats that grant as unconfirmed: the card shows
-`not-verified` with its Connect button and the `grant_unproven_help` fact (the
-saved sign-in no longer works) in place of the indeterminate hedge, under the
-`mint_failure_grant_unproven` reason line. The attempt's chat-banner fence stays
+`not-verified`, its status word is `signin` (`connectionsPageView.idleWord`), and the
+`mint_failure_grant_unproven` reason line shows; once that line is gone the
+`sign_in_stopped` fact (the saved sign-in no longer works) stands in place of the
+indeterminate hedge. The attempt's chat-banner fence stays
 too: a banner from before the attempt cannot say Connected or Waiting, unless it
 completes only after the failure (a new consent in chat). Only proof ends the
 fence, in one of three ways: this tab's own later mint reports `granted` without
@@ -535,7 +540,7 @@ itself has no read number and proves nothing. The number is kept beside the
 answer the query hands back, through the status query's own structural-sharing
 function, since that object is often not the one the fetch returned. When the fence ends this way the
 card reads as if there had been no fence (no forced `not-verified`, no
-`grant_unproven_help` line, no grant hedge), and the attempt's failure line goes
+`sign_in_stopped` line, no grant hedge), and the attempt's failure line goes
 too while it is still the card's line. An answer that only stops reporting
 `mintFailure` is no proof: a Cancel of a later Connect, an OAuth app change or a
 gateway restart removes the failed row while the disproved files stay on disk.
@@ -1410,7 +1415,8 @@ agent session, so a runtime-custody provider still tops out at `GRANT_HELD` and
 stops before `tools/list`. That verdict continues to mean only that a grant
 artifact exists and the live endpoint still issues a valid challenge.
 
-The Connections card's owner-only `POST /api/connections/test` closes the
+The Connections card's owner-only `POST /api/connections/test` (a card that uses an
+access token checks through `POST /api/mcp/probe/{name}` instead) closes the
 listing gap through the runtime instead of widening this harness. It starts a
 promptless kiro-cli ACP session under the real `kirocrew` agent and executes two
 native commands, with no model turn:
@@ -1626,8 +1632,9 @@ left out of the checks after repeated failures reads **Can't connect**. **Reconn
 clears those failures, checks again and keeps the token; saving a token does the same.
 The gateway does not share it (`mcp_server_token_not_shared`), so the panel has no switch
 for Kiro CLI and IDE.
-The page where it is ended is the provider's token page (`tokenRevokePage` in
-`providerForms.json`), not the page for authorized apps. **Disconnect** is one call,
+The pages where it is ended are the provider's own token lists (`tokenListPages` in
+`providerForms.json`, one page per kind of token, since the page cannot tell which kind
+was saved), not the page for authorized apps. **Disconnect** is one call,
 which removes the token with the entry.
 
 **Keys come before the first sign-in.** **Connect** on a pre-registered provider waits

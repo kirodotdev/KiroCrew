@@ -6359,7 +6359,12 @@ owns Apply), in user vocabulary with the three counts kept apart:
 `pending_vectors` is memory entries still waiting for a vector,
 `pending_invalidation` is open STORES still holding old vectors, and
 `deferred_stores` is closed or unavailable stores whose own file does not show
-this rebuild done, rebuilt when next opened. They
+this rebuild done, rebuilt when next opened. `deferred_names` lists them for each
+caller that passes `is_owner_dashboard_request`: the owner, a Shared Crew teammate, and
+an app that asks on the owner's session (`ctx.pods.api`). The page's store list shows
+all of them the same names. Any other caller gets the count alone. While the rebuild is
+`deferred` or `failed`, the card gives each waiting store but the shared one, whose view
+it stands on, an `Open <name>` button, one in a row, in a box that scrolls. The counts
 are never summed, and a state where only the invalidation count is non-zero is
 still shown as pending. Only the non-zero units are named: the sentence
 (`repair_pending`) takes one `{{items}}` slot filled by the surviving clauses
@@ -6926,6 +6931,8 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 **Query escaping.** The query is treated as literal words, not FTS5 expression syntax. Tokens are quoted by `fts5_quote_tokens` in `_sqlite_compat.py`, the single escaping dialect shared with knowledge retrieval. Before the split a NUL is taken out, which joins the halves of a word around it, and a lone surrogate becomes `?`: either would fail the whole query. Unquoted, `-` and `.` and a bare `AND` are FTS5 operators, so `PROJ-123` or `hooks.py` raises inside the driver and `MemoryStore.search`'s `except` turns it into `[]`, a silent "never written" for the likeliest queries. The join differs by surface on purpose: memory ANDs every token (a hand-typed query is deliberate), knowledge drops stopwords and ORs (natural-language recall).
 
 **CJK segmentation is a knowledge-only behaviour today.** `_sqlite_compat.py` also exports `fts5_segment_for_index` and `fts5_cjk_match_groups`, the pair that makes a word inside a spaceless CJK run addressable (see `knowledge.md` §4), plus the two primitives both search surfaces share: `is_cjk_char` (the character ranges) and `script_runs` (the same-script split). Those two live there because session search needs them as well, and hand-maintained second copies would drift apart, so `history_search_query.py` re-uses both rather than restating them. Two product FTS5 tables share the root cause and only `items_fts` is fixed. `memory_fts` does **not** use them: it is created `tokenize='porter unicode61'` and still matches through `fts5_quote_tokens`, so a spaceless CJK memory query is one token matched against one token and recalls only an exact whole-run hit. The helpers live in the shared module rather than under `knowledge/` precisely so that surface can adopt them; it needs its own index rebuild and its own decision about AND-vs-OR semantics, which is why it is not done here.
+
+**The plain search looks a second time, inside the text.** Where no row has every word of the question, and the question has a letter or digit that is not ASCII, `memory_recall.rows_with_text` returns the rows whose text holds each word between its spaces, as typed, newest path first. So `memory search 部署` finds the word inside a Chinese sentence, with no index rebuild.
 
 **Empty index is not absence.** `MemoryStore.index_row_count()` returns the FTS row count, or `None` when the index cannot be read, so a caller can separate three states that `search` collapses into one empty list: unreadable, empty, genuinely no match. An unbuilt or unreadable index is reported as such rather than as "no match".
 
@@ -7542,8 +7549,10 @@ page switch instead of drawing its own control.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through
-`sections.resolve_pinned_memory`, for `dashboard:` chats only), and a bot's member
-section one sentence (`conductor.pinned_memory_item`). Both ride the agent prompt and
+`sections.resolve_pinned_memory`), and a bot's member section one sentence
+(`conductor.pinned_memory_item`). Both are for a chat that may pin only
+(`pinned_memory.is_told`): a channel's session, a scheduled run and a turn an app woke
+get neither. Both ride the agent prompt and
 member section, so every harness gets them on the one path those take: at session start
 and after each compaction. A chat whose prompt was built before the switch went on, or
 by an earlier gateway process, gets the line once on its next turn instead
@@ -8742,6 +8751,15 @@ look, and a restore does not look. Only the marker's presence says a live copy i
 dot folders left by a killed start or a failed removal stay until someone deletes them. Skill
 discovery skips dot folders; the crew packaging plan walks them, and lists a leftover that has
 a `SKILL.md` as one more excluded candidate.
+
+**A deploy skill keeps its Context-budget switch across starts.** The switch lives only in the
+installed `SKILL.md`. When it is off, `_register_core_skills` lists the packaged files, then
+writes each over the installed one with `atomic_write`, `SKILL.md` first with the switch carried
+in. Nothing is removed or moved, so a file the package dropped stays until the switch is on again.
+The folder is held open from its marker check to the last write, and links in it are refused. The
+start and the dashboard toggle share one lock file in the skills folder; a start that cannot take
+it changes nothing. When it cannot, or the switch cannot be read or carried, or a write fails, a
+start warns and the next one tries again; a restore raises.
 
 **The Context-budget switch survives updates.** `inject_on_trigger: false` is the
 one user-mutable setting on a built-in skill, written into the installed
@@ -10284,7 +10302,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn
@@ -12945,7 +12963,7 @@ importable from `kiro_crew.context`:
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |
-| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
+| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, and for a Bot the names of the servers the gateway has that its worker lacks, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |

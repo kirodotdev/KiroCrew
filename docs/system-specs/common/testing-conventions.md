@@ -1000,6 +1000,31 @@ an unconditional skip drops the whole assertion on Windows. Reach for a skip onl
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
 say), and then still pair it with a Windows counterpart.
 
+### A symlink-loop test accepts the step where Windows refuses the loop
+
+On Linux and macOS, Python 3.12's non-strict `Path.resolve()` raises
+`RuntimeError` on a symlink loop, and `resolve_refusing_loops` raises it on 3.13+.
+On Windows, a path that is itself the loop (a self-linked `loop`) is refused the
+same way, but a path *under* it (`loop\hooks`) is not: the stat check `resolve()`
+runs gets `WinError 2` (file not found) there, which it ignores, so both
+`resolve()` and `resolve_refusing_loops` return the path. The loop first raises
+when the folder is read: `iterdir()` raises `OSError [WinError 1921]`. A
+`stat()` or `exists()` probe on that path reads it as missing instead.
+
+So a loop test asserts the caller's own outcome on every host, and pins the
+resolve-time branch only off Windows. On Windows it also accepts the branch the
+caller takes next: the read branch for a caller that reads first, the missing-path
+branch for one that probes first. `_autoimport_kiro_hooks` reads first: it returns
+`{}`, logs a warning and records one audit row, whose reason is
+`cannot resolve hooks_dir` off Windows and may be `cannot read hooks_dir` on
+Windows, as
+`test/test_agent_hooks_autoimport.py::TestKiroHooksAutoimport::test_kiro_hooks_autoimport_skips_a_looping_hooks_dir`
+accepts.
+
+MEASURED: on Windows Server 2025 with Python 3.12.10, requiring
+`cannot resolve hooks_dir` on every host (#60688) failed 20 of 20 runs; accepting
+`cannot read hooks_dir` on Windows as well (#60826) passed 20 of 20.
+
 ### Patch the defining module, not a re-export
 
 `monkeypatch.setattr`/`patch` rebind a NAME in one module namespace. Code
@@ -1191,6 +1216,36 @@ def given_here(request, monkeypatch):
 - Patch the value where the product reads it (see "Patch the defining module,
   not a re-export"). A module that copied the flag at import keeps its own value.
 - When Windows or Linux also changes the list, set those values too.
+
+### A test of a platform-branched path pins the branch
+
+The section above covers lists. The same holds for behaviour. When the code a
+test drives reads `IS_MACOS`, `IS_LINUX` or `IS_WINDOWS`, a test that leaves the
+value to the host checks one branch per host.
+
+A change that adds such a branch, or a new condition inside one, can break a test
+it never edits, on one platform only. So in the same pull request:
+
+- Find the tests that reach the branch (`git grep` the function and its callers).
+- Set the platform value in each, once for each branch with a different result.
+- Give the fake every field the new condition reads.
+- If the macOS or Windows branch still depends on the host, get a result on that
+  platform for your head before the merge:
+  - Windows: `ci.yml` does not listen for `labeled`. On a fork pull request, add
+    `ci:windows` and then push.
+  - macOS: `ci:macos` works only on a pull request that targets `main`. For any
+    other base, run `platform-tests.yml` against the head.
+  - `PR Readiness` does not wait for the macOS run. Leave auto-merge off until
+    that run passes.
+
+MEASURED: #60835 made macOS match a process group only to a job whose call KAS
+had named (`background_job_relief.job_start` needs `tool_call_id`). An existing
+test in `test/test_kas_background_jobs.py` gave its jobs none and read the
+platform from the host. The macOS shards were skipped on that pull request. After
+the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
+was red on macOS shard 12 of unrelated pull requests (#61051).
+
+AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
 
 ### A status test pins the cached runtime result it does not test
 
@@ -2544,6 +2599,21 @@ measures, never above.
   the singleton to a per-test, per-xdist-worker directory built `sync=True` — no
   background writer at all — so no concurrent writer exists to contend with.
 
+  A singleton also outlives a **patch on its instance**. pytest's
+  `monkeypatch.setattr(obj, "method", fake)` records `getattr(obj, "method")`, a bound
+  method, and `undo()` sets that bound method ON THE INSTANCE. For the rest of the
+  worker the instance attribute hides any class patch of the same name: a later
+  `monkeypatch.setattr(SecurityEventLog, "log_api_access", MagicMock())` sees no call
+  and its `call_args` is `None`. MEASURED on main (#61132 → Windows shard 6, 12-28):
+  `test_app_update_ask.py` patched `sel().log_api_access`, and two
+  `test_chat_rename_directive.py` tests failed only on the xdist worker that ran it
+  first. Patch the class (`type(sel())`) or a private `object.__new__` instance. The
+  rootdir floor `test/conftest_floor_monkeypatch.py` also makes `undo()` delete an
+  instance attribute that the patch created over a class attribute, so an object-form
+  patch (`setattr(obj, "name", ...)`) cannot leak past the test. A dotted-string
+  target, a property, and objects with their own `__setattr__`/`__delattr__` (mocks)
+  keep pytest's behaviour.
+
   The **lazy-resolving worker** is the second shape, and it writes into the operator's
   REAL home rather than a stray temp dir. `install_receipt.dispatch()` handed the
   receipt write to a daemon thread that called `beacon.config_dir()` *on that thread*.
@@ -3408,7 +3478,8 @@ tests; the classes below are what the rest was made of.
   (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
   only the caller's wait, and the startup stream sweep of one
   test's app, run late on that pool, read the next test's grant record, so a credential
-  that test never stored read as revoked.
+  that test never stored read as revoked. The product side of this class is a line of
+  the `recurring-defect-patterns` rule in `AUTOSDE.yaml`.
   Pinning the home was not enough there: the late sweep, on the earlier test's home,
   rebound the process-wide `gateway_instance_log()` away from the next test's, so that
   test's route built a fresh log beside the one it held (#60843). So the teardown floor

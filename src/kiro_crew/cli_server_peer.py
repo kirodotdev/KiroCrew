@@ -7,8 +7,8 @@ over HTTP (the ``kiro_crew.cli_server`` commands, ``kirocrew spawn``,
 very connection is proven to be this install's recorded gateway (the owner-only unix
 socket's peer credentials, or the kernel's owner of the loopback TCP 4-tuple, against
 ``run/gateway-<port>.pid`` and its start token) and refuses anything unproven before the
-first byte, with a SEL event either way. ``_CLI_LOOPBACK`` is the address those requests
-use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
+first byte, with a SEL event either way. ``loopback_dial_host(port)`` is the address those
+requests use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
 ``kirocrew restart`` and ``kirocrew update`` all import from it.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
@@ -30,18 +30,26 @@ from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.urls import dashboard_socket_path
 from kiro_crew.instances import run_marker
-from kiro_crew.loopback_http import stale_socket_refused, tcp_verified_urlopen, unix_socket_urlopen
+from kiro_crew.loopback_http import (  # noqa: F401 -- the owners' dial host
+    loopback_dial_host,
+    loopback_url_host,
+    stale_socket_refused,
+    tcp_verified_urlopen,
+    unix_socket_urlopen,
+)
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
 from kiro_crew.sel import sel
 
-# Loopback address used for the CLI's OWN requests to the gateway. Deliberately
-# the literal IPv4 address, never the name ``localhost``: on a dual-stack host
-# ``localhost`` may resolve to ``::1`` first, so a different local user who binds
-# ``[::1]:<port>`` beside the real IPv4 gateway would receive requests carrying
-# ``X-Local-Secret`` — and the listener verification in _gateway_owns_port is
-# address-agnostic (``lsof -ti TCP:<port>`` cannot tell the two sockets apart),
-# so it would still see the genuine gateway and pass. Pinning the address binds
-# the request to the endpoint we actually verified.
+# The CLI's OWN requests to the gateway on <port> dial ``loopback_dial_host(port)``
+# (spelled ``loopback_url_host(port)`` in a URL): ``::1`` when the gateway exported
+# ``KIROCREW_BOUND_HOST=::1`` with that port as ``KIROCREW_BOUND_PORT``, else
+# ``127.0.0.1``. Deliberately a literal, never the
+# name ``localhost``: on a dual-stack host ``localhost`` may resolve to the other
+# family first, so a different local user who binds that family's loopback on the
+# same port would receive requests carrying ``X-Local-Secret`` -- and the listener
+# verification in _gateway_owns_port is address-agnostic (``lsof -ti TCP:<port>``
+# cannot tell the two sockets apart), so it would still see the genuine gateway and
+# pass. Pinning the address binds the request to the endpoint we actually verified.
 #
 # This is ONLY for CLI->gateway requests. The URL *printed* for the browser
 # stays ``resolve_dashboard_host()`` (``localhost``): the SPA's per-origin
@@ -49,7 +57,6 @@ from kiro_crew.sel import sel
 # every dashboard setting appear reset. The exception is a gateway that could not
 # hold the other loopback family: its login links name the literal it holds
 # (``urls.login_link_host``).
-_CLI_LOOPBACK = "127.0.0.1"
 
 
 # A connection the gateway has not yet accept()ed sits in the kernel accept

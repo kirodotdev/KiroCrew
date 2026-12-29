@@ -25,7 +25,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.agent import _atomic_json_write
+from kiro_crew.agent import SharedAgentHomeRefused, _atomic_json_write
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import data_home, kiro_home
 from kiro_crew.mcp_utils import mcp_server_alias
@@ -302,17 +302,52 @@ def _mcp_config_corrupt(name: str = "global mcp.json") -> web.Response:
     )
 
 
+def _change_names(changes: list[Any], *, uninstall: bool | None = None) -> list[str]:
+    """The valid server names in an apply's *changes*, sorted, each once.
+
+    *uninstall* keeps only the removals (``True``) or only the others (``False``).
+    """
+    return sorted(
+        {
+            n
+            for c in changes
+            if isinstance(c, dict)
+            and (uninstall is None or bool(c.get("uninstall")) is uninstall)
+            and (n := str(c.get("name", "")).strip())
+            and _is_valid_mcp_name(n)
+        }
+    )
+
+
+def _change_refused_text(names: list[str]) -> str:
+    listed = ", ".join(sorted(names))
+    return f"Not saved for {listed}: the entry changed in a file. Check the list, then try again."
+
+
 def _mcp_change_refused(names: list[str]) -> web.Response:
     """An apply that a config file did not take for *names*: no file holds the server any
     more, or its key there is ambiguous. What held it before still does."""
-    listed = ", ".join(sorted(names))
     return web.json_response(
-        {
-            "error": f"Not saved for {listed}: the entry changed in a file. Check the list, then try again.",
-            "code": "mcp_change_refused",
-        },
-        status=409,
+        {"error": _change_refused_text(names), "code": "mcp_change_refused"}, status=409
     )
+
+
+def _mcp_not_saved(
+    names: list[str], failed: McpConfigWriteFailed, *, partly: str | None, changed: list[str]
+) -> web.Response:
+    """An apply that stopped at a file it could not write. *names* are the changes left out,
+    *partly* the one of them that another file did take, and *changed* the ones an earlier
+    file did not take, for a reason of their own."""
+    if partly not in names:
+        partly = None  # its removal was finished after all, by the cleanup sweep
+    whole = ", ".join(n for n in names if n != partly)
+    said = f"Not saved for {whole}" if whole else f"Saved only in part for {partly}"
+    if whole and partly:
+        said += f", and only in part for {partly}"
+    said += f": {failed.reason_text}."
+    if changed:
+        said += f" {_change_refused_text(changed)}"
+    return web.json_response({"error": said, "code": "config_write_failed"}, status=500)
 
 
 def _mcp_config_unreadable(name: str = "global mcp.json") -> web.Response:
@@ -349,7 +384,7 @@ def _load_config_or_refusal(
 ) -> dict[str, Any] | web.Response:
     """Read a user MCP config for a read-modify-write, or the reply refusing it.
 
-    A missing file is an empty document. A file that does not decode, does not
+    A missing or empty file is an empty document. A file that does not decode, does not
     parse, or whose root or ``mcpServers`` is not an object is the user's text,
     not an empty one: a writer that treated it as empty would replace every
     server in it, so it is refused (:func:`_mcp_config_corrupt`) and its bytes
@@ -374,7 +409,7 @@ def _load_config_or_reason(path: Path) -> dict[str, Any] | str:
     caller can still name which refusal applies.
     """
     try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
+        data = loads_user_jsonc(path.read_text(encoding="utf-8"), blank_ok=True)
     except FileNotFoundError:
         return {"mcpServers": {}}
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -462,27 +497,29 @@ async def api_mcp_global_scopes(request: web.Request) -> web.Response:
 
 
 def _unreadable_mcp_files() -> list[dict[str, str]]:
-    """Each MCP config file the servers list skips for its encoding, home as ``~``."""
+    """Each MCP config file the servers list has to leave out, home as ``~``."""
     from kiro_crew.mcp_discovery import _load_mcp_json_by_source  # circular import
 
     skipped: list[tuple[Path, str]] = []
     _load_mcp_json_by_source(skipped=skipped)
+    return [{"file": _shown_path(path), "reason": reason} for path, reason in skipped]
+
+
+def _shown_path(path: Path) -> str:
+    """*path* as the page names it, with the home folder as ``~``."""
     home = Path.home()
-    files = []
-    for path, reason in skipped:
-        shown = f"~/{path.relative_to(home).as_posix()}" if path.is_relative_to(home) else str(path)
-        files.append({"file": shown, "reason": reason})
-    return files
+    return f"~/{path.relative_to(home).as_posix()}" if path.is_relative_to(home) else str(path)
 
 
 async def api_mcp_unreadable_files(request: web.Request) -> web.Response:
     """GET /api/mcp/unreadable — the MCP config files the servers list skipped.
 
-    A file that is not UTF-8 text (UTF-16, UTF-32, Latin-1) is skipped, so it
-    adds no row to ``GET /api/mcp`` and nothing there says why its servers are
-    missing. This names each one with the fixed repair reason the chat notice
-    gives (``user_json.wide_bom_reason`` or ``user_json.NOT_UTF8_REASON``), never
-    its content. The scan reads files, so it runs off the loop.
+    A file that is not UTF-8 text (UTF-16, UTF-32, Latin-1), is not JSON, holds no
+    object of servers or cannot be opened is skipped, so it adds no row to
+    ``GET /api/mcp`` and nothing there says why its servers are missing. This names
+    each one with its reason, never its content. An encoding gets the fixed repair
+    reason the chat notice gives (``user_json.wide_bom_reason`` or
+    ``user_json.NOT_UTF8_REASON``). The scan reads files, so it runs off the loop.
     """
     return web.json_response({"files": await asyncio.to_thread(_unreadable_mcp_files)})
 
@@ -614,6 +651,47 @@ async def _offload_config_write(fn, /, *args, **kwargs):
     return result
 
 
+class McpConfigWriteFailed(web.HTTPInternalServerError):
+    """A settings file could not be written: the disk is full, or it is read-only.
+
+    An HTTP 500 with a coded JSON body that names the file and the system's own
+    words for the cause, so a handler that lets it propagate answers the client
+    with them. The file keeps what it held: every write replaces it whole.
+    """
+
+    def __init__(self, cause: OSError) -> None:
+        # A failed rename carries both names, and a writer's temp file means nothing to
+        # the person: the settings file is the second, or the folder is what refused.
+        named = cause.filename2 or cause.filename
+        if named and cause.filename2 is None and Path(named).suffix == ".tmp":
+            named = Path(named).parent
+        shown = _shown_path(Path(named)) if named else "a settings file"
+        self.reason_text = f"could not write {shown}" + (
+            f" ({cause.strerror})" if cause.strerror else ""
+        )
+        super().__init__(
+            text=json.dumps({"error": self.reason_text, "code": "config_write_failed"}),
+            content_type="application/json",
+        )
+
+
+McpConfigWriteFailed.__module__ = "kiro_crew.dashboard.handlers.mcp"
+
+
+async def _offload_named_write(fn, /, *args, **kwargs):
+    """:func:`_offload_config_write`, raising :class:`McpConfigWriteFailed` on a failed write.
+
+    ``SharedAgentHomeRefused`` is a refusal with an answer of its own, so it passes through.
+    """
+    try:
+        return await _offload_config_write(fn, *args, **kwargs)
+    except SharedAgentHomeRefused:
+        raise
+    except OSError as exc:
+        logger.warning("an MCP settings file could not be written", exc_info=True)
+        raise McpConfigWriteFailed(exc) from exc
+
+
 def _atomic_write(path: Path, data: dict) -> None:
     """Atomic JSON write; secret-aware for the store owned by Kiro Crew.
 
@@ -636,6 +714,16 @@ def _atomic_write(path: Path, data: dict) -> None:
     """
     if path in _user_mcp_config_paths():
         _refuse_commented_config(path)
+    try:
+        _publish(path, data)
+    except OSError as exc:
+        # The writers name their temp file or nothing; the reader needs the file itself.
+        exc.filename = str(path)
+        raise
+
+
+def _publish(path: Path, data: dict) -> None:
+    """The write half of :func:`_atomic_write`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path == _kirocrew_mcp_json():
         # Imported here so the facade serves no extra module names.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew._facade_bindings import own_methods
@@ -64,6 +65,7 @@ class _ChatSlot:
         "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
+        "_handed_over_ids",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -164,6 +166,11 @@ class _ChatSlot:
         "_live_thinking",
         "_last_stop_reason",
         "_billed_usage",
+        "_max_credits",
+        "_credit_stopped",
+        "_request_credits",
+        "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -270,6 +277,7 @@ class _ChatSlot:
         "_tool_stall_retries",
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
+        "_owed_cut_turn",
         "_transient_ladder_started",
         "_retry_wait_until",
         "_turn_retries",
@@ -390,6 +398,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -421,6 +430,7 @@ class _ChatSlot:
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
+        "_yolo_creator",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
         "_wake_card_wrote",
@@ -568,6 +578,11 @@ class _ChatSlot:
     _summary_turn_generation: int
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
+    _max_credits: float | None
+    _credit_stopped: bool
+    _request_credits: float
+    _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
@@ -643,6 +658,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None
@@ -650,6 +666,7 @@ class _ChatSlot:
     _queue_repository: SlotQueueRepository
     _closing: int
     _close_recorded: bool
+    _handed_over_ids: frozenset[str] | None
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object
@@ -811,6 +828,7 @@ class _ChatSlot:
     _stale_recovery_exhausted_emitted: bool
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
+    _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
     _retry_wait_until: float
     _turn_retries: dict[str, int]
@@ -839,7 +857,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
-    _prestream_exhausted_cycles: int
+    _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
     _session_not_found_retry_used: bool
@@ -879,6 +897,8 @@ class _ChatSlot:
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
+    #: The chat whose agent created this one (``yolo_lineage``). Memory only.
+    _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
     _wake_card_wrote: bool
@@ -1000,6 +1020,7 @@ class _ChatSlot:
         mode: str = "",
         memory_mode: str = "persistent",
         ephemeral: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         self.key = key
         self.title = title or key
@@ -1007,6 +1028,8 @@ class _ChatSlot:
         self._binding.agent, self._binding.workspace = agent, workspace
         # Not through the property: a model a tab is born with is not a choice (``model_set``).
         self._binding.model = model
+        # The same for the effort a tab is born with (a favorite's level).
+        self._binding.reasoning_effort = reasoning_effort
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)

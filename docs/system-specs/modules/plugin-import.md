@@ -118,7 +118,7 @@ mcpServers[acme] [d] the server resolves its program against the source package
   resource so it is not copied -- package-relative: args[0], cwd
 ```
 
-**The source root's ANCESTORS are checked before the root itself.** A leaf-only link
+**On Windows the source root's ANCESTORS are checked before the root itself.** On Linux and macOS a linked ancestor (a home at `/home/u` linked to `/data/u`) is accepted and only a linked root is refused. A leaf-only link
 test still resolves through a linked PARENT, and the `is_dir()` that follows is the
 probe that does it: on Windows an ancestor junction whose target is a UNC share turns
 that call on a local-looking path into an outbound SMB connection authenticating as

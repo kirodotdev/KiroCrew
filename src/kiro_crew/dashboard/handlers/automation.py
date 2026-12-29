@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Schedules for this chat are off on this Kiro Crew."
-_EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 _NOT_SAVED = (
     "This chat could not be saved, and a schedule finds only a saved chat. Nothing was set."
 )
@@ -44,7 +43,7 @@ _UNCLEAR = (
     "The store gave no clear answer ({}), so this may have worked. In a minute, list the "
     "schedules, and call again only if it is still needed."
 )
-_TIMES = ("at", "in_seconds", "cron")
+_TIMES = ("at", "in_seconds", "cron", "idle_seconds")
 
 
 def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
@@ -53,11 +52,18 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
 
     given = [name for name in _TIMES if body.get(name) is not None]
     if len(given) != 1:
-        return "Give one of at, in_seconds or cron."
+        return "Give one of at, in_seconds, cron or idle_seconds."
     zone = body.get("timezone")
     if zone is not None and not isinstance(zone, str):
         return "timezone must be an IANA name such as Europe/Berlin."
     kind = given[0]
+    if kind == "idle_seconds":
+        from kiro_crew.scheduling import idle
+
+        quiet = body["idle_seconds"]
+        if type(quiet) is not int or not idle.SOONEST_SECS <= quiet <= idle.LATEST_SECS:
+            return f"idle_seconds must be a whole number from {idle.SOONEST_SECS} to 86400."
+        return {"every_secs": quiet}
     if kind == "cron":
         expr = body["cron"]
         if not isinstance(expr, str) or not expr.strip():
@@ -128,12 +134,34 @@ async def _answer(
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
+        if "every_secs" in when:
+            from kiro_crew.scheduling import idle
+
+            hours = idle.MAX_RUNTIME_SECS // 3600
+            # The second wake-up is due after two quiet times, and the time limit drops it.
+            if 2 * when["every_secs"] >= idle.MAX_RUNTIME_SECS:
+                return (
+                    f"Set. This chat wakes once, at {nxt}: a repeat has to come within {hours} "
+                    f"hours from now, and this quiet time is too long for one. id: {made['id']}"
+                )
+            return (
+                f"Set. This chat wakes next at {nxt}, and it repeats: again "
+                f"{when['every_secs']} s after each wake-up's turn ends, until the cancel tool "
+                f"removes it, at most {idle.MAX_WAKES} times and within {hours} hours from "
+                "now. A message does not restart the count: a wake-up waits for a running turn "
+                f"to end, or for a closed chat to open. id: {made['id']}. To wake once, cancel "
+                "it and use in_seconds."
+            )
         return f"Set. This chat wakes next at {nxt}. id: {made['id']}"
     if op == "list":
         rows = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
     if op == "cancel":
-        if chat is not None and await wakes.cancel(chat, str(body.get("id") or "")):
+        job_id = str(body.get("id") or "")
+        quiet = wakes.idle_every(job_id) is not None
+        if chat is not None and await wakes.cancel(chat, job_id):
+            if quiet:
+                return "Cancelled. A wake-up it already sent is dropped."
             return "Cancelled. A wake-up it already sent still comes once."
         return "No such schedule wakes this chat."
     return "op must be schedule, list or cancel."
@@ -233,7 +261,12 @@ async def api_automation(request: web.Request) -> web.Response:
         chat = await _conversation(state, slot, op)
     if wakes is None:
         # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
-        text = _EVENTS_OFF if _is_event_call({**args, "op": op}) else _OFF
+        if _is_event_call({**args, "op": op}):
+            from kiro_crew.scheduling.default_store import events_not_running
+
+            text = await asyncio.to_thread(events_not_running)
+        else:
+            text = _OFF
     elif (
         slot is None
         or turn is None

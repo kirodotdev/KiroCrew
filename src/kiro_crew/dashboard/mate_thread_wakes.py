@@ -12,7 +12,10 @@ envelope ``[Worker report]``).
   alone wakes nobody. A
   crewmate's changed cron result reports the same way (:func:`note_cron_result`).
 * **One wake per turn end, deferred while busy**: one pending entry per worker,
-  delivered when the thread's own turn task ends, never on a timer, never twice.
+  delivered when the thread's own turn task ends, or when a thread that is not
+  back yet is built (``owed_tabs.when_built``). A timer delivers it when a failed
+  record write is retried (``mate_pending_writer``). Reports a usage limit held or
+  refused start no turn by itself.
   Pending reports are held in memory and kept on disk while the bounded record
   has room; reports arriving after it is full remain in memory only. A worker
   turn that ends quietly
@@ -34,7 +37,9 @@ what has waited longer goes first.
 After a person's Stop (:func:`hold_after_stop`) the flush starts nothing until
 the next turn starts in the thread (a person's message, a scheduled check-in, a
 cron or patrol turn, a queued entry; :func:`release_stop_hold`), and that turn's
-end delivers what was held.
+end delivers what was held. A spent usage limit holds reports until its reset
+(:func:`mate_limited_reports._limit_holds`), and a report wake it refused leaves them owed
+(:func:`mate_limited_reports._owe_again`) for the next ask (``ask_flush``).
 Per-gateway state lives on the dashboard state object, never in module globals.
 """
 
@@ -48,7 +53,8 @@ from typing import Any
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
 from kiro_crew import memory_startup
-from kiro_crew.dashboard import mate_pending_writer, owed_tabs
+from kiro_crew.dashboard import mate_limited_reports as limited
+from kiro_crew.dashboard import mate_pending_reports, mate_pending_writer, owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -468,7 +474,8 @@ def _pending(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
 
 
 def _delivering(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
-    """Report batches removed from the pending map until dispatch is decided."""
+    """Report batches removed from the pending map until dispatch is decided, or until
+    their Bot is removed (:func:`forget_reports_of`)."""
     delivering = getattr(state, "_mate_wakes_delivering", None)
     if not isinstance(delivering, dict):
         delivering = {}
@@ -813,11 +820,16 @@ def wake_held(state: Any, key: str, slot: Any) -> bool:
 
 
 def forget_reports_of(state: Any, slug: str) -> list[str]:
-    """Drop the reports held for every thread of Bot *slug* and have the record
-    rewritten; the thread keys dropped. A batch in delivery is left to its turn."""
-    gone = [key for key in _pending(state) if members_mod.slug_from_dm_slot_key(key) == slug]
-    for key in gone:
-        _pending(state).pop(key, None)
+    """Drop the reports held for every thread of Bot *slug*, and those whose removal write
+    runs, and have the record rewritten; the thread keys dropped. A wake already sent is left
+    to its turn, and a limit that refuses that turn does not make it owed again
+    (``limited.forget_bot``)."""
+    limited.forget_bot(state, slug)
+    gone = []
+    for held in (_pending(state), _delivering(state)):
+        for key in [k for k in held if members_mod.slug_from_dm_slot_key(k) == slug]:
+            held.pop(key)
+            gone += [key] if key not in gone else []
     if gone:
         mate_pending_writer.changed(state)
         logger.info("dropped the worker reports of removed Bot %r (%d thread(s))", slug, len(gone))
@@ -831,16 +843,27 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
     A delete that closed no worker (the CLI's) leaves the deleted Bot's reports held
     here and in the kept record, and its workers running. So the reports held for the
     key go, the kept ones too once the writer reads the record (``_merge_loaded``),
-    and the open sessions it created, and those that sent the reports held or out for
-    delivery, are fenced: what they report later is never held. A scheduled run's
-    session is not fenced: the schedule outlives the delete under the same member id,
-    so its later runs are the adopting Bot's. Returns whether the record has dropped
-    them, so the adopt is refused rather than leaving them for the next start.
+    and the open sessions it created, including those a restore holds until the
+    session tree confirms the thread as their creator, and those that sent the reports
+    held or out for delivery, are fenced: what they report later is never held. The fence
+    is kept in the record, so it outlives a restart, and lifts for a worker the thread
+    sends to again (:func:`lift_fence`), which now works for the adopting Bot. Called
+    once the thread is closed, so it starts no worker after the fence is built. A
+    scheduled run's session is not fenced: the schedule outlives the delete under the
+    same member id, so its later runs are the adopting Bot's. Returns whether the
+    record has dropped them and keeps every fenced key, so the adopt is refused
+    rather than leaving them for the next start.
     """
+    from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
+
     fenced = [
         key
-        for key, slot in list(getattr(state, "_slots", {}).items())
-        if getattr(slot, "_created_by", "") == thread_key
+        for key, slot in [
+            *list(getattr(state, "_slots", {}).items()),
+            *slots_with_a_close_in_flight(state),
+        ]
+        if thread_key
+        in (getattr(slot, "_created_by", ""), getattr(slot, "_unconfirmed_creator", ""))
     ]
     # A batch out for delivery comes back through ``return_from_delivery`` when its
     # turn is refused; its sessions are fenced so it is not put back for the new Bot.
@@ -850,17 +873,28 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
             for worker, entry in (batch or {}).items()
             if isinstance(entry.get("key"), str) and not worker.startswith("cron:")
         ]
-    _fenced_workers(state).update(fenced)
+    fence_kept = _add_fenced_workers(state, fenced)
+    limited.forget_thread(state, thread_key)  # what its running wake carries is not owed
     _handed_over(state).add(thread_key)
+    counts = _hand_over_counts(state)
+    counts[thread_key] = counts.get(thread_key, 0) + 1
     if _pending(state).pop(thread_key, None):
         logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
     generation = mate_pending_writer.changed(state)
     try:
-        return await asyncio.wait_for(
+        landed = await asyncio.wait_for(
             mate_pending_writer.written(state, generation), HANDOVER_WRITE_TIMEOUT_SECS
         )
     except asyncio.TimeoutError:
         return False
+    if not fence_kept:
+        # A worker fenced in memory only would report to the adopting Bot after a
+        # restart, so the adopt is refused rather than acknowledged.
+        logger.warning(
+            "the hand-over fence of deleted Bot thread %s does not fit the kept record",
+            thread_key,
+        )
+    return landed and fence_kept
 
 
 def _handed_over(state: Any) -> set[str]:
@@ -872,13 +906,121 @@ def _handed_over(state: Any) -> set[str]:
     return keys
 
 
+def _hand_over_counts(state: Any) -> dict[str, int]:
+    """How many times each thread key was handed over in this process."""
+    counts = getattr(state, "_mate_hand_over_counts", None)
+    if not isinstance(counts, dict):
+        counts = {}
+        state._mate_hand_over_counts = counts
+    return counts
+
+
+def hand_over_count(state: Any, thread_key: str) -> int:
+    """How many times *thread_key* was handed over, so a send can tell one came since."""
+    return _hand_over_counts(state).get(thread_key, 0) if thread_key else 0
+
+
 def _fenced_workers(state: Any) -> set[str]:
-    """The sessions :func:`hand_over_thread` fenced. Held in memory: a restart ends them."""
+    """Every session fenced for this process, including memory-only keys."""
     fenced = getattr(state, "_mate_fenced_workers", None)
     if not isinstance(fenced, set):
         fenced = set()
         state._mate_fenced_workers = fenced
     return fenced
+
+
+def _durable_fenced_workers(state: Any) -> set[str]:
+    """The bounded subset of fenced sessions kept across a restart."""
+    fenced = getattr(state, "_mate_durable_fenced_workers", None)
+    if not isinstance(fenced, set):
+        fenced = set()
+        state._mate_durable_fenced_workers = fenced
+    return fenced
+
+
+def _add_fenced_workers(state: Any, keys: list[str]) -> bool:
+    """Fence *keys* in memory and admit each to the independent durable bound.
+
+    Returns whether every key is in the kept fence, so it outlives a restart.
+    """
+    memory = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    for key in keys:
+        if key in durable:
+            continue
+        # A key fenced in memory only by an earlier, refused hand-over is admitted
+        # again, so a retry can use room the kept fence has gained since.
+        memory.add(key)
+        if len(key) > mate_pending_reports.MAX_FENCE_KEY_CHARS:
+            logger.warning(
+                "hand-over fence key is too long for the kept record: %s stays in memory only",
+                key,
+            )
+            continue
+        if len(durable) >= mate_pending_reports.MAX_FENCED_KEYS:
+            # shortcut: the cap fixes the fence's disk size, and the adopt past it is
+            # refused. Upgrade to a compact indexed record if real hand-overs can leave
+            # more live workers than this.
+            logger.warning(
+                "hand-over fence reached its kept-key limit: %s stays in memory only",
+                key,
+            )
+            continue
+        durable.add(key)
+    return all(key in durable for key in keys)
+
+
+def _lifted_before_read_back(state: Any) -> set[str]:
+    """The workers a send lifted before the record, and the fence in it, was read back."""
+    lifted = getattr(state, "_mate_fence_lifted_before_read_back", None)
+    if not isinstance(lifted, set):
+        lifted = set()
+        state._mate_fence_lifted_before_read_back = lifted
+    return lifted
+
+
+def lift_fence(state: Any, key: str) -> int | None:
+    """Hold worker *key*'s reports again and return the requested write generation.
+
+    Before read-back, the generation covers both reading the stored fence and writing
+    its subtraction. ``None`` means no durable fence held the key.
+    """
+    in_flight = _lift_generations(state)
+    if not getattr(state, "_mate_wakes_taken_back", False):
+        lifted = _lifted_before_read_back(state)
+        if key in lifted:
+            return in_flight.get(key)
+        lifted.add(key)
+        _fenced_workers(state).discard(key)
+        _durable_fenced_workers(state).discard(key)
+        in_flight[key] = mate_pending_writer.changed(state)
+        return in_flight[key]
+    fenced = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    was_durable = key in durable
+    fenced.discard(key)
+    durable.discard(key)
+    if was_durable:
+        in_flight[key] = mate_pending_writer.changed(state)
+        logger.info("lifted the hand-over fence of %s: its creator thread sent to it", key)
+    # A repeat send waits on the same write as the send that lifted the key.
+    return in_flight.get(key)
+
+
+def _lift_generations(state: Any) -> dict[str, int]:
+    """The write generation that removes each lifted key from the record, until it lands."""
+    generations = getattr(state, "_mate_fence_lift_generations", None)
+    if not isinstance(generations, dict):
+        generations = {}
+        state._mate_fence_lift_generations = generations
+    return generations
+
+
+def forget_written_lifts(state: Any, through: int) -> None:
+    """Drop the lift entries a write through generation *through* has kept on disk."""
+    generations = _lift_generations(state)
+    for key in [key for key, wanted in generations.items() if wanted <= through]:
+        del generations[key]
 
 
 def has_pending_report(state: Any, key: str) -> bool:
@@ -977,6 +1119,9 @@ async def _flush(state: Any, key: str) -> bool:
             continue  # owed such a turn only since `settle`: the next pass reads the tag
         reports = _pending(state).get(key)
         held = app_wakes(state).get(key) or {}
+        if reports and slot and not limited._may_send_held(state, key, slot):
+            # Held: it, and the wakes behind it, wait for an ask after the hold (ask_flush).
+            reports, held = None, {}
         apps = {app: refs for app, refs in held.items() if not owner_wake.is_owner_entry(app)}
         # What has waited longer goes first: the owner's program's refs, or the apps'.
         first = next((name for name in held if name in apps or name in runnable), "")
@@ -1108,16 +1253,23 @@ async def _flush(state: Any, key: str) -> bool:
             # The saved copy must merge before a new report can be removed. The
             # merge schedules every key after startup has taken the record back.
             return False
-        if reports and not held and _idle(slot) and mate_pending_writer.all_from_record(reports):
-            # Off the loop: a thread rebuilt at a start has not read its rows yet.
+        if reports and _idle(slot):
+            # Off the loop: a thread rebuilt at a start has not read its rows yet, and the
+            # cut-turn and limit checks below read them.
             await load_window_off_loop(slot)
-            if _idle(slot) and is_turn_interrupted(getattr(slot, "messages", [])):
-                # The stop cut this thread's own turn. The restart's resume continues it,
-                # or the person does, and that turn's end schedules this again. A report's
-                # turn in front of it would leave the cut turn without an answer and take
-                # its Resume away. News of this process, a report or an app's wake, starts
-                # a turn here as it does without a kept report, and brings that one along.
-                return _fenced(state, key, slot)
+        if (
+            reports
+            and not held
+            and _idle(slot)
+            and mate_pending_writer.all_from_record(reports)
+            and is_turn_interrupted(getattr(slot, "messages", []))
+        ):
+            # The stop cut this thread's own turn. The restart's resume continues it,
+            # or the person does, and that turn's end schedules this again. A report's
+            # turn in front of it would leave the cut turn without an answer and take
+            # its Resume away. News of this process, a report or an app's wake, starts
+            # a turn here as it does without a kept report, and brings that one along.
+            return _fenced(state, key, slot)
         # The Dashboard line reads the page store: off the loop, before the idle check.
         slug = (members_mod.slug_from_dm_slot_key(key) or "") if reports else ""
         page = await asyncio.to_thread(page_line, slug) if slug else ""
@@ -1194,10 +1346,18 @@ async def _flush(state: Any, key: str) -> bool:
                 return False
             continue
         if reports and _idle(slot):
-            # Remove the batch durably before dispatch. This is the at-most-once
-            # boundary: a crash after the write may lose the batch, but a restart
-            # can never deliver it twice.
+            if limited._limit_holds(slot) or limited._held_when_asked(state, key):
+                # A wake now would meet the same spent limit, or the reads above ran past
+                # the reset of the hold the asking event came in. The reports, and the wakes
+                # behind them, wait for an ask after the hold (ask_flush).
+                limited.mark_held(state, key)
+                return False
+            # Remove the batch durably before dispatch: a crash after the write may lose
+            # the batch, but a restart can never deliver it twice. A wake a usage limit
+            # refuses owes it again (``limited._owe_again``), so a refusal the Bot had in
+            # fact received can deliver it twice.
             generation = mate_pending_writer.take_for_delivery(state, key, reports)
+            limited.taken(state, key)
             if generation is None:
                 # Shutdown closed removals before observing pending work. The saved
                 # report stays pending for the next process.
@@ -1212,6 +1372,12 @@ async def _flush(state: Any, key: str) -> bool:
                 (landed, moved), cancelled = await _shielded(
                     _written_then_bound_elsewhere(state, generation, slug, key, slot.agent)
                 )
+                if _delivering(state).get(key) is not reports:
+                    # Its Bot was removed during the write, and the batch with it.
+                    if cancelled:
+                        raise asyncio.CancelledError
+                    return False
+                waited = False
                 declined = (
                     cancelled
                     or not landed
@@ -1225,6 +1391,7 @@ async def _flush(state: Any, key: str) -> bool:
                     or getattr(slot, "is_closing", False)
                     or wake_held(state, key, slot)
                     or not _idle(slot)
+                    or (waited := limited._limit_holds(slot))
                 )
                 if declined:
                     restore_generation = mate_pending_writer.return_from_delivery(
@@ -1233,7 +1400,9 @@ async def _flush(state: Any, key: str) -> bool:
                     await _shielded_written(state, restore_generation)
                     if cancelled:
                         raise asyncio.CancelledError
-                    return False
+                    if waited or limited._limit_holds(slot):
+                        limited.mark_held(state, key)
+                    return _fenced(state, key, slot)
                 for worker, report in reports.items():
                     # A session's report from before this thread was back (_report_to_creator).
                     # A scheduled run's (note_cron_result) has no link: it is none of the
@@ -1241,13 +1410,18 @@ async def _flush(state: Any, key: str) -> bool:
                     if not worker.startswith("cron:") and not report.get("link"):
                         report["link"] = thread_url(slot.agent, worker)
                 mirrored = _mirrored(state, slot)
+                superseded = _superseded_turns(state, key, reports)
+                told = [
+                    {**report, "turns": report["turns"] + superseded.get(worker, 0)}
+                    for worker, report in reports.items()
+                ]
                 started = dispatch_hidden_turn(
                     state,
                     slot,
                     with_page(
                         with_language(
                             report_prompt(
-                                list(reports.values()),
+                                told,
                                 slot.agent,
                                 worker_spec=worker_spec,
                                 sign_ins={
@@ -1274,9 +1448,21 @@ async def _flush(state: Any, key: str) -> bool:
                     )
                     await _shielded_written(state, restore_generation)
                     return False
-                for names in sign_in_names.values():
-                    _sign_in_told(state).setdefault(key, set()).update(names)
+                signs_in = {name for names in sign_in_names.values() for name in names}
+                if signs_in:
+                    _sign_in_told(state).setdefault(key, set()).update(signs_in)
                 logger.info("worker report woke %s (%d worker(s))", key, len(reports))
+                for other, (older, *_rest) in limited._carried(state).items():
+                    # A chat closed under this key may still carry older reports of these
+                    # workers: refused later, they would reach the Bot after the newer ones.
+                    for worker in reports.keys() & older.keys() if other.key == key else ():
+                        reports[worker]["turns"] += older.pop(worker)["turns"]
+                limited._carried(state)[slot] = (
+                    reports,
+                    next(reversed(limited._rows(slot)), None),
+                    signs_in,
+                )
+                limited._refused(state).discard(slot)
                 return False
             finally:
                 if _delivering(state).get(key) is reports:
@@ -1290,6 +1476,16 @@ async def _flush(state: Any, key: str) -> bool:
         finally:
             if _turn_waits(state).get(key) is slot:
                 _turn_waits(state).pop(key, None)
+
+
+def _superseded_turns(state: Any, key: str, reports: dict[str, Any]) -> dict[str, int]:
+    """The turn ends of older reports from the workers in *reports* that a chat closed under
+    *key* still carries: the wake going out now counts them, as it takes them over."""
+    turns: dict[str, int] = {}
+    for other, (older, *_rest) in limited._carried(state).items():
+        for worker in reports.keys() & older.keys() if other.key == key else ():
+            turns[worker] = turns.get(worker, 0) + older[worker]["turns"]
+    return turns
 
 
 def _turn_waits(state: Any) -> dict[str, Any]:
@@ -1373,6 +1569,7 @@ def _record_report(
         logger.info("dropped a report from %s, a worker of a deleted Bot", key)
         return _pending_generation(state)
     reports = _pending(state).setdefault(thread_key, {})
+    limited.ask_flush(state, thread_key, state.get_slot(thread_key))
     worker = worker or key
     prior = reports.get(worker)
     text, cut = _excerpt(reply)
@@ -1549,6 +1746,9 @@ def note_turn_end(
         if reports and _report_to_creator(state, slot, reply_text):
             return
         if is_crewmate_thread(slot):
+            if state.get_slot(slot.key) is slot:  # a closed chat's late end asks for nothing
+                limited.ask_flush(state, slot.key, slot)
+            limited._owe_again(state, slot)
             if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):

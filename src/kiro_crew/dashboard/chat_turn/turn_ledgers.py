@@ -7,7 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import deferred_approvals, turn_credit_cap
 from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
     from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
+        _JOB_WAKE_RETRY_KEY,
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
         _REPLAYS_COMPLETION_KEY,
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
         _directive_reply_optional,
         _session_stop_generation,
     )
+    from kiro_crew.dashboard.chat_turn.turn_marker import reopen_turn_end
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -210,6 +212,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
     _current_message = turn._current_message
@@ -361,6 +364,17 @@ def _queue_recovery(
         # The next attempt is a replay for its prompt hooks only when one of this
         # prompt's attempts ran them; the stamp rides the requeue chain until then.
         _recovery_meta[PROMPT_HOOKS_RAN_META] = True
+    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, retry_meta
+
+    _recovery_meta.pop(RETRY_META_KEY, None)
+    _recovery_meta.update(
+        retry_meta(
+            slot,
+            _current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
+        )
+    )
     if payload == RecoveryPayload.ORIGINAL and _mirror_echo_owed(turn):
         # The person's own words, replayed because the turn died before its
         # mirror echo point: the replay owes that echo (``_prompt_typed_in_dashboard``).
@@ -408,6 +422,7 @@ def _queue_recovery(
     for _item in slot._queue:
         if _item.get("id") == _recovery_qid and of_turn(slot):
             _item[RESTS_ON_KEY] = of_turn(slot)
+    turn_credit_cap.mark_continuation(turn, _recovery_qid)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents
@@ -444,6 +459,12 @@ def _queue_recovery(
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
                 _entry[_RECOVERED_WAKE_KEY] = turn._wake_cycle
+                break
+    if turn._job_wake:
+        # A job's wake retried is still that wake: its cards and its mark follow it.
+        for _entry in slot._queue:
+            if _entry.get("id") == _recovery_qid:
+                _entry[_JOB_WAKE_RETRY_KEY] = True
                 break
     if turn._turn_provenance_restored:
         # A restored turn retried is still that turn: the `user` stamped above is

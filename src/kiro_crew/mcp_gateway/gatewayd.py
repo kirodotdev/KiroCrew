@@ -308,6 +308,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _launch_approved_from_snapshot,
     _load_env_sidecar,
     _note_owner_port_unknown,
+    _owned_target,
     _owner_label,
     _owner_port_pending,
     _read_declared_env_sidecar,
@@ -338,6 +339,7 @@ from kiro_crew.mcp_gateway.daemon.session_describe import (  # noqa: F401
     _attributed,
     _describes,
     _oversized,
+    _owned_reply,
     describe_session_reply,
     forget_live_conn,
     track_initialize,
@@ -1682,13 +1684,20 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
-        governed_as = await asyncio.to_thread(
-            shared_server,
-            pool_key.server_name,
-            *launch_declared,
-            judged_env,
-        )
+        from kiro_crew.platform.context import PlatformCompositionError
+
         try:
+            try:
+                governed_as = await asyncio.to_thread(
+                    shared_server,
+                    pool_key.server_name,
+                    *launch_declared,
+                    judged_env,
+                )
+            except PlatformCompositionError as exc:
+                # The judgement composes the same policy the sandbox wrap does
+                # (``backend._sandboxed_backend_argv``), so its refusal is the wrap's.
+                raise BackendSandboxRefused(f"no sandbox for a shared backend: {exc}") from exc
             backend = await spawn_backend(
                 pool_key=pool_key,
                 command=command,

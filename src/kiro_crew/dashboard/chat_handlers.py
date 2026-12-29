@@ -410,13 +410,16 @@ from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _RESOURCE_SUBSCRIPTION_RETIRE_SECS,
     _await_guarded_history_write,
+    _begin_teardown,
     _close_slot,
     _drain_file_changes_flush,
     _emit_archived_rows,
     _hand_off_cards_when_the_turn_ends,
+    _notify_unsaved_messages,
     _NudgeRetireFailed,
     _pending_guarded_history_writes,
     _release_closed_execution,
+    _reopen_after_failed_close,
     _restore_original_after_failed_close,
     _restore_slot_nudge_loop,
     _retire_resource_subscriptions,
@@ -426,6 +429,7 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
+    close_archive,
     close_slot,
 )
 from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
@@ -695,7 +699,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
-from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY, WAKE_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -806,6 +810,7 @@ from kiro_crew.dashboard.system_notices import (  # noqa: F401
     SESSION_RELOAD_KIND,
     SESSION_RELOAD_READY_TEXT,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
     session_reload_failed_notice,
     session_switch_notice,
@@ -937,6 +942,8 @@ _SESSION_RELOAD_NOTICE = (
 #: ``relay`` is the cross-session sender the delivery path stamps on a
 #: ``session_send`` row; the transcript draws it as a card naming that session, so a
 #: caller-supplied one would show a message as another session's.
+#: ``WAKE_META_KEY`` marks a wake-up's row, which the transcript draws as a note; a
+#: caller-supplied one would hide typed text in it.
 #: ``CARD_ORIGIN_META_KEY`` marks a row a dashboard card sent (``card_send``), so a
 #: caller-supplied one would label typed text as a page's, or the reverse.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
@@ -975,6 +982,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
         DELIVERY_ID_META_KEY,
+        WAKE_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,

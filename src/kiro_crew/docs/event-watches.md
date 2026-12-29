@@ -78,7 +78,7 @@ requests an hour from your network, so check it less often or sign in.
 |---|---|
 | **Repository** / **Project** | `owner/name`, `group/project`, or the address |
 | **Pull request** / **Merge request number** | One request. Leave it empty for all of them |
-| **Events** | New or changed requests, new comments, failed CI runs. On GitHub, comments are the review comments on the code |
+| **Events** | New or changed requests, new comments, failed CI runs. On GitHub, comments are those on the code and in the conversation. A review's own text counts when you name the pull request; without a number GitHub does not list it |
 | **Ignore comments by** | An account whose comments do not wake the agent |
 
 In a very busy project one check reads the 200 latest changes of each list (400 for
@@ -207,8 +207,8 @@ teammate; an app or an agent gets `403`.
 
 ## Limits
 
-- 50 watches. The shortest interval is 15 seconds for a file, 60 for a command, and the
-  longest is a day.
+- 50 watches. The shortest interval is 15 seconds for a file, 60 for a command, GitHub
+  or GitLab, and 300 for an MCP server. The longest is a day.
 - Watches stop while the webhooks switch in Settings is off, and **Test** does too.
 - One check may bring 1000 items. Of a longer list the first 999 are checked, and one item
   in **Test** says so: narrow the watch to follow the rest.

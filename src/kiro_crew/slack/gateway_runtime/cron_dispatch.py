@@ -410,7 +410,27 @@ class _ClaimHandoff:
 
     def withdraw(self) -> bool:
         """Whether the run's job was paused or removed while the run waited for its worker."""
-        return self._run is not None and self._run.withdraw is not None and self._run.withdraw()
+        if self._run is None or self._run.withdraw is None:
+            return False
+        self._run.withdrawn = self._run.withdraw()
+        return bool(self._run.withdrawn)
+
+    async def withdraw_starved(self, job: CronJob) -> bool:
+        """:meth:`withdraw` for a run that no worker took.
+
+        It gets the time that the run's deadline holds for a worker's check, which is unspent
+        here. Without an answer by then (the store is locked) the run counts as starved: an
+        alert too many is better than a lost one. The answer is put on the claim here, not in
+        the thread, so one that comes after the wait ended counts for nothing.
+        """
+        if self._run is None or self._run.withdraw is None:
+            return False
+        look = asyncio.to_thread(self._run.withdraw)
+        try:
+            self._run.withdrawn = await asyncio.wait_for(look, claim_vet_bound(job))
+        except asyncio.TimeoutError:
+            return False
+        return bool(self._run.withdrawn)
 
     def abandon(self) -> bool:
         """Record that the awaiter gave up; True if the payload had already started.
@@ -474,6 +494,27 @@ def _claim_backstop(job: CronJob, subprocess_bound: int) -> float:
     it.
     """
     return subprocess_bound + _SUBPROC_CLEANUP_ALLOWANCE_SECS + claim_vet_bound(job)
+
+
+def _run_cancelled_reader() -> Callable[[], bool] | None:
+    """A reader of the flags ``cancel()`` and ``stop()`` set on this task's run.
+
+    The cron callbacks hand it to the runner (``run_cancelled``), which asks it
+    right before the spawn. ``cancel()`` flags the claim before its kill call, so
+    a cancel that landed while the job was in neither spawn registry (the checks
+    ahead of the slot, before the worker took its hand-off claim, between the two
+    attempts of the config-save rerun) is still honoured. ``stop()`` flags it
+    (``_RunClaim.stopped``) before it ends the children that run, so none starts
+    behind it. None outside a run's
+    callback, where ``RUN_CLAIM`` is unset.
+    """
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    if own is None or own[1] is None:
+        return None
+    claim = own[1]
+    return lambda: claim.cancelled or claim.stopped
 
 
 def _vet_at_claim_then(

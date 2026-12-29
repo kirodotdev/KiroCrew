@@ -204,6 +204,10 @@ class _SessionMapPort(Protocol):
     #: resume a session whose engine record it deletes (``kas_record_retirement``).
     def mark_sid_unlanded(self, key: str, sid: str) -> bool: ...
 
+    #: Written only to clear ``CONTEXT_CAP_SEED_FLAG``: a reset that replays nothing
+    #: forgets an idle context-cap trim's owed seed.
+    def set_flag(self, key: str, flag: str, value: bool) -> None: ...
+
     async def aflush(self) -> None: ...
 
 
@@ -318,6 +322,7 @@ class SessionLifecycleOwner(Protocol):
         clear_conversation: bool = False,
         ends_conversation: bool = False,
         stop_shared_children: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...
@@ -412,6 +417,9 @@ class SessionLifecycleState:
     # stayed up). Empty after a complete sweep. Read by the caller's warning so
     # an incomplete sweep names what it is waiting on.
     identity_sweep_waiting_on: tuple[str, ...] = ()
+    # The account the stamp check of the background runtime compares against once the
+    # runtime's start lets go of its lock. Empty while no such check is in line.
+    bg_stamp_check_live: str = ""
     recycling: dict[str, _SessionEntry] = field(default_factory=dict)
     # Folded key -> the session ``reset`` popped under it, for exactly the life of
     # that teardown. ``reset`` pops the session out of the live map under the

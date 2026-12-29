@@ -846,8 +846,8 @@ SITES = {
     # marks them injected under its prefixes (``chat_runner._segment_user_span``).
     "dashboard/chat_turn/prompt_assembly.py": [
         "_checklist_resync -> todo_recovery_prompt",
-        "_turn_build_prompt -> build_interrupted_turn_preamble",
     ],
+    "dashboard/cut_turn.py": ["cut_turn_preamble -> build_interrupted_turn_preamble"],
     # Steers, text only; and the in-band refusal card, a transcript row only.
     "dashboard/chat_turn/deny_chokepoints.py": [
         "_steer_policy_notice -> build_refusal_steer_notice",
@@ -857,6 +857,9 @@ SITES = {
     "dashboard/chat_turn/approval_defer.py": [
         "_pass_on_answer -> steer_notice_into_refused_turn",
     ],
+    # The turn, started or queued as injected text, and the notes, which join the next
+    # prompt's own injected lines.
+    "dashboard/approval_news.py": ["<module> -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX"],
     # The text of both: the turn above, and a sub-agent run's next prompt.
     "dashboard/deferred_approvals.py": [
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",

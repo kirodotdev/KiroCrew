@@ -14,7 +14,9 @@
  *   within `SUMMON_WAIT_TIMEOUT_MS`, sends nothing and the words stay with the
  *   send-error line. The next send then starts a summon of its own and waits
  *   for that one, and so does a send whose newest summon no longer names the
- *   app in front (`summonForAsk`). Then the send asks the gateway to ready the desktop chat
+ *   app in front (`summonForAsk`). What the summon found selected or open there
+ *   (`context`) goes with the send only as the panel showed it and the person left it.
+ *   Then the send asks the gateway to ready the desktop chat
  *   (`ask`), and sends the words with the same `sendTurn` every composer uses.
  *   A Stop pressed while the shell's answer, the summon or `ask` is out wins:
  *   nothing is sent and the words stay in the field (the
@@ -80,7 +82,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
+import type { DesktopAgentContext, DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import type { ToolActivity } from '../../types'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { appendSlotMessage, confirmOptimisticSend, pendingQuestionFor, resolveNativeApprovalRows, resolveOptimisticSteer, selectSendConfirmed, selectSlotMessages, selectSlotPendingApproval, selectSlotSubagentsActive, selectSlotToolLog, selectSlotTurnRunning } from '../../store/chatSlice'
@@ -122,6 +124,11 @@ export const UNSENT_NEW_CHAT_STORAGE_KEY = 'mc-desktop-agent-unsent-new'
 /** The panel's mode toggle, matched on the letter the layout types. */
 export const MODE_TOGGLE_LETTER = 'd'
 
+/** What the summon found, as the panel shows it. `settled`: the person took a chip out, and
+ *  no read adds to this draft until it is sent, cleared or replaced by New. */
+type PanelContext = DesktopAgentContext & { settled?: boolean }
+/** Nothing goes along with this draft any more. */
+const NOTHING_GOES: PanelContext = { id: '', read: 0, selection: false, document: '', settled: true }
 const EMPTY_FEED: DesktopAgentFeed = { steps: [], reply: '', replyLast: false, streaming: false }
 const NO_LOG: ToolActivity[] = []
 /** Marks a request field that other words stand in for: mounted, off the
@@ -406,17 +413,41 @@ export function useDesktopAgentPanel() {
    *  the keys as it was made, the person has not left it for another app since, and no turn of the agent's
    *  ran, which may have brought another app forward. */
   const frontKnown = useRef(false)
+  /** What "this" can mean in the app the newest summon named, for the next
+   *  request: that text is selected, and the document's name. */
+  const [context, setContext] = useState<PanelContext | null>(() => (readUnsentWords().trim() ? NOTHING_GOES : null))
+  const contextRef = useRef(context)
+  contextRef.current = context
+  /** The context whose chips stood on a face: what nobody saw goes nowhere. */
+  const seenContext = useRef('')
+  const noteContextSeen = useCallback((id: string) => { seenContext.current = id }, [])
+  const showContext = useCallback((next: PanelContext | null) => {
+    if (!next) seenContext.current = ''
+    contextRef.current = next
+    setContext(next)
+  }, [])
   /** Ask the gateway to read the app in front now, the target hint the next
    *  ask seats. The read passes over Kiro Crew, so it names the person's app
    *  even after a click in the panel made Kiro Crew active. It also starts the session
    *  of the chat in use, unless New is chosen. This summon is the newest from here on. */
   const summonNow = useCallback(() => {
-    const answer = api.summonDesktopAgent(freshRef.current).then(() => true, () => false)
+    // The chip that is left is of the newest summon's app, and so is the request.
+    if (contextRef.current?.settled && contextRef.current.id && summonRef.current) return summonRef.current
+    const found = (next: DesktopAgentContext | null) => {
+      const settled = contextRef.current?.settled
+      // The panel went while the read was out, or the draft takes nothing new.
+      if (next && (goneRef.current || settled)) api.forgetDesktopAgentContext(next.read).catch(() => {})
+      if (summonRef.current === answer) showContext(settled ? NOTHING_GOES : next)
+    }
+    const answer: Promise<boolean> = api.summonDesktopAgent(freshRef.current).then(
+      read => { found(read?.front_app?.context ?? null); return true },
+      () => { found(null); return false },
+    )
     summonRef.current = answer
     // Without the keys the panel hears nothing of the person going elsewhere.
     frontKnown.current = document.hasFocus()
     return answer
-  }, [])
+  }, [showContext])
   useEffect(() => {
     const left = () => { frontKnown.current = false }
     window.addEventListener('blur', left)
@@ -447,6 +478,8 @@ export function useDesktopAgentPanel() {
     [answered, read],
   )
   const run = answered ? 'idle' : readRun
+  /** Only sub-agents of the run work: the chat's own turn is over. */
+  const helpersOnly = !sending && run === 'running' && !turnRunning && (helpersRun || read?.run.helpers === true)
   // A Stop is over once all it ends has ended: until then the gateway takes no request.
   const live = sending || run === 'running' || run === 'paused' || turnRunning || (run === 'stopped' && read?.run.helpers === true)
   if (controlFailed && !live) setControlFailed(false)
@@ -474,6 +507,34 @@ export function useDesktopAgentPanel() {
     focusOwed.current = true
     fieldEl.current?.focus(FIELD_FOCUS)
   }, [])
+  /** The person leaves the selection or the document out. */
+  const leaveOut = useCallback((part: 'selection' | 'document') => {
+    const left = { ...(contextRef.current ?? NOTHING_GOES), [part]: part === 'selection' ? false : '', settled: true }
+    // With no chip left nothing is kept, and the app is read again for its name alone.
+    if (!left.selection && !left.document && left.id) api.forgetDesktopAgentContext(left.read).catch(() => {})
+    showContext(left.selection || left.document ? left : NOTHING_GOES)
+    focusField()
+  }, [focusField, showContext])
+  /** Drops what the summon found, here and at the gateway: the panel closed with no
+   *  words, or its time is over. The next request reads the app again. */
+  const forgetContext = useCallback(() => {
+    frontKnown.current = false
+    // One that fails goes at the next summon.
+    if (contextRef.current?.id) api.forgetDesktopAgentContext(contextRef.current.read).catch(() => {})
+    showContext(contextRef.current?.settled && textRef.current ? NOTHING_GOES : null)
+  }, [showContext])
+  /** The draft is over: what goes with the next one is read for it. */
+  const nextDraft = useCallback(() => {
+    if (!contextRef.current?.settled) return
+    forgetContext()
+    void summonNow()
+  }, [forgetContext, summonNow])
+  const hasWords = text !== ''
+  const hadWords = useRef(hasWords)
+  useEffect(() => {
+    if (!hasWords && hadWords.current) nextDraft()
+    hadWords.current = hasWords
+  }, [hasWords, nextDraft])
   // A render that committed with a field in place settles the ask: the field
   // either held the focus already or took it as it mounted.
   useLayoutEffect(() => {
@@ -544,11 +605,24 @@ export function useDesktopAgentPanel() {
   const speaking = useAppSelector(s => s.chat.voicePlaying || s.chat.voicePreparing)
   const liveRef = useRef(live)
   liveRef.current = live
+  /** The field's next words are a request, also one that joins sub-agents at work, and no steer. */
+  const asks = !live || helpersOnly
+  const asksRef = useRef(asks)
+  asksRef.current = asks
+  // The person is back in the panel from another app: what goes with their
+  // request is read again, so what the field shows is of that app.
+  const refreshContext = useCallback(() => { if (asksRef.current && !frontKnown.current) void summonNow() }, [summonNow])
+  useEffect(() => {
+    window.addEventListener('focus', refreshContext)
+    return () => window.removeEventListener('focus', refreshContext)
+  }, [refreshContext])
   const listeningRef = useRef(listening)
   listeningRef.current = listening
   /** The menu bar item's face, as the page rules it (`orbRuling.ts`
    *  `trayFace`): sent with every state report. */
   const [tray, setTray] = useState<TrayFace>('rest')
+  /** The opened run, with the field or a card, is on screen, as the page rules it. */
+  const [runOpen, setRunOpen] = useState(false)
   const capturingRef = useRef(capturing)
   capturingRef.current = capturing
   const modeRef = useRef(mode)
@@ -659,12 +733,20 @@ export function useDesktopAgentPanel() {
       if (!fromField) handBack(message)
       return
     }
+    // What goes with it is what the panel shows now, and only once its chips were on screen.
+    const shown = contextRef.current?.id && contextRef.current.id === seenContext.current ? contextRef.current : null
     /** The field's words left it for this send. */
     let taken = false
+    const settled = contextRef.current?.settled
+    /** The ask took what was to go with them. */
+    let spent = false
+    /** The words surely did not go: what went with them is read again for the retry. */
+    const readAgain = () => { if (spent && shown && !settled) void summonNow() }
     /** The words did not go: put them back after whatever the field holds now,
      *  unless they never left it, and give the field the focus either way;
      *  returns the field before and after, or null. */
     const giveBack = (): { before: string; after: string } | null => {
+      if (spent && settled) showContext(NOTHING_GOES)
       if (fromField && !taken) {
         focusField()
         return null
@@ -724,24 +806,30 @@ export function useDesktopAgentPanel() {
       }
       // The gateway knows words as a request by this start of their id.
       const sendId = `desktop-${mintSendId()}`
-      const answer = await api.askDesktopAgent(fresh, sendId, opts?.clicked)
+      // Also when its answer is lost.
+      spent = true
+      const answer = await api.askDesktopAgent(fresh, sendId, opts?.clicked, ...(shown ? [shown] : []))
       if (!answer.ok) {
+        spent = false
         giveBack()
         // A Stop that reached the gateway while `ask` was out: nothing failed.
         if (answer.error !== ASK_STOPPED) setError(i18nT(askErrorKey(answer.error)))
         return
       }
       setFresh(false)
+      showContext(null)
       if (stopCountRef.current !== stopsAtSend) {
         // Stop was pressed while `ask` was out and reached the gateway after
         // it: nothing is sent and the words stay in the field.
         giveBack()
+        readAgain()
         return
       }
       if (!meant()) {
         // The session that judged the words ended while `ask` was out: nothing
         // is sent.
         giveBack()
+        readAgain()
         return
       }
       target = answer.slot
@@ -789,6 +877,7 @@ export function useDesktopAgentPanel() {
         case 'transport-error':
           dropRow()
           giveBack()
+          readAgain()
           setError(notSentText(receipt))
           notSent()
           break
@@ -798,6 +887,7 @@ export function useDesktopAgentPanel() {
             // and that Stop is the one request.
             dropRow()
             giveBack()
+            readAgain()
             break
           }
           // The field's words come back at once and leave again if the turn
@@ -827,6 +917,7 @@ export function useDesktopAgentPanel() {
       }
     } catch {
       giveBack()
+      readAgain()
       setUnseen(null)
       setError(i18nT('desktopAgent.panel.send_failed'))
       notSent()
@@ -834,7 +925,7 @@ export function useDesktopAgentPanel() {
       sendingRef.current = false
       setSendingWords('')
     }
-  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, sessionOpen])
+  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, summonNow, showContext, sessionOpen])
   /** Steer *message* into the desktop chat's running turn: the person guiding
    *  the run, or a native question card's answer. `fromField`: the words are
    *  the field's, which empties now. Every steer goes through here, and its
@@ -957,10 +1048,12 @@ export function useDesktopAgentPanel() {
   const startNew = useCallback(() => {
     setFresh(true)
     setText('')
+    freshRef.current = true
+    nextDraft()
     setError('')
     setUnconfirmed(false)
     focusField()
-  }, [focusField, setText])
+  }, [focusField, setText, nextDraft])
 
   const sttReadyRef = useRef(voice.sttReady)
   sttReadyRef.current = voice.sttReady
@@ -1152,6 +1245,18 @@ export function useDesktopAgentPanel() {
     focusRequest()
   }, [focusRequest, summonNow])
 
+  // The shortcut's first press while only sub-agents of the run work
+  // (`askFirst`): it opens the run with its field, and the shell takes the next
+  // one as its stop. The press is input on the panel, as the click that activates
+  // it is, or the takeover check would pause the run for it.
+  const onOpenField = useCallback(() => {
+    api.noteDesktopAgentPanelInput().catch(() => {})
+    if (!asksRef.current || listeningRef.current) return
+    void summonNow()
+    setSummons(n => n + 1)
+    focusRequest()
+  }, [focusRequest, summonNow])
+
   // The panel's window hid, whatever hid it (the agent turned off, the gateway
   // no longer the app's, the panel's own hide, macOS): with nothing on screen
   // to end it, the listening ends as Stop listening ends it. With no session a
@@ -1163,6 +1268,7 @@ export function useDesktopAgentPanel() {
   // panel's window hidden.
   useEffect(() => bridge?.onShortcut(onShortcut), [bridge, onShortcut])
   useEffect(() => bridge?.onSummon?.(onSummon), [bridge, onSummon])
+  useEffect(() => bridge?.onOpenField?.(onOpenField), [bridge, onOpenField])
   useEffect(() => bridge?.onShellStop(stopLocally), [bridge, stopLocally])
   useEffect(() => bridge?.onPanelHidden?.(onPanelHidden), [bridge, onPanelHidden])
 
@@ -1172,16 +1278,17 @@ export function useDesktopAgentPanel() {
   // it in the shell's queue, so the shell ends on the panel's own state once
   // that send is over.
   useEffect(() => {
-    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray })).catch(() => false)
-  }, [bridge, live, sendsHeard, listening, tray])
+    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray, ...(helpersOnly && !stopping && !listening && !runOpen ? { askFirst: true } : {}) })).catch(() => false)
+  }, [bridge, live, sendsHeard, listening, tray, helpersOnly, stopping, runOpen])
   // The panel can go while its page stays (its feature preview was turned off): no
   // control is left for a reply being read or a recording, so a start that still waits
   // for the microphone's answer, or for the microphone, records nothing (`wanted`).
   useEffect(() => () => {
+    forgetContext()
     listenAskRef.current += 1
     stopSpeaking()
     void Promise.resolve(bridge?.reportState({ live: liveRef.current, listening: false, tray: 'rest' })).catch(() => false)
-  }, [bridge])
+  }, [bridge, forgetContext])
 
   // Command+D, inside the panel only.
   useEffect(() => {
@@ -1260,8 +1367,15 @@ export function useDesktopAgentPanel() {
     stopping,
     cardsOpen,
     summons,
+    context: asks ? context : null,
+    leaveOut,
+    noteContextSeen,
+    forgetContext,
+    refreshContext,
     tray,
     setTray,
+    runOpen,
+    setRunOpen,
     mode,
     toggleMode,
     fieldInView,

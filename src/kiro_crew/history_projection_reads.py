@@ -30,6 +30,7 @@ from kiro_crew.history_metadata_line import (
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
     parse_metadata_line,
+    wait_out_hold,
 )
 from kiro_crew.history_projection_contract import (
     _HISTORY_LOGGER,
@@ -86,24 +87,24 @@ class TranscriptReadProjection(TabChainReads):
         running turn (``is_steered_wake``): it opened no turn, and the projection
         drops the ``meta`` that marks it.
         """
-        if exclude_last_n == 0 and self._log._tail_reads:
-            tail = self._log._recent_via_tail(key, max_messages, roles)
+
+        def wanted(row: dict) -> bool:
+            asked = not roles or (row.get("role") in roles and not is_steered_wake(row))
+            return asked and not is_warm_task_brief_message(row)
+
+        if self._log._tail_reads:
+            skip, path = 0, self._log._path(key)
+            if exclude_last_n > 0:  # how many of the newest N rows the tail would answer
+                newest = self._log._read_tail_messages(path, exclude_last_n + max_messages, None)
+                skip = sum(map(wanted, newest[-exclude_last_n:]))
+            tail = self._log._recent_via_tail(key, max_messages + skip, roles)
             if tail is not None:
-                return tail
+                return tail[: max(0, len(tail) - skip)][-max_messages:]
         messages = self._log._read_messages(key)
         if exclude_last_n > 0:
             messages = messages[:-exclude_last_n]
-        messages = [message for message in messages if not is_warm_task_brief_message(message)]
-        if roles:
-            messages = [
-                message
-                for message in messages
-                if message.get("role") in roles and not is_steered_wake(message)
-            ]
-        return [
-            {"role": message.get("role"), "content": message.get("content", "")}
-            for message in messages[-max_messages:]
-        ]
+        kept = [row for row in messages if wanted(row)][-max_messages:]
+        return [{"role": row.get("role"), "content": row.get("content", "")} for row in kept]
 
     def recent_chained(
         self,
@@ -1200,9 +1201,10 @@ class TranscriptReadProjection(TabChainReads):
                     return count_and_store(path, count_messages)
                 except FileNotFoundError:
                     return 0
-                except OSError:
+                except OSError as exc:
                     if attempt + 1 < attempts:
                         self._log._pause_for_transient_retry()
+                        wait_out_hold(path, exc)
                         continue
                     _HISTORY_LOGGER.warning(
                         "history: could not count messages for %s after %d attempts",
@@ -1279,9 +1281,10 @@ class TranscriptReadProjection(TabChainReads):
                 # transient sharing failure worth retrying.
                 self._log._msg_cache.pop(key, None)
                 return []
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 _HISTORY_LOGGER.warning(
                     "history: could not read messages for %s after %d attempts; "
@@ -1727,6 +1730,7 @@ class TranscriptReadProjection(TabChainReads):
             except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 # Neither the key nor the traceback, whose text holds the file's name: a
                 # request can ask for any name before it is judged (`chat_names.usable`).
