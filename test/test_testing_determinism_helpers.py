@@ -1762,7 +1762,8 @@ class TestTheReportOnlyFloors:
             assert calls == [left]
             floor._join_shared_pool_work()
             assert [pending for pending, _timeout in waited] == [[left]]
-            assert 0 < waited[0][1] <= floor._POOL_JOIN_SECS
+            # +1e-9: (now + bound) - now can round a hair over the bound (#61837)
+            assert 0 < waited[0][1] <= floor._POOL_JOIN_SECS + 1e-9
             assert left.done() and calls == []
             # Nothing left running: nothing is waited for.
             pool.submit(lambda: None).result(_JOIN_CEILING_SECS)
@@ -1781,7 +1782,8 @@ class TestTheReportOnlyFloors:
         bounds: list = []
         monkeypatch.setattr(floor, "futures_wait", lambda _pending, timeout: bounds.append(timeout))
         floor._join_shared_pool_work()
-        assert len(bounds) == 1 and 0 < bounds[0] <= floor._POOL_JOIN_SECS
+        # +1e-9 for the same deadline rounding as above (#61837).
+        assert len(bounds) == 1 and 0 < bounds[0] <= floor._POOL_JOIN_SECS + 1e-9
         assert not wedged.done() and floor._POOL_CALLS == []
 
     def test_teardown_also_waits_for_a_call_that_a_waited_call_submits(self, monkeypatch):
