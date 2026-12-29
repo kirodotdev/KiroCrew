@@ -519,6 +519,8 @@ def _clear_run(state: DashboardState, task: asyncio.Task[Any]) -> None:
     current = getattr(state, _RUN_ATTR, None)
     if current is not None and current[0] is task:
         setattr(state, _RUN_ATTR, None)
+        # A run cancelled before its first step never drained its waiting set.
+        setattr(state, _WAITING_ATTR, set())
 
 
 def start_resume_all(
@@ -566,6 +568,9 @@ def start_resume_all(
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]
     outcome = _new_outcome(len(candidates), run_id)
+    # Held from the answer on, not from the task's first step: a slots frame in
+    # between (the restart's handoff pushes one) must already mark them waiting.
+    setattr(state, _WAITING_ATTR, {name for name, _slot in candidates})
     task = asyncio.ensure_future(
         _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
     )

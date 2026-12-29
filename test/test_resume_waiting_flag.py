@@ -106,3 +106,18 @@ class TestResumeWaitingFlag:
         assert state._boot_resume_held == ["held"], "still recorded as cut"
         assert pushes == [False]
         assert "resume_waiting" not in state.serialize_slot(held)
+
+    def test_a_started_run_marks_its_chats_before_its_task_runs(self, tmp_path, dispatched):
+        """The restart's handoff pushes right after the 202, before the run's first step."""
+        state = _make_state(tmp_path)
+        held = _interrupted(state, "held")
+
+        async def start_and_read():
+            status, _body = chat_resume_all.start_resume_all(state, {"app": ""})
+            marked = state.serialize_slot(held).get("resume_waiting")
+            await _drain(state)
+            return status, marked
+
+        status, marked = asyncio.run(start_and_read())
+        assert (status, marked) == (202, True)
+        assert "resume_waiting" not in state.serialize_slot(held)
