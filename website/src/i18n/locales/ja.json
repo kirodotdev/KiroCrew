@@ -1898,7 +1898,7 @@
         "desktop_capability_screen_capture": "デスクトップアプリで、このアプリのウィンドウが画面に表示されている内容をキャプチャできます。",
         "desktop_capability_local_files": "デスクトップアプリで、このアプリのウィンドウがファイルをファイルマネージャーで表示し、画像を画像ビューアで開けます。",
         "desktop_capability_gateway_choice": "デスクトップアプリで、このアプリのウィンドウを、このコンピューターまたはリモートにある別のクルーに切り替えられます。",
-        "desktop_capabilities_note": "このアプリ自身のウィンドウからのみ使えます。ほかのクルーに接続するための鍵をアプリが受け取ることはありません。",
+        "desktop_capabilities_note": "このアプリ自身のウィンドウからのみ使えます。",
         "browser_heading": "自分のチャットのブラウザータブ",
         "browser_verb_view": "このアプリのチャットであなたと Bot が見ているページを表示し、その上で位置を示します。",
         "browser_verb_read": "そのページを読み取ります：テキスト、レイアウト、ページの画像。",
@@ -6386,6 +6386,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "このセッションのモニター状態を読み込めませんでした。モニターを開始する前に再読み込みしてください。",
+      "goal_read_failed": "このチャットの目標ループを読み込めませんでした。目標を設定する前に再読み込みしてください。",
+      "loading_state": "このチャットの目標ループを読み込み中…",
       "retry_snapshot": "再読み込み",
       "agent_turns": "エージェント起動回数：{{count}}",
       "awaiting_first_probe": "最初の確認を待機中",
@@ -8060,6 +8062,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "ブラウザーがマイクをミュートしました。ページを再読み込みしてもう一度許可してください。再読み込みすると、処理中の文字起こしは失われます。",
+      "microphone_disconnected_by_browser": "ブラウザーがマイクを切断しました。",
       "could_not_start_the_microphone": "マイクを起動できませんでした。",
       "microphone_is_unavailable_another_app_may_be_usi": "マイクは利用できません — 別のアプリが使用中の可能性があります。",
       "microphone_permission_denied_allow_mic_access_in": "マイクのアクセス許可が拒否されました。OSとブラウザーの設定でマイクアクセスを許可してください。",
@@ -8206,6 +8210,7 @@
       "stt_error": "sttエラー"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "マイクが起動しませんでした。もう一度押してください。続く場合はページを再読み込みしてください。",
       "transcription_failed": "録音を文字起こしできませんでした。{{error}}",
       "transcription_request_failed": "転写リクエストが失敗しました。",
       "polish_failed": "AI によるクリーンアップは実行されませんでした。文字起こしは変更されていません。"
@@ -19947,7 +19952,7 @@
       "warm_start_p50": "ウォームスタート (p50)",
       "was_value": "前回 {{value}}",
       "window_tokens_col": "ウィンドウ (トークン)",
-      "off_body": "<settingRef/> で有効にします。メトリクスはローカルに保存されます (<metricsDir/>) — このマシンの外には何も送信されません。",
+      "off_body": "<settingRef/> で有効にします。",
       "gauges": "ゲージ",
       "gauges_latest": "最新サンプル",
       "credits_by_origin": "発生元別のクレジット",

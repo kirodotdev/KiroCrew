@@ -29,6 +29,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Concatenate, Iterator, ParamSpec, TypeVar
 
 from kiro_crew import probes, shutdown_event
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.maintenance import _DurabilityDrain
 from kiro_crew.autonudge_service.model import (
     _CONSECUTIVE_FAILURE_STANDDOWN_AFTER,
@@ -386,6 +387,11 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
     restart is the next wake that reads it); one after closure is dropped at DEBUG.
     Nothing raises into the approval path.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.hold(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if not loop or not loop.active or loop.approval_stalled:
         return
@@ -529,6 +535,10 @@ async def release_approval_hold(
     arms nothing. After closure a held loop's direct caller gets
     ``NudgeAdmissionRefused`` (manual fire answers 503); with no hold, False.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        schedule_bridge.admit(self, admission)
+        return await bridge.release(slot_key, arm=arm)
     if admission is None:
         try:
             admission = self._admit_mutation()
@@ -672,7 +682,7 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     """
     if not slot_key:
         return
-    loop = svc._find_by_slot(slot_key)
+    loop = svc._find_by_slot(slot_key) or schedule_bridge.view_by_slot(svc, slot_key)
     if loop is None or not loop.approval_stalled:
         return
     try:
@@ -731,6 +741,11 @@ def notify_cycle_start_failed(self: AutoNudgeService, slot_key: str) -> None:
     evaluates them serialized before a fire -- deciding here would mean
     touching a timer that may be mid-fire.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.start_failed(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if not loop or not loop.active:
         return
@@ -783,6 +798,13 @@ async def notify_cycle_failed(
     ``CancelledError`` (raised only after the write settled) publishes it. The
     stand-down DECISION stays with ``_timer``; this only records it.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        # shortcut: a spent usage limit counts one failure here, not the whole streak as
+        # below; charge the streak when a loop job's turns report it.
+        if schedule_bridge.admitted(self):
+            await bridge.failed(loop_id)
+        return
     async with self._lock:
         loop = self._loops.get(loop_id)
         if loop is None or not loop.active or loop.slot_key != slot_key:
@@ -874,6 +896,11 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
     slow a loop but never fire one early. The dangerous direction is the increment,
     which ``notify_cycle_failed`` awaits under the lock with rollback.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.landed(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if loop is not None:
         # A landed turn read the board, so the work-ledger wake it answers owes no retry.

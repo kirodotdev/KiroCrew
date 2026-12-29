@@ -1888,7 +1888,7 @@
         "desktop_capability_screen_capture": "데스크톱 앱에서 이 앱의 창이 화면에 표시된 내용을 캡처할 수 있습니다.",
         "desktop_capability_local_files": "데스크톱 앱에서 이 앱의 창이 파일 관리자에서 파일을 표시하고 이미지 뷰어에서 이미지를 열 수 있습니다.",
         "desktop_capability_gateway_choice": "데스크톱 앱에서 이 앱의 창을 이 컴퓨터나 원격에 있는 다른 크루로 전환할 수 있습니다.",
-        "desktop_capabilities_note": "이 앱 자체의 창에서만 가능합니다. 다른 크루에 접속하는 키는 앱이 절대 받지 않습니다.",
+        "desktop_capabilities_note": "이 앱 자체의 창에서만 가능합니다.",
         "browser_heading": "자체 채팅의 브라우저 탭",
         "browser_verb_view": "이 앱의 채팅에서 당신과 Bot이 보고 있는 페이지를 보여 주고 그 위에 위치를 가리킵니다.",
         "browser_verb_read": "그 페이지를 읽습니다: 텍스트, 레이아웃, 페이지 이미지.",
@@ -6386,6 +6386,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "이 세션의 모니터 상태를 불러오지 못했습니다. 모니터를 시작하기 전에 다시 불러오세요.",
+      "goal_read_failed": "이 채팅의 목표 루프를 불러오지 못했습니다. 목표를 설정하기 전에 다시 불러오세요.",
+      "loading_state": "이 채팅의 목표 루프를 불러오는 중…",
       "retry_snapshot": "다시 불러오기",
       "agent_turns": "에이전트 호출: {{count}}",
       "awaiting_first_probe": "첫 점검 대기 중",
@@ -8060,6 +8062,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "브라우저가 마이크를 음소거했습니다. 페이지를 새로 고쳐 다시 허용하세요. 새로 고치면 진행 중인 받아쓰기 결과는 사라집니다.",
+      "microphone_disconnected_by_browser": "브라우저가 마이크 연결을 끊었습니다.",
       "could_not_start_the_microphone": "마이크를 시작할 수 없습니다.",
       "microphone_is_unavailable_another_app_may_be_usi": "마이크를 사용할 수 없습니다 — 다른 앱이 사용 중일 수 있습니다.",
       "microphone_permission_denied_allow_mic_access_in": "마이크 권한이 거부되었습니다. OS와 브라우저 설정에서 마이크 액세스를 허용하세요.",
@@ -8206,6 +8210,7 @@
       "stt_error": "stt 오류"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "마이크가 시작되지 않았습니다. 다시 누르거나 계속되면 페이지를 새로 고치세요.",
       "transcription_failed": "녹음을 텍스트로 변환할 수 없습니다. {{error}}",
       "transcription_request_failed": "받아쓰기 요청에 실패했습니다.",
       "polish_failed": "AI 정리가 실행되지 않았습니다. 기록된 텍스트는 그대로입니다."
@@ -19947,7 +19952,7 @@
       "warm_start_p50": "웜 스타트(p50)",
       "was_value": "이전 {{value}}",
       "window_tokens_col": "윈도(토큰)",
-      "off_body": "<settingRef/>로 활성화하세요. 메트릭은 로컬(<metricsDir/>)에 유지되며 이 컴퓨터를 벗어나지 않습니다.",
+      "off_body": "<settingRef/>로 활성화하세요.",
       "gauges": "게이지",
       "gauges_latest": "최신 샘플",
       "credits_by_origin": "출처별 크레딧",

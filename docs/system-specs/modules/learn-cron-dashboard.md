@@ -7391,6 +7391,7 @@ importing at load time only those listed before it and never the facade:
 |---|---|
 | `autonudge_service/model.py` | `NudgeLoop`; the stop-reason vocabulary and `_TERMINAL_BOUND_REASONS` / `_REPLACEABLE_LOOP_STOP_REASONS`; `_stopped_row_is_replaceable`, `is_structured_monitor_loop`, `terminal_notification_delivery_matches`, `runtime_budget_exceeded`, `nudge_cycle_header`, `is_channel_key`; the service's error types |
 | `autonudge_service/subject.py` | `infer_subject`, `loop_subject`, `infer_monitor` and the pull-request reading digest (monitor inference) |
+| `autonudge_service/schedule_bridge.py` | the **bridges**: other stores of loops the service answers for, held in `AutoNudgeService._bridges`. `get_by_id`, `get_by_slot` and `list_all` add each bridge's `NudgeLoop` views (built per read, never stored) after the service's own loops, and `update`, `remove`, `remove_by_slot`, `fire_now`, `release_approval_hold` and the four `notify_*` failure and hold producers send an id or slot that is a bridge's (`by_id`, `by_slot`) to that bridge, and run unchanged for every other. Every such entry point asks the bridge behind the same guards it keeps for its own loops: a write after shutdown closed admission is refused (`admit`; a producer drops it), `add` treats a bridge loop on the slot as the slot's one loop (a create-only arm is refused, a directive re-arm keeps a stop a person made as evidence by the same rule as its own rows, `_refuse_retained_stop`, and a replacing arm removes it), an approval answer or a person's message releases a held bridge loop (`_schedule_release`), and the active-loop gauge and the Automations page count bridge loops whether or not `autonudge.json` loaded. `ScheduleBridge` is the bridge of the plain loops on the quiet-time schedule (`scheduling/loops.py`): its view keeps the loop id, the tab, the text, caps, count and stop reason, with no gate and no monitor, and its changes reach the service's observers (`updated`, `held`, `fired`, `removed`, and `expired` after a cap, budget or stand-down stop). The Automations page lists its loops with the AutoNudge store's rows. Tests: `test/test_autonudge_schedule_bridge.py`, `test/test_autonudge_routes_schedule_loop.py` |
 | `autonudge_service/store.py` | `LoopStore`, a composed object owning the durable store's state (the two paths, the load refusal, held and unparsed rows, the cycle-claim markers, the stop-record baseline, pending removals) and its protocol (atomic write, sidecar first, rename as commit point, stop record, compaction, row serialization); the service keeps `_write_state`, `_save`, `_serialize_state` and `_serialized_loops` as its entry points and binds `_serialize_loop` to `LoopStore.serialize_loop` |
 | `autonudge_service/maintenance.py` | `_maintenance_lock` and the mutation-lock claims, `_acquire_mutation_lock`, the quiesce, `maintenance_service()`, `deactivate_and_wait()`, the maintenance view |
 | `autonudge_service/timers.py` | `_cancel_timer`, `_arm_timer`, `_arm_from_deadline`, the `notify_*` turn hooks, the reconciler |
@@ -10777,6 +10778,28 @@ reconcile into the shared Redux collection. A live frame wins whenever present;
 an in-flight, successful, or failed REST read cannot overwrite or delete it. A
 reduced structured row from the compatibility endpoint is ignored before legacy
 normalization, so it neither conflicts with nor replaces the owner-gated record.
+The gateway answers HTTP before the loop store has loaded, and with no service
+these four reads (`GET /api/autonudge`, `/api/autonudge/slot/{slot}`,
+`/api/monitors`, `/api/monitors/slot/{slot}`) would give the same empty answer an
+install with the service turned off gets. While the service is on but not yet
+loaded they add `"starting": true`; the off answer and `enabled` are unchanged. The
+dashboard takes such an answer as unknown. The reconnect seed
+(`hooks/websocket/automationSeed.ts`) treats that list as incomplete, so it drops
+no record and caches no absence, and from then on reads both lists again every
+2 s (one pending re-read per hook, up to 5 minutes) until both come back complete;
+a failed list read keeps it going. Every complete seed after a reconnect, and the
+seed that sees `starting` first, re-reads the per-slot snapshots, because a loop
+held stopped at load sends no frame. The per-slot read
+(`sessionAutomationSnapshot.ts`) retries a `starting` answer on the same cadence.
+The goal popover withholds its create form (and only that: the header, the
+bounded offer and the watch list stay) until a per-slot read has succeeded and is
+not answering `starting`: it says "loading", and after a failed read it shows a
+read notice with Retry. A background re-read of a proven answer keeps the form
+mounted and disables Start until it lands. When a loop arrives held for review
+(`unverified_row`) in an open editor, each field the owner has not touched takes
+the loaded value and a touched one keeps its edit; a touched goal over a goal the
+load changed is fenced at once, so its save is refused instead of replacing a goal
+the owner never saw.
 
 ### Security Enforcement
 

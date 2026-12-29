@@ -2040,7 +2040,7 @@
         "desktop_capability_screen_capture": "No app para desktop, as janelas dele podem capturar o que está na sua tela.",
         "desktop_capability_local_files": "No app para desktop, as janelas dele podem mostrar um arquivo no seu gerenciador de arquivos e abrir uma imagem no seu visualizador de imagens.",
         "desktop_capability_gateway_choice": "No app para desktop, as janelas dele podem mudar para outra das suas crews, neste computador ou em um remoto.",
-        "desktop_capabilities_note": "Somente a partir das janelas deste app. O app nunca recebe as chaves usadas para acessar suas outras crews.",
+        "desktop_capabilities_note": "Somente a partir das janelas deste app.",
         "browser_heading": "Abas do navegador das próprias conversas",
         "browser_verb_view": "Ver a página que você e o Bot estão vendo nas conversas deste app, e apontar nela.",
         "browser_verb_read": "Ler essa página: o texto, o layout e imagens dela.",
@@ -6606,6 +6606,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Não foi possível carregar o estado do monitor desta sessão. Tente carregar novamente antes de iniciar um monitor.",
+      "goal_read_failed": "Não foi possível carregar o loop de objetivo deste chat. Recarregue antes de definir um objetivo.",
+      "loading_state": "Carregando o loop de objetivo deste chat…",
       "retry_snapshot": "Tentar carregar novamente",
       "agent_turns": "Turnos do agente: {{count}}",
       "awaiting_first_probe": "Aguardando a primeira consulta",
@@ -8368,6 +8370,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "O navegador silenciou o microfone. Recarregue a página para permitir o acesso de novo. Recarregar descarta qualquer transcrição em andamento.",
+      "microphone_disconnected_by_browser": "O navegador desconectou o microfone.",
       "could_not_start_the_microphone": "Não foi possível iniciar o microfone.",
       "microphone_is_unavailable_another_app_may_be_usi": "O microfone está indisponível — outro app pode estar usando.",
       "microphone_permission_denied_allow_mic_access_in": "Permissão do microfone negada. Permita o acesso ao microfone nas configurações do sistema operacional e do navegador.",
@@ -8526,6 +8530,7 @@
       "stt_error": "erro do stt"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "O microfone não iniciou. Pressione de novo ou recarregue a página se continuar acontecendo.",
       "transcription_failed": "Não foi possível transcrever a gravação. {{error}}",
       "transcription_request_failed": "A solicitação de transcrição falhou.",
       "polish_failed": "A limpeza por IA não foi executada. Sua transcrição está inalterada."
@@ -20889,7 +20894,7 @@
       "warm_start_p50": "Início a quente (p50)",
       "was_value": "antes {{value}}",
       "window_tokens_col": "Janela (tokens)",
-      "off_body": "Ativar com <settingRef/>. As métricas ficam locais (<metricsDir/>) — nada sai desta máquina.",
+      "off_body": "Ativar com <settingRef/>.",
       "gauges": "Medidores",
       "gauges_latest": "última amostra",
       "credits_by_origin": "Créditos por origem",

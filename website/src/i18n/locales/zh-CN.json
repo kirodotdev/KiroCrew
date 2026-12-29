@@ -1962,7 +1962,7 @@
         "desktop_capability_screen_capture": "在桌面应用中，它的窗口可以截取你屏幕上显示的内容。",
         "desktop_capability_local_files": "在桌面应用中，它的窗口可以在文件管理器中显示文件，并在图片查看器中打开图片。",
         "desktop_capability_gateway_choice": "在桌面应用中，它的窗口可以切换到你的另一个 Crew，位于这台电脑或远程电脑上。",
-        "desktop_capabilities_note": "仅限此应用自己的窗口。此应用永远不会拿到连接你其他 Crew 所用的密钥。",
+        "desktop_capabilities_note": "仅限此应用自己的窗口。",
         "browser_heading": "它自己对话里的浏览器标签页",
         "browser_verb_view": "看到你和 Bot 在这个应用的对话里正在浏览的页面，并在上面指示位置。",
         "browser_verb_read": "读取那个页面：文字、布局和页面截图。",
@@ -6386,6 +6386,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "无法加载此会话的监控状态。请重试加载后再启动监控。",
+      "goal_read_failed": "无法加载此聊天的目标循环。请重试加载后再设置目标。",
+      "loading_state": "正在加载此聊天的目标循环…",
       "retry_snapshot": "重试加载",
       "agent_turns": "代理轮次：{{count}}",
       "awaiting_first_probe": "等待首次探测",
@@ -8060,6 +8062,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "浏览器将麦克风静音了。重新加载页面以再次授权。重新加载会丢弃仍在进行的转写。",
+      "microphone_disconnected_by_browser": "浏览器断开了麦克风。",
       "could_not_start_the_microphone": "无法启动麦克风。",
       "microphone_is_unavailable_another_app_may_be_usi": "麦克风不可用 — 可能有其他应用正在使用。",
       "microphone_permission_denied_allow_mic_access_in": "未获得麦克风权限。在操作系统和浏览器设置中允许麦克风访问。",
@@ -8206,6 +8210,7 @@
       "stt_error": "语音转文字错误"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "麦克风没有启动。再按一次；如果一直这样，重新加载页面。",
       "transcription_failed": "无法转写录音。{{error}}",
       "transcription_request_failed": "转写请求失败。",
       "polish_failed": "AI 润色未执行，转写文本保持原样。"
@@ -19947,7 +19952,7 @@
       "warm_start_p50": "热启动（p50）",
       "was_value": "此前 {{value}}",
       "window_tokens_col": "窗口（tokens）",
-      "off_body": "使用 <settingRef/> 启用。指标保留在本地 (<metricsDir/>) — 不会离开此计算机。",
+      "off_body": "使用 <settingRef/> 启用。",
       "gauges": "仪表",
       "gauges_latest": "最新采样",
       "credits_by_origin": "按会话归属的额度",

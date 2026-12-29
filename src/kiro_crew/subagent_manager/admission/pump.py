@@ -1275,6 +1275,7 @@ class _PumpMixin(ManagerComponent):
                 hold takes a person each time, and that approval is recorded on the run.
         """
         from kiro_crew import subagent_backend_guards as guards
+        from kiro_crew import subagent_ending
 
         assert self._manager._on_spawn_approval is not None
         request_id: str = f"spawn:{info.id}"
@@ -1440,14 +1441,13 @@ class _PumpMixin(ManagerComponent):
             # below is gone then, so a re-arm here would never be released.
             _was_done = info.done
             info.done = True
-            # Prose only, deliberately no ``error_code``. The one reader of
-            # that field (``POST /api/spawn``) runs BEFORE this task does, so a
-            # code minted here would reach no caller — and an unread code is
-            # contract surface bought for nothing (see ``error_code``'s own
-            # note in ``subagent_parts/run_record.py``). The audit ``reason`` below is what
-            # separates this from a decline for a machine; the prose is what
-            # separates it for the agent that receives the completion event.
-            info.error = no_surface_error or "spawn rejected"
+            # Prose only, deliberately no ``error_code``: its one reader (``POST
+            # /api/spawn``) runs BEFORE this task does. The audit ``reason`` below
+            # separates the host's refusals for a machine.
+            if _log_by:
+                info.error = no_surface_error or "spawn rejected"
+            elif not _was_done:  # a person said no: their decision, not a failure
+                subagent_ending.mark_start_rejected(info)
             # Registered terminal flip whose announce is awaited below after a
             # claim/slot/drain hop -- arm with the flip so no sibling
             # completion can observe this member as done-but-unarmed.

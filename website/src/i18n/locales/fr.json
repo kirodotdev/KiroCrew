@@ -2040,7 +2040,7 @@
         "desktop_capability_screen_capture": "Dans l'app de bureau, ses fenêtres peuvent capturer ce qui est affiché sur ton écran.",
         "desktop_capability_local_files": "Dans l'app de bureau, ses fenêtres peuvent afficher un fichier dans ton gestionnaire de fichiers et ouvrir une image dans ta visionneuse.",
         "desktop_capability_gateway_choice": "Dans l'app de bureau, ses fenêtres peuvent passer à une autre de tes crews, sur cet ordinateur ou sur un ordinateur distant.",
-        "desktop_capabilities_note": "Uniquement depuis les fenêtres de cette app. L'app ne reçoit jamais les clés qui permettent d'accéder à tes autres crews.",
+        "desktop_capabilities_note": "Uniquement depuis les fenêtres de cette app.",
         "browser_heading": "Onglets du navigateur de ses propres chats",
         "browser_verb_view": "Voir la page ouverte par toi et le Bot dans les chats de cette app, et la pointer.",
         "browser_verb_read": "Lire cette page : son texte, sa structure et des images de la page.",
@@ -6606,6 +6606,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Impossible de charger l’état du moniteur de cette session. Réessayez avant de démarrer un moniteur.",
+      "goal_read_failed": "Impossible de charger la boucle d'objectif de ce chat. Recharge-la avant de définir un objectif.",
+      "loading_state": "Chargement de la boucle d'objectif de ce chat…",
       "retry_snapshot": "Réessayer le chargement",
       "agent_turns": "Tours d’agent : {{count}}",
       "awaiting_first_probe": "En attente du premier sondage",
@@ -8368,6 +8370,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "Le navigateur a coupé le microphone. Recharge la page pour l’autoriser à nouveau. Le rechargement abandonne toute transcription en cours.",
+      "microphone_disconnected_by_browser": "Le navigateur a déconnecté le microphone.",
       "could_not_start_the_microphone": "Impossible de démarrer le microphone.",
       "microphone_is_unavailable_another_app_may_be_usi": "Microphone indisponible — une autre application l’utilise peut-être.",
       "microphone_permission_denied_allow_mic_access_in": "Autorisation du microphone refusée. Autorisez l’accès au micro dans les paramètres de votre système et de votre navigateur.",
@@ -8526,6 +8530,7 @@
       "stt_error": "erreur stt"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "Le microphone n’a pas démarré. Appuie de nouveau, ou recharge la page si cela continue.",
       "transcription_failed": "Impossible de transcrire l’enregistrement. {{error}}",
       "transcription_request_failed": "La demande de transcription a échoué.",
       "polish_failed": "Le nettoyage par IA n'a pas été effectué. Votre transcription est inchangée."
@@ -20889,7 +20894,7 @@
       "warm_start_p50": "Démarrage à chaud (p50)",
       "was_value": "avant {{value}}",
       "window_tokens_col": "Fenêtre (tokens)",
-      "off_body": "Activer avec <settingRef/>. Les métriques restent locales (<metricsDir/>) — rien ne quitte cette machine.",
+      "off_body": "Activer avec <settingRef/>.",
       "gauges": "Jauges",
       "gauges_latest": "dernier échantillon",
       "credits_by_origin": "Crédits par origine",

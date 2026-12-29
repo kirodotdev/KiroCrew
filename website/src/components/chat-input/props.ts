@@ -493,6 +493,8 @@ export interface ChatInputProps {
   onAutomationChange?: (automation: AutomationRecord | null) => void
   automationCreationReady?: boolean
   automationSnapshotFailed?: boolean
+  /** No loop is known and the per-slot read has not proven there is none. */
+  automationAbsenceUnproven?: boolean
   /** Session routing mode; crew/member cannot host direct monitor turns. */
   sessionMode?: string
   /** Send-key mode. Omitted means the user's stored Settings -> Chat ->

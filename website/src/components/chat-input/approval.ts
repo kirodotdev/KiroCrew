@@ -847,11 +847,10 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
       // on a WebSocket round trip. The slot-scoped `approval_resolved` frame
       // converges this state idempotently when it arrives. An approved spawn
       // also converges through its spawn/chunk/done stream, while a rejected
-      // spawn emits no lifecycle events beyond the resolution frame. The card
-      // renders this value verbatim under its error label, so it carries the
-      // same catalog sentence the WS retire path uses, not the raw token.
+      // spawn emits no lifecycle events beyond the resolution frame. A person's
+      // no is a stop, not a failure, as the WS retire path records it.
       if (action === 'reject' && slotId) {
-        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_rejected') }))
+        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, outcome: 'stopped', start_rejected: true }))
       }
     }).catch((err: unknown) => {
       if (isTerminalApprovalRefusal(err)) {

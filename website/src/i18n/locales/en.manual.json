@@ -1082,7 +1082,7 @@
         "desktop_capability_screen_capture": "In the desktop app, its windows can capture what is on your screen.",
         "desktop_capability_local_files": "In the desktop app, its windows can show a file in your file manager and open an image in your image viewer.",
         "desktop_capability_gateway_choice": "In the desktop app, its windows can switch to another of your crews, on this computer or a remote one.",
-        "desktop_capabilities_note": "Only from this app's own windows. The app never gets the keys used to reach your other crews.",
+        "desktop_capabilities_note": "Only from this app's own windows.",
         "browser_heading": "Browser tabs of its own chats",
         "browser_verb_view": "See the page you and the Bot are browsing in this app's chats, and point at it.",
         "browser_verb_read": "Read that page: its text, its layout and pictures of it.",
@@ -3621,6 +3621,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Couldn't load this session's monitor state. Retry loading before starting a monitor.",
+      "goal_read_failed": "Couldn't load this chat's goal loop. Retry loading before setting a goal.",
+      "loading_state": "Loading this chat's goal loop…",
       "retry_snapshot": "Retry loading",
       "agent_turns": "Agent turns: {{count}}",
       "awaiting_first_probe": "Awaiting first probe",
@@ -4953,6 +4955,8 @@
   },
   "hooks": {
     "mic": {
+      "browser_muted_the_microphone": "The browser muted the microphone. Reload the page to grant it again. Reloading drops any transcript still in progress.",
+      "microphone_disconnected_by_browser": "The microphone was disconnected by the browser.",
       "could_not_start_the_microphone": "Could not start the microphone.",
       "microphone_is_unavailable_another_app_may_be_usi": "Microphone is unavailable — another app may be using it.",
       "microphone_permission_denied_allow_mic_access_in": "Microphone permission denied. Allow mic access in your OS and browser settings.",
@@ -5079,6 +5083,7 @@
       "stt_error": "stt error"
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "The microphone did not start. Press again, or reload the page if it keeps happening.",
       "transcription_failed": "Couldn't transcribe the recording. {{error}}",
       "transcription_request_failed": "Transcription request failed.",
       "polish_failed": "AI cleanup didn't run. Your transcript is unchanged."

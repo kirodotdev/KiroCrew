@@ -798,7 +798,7 @@ class _SubAgentsStep(DeferredTool):
         # in the ``queued`` record below, and never as an error: a caller that sees
         # an error for accepted work dispatches it again, and then it runs twice.
         never_started: dict[str, str] = {}
-        completed = still_running = errored = 0
+        completed = still_running = errored = stopped = 0
         for aid in self.sa_ids:
             sa_st = mcp_core._get(f"/api/spawn/{aid}")
             sa_name = redact(sa_st.get("agent", ""))
@@ -840,7 +840,11 @@ class _SubAgentsStep(DeferredTool):
                     ),
                 }
             else:
-                completed += 1
+                was_stopped = sa_st.get("stopped") is True
+                if was_stopped:
+                    stopped += 1
+                else:
+                    completed += 1
                 result_text = self._inline_result(
                     sa_st.get("result_path", ""), sa_st.get("result", "")
                 )
@@ -850,7 +854,7 @@ class _SubAgentsStep(DeferredTool):
                     "status": "completed",
                     "text": result_text,
                 }
-                if sa_st.get("stopped") is True:
+                if was_stopped:
                     # A stop leaves ``error`` unset, so it lands here. This call marks the
                     # child collected, so the completion event that says it was stopped is
                     # not injected either: the record has to say it.
@@ -962,6 +966,7 @@ class _SubAgentsStep(DeferredTool):
             "completed": completed,
             "still_running": still_running,
             "errored": errored,
+            "stopped": stopped,
         }
         return reply
 
@@ -984,7 +989,7 @@ class _SubAgentsStep(DeferredTool):
                 tool_name="spawn_sub_agents",
                 outcome=(
                     "completed"
-                    if not counts["still_running"] and not counts["errored"]
+                    if not (counts["still_running"] or counts["errored"] or counts["stopped"])
                     else "partial"
                 ),
                 metadata={"spawned": len(self.sa_ids), **counts},
