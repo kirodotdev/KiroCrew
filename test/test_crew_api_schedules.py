@@ -142,6 +142,9 @@ class _Grants:
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
         return self.bots_unless_paused(grant_id, now_is) or []
 
+    def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
+        return self.rows.get(grant_id)
+
     def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
         if row is not None and row["status"] == la.PAUSED:

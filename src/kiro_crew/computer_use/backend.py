@@ -163,6 +163,14 @@ class ComputerUseBackend(abc.ABC):
     def list_apps(self) -> DriverResult:
         """Applications with an on-screen window, resolved from the window list."""
 
+    def with_windows(self, apps: "tuple[AppRef, ...]") -> "tuple[AppRef, ...]":
+        """*apps* of :meth:`list_apps`, each followed by its windows that ``app`` can name.
+
+        Apart from the list, since it asks each app and only a model that chooses needs it.
+        This default names none.
+        """
+        return apps
+
     @abc.abstractmethod
     def resolve_app(self, query: str) -> DriverResult:
         """Resolve *query* (name or bundle id) to one :class:`AppRef`.

@@ -382,6 +382,7 @@ POST /api/apps/ops-mission-control/webhook
 POST /api/apps/{app}/_jobs/{kind}/start
 POST /api/apps/{app}/_jobs/{run_id}/cancel
 POST /api/apps/{name}/_sel
+POST /api/apps/{name}/connections/{slug}/call
 POST /api/apps/{name}/dev
 POST /api/apps/{name}/frames/{point}/{point_id}
 POST /api/apps/{name}/kiro/{operation}
@@ -621,6 +622,7 @@ POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/cancel
 POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
 POST /v1/crew/chats/{chat_id}/reopen

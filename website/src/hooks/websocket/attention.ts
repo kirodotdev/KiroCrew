@@ -186,8 +186,10 @@ export function endSplitPaneFocus(): void {
    slot_focused frame re-arms the server's resume prefetch for a chat the idle
    sweep reclaimed while its window kept focus (the server keeps a prefetch
    still pending and no-ops on a live session). Throttled per slot so typing
-   sends at most one frame per COMPOSE_INTENT_THROTTLE_MS. Crewmate threads
-   are left alone: their warm-up has its own design. */
+   sends at most one frame per COMPOSE_INTENT_THROTTLE_MS, and one more for the
+   first key that makes text: that one says `typing`, and the server starts the
+   session without its wait. A Bot's thread sends the key's frame alone: the caret
+   sits in its box whenever it is on screen. */
 export const COMPOSE_INTENT_THROTTLE_MS = 10_000
 
 export interface FocusRelayDeps {
@@ -212,9 +214,13 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // slot's prefetch.
   // Seeded like lastFocusSent below: the connect catch-up announces this slot.
   let lastAnnounced: string | null = focusedSlotForCurrentSurface()
-  const sendFocus = (slot: string | null, hidden = false) => {
-    lastAnnounced = hidden ? null : slot
-    socket.sendIfOpen(hidden ? { type: 'slot_focused', slot: null, hidden: true } : { type: 'slot_focused', slot })
+  const typingSentAt = new Map<string, number>()
+  const sendFocus = (slot: string | null, hidden = false, typing = false) => {
+    const announced = hidden ? null : slot
+    // Leaving a chat cancels its start, so the first key after a return counts again.
+    if (announced !== lastAnnounced) typingSentAt.clear()
+    lastAnnounced = announced
+    socket.sendIfOpen(hidden ? { type: 'slot_focused', slot: null, hidden: true } : { type: 'slot_focused', slot, ...(typing ? { typing: true } : {}) })
   }
   // A pane change while the page is hidden is only recorded: a frame sent
   // then would spend the server's hide mark, and the reveal announces it.
@@ -239,14 +245,17 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // finished runs on the same best-effort contract.
   bindSubagentReplaySender(slots => socket.sendIfOpen({ type: 'subagent_replay', slots }))
   const composeSentAt = new Map<string, number>()
-  bindComposeIntentSender(slot => {
+  bindComposeIntentSender((slot, typing) => {
     if (document.hidden || slot !== lastAnnounced) return
-    if (isMemberThreadSlot(slot, store.getState().dashboard.slots)) return
+    if (!typing && isMemberThreadSlot(slot, store.getState().dashboard.slots)) return
     const now = Date.now()
-    const last = composeSentAt.get(slot)
+    // The first key has a throttle of its own: the caret's frame came a moment before it.
+    const sentAt = typing ? typingSentAt : composeSentAt
+    const last = sentAt.get(slot)
     if (last !== undefined && now - last < COMPOSE_INTENT_THROTTLE_MS) return
     composeSentAt.set(slot, now)
-    sendFocus(slot)
+    if (typing) typingSentAt.set(slot, now)
+    sendFocus(slot, false, typing)
   })
   // `sendIfOpen` drops a read while the socket is down, so the read outbox keeps each until confirmed.
   bindSlotReadSender((slot: string, readTs?: string) => {

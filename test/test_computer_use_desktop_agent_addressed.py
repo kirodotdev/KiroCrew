@@ -389,6 +389,7 @@ class _Route:
 
 @pytest.fixture
 def route(monkeypatch: pytest.MonkeyPatch) -> _Route:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: True)
     return _Route(monkeypatch)
 
 
@@ -424,6 +425,13 @@ async def test_the_route_passes_the_last_line_and_the_spoken_flag(route: _Route)
     ((_text, kwargs),) = route.judged
     assert kwargs["last_line"] == "Shall I send it?"
     assert kwargs["spoke_recently"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_app_the_settings_refuse_is_an_empty_name(route: _Route, monkeypatch) -> None:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: False)
+    await _post({"text": "what time is it"})
+    assert route.judged[0][1]["front_app"] == ""
 
 
 @pytest.mark.asyncio

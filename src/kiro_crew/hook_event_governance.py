@@ -41,7 +41,9 @@ class PolicyRefusal(str):
     the two fields off it, so the row says which rule and layer refused.
 
     ``bind`` is the type of the binding that selected the refusing profile
-    (``surface``, ``app`` or ``task``), or ``""`` when no bound profile was active.
+    (``surface``, ``app`` or ``task``), or ``""`` when no bound profile was active:
+    the one given, else the decision's own (``Decision.bind``). A given *layer*
+    likewise stands in for the decision's.
     """
 
     rule: str
@@ -50,11 +52,13 @@ class PolicyRefusal(str):
 
     # Defaults, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
     # alone (the SEL deep-copies an event carrying a refusal to hash it).
-    def __new__(cls, reason: str, decision: object = None, bind: str = "") -> "PolicyRefusal":
+    def __new__(
+        cls, reason: str, decision: object = None, bind: str = "", layer: str = ""
+    ) -> "PolicyRefusal":
         self = super().__new__(cls, reason)
         self.rule = str(getattr(decision, "rule", "") or "")
-        self.layer = str(getattr(decision, "layer", "") or "")
-        self.bind = bind
+        self.layer = layer or str(getattr(decision, "layer", "") or "")
+        self.bind = bind or str(getattr(decision, "bind", "") or "")
         return self
 
 

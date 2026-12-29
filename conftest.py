@@ -244,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -508,7 +509,9 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard

@@ -36,6 +36,7 @@ PATH = "/v1/crew/capabilities"
 OWNER_SERVED = {
     "background",
     "bot_health",
+    "chat_cancel",
     "chat_close",
     "chat_create",
     "chat_edit",

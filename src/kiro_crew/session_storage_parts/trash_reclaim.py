@@ -23,6 +23,7 @@ from contextlib import AbstractContextManager, ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import history_turn_state
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.config.paths import data_home
 from kiro_crew.history import ConversationLog
@@ -60,6 +61,7 @@ from kiro_crew.session_storage_parts.store_inventory import (
     reclaim_block_reason,
 )
 from kiro_crew.session_storage_parts.store_layout import (
+    _TRANSCRIPT_SUFFIX,
     MANIFEST_NAME,
     MIN_RECLAIM_AGE_DAYS,
     SessionIndex,
@@ -530,11 +532,17 @@ def _move_to_trash_locked(
                 # under the transcript locks: a resumed writer creates the dir and its
                 # first image under that lock, so an unlocked ``rmdir`` could cost it
                 # the image. ``rmdir`` refuses a non-empty dir. Best effort.
+                # The turn state goes too, and is not staged: an earlier release
+                # refuses to restore a session whose entry lists a file it does not
+                # know, and a restored chat only loses a newer time without it.
                 try:
                     with ExitStack() as shell_locks:
                         for stem in sorted(unit.stems):
                             shell_locks.enter_context(log._locked(stem))
                         for stem in unit.stems:
+                            transcript = _crew_sessions_dir() / f"{stem}{_TRANSCRIPT_SUFFIX}"
+                            if not transcript.exists():
+                                history_turn_state.forget(transcript)
                             try:
                                 os.rmdir(attachments_dir(_crew_sessions_dir(), stem))
                             except OSError:

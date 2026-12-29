@@ -19,6 +19,7 @@ from kiro_crew.dashboard.background_tasks import (
     creator_vouches,
     end_outside_mark,
     is_kas_wake_slot,
+    note_jobs_outside,
     wake_withholds_grants,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
@@ -391,6 +392,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
+        slot._turn_person_asked = slot._turn_user_sent
         # A retry or continuation the runner queued, or a late approval passed on,
         # carries user origin but is not a new message; a cron's turn is never
         # counted, whatever it carries.
@@ -447,6 +449,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
             slot._wake_card_wrote = True
+            note_jobs_outside(slot)
         elif not (_kas_wake_turn or _synthetic_recovery_turn):
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
@@ -638,6 +641,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
+    #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
+    turn._gave_up = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -715,7 +721,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._kas_observe = False
     # Set when this agent-started turn is one KAS began for a background job
     # (``dashboard.background_tasks``), and from the open for a job's wake Kiro Crew
-    # started itself (``interrupted_job_turns``); read by the approval gate.
+    # started itself (``dispatch_hidden_turn``); read by the approval gate.
     turn._kas_wake = turn._job_wake is True
     # A typed turn's mark of the wakes already taken, in a Bot's chat only.
     turn._kas_wake_mark = None
@@ -1008,6 +1014,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    turn._held_after_job_notice = None
     # A terminal directive the applier REFUSED this turn (a quiet end a person's
     # turn may not take). The empty-response continuation then names the
     # refusal, so the model replies in text instead of repeating the call.
@@ -1035,7 +1042,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # it had read the steer — so the post-terminal text drop in _on_text_chunk (stream_chunks)
     # is off for the rest of the turn: a stray bubble is recoverable, a dropped answer is
     # not. The runner's own in-band notices never register in
-    # ``_pending_steers``, so they do not lift it.
+    # ``_pending_steers``, so they do not lift it. A background job's notice lifts it
+    # another way: its output ends the quiet end itself (``leave_quiet_end``).
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
     turn._steer_break_owed = None
@@ -1229,6 +1237,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and

@@ -55,7 +55,7 @@ _REFUSAL_SENTENCE_MARK_RE = re.compile(rf"[{_SPACED_MARKS}]+(?=\s|$)|[{SPACELESS
 _LIST_MARKER_RE = re.compile(r"^\s*(?:[-*•]\s|\d+[.)]\s)")
 _BLOCKQUOTE_RE = re.compile(r"^>")
 _PATH_OR_URL_RE = re.compile(r"https?://|www\.|[/\\]")
-_MARKUP_RE = re.compile(r"`|<[a-zA-Z/][^>]*>")
+_TAG_OPEN_RE = re.compile(r"<[a-zA-Z/]")
 _WORD_RE = re.compile(r"[a-z0-9']+")
 _PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 
@@ -101,6 +101,16 @@ def _word_set(normalized: str) -> frozenset[str]:
     return non_latin
 
 
+def _has_markup(text: str) -> bool:
+    """True when *text* holds a backtick or a tag (``<`` and a letter or ``/``,
+    then a later ``>``). Two linear steps: a single tag regex would rescan the
+    rest of the text from every unclosed ``<``."""
+    if "`" in text:
+        return True
+    opened = _TAG_OPEN_RE.search(text)
+    return opened is not None and ">" in text[opened.end() :]
+
+
 def is_short_plain_reply(text: str) -> bool:
     """True when *text* is a short plain single line a canned sentence has."""
     stripped = str(text or "").strip()
@@ -112,7 +122,7 @@ def is_short_plain_reply(text: str) -> bool:
         return False
     if _BLOCKQUOTE_RE.match(stripped):
         return False
-    if _PATH_OR_URL_RE.search(stripped) or _MARKUP_RE.search(stripped):
+    if _PATH_OR_URL_RE.search(stripped) or _has_markup(stripped):
         return False
     marks = _REFUSAL_SENTENCE_MARK_RE.findall(stripped)
     return len(marks) <= REFUSAL_SHAPE_MAX_SENTENCES

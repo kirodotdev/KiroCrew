@@ -320,6 +320,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # of them ended on (``turn_credit_cap``). In memory only.
     self._max_credits = None
     self._credit_stopped = False
+    self._request_unstarted_row = None
     self._request_credits = 0.0
     self._request_error = None
     #: The resolved slot key of the caller that asked for this session via the

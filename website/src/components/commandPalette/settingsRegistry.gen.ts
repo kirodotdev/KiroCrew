@@ -20,7 +20,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "about.remind-me-about-updates",
     "label": "Remind me about updates",
     "labelKey": "pages.settings.aboutPanel.remind_me_about_updates",
-    "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+    "hint": "When off, updates wait in Settings → About and don't show in the top bar. A required update is always shown.",
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,
@@ -1607,6 +1607,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.fallback_model"
   },
   {
+    "id": "chat.favorite-sessions",
+    "label": "Favorite sessions",
+    "labelKey": "pages.settings.chatPanel.session_favorites",
+    "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "favorite-sessions"
+    }
+  },
+  {
     "id": "chat.feature-tips",
     "label": "Feature Tips",
     "labelKey": "pages.settings.chatPanel.feature_tips",
@@ -3190,6 +3202,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.link-peeks",
+    "label": "Link peeks",
+    "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
+    "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "dashboard.feature_previews.link_peeks"
+  },
+  {
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
@@ -4060,6 +4085,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Interrupted dictation",
     "description": "Plays a sound when dictation stops before you end it"
+  },
+  {
+    "id": "notifications.learn-when-to-ping-from-my-answers",
+    "label": "Learn when to ping from my answers",
+    "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
+    "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.note_feedback"
   },
   {
     "id": "notifications.mark-sessions-unread-only-when-they-need-you",

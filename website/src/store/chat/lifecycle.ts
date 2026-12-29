@@ -113,7 +113,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; reasoning_effort?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -125,6 +125,7 @@ export const createSlot = createAsyncThunk<
     // The app that contributed the command naming this agent; see api.createChatSlot.
     const appAgentOwner = typeof opts === 'string' ? undefined : opts?.appAgentOwner
     const model = typeof opts === 'string' ? undefined : opts?.model
+    const reasoningEffort = typeof opts === 'string' ? undefined : opts?.reasoning_effort
     const mode = typeof opts === 'string' ? undefined : opts?.mode
     const requestedMemoryMode = typeof opts === 'string' ? undefined : opts?.memory_mode
     const folderId = typeof opts === 'string' ? undefined : opts?.folder_id
@@ -196,7 +197,10 @@ export const createSlot = createAsyncThunk<
     // The Sessions New row this create was dispatched from (`createAppSessionMutation`),
     // sent only when there is one; the server checks it and may ignore it.
     const sessionCreateItem = typeof opts === 'object' ? opts.sessionCreateItem : undefined
-    const tailArgs: [string?, string?, { app: string; id: string }?] = sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
+    // A favorite's effort rides last, and only when set, so every other create's call keeps its shape.
+    const tailArgs: [string?, string?, { app: string; id: string }?, string?] = reasoningEffort
+      ? [projectArgs[0], projectArgs[1], sessionCreateItem, reasoningEffort]
+      : sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
     const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...tailArgs)
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on
@@ -483,17 +487,19 @@ export function forkMayOpen(state: Pick<RootState, 'chat'>, origin: ForkOrigin):
 export const forkSlot = createAsyncThunk(
   'chat/forkSlot',
   async (
-    { slot, atIndex, messageId, prompt, mode, direction, memoryMode }: { slot: string; atIndex?: number; messageId?: string; prompt?: string; mode?: string; direction?: 'head' | 'tail'; memoryMode?: PrivateForkMemoryMode },
+    { slot, atIndex, messageId, prompt, mode, direction, memoryMode, worktree }: { slot: string; atIndex?: number; messageId?: string; prompt?: string; mode?: string; direction?: 'head' | 'tail'; memoryMode?: PrivateForkMemoryMode; worktree?: boolean },
     { dispatch, rejectWithValue },
   ) => {
     let d
     try {
-      // A more private mode for the child rides last; without one each call keeps its shape.
-      d = memoryMode
-        ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode)
-        : messageId
-          ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId)
-          : await api.forkChatSlot(slot, atIndex, prompt, mode, direction)
+      // A more private mode, then a separate copy, ride last; without them each call keeps its shape.
+      d = worktree
+        ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode, true)
+        : memoryMode
+          ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode)
+          : messageId
+            ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId)
+            : await api.forkChatSlot(slot, atIndex, prompt, mode, direction)
     } catch (e) {
       // `miniSerializeError` at the thunk boundary drops the backend `code`, so
       // reject with it as a value. The check is STRUCTURAL (duck-typed on

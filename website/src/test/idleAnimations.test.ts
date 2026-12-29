@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readIndexCss } from './indexCssSource'
 
 /** Regression (#13729): an infinite CSS animation on an always-visible
  *  indicator keeps Chromium producing frames at the display refresh rate
@@ -54,6 +55,12 @@ describe('always-visible indicators do not animate forever', () => {
     const css = compiler.build(['animate-pulse', BOUNDED])
     expect(css).toMatch(/\.animate-pulse\s*\{\s*animation:\s*var\(--animate-pulse\);/)
     expect(css).toMatch(/animation-iteration-count:\s*3\s*!important;/)
+  })
+
+  it('the glow of a card that waits for an answer is steady', () => {
+    const rules = readIndexCss().match(/[^{}]*\.approval-glow[^{}]*\{[^}]*\}/g) ?? []
+    expect(rules.join()).toContain('--approval-shadow:0 0 0 1.5px')
+    for (const rule of rules) expect(rule).not.toMatch(/animation/)
   })
 
   it('rail agent-count glyph is static', () => {

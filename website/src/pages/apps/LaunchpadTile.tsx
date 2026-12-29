@@ -126,7 +126,7 @@ export default function LaunchpadTile({
   // overflow menu closes on click, so this caption is the only in-view
   // signal that Update/Disable/Enable/Uninstall is running — without it a
   // multi-second update reads as a no-op and invites a re-click), else a
-  // server of its own that does not run, else the pin state. An enabled app
+  // server of its own that starts or does not run, else the pin state. An enabled app
   // with no sidebar destination says so instead of silently showing nothing
   // next to captioned siblings. A disabled app shows its Enable button here
   // instead, which carries the in-flight caption as its label.
@@ -134,6 +134,7 @@ export default function LaunchpadTile({
   const serverDown = actionInFlight ? null : serverDownNotice(display, app.backend_status)
   const caption = actionInFlight
     ? i18nT('apps.commandBar.working')
+    : !disabled && app.backend_status?.starting ? i18nT('apps.backend.server_starting')
     : serverDown ? i18nT('apps.backend.server_down')
     : !pinnable
       ? i18nT('pages.libraryPage.tile_no_sidebar_page')

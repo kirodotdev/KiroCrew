@@ -410,7 +410,7 @@ def dispatch_hidden_turn(
     (``handlers.guide.REQ_CHECKIN_TURN``).
 
     *job_wake* marks the turn as a background job's wake, as one KAS starts for a job's
-    end (``interrupted_job_turns`` alone passes it): its cards and its mark on the chat
+    end (``interrupted_job_turns`` and ``failed_job_turns`` pass it): its cards and its mark on the chat
     follow the job-wake rules (``background_tasks.wake_asks_nobody``).
 
     *sound_automation* is a server-only sound hint for runtime-authored turns such
@@ -436,7 +436,8 @@ def dispatch_hidden_turn(
         return False
     from kiro_crew import crew_pause
 
-    if crew_pause.holds_slot(slot):
+    # A kickoff the person waits for (*human_seen*) is theirs: only a pause holds it.
+    if crew_pause.holds_send(slot, person=human_seen):
         # A paused Bot (or crew) starts nothing on its own until Resume.
         logger.info("hidden gateway turn on %s not started: it is paused", slot.key)
         return False

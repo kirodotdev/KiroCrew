@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import re
 import secrets
@@ -617,14 +618,51 @@ def _aws(args: list[str], profile: str) -> list[str]:
     return cmd
 
 
+# ``wsl.exe`` options that take a value, so the arg after one is never the ``--``.
+_WSL_VALUE_OPTIONS = frozenset(
+    {"-d", "--distribution", "--distribution-id", "-u", "--user", "--cd"}
+)
+# ``wsl.exe`` options that take none and leave the distro's command to come.
+_WSL_FLAG_OPTIONS = frozenset({"--system"})
+
+
+def wsl_exec_argv(argv: list[str]) -> list[str]:
+    """*argv* with a ``wsl.exe`` head's ``--`` as ``-e``, so each argument reaches Linux as given.
+
+    ``wsl.exe -d <distro> -- <command> <args>`` joins what follows ``--`` into one line
+    for ``/bin/bash -c``, so an apostrophe stops the start with a syntax error, ``$HOME``
+    expands and a backslash is dropped. ``-e`` runs the same argument list with no shell.
+    Only a ``--`` that follows the head's own known options, with a command after it, is
+    rewritten; any other shape (a bare command, ``--shell-type``, an option this table
+    does not name) keeps the argv, as does every other head.
+    """
+    if ntpath.basename(argv[0].rstrip(". ")).casefold().removesuffix(".exe") != "wsl":
+        return argv
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            if i + 1 < len(argv):
+                return [*argv[:i], "-e", *argv[i + 1 :]]
+            return argv
+        if arg in _WSL_VALUE_OPTIONS:
+            i += 2
+        elif arg in _WSL_FLAG_OPTIONS:
+            i += 1
+        else:
+            return argv
+    return argv
+
+
 def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     """*sandboxed* as the spawn takes it: for a Windows batch-file head, one cmd.exe line.
 
     AWS CLI v1 installs ``aws.cmd``, and CreateProcess runs a ``.cmd`` or ``.bat``
     through ``cmd.exe``, which parses the command line again. Such a head gets the line
     :func:`~kiro_crew.shell_quoting.windows_batch_command_line` writes, for the system
-    ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
-    platform, and a host with no system ``cmd.exe`` keep the argv.
+    ``cmd.exe``, so each argument reaches the CLI as given. A ``wsl.exe`` head gets the
+    argv :func:`wsl_exec_argv` writes. Every other head, every other platform, and a host
+    with no system ``cmd.exe`` keep the argv.
     """
     # Windows drops trailing dots and spaces from a file name, so "x.cmd." runs as x.cmd.
     head = sandboxed[0].rstrip(". ")
@@ -632,6 +670,8 @@ def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
         cmd_exe = trusted_system_bin("cmd")
         if cmd_exe:
             return windows_batch_command_line(cmd_exe, sandboxed)
+    if IS_WINDOWS:
+        return wsl_exec_argv(sandboxed)
     return sandboxed
 
 

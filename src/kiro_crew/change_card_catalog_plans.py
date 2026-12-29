@@ -395,14 +395,20 @@ def _crewmate_put_body(fields: dict[str, Any], expected: dict[str, Any]) -> dict
 
 
 def build_preview(
-    kind: str, params: dict[str, Any], snapshot: dict[str, Any], context: dict[str, Any]
+    kind: str,
+    params: dict[str, Any],
+    snapshot: dict[str, Any],
+    context: dict[str, Any],
+    legacy: bool = False,
 ) -> dict[str, Any]:
     """Title, changes, risk, scope and the apply plan for one proposal.
 
     *snapshot* is the gateway's read of the state the change replaces; *context*
     carries read-only facts used only for display (references, install details,
     a next run time). Raises :class:`CardCatalogError` for a proposal that would
-    change nothing or cannot apply to the current state.
+    change nothing or cannot apply to the current state. *legacy* builds a project
+    server card the way a build whose launch rows did not name a ``headersHelper``
+    showed it (``change_card_project_mcp.legacy_changes``).
     """
     p = params
     # ``widen`` carries "this grants something the member runs without asking"
@@ -696,11 +702,10 @@ def build_preview(
                     "per_day": _goals.wakes_per_day(every, offer["hours"]),
                 }
             )
-            goal_body["heartbeat_offer"] = (
-                _goals.HEARTBEAT_OFFER_ACCEPTED
-                if offer["checked"]
-                else _goals.HEARTBEAT_OFFER_DECLINED
-            )
+            if offer["checked"]:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_ACCEPTED
+            elif context.get(HEARTBEAT_UNTOUCHED_KEY) is not True:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_DECLINED
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         out["apply"] = [step("PUT", _goal_path(str(snapshot["slug"])), goal_body)]
         if offer is not None and offer["checked"]:
@@ -962,7 +967,7 @@ def build_preview(
     elif kind == KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
-        _project_mcp_preview(p, snapshot, out)
+        _project_mcp_preview(p, snapshot, out, legacy)
     elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
         from kiro_crew import change_card_owner_kinds
 
@@ -1656,6 +1661,20 @@ def _create_schedule_index(evidence: list[dict[str, Any]]) -> int:
 
 #: The ``field`` of a ``crewmate.goal`` card's Heartbeat checkbox row.
 GOAL_HEARTBEAT_FIELD = "heartbeat_offer"
+#: The private context mark of a goal card whose Heartbeat checkbox the gateway unticked
+#: and nobody has touched since: applying it answers nothing about the Heartbeat.
+HEARTBEAT_UNTOUCHED_KEY = "heartbeat_untouched"
+
+
+def heartbeat_untouched(rec: dict[str, Any], params: dict[str, Any]) -> bool:
+    """Whether card *rec*, previewed again with *params*, keeps the mark.
+
+    A preview that flips the checkbox is the person's own answer and ends it for good,
+    so a box they tick and untick again is a no.
+    """
+    return (rec.get("context") or {}).get(HEARTBEAT_UNTOUCHED_KEY) is True and params.get(
+        "heartbeat"
+    ) is False
 
 
 def _goal_heartbeat_offer(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:

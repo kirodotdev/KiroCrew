@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -37,7 +38,10 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _in_turned_on_crew_tree,
 )
 from kiro_crew.dashboard.session_control_parts.session_create import _record_spawn
-from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+from kiro_crew.dashboard.session_control_parts.session_titles import (
+    _clean_new_session_title,
+    _refuse_key_shaped_title,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_ineligible_creator,
     _resolve_slot,
@@ -233,10 +237,7 @@ async def fork_session(
         if not await state.read_folders(_exists):
             raise SessionControlError("folder not found", code="folder_not_found")
         # A mate's home takes sessions only from that mate, as in `create_session`.
-        from kiro_crew.dashboard.mate_folders import (
-            MateHomeLockedError,
-            refuse_foreign_home_filing,
-        )
+        from kiro_crew.dashboard.mate_folders import MateHomeLockedError, refuse_foreign_home_filing
 
         try:
             await refuse_foreign_home_filing(state, slot_history_key(caller_slot), folder_id)
@@ -265,6 +266,10 @@ async def fork_session(
     )
     # A fork spends the same budget and counts against the same ceilings as a
     # create: it is a session the caller manufactured, whatever it starts with.
+    session_create._refuse_if_crew_paused(caller_key, live_caller)
+    # A title that is another live session's key would make that key ambiguous.
+    # Checked after every caller gate, so a refused caller cannot probe keys.
+    _refuse_key_shaped_title(state, clean_title)
     if not allow_create(SESSION_CREATE, caller_key):
         raise SessionControlError(
             "too many sessions created recently; retry shortly",
@@ -361,6 +366,9 @@ async def fork_session(
                 )
         if folder_id and not _folder_exists_now():
             raise SessionControlError("folder not found", code="folder_not_found")
+        # Again here: a session holding the title as its key may have opened
+        # during the awaits. The child itself, once minted, is not a collision.
+        _refuse_key_shaped_title(state, clean_title, own=child)
         # The ceilings, re-read here rather than only at entry: two forks in
         # flight could each pass the entry check and both suspend before their
         # mints. The rate budget above is consumed atomically and bounds the
@@ -471,6 +479,7 @@ async def fork_session(
     if not isinstance(result, ForkResult):
         raise _fork_refusal(result)
     child = result.slot
+    yolo_lineage.opened(child)
     if posture.get("profile_seeded"):
         # Seeded now that its record is bound, as a created worker is, so the audit
         # names what it was born with; its first turn on the kit still holds it to

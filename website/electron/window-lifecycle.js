@@ -91,6 +91,7 @@ const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions"
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
 const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
+const { showBehind } = require("./opened-behind");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -498,8 +499,11 @@ function createWindowLifecycle(options) {
   // (noteShowRequest). Its saved maximized or fullscreen frame then waits for
   // its first show, since either one would show it now, and nothing saves its
   // state before then.
-  function createWindow({ show = true } = {}) {
+  // `behind` shows it behind every other window (opened-behind.js), with the same
+  // exception. What would bring it in front waits until the person comes to it.
+  function createWindow({ show = true, behind = false } = {}) {
     const hidden = show === false && !showRequestedBeforeWindow;
+    const back = behind && !hidden && !showRequestedBeforeWindow;
     showRequestedBeforeWindow = false;
     const state = sanitizeWindowState(store.get("windowState"), {
       displays: screen.getAllDisplays().map((display) => ({
@@ -521,16 +525,16 @@ function createWindowLifecycle(options) {
 
     // Restore fullscreen/always-on-top as constructor options so the window
     // never flashes in the wrong state. Normal bounds remain the restore frame.
-    if (state.fullScreen && !hidden) opts.fullscreen = true;
-    if (state.alwaysOnTop) opts.alwaysOnTop = true;
+    if (state.fullScreen && !hidden && !back) opts.fullscreen = true;
+    if (state.alwaysOnTop && !back) opts.alwaysOnTop = true;
     if (typeof state.x === "number" && typeof state.y === "number") {
       opts.x = state.x;
       opts.y = state.y;
     }
-    if (hidden) opts.show = false;
+    if (hidden || back) opts.show = false;
 
     mainWindow = new BaseWindow(opts);
-    mainWindowShown = !hidden;
+    mainWindowShown = !hidden && !back;
     correctMainFrame = IS_WINDOWS
       ? trackFrameDrift(mainWindow, state, (frame) => screen.getDisplayMatching(frame).scaleFactor)
       : null;
@@ -540,12 +544,14 @@ function createWindowLifecycle(options) {
       glog("main window: created hook failed: " + (error && error.message));
     }
     // Maximized has no constructor option; the bounds above stay its restore frame.
-    if (hidden) {
+    if (hidden || back) {
       const win = mainWindow;
-      win.once("show", () => {
+      if (back) showBehind(win, { maximized: state.maximized, osPlatform: platform });
+      win.once(back ? "focus" : "show", () => {
         if (win.isDestroyed()) return;
         if (win === mainWindow) mainWindowShown = true;
-        if (state.maximized) win.maximize();
+        if (back && state.alwaysOnTop) win.setAlwaysOnTop(true);
+        if (hidden && state.maximized) win.maximize();
         if (state.fullScreen) win.setFullScreen(true);
       });
     } else if (state.maximized) mainWindow.maximize();

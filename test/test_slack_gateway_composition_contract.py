@@ -279,6 +279,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
         ),
+        ("_apply_mcp_declarations_now", "async method", "(self) -> 'bool'"),
         (
             "_init_mcp_gateway",
             "async method",
@@ -289,6 +290,17 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "method",
             "(self, manager: 'GatewayManager', approvals: 'LaunchApprovals', "
             "socket_path: 'Path', stubs: 'frozenset[str]', sharing: 'bool') -> 'None'",
+        ),
+        (
+            "_start_remote_only_subscriptions",
+            "method",
+            "(self, pending: 'frozenset[str]' = frozenset()) -> 'None'",
+        ),
+        (
+            "_start_resource_subscriptions",
+            "method",
+            "(self, socket_path: 'Callable[[], Path | None]', *, remote_only: 'bool' = False, "
+            "pending: 'frozenset[str] | set[str]' = frozenset()) -> 'None'",
         ),
         ("_mcp_gateway_start_retry_delay", "method", "(self, attempt: 'int') -> 'float'"),
         (
@@ -309,6 +321,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, target_env: 'dict[str, str]', *, force: 'bool' = False) -> 'dict[str, str]'",
         ),
         ("_refresh_mcp_resolutions", "async method", "(self) -> 'dict'"),
+        ("_stop_resource_subscriptions", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker", "async method", "(self) -> 'None'"),
         ("_stop_mcp_broker_for_exit", "async method", "(self) -> 'None'"),
         (
@@ -697,7 +710,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_post_to_launch_channel",
             "async method",
             "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
-            " launch_thread: 'str') -> 'None'",
+            " launch_thread: 'str', *, failure_meta: 'dict[str, str | float | bool]',"
+            " waits_on_person: 'bool') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),

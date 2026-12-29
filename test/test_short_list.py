@@ -13,6 +13,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from open_slots_persistence_helpers import _seed_session
 
+from conftest import make_dir_link
+from kiro_crew import history_turn_state
 from kiro_crew.dashboard import boot_tabs, owed_tabs, short_list, short_list_boot, short_list_store
 from kiro_crew.dashboard.chat_utils import slot_history_key, slot_transcript_key
 from kiro_crew.dashboard.short_list_store import Saved, SavedRow
@@ -437,11 +439,29 @@ def _no_look_at_the_tabs(monkeypatch) -> None:
     monkeypatch.setattr(boot_tabs, "boot_tabs_of", _refused)
 
 
+@pytest.mark.parametrize("what", ["a file", "a link"])
+def test_no_directory_is_vouched_for_where_no_turn_state_can_be_stored(tmp_path, what):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    assert short_list_store.directory_identity(sessions) is not None
+    turns = sessions / history_turn_state.TURN_STATE_DIR
+    if what == "a file":
+        turns.write_text("", encoding="utf-8")
+    else:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        make_dir_link(turns, elsewhere)
+    assert short_list_store.directory_identity(sessions) is None
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("turns_before", [False, True], ids=["no turn yet", "after a turn"])
 async def test_while_no_transcript_moved_the_saved_rows_stand_without_a_look_at_any(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, turns_before
 ):
     state = _home(tmp_path, monkeypatch)
+    if turns_before:
+        (state.conversation_log._dir / history_turn_state.TURN_STATE_DIR).mkdir()
     _save_rows(state, {name: {"title": f"saved {name}"} for name in NAMES}, vouched=True)
     # A message appended since moves its transcript and leaves the chat open.
     key = slot_transcript_key("chat-2-b")
@@ -458,6 +478,47 @@ async def test_while_no_transcript_moved_the_saved_rows_stand_without_a_look_at_
         "saved chat-3-c",
     ]
     assert (body["partial"], asked) == (False, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns_before", [False, True], ids=["first turn", "later turn"])
+async def test_a_turn_since_the_save_shows_its_reply_after_a_kill(
+    tmp_path, monkeypatch, turns_before
+):
+    """A turn appends to its transcript and leaves the directory as it was: what tells the
+    next start of it is the small file it keeps. Only that chat is read again."""
+    state = _home(tmp_path, monkeypatch)
+    log = state.conversation_log
+    if turns_before:
+        turns = log._dir / history_turn_state.TURN_STATE_DIR
+        turns.mkdir()
+        os.utime(turns, (1_000_000, 1_000_000))
+    _save_rows(
+        state,
+        {name: {"title": f"saved {name}", "last_message": "old"} for name in NAMES},
+        vouched=True,
+    )
+    transcripts = os.stat(log._dir).st_mtime_ns
+    key = slot_transcript_key("chat-2-b")
+    path = log._path(key)
+    line = path.read_text(encoding="utf-8").splitlines()[0]
+    history_turn_state.record(path, line, line, 1, {"mid": "m-1"})
+    with path.open("a", encoding="utf-8") as transcript:
+        transcript.write(json.dumps({"role": "assistant", "content": "the new reply"}) + "\n")
+    history_turn_state.forget(path)
+    if turns_before:
+        assert os.stat(log._dir).st_mtime_ns == transcripts
+
+    asked = _count_line_reads(state, monkeypatch)
+    await _starting(state)
+    asked.clear()
+    rows = _rows((await _get(state))[1])
+    assert {name: row["last_message"] for name, row in rows.items()} == {
+        "chat-1-a": "old",
+        "chat-2-b": "the new reply",
+        "chat-3-c": "old",
+    }
+    assert set(asked) <= {key}
 
 
 @pytest.mark.asyncio
@@ -564,6 +625,10 @@ def test_a_directory_vouches_only_once_its_times_can_move_again(monkeypatch, cha
     assert settled(here, here) == here
     assert settled((1, 2, 3, 4), here) is None
     assert settled(None, None) is None
+    # The later change of the two directories counts, whichever has it.
+    for both in ((1, 2, 3, 4, *here), (*here, 1, 2, 3, 4)):
+        nows = iter([changed_at + still_for - 1, changed_at + still_for])
+        assert (settled(both, both), settled(both, both)) == (None, both)
 
 
 def test_the_shutdown_save_records_the_directory_it_left(tmp_path, monkeypatch):

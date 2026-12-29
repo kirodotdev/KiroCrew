@@ -33,6 +33,9 @@ session with jobs off, and every dashboard chat, never carries it.
 Built like the Dashboard card's delegation gate (``dashboard/card_send.py``): an
 arrival layer records the marks before anything awaits, so a mark the owner's next
 turn clears mid-request cannot admit a request that arrived while it was set.
+
+The memory tools of a conversation that others read (a group's on some channels) are
+answered here first, by their own rule: ``dashboard/shared_conversation.py``.
 """
 
 from __future__ import annotations
@@ -44,6 +47,11 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.card_send import _CRON_TOOLS_ROUTE, _api_segments, _matches_shape
+from kiro_crew.dashboard.shared_conversation import (
+    history_read_answer,
+    memory_read_answer,
+    without_stored_lesson_text,
+)
 from kiro_crew.sel import sel
 from kiro_crew.slack.turn_requester import (
     SHARED_TURN_REFUSAL,
@@ -277,6 +285,9 @@ async def shared_turn_owner_data_middleware(
     session whose every sender is a ``member`` keeps :data:`_MEMBER_ROUTES`; its
     lesson save reaches the route with :data:`MEMBER_WRITER` set.
     """
+    left_out = await memory_read_answer(request)
+    if left_out is not None:
+        return left_out
     if request.get("internal_auth") is True and is_owner_data_route(request.method, request.path):
         marked = await _marked_callers(request)
         if marked and any(_wake_running_for(request, key) for key in marked):
@@ -296,7 +307,7 @@ async def shared_turn_owner_data_middleware(
                 return _refusal(request)
             if writer is not None:
                 request[MEMBER_WRITER] = writer
-    return await handler(request)
+    return await without_stored_lesson_text(request, await handler(request))
 
 
 def shared_turn_cron_tool_refusal(
@@ -316,6 +327,9 @@ async def api_history_access(request: web.Request) -> web.Response:
     """``POST /api/sessions/history-access``: the conversation tools may read history.
 
     Internal callers only (``server_internal_paths``). A marked session never gets
-    here: :func:`shared_turn_owner_data_middleware` answers it first.
+    here: :func:`shared_turn_owner_data_middleware` answers it first. A conversation
+    that others read may read its own transcript alone (``shared_conversation``).
     """
-    return web.json_response({"ok": True})
+    left_out = await history_read_answer(request)
+    # Compared with None: a response object can be falsy on the oldest supported aiohttp.
+    return web.json_response({"ok": True}) if left_out is None else left_out

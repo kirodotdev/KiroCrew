@@ -297,7 +297,7 @@ Other harnesses have no settle re-assert.
 
 Saving a pin is judged against the same select before any session sends it:
 with no `models` list on the newest live KAS session, the agent and role-pin
-validators (`dashboard/handlers/core_config_models.py`, `_kas_select_ids`) refuse
+validators (`dashboard/core_config_models.py`, `_kas_select_ids`) refuse
 an id the recorded select does not list, since the engine fails every prompt on
 such an id
 with `InvalidModelError`. They read it through `recorded_catalog_snapshot` with the
@@ -838,7 +838,7 @@ its own once the cache refreshes with a list that carries it.
   every validated model pin (`agent.role_models.*`, `agent.fallback_model`,
   `agent.refusal_fallback_model`, the per-app `apps.<name>.model` and the
   `decisions.model_route` tiers) one
-  grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
+  grammar, `_MODEL_PIN_PATTERN` in `dashboard/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
   `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock
@@ -929,7 +929,10 @@ its own once the cache refreshes with a list that carries it.
   pushes a kiro-family workspace default, or writes the harness's own clear value
   (`effort_config_option_clear_value`; claude's `default`) when the session
   advertised it and no crew/role/chat level is inherited (the factory's
-  `inherited_effort`). Otherwise, or when that write is refused, it returns False and
+  `inherited_effort`). A claude session that started on a level Claude Code's own
+  settings chose for its model is written that level instead
+  (`AcpProvider.harness_default_effort`; claude-code-provider.md, "Clearing effort
+  live"). Otherwise, or when that write is refused, it returns False and
   the dashboard resets the session so a cold start runs the inherited level or none.
   The dashboard's clear passes `every_model=True`, so a live clear also drops the
   levels stored for models the session ran before, as the reset would.
@@ -963,6 +966,19 @@ its own once the cache refreshes with a list that carries it.
   A session start that drops a stored level logs `ACP stored effort not applied`.
   Where the level rides the model (kiro-cli, claude, codex) none of these fields
   is reported: a kiro-cli refusal keeps the slot's level as before.
+- A live claude session that started on a level Claude Code's own settings chose,
+  with no level inherited, answers `effort_harness_default` with it while it runs
+  the model it started on (`AcpProvider.harness_default_effort`). With no
+  Settings > Default Reasoning Effort, the composer and split-pane pickers take it
+  as the default: the chip and the picker name it (`Default · Low`), and turning
+  "Use default effort" off keeps it. A configured Default Reasoning Effort still
+  comes first. Absent the field, a session with no level of its own shows
+  `Model decides`. Both pickers read the answer again, rather than wait for the
+  30 second poll, when it predates the slot's session or none is cached, and
+  when the session is not the one a picker last saw (another model or
+  incarnation, as after a switch or a reopen in another dashboard); a read on
+  its way is left to answer and read once more if it answered without the
+  session (`useRereadCapabilitiesWhenServed`).
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model
