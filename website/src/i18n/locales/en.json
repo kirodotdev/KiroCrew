@@ -180,6 +180,7 @@
   "apps": {
     "backend": {
       "server_down": "Server not running",
+      "server_starting": "Server starting…",
       "server_down_retry": "To retry now, disable and re-enable {{app}}.",
       "restart_exhausted_title": "{{app}} keeps failing to restart",
       "restart_exhausted_message_one": "{{app}} has failed to restart {{count}} time in a row and will keep retrying every few minutes. To retry now, disable and re-enable {{app}}.",
@@ -2412,6 +2413,7 @@
       "search": "Search",
       "search_everywhere": "Search Everywhere",
       "show_or_focus_the_kiro_crew_window": "Show or focus the {{productName}} window",
+      "split_view_read_failed": "Split View's shortcut is not listed here, because the Split View setting could not be read.",
       "use_ctrl_not_option_for_chat_1_9": "Use ⌃ Ctrl (not ⌥ Option) for chat 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Use Ctrl (not Option) for chat 1 to 9"
     },
@@ -5306,6 +5308,10 @@
       "hide_sessions_count_other": "Hide {{n}} sessions",
       "new_chat_with_favorite": "New chat with favorite",
       "manage_favorites": "Manage favorites…"
+    },
+    "connectPage": {
+      "no_handler": "This version of {{productName}} can't open this link. Update {{productName}}, then open the link again.",
+      "link_used": "This connect link was already used or is incomplete. Open the link again from the app that sent it."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
@@ -8599,9 +8605,9 @@
           "turn_all_off": "Turn all off",
           "turn_all_on": "Turn all on",
           "all_off_title": "Turn off every irreversible cloud command?",
-          "all_off_body": "These {{number}} commands will then run with no card in every chat, in Normal and Trust modes too. You can turn rows back on here one by one, or all at once with Turn all on.",
+          "all_off_body": "The commands in these {{number}} rows then follow your approval settings, like any other command. You can turn rows back on one by one, or all at once with Turn all on.",
           "cancel": "Cancel",
-          "all_off_notice": "Turned all off: these commands run with no card. Turn a row back on below, or use Turn all on.",
+          "all_off_notice": "Turned all off: a command follows your approval settings, like any other, until you turn its row back on below or use Turn all on.",
           "switch_label": "Ask first",
           "allows_title": "Allowed by you",
           "allow_exact": "This exact command",
@@ -9282,6 +9288,7 @@
         "woke": "Last message {{when}}",
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
+        "paused_program_missing": "A program it needs is missing or cannot run",
         "paused_target_gone": "Its chat, Bot or agent is gone",
         "paused_by_hand": "Paused by hand",
         "paused_after_failures": "Paused after failures",

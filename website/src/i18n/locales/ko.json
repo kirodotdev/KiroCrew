@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "서버 중지됨",
+      "server_starting": "서버 시작 중…",
       "server_down_retry": "지금 다시 시도하려면 {{app}}을(를) 비활성화했다가 다시 활성화하세요.",
       "restart_exhausted_title": "{{app}}이(가) 계속 다시 시작하지 못하고 있습니다",
       "restart_exhausted_message_other": "{{app}}이(가) 연속 {{count}}회 다시 시작에 실패했으며 몇 분마다 계속 재시도합니다. 지금 다시 시도하려면 {{app}}을(를) 비활성화했다가 다시 활성화하세요."
@@ -1687,7 +1688,7 @@
       "yolo_approves_everything": "YOLO는 카드 없이 승인합니다. 직접 켠 차단 규칙 대부분도 포함됩니다.",
       "normal_line": "변경하기 전에 물어봅니다.",
       "reads_line": "메모리와 지난 채팅도 검색합니다.",
-      "approve_for_me_line": "일상적인 작업을 승인합니다. 확실하지 않으면 묻습니다.",
+      "approve_for_me_line": "일상적인 작업을 승인합니다. 확실하지 않으면 묻거나 거부합니다.",
       "trust_line": "위험한 작업만 물어봅니다.",
       "yolo_line": "고정 한도와 YOLO 중지 규칙을 빼고 모두 승인합니다.",
       "how_approvals_work_link": "모드 자세히 보기",
@@ -5152,6 +5153,7 @@
       "search": "검색",
       "search_everywhere": "전체 검색",
       "show_or_focus_the_kiro_crew_window": "{{productName}} 창 표시 또는 포커스",
+      "split_view_read_failed": "분할 보기 설정을 읽지 못해 분할 보기 단축키가 이 목록에 없습니다.",
       "use_ctrl_not_option_for_chat_1_9": "채팅 1–9에는 ⌥ Option이 아니라 ⌃ Ctrl을 사용하세요",
       "use_ctrl_not_option_for_chat_1_to_9": "채팅 1에서 9까지는 Option이 아니라 Ctrl을 사용하세요",
       "browser_reserved_hint": "브라우저 탭에서는 이 단축키들을 페이지가 받기 전에 브라우저가 가로챕니다. 대체 조합은 어디서나 동작하며, 데스크톱 앱은 둘 다 지원합니다.",
@@ -5695,6 +5697,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "{{n}}개 더",
       "work_kind_approval": "승인 대기 중",
+      "work_kind_background_job": "백그라운드 작업",
       "work_kind_callback": "수신 메시지",
       "work_kind_channel_handler": "채널 메시지",
       "work_kind_other": "기타 작업",
@@ -7060,7 +7063,7 @@
       "addition_from_registry": "MCP 레지스트리({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_source": "{{source}}({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_card": "이 카드에서 {{name}} 전용으로 설정됩니다.",
-      "addition_runs_unasked": "묻지 않고 실행: {{tools}}.",
+      "addition_runs_unasked": "묻지 않고 실행: {{tools}}. 다른 도구에는 지금의 승인 설정이 적용됩니다.",
       "addition_no_new_grants": "묻지 않고 도구를 실행하는 새 권한은 추가하지 않습니다. 지금의 승인 설정은 그대로 적용됩니다.",
       "addition_runs_all_unasked": "모든 도구가 묻지 않고 실행됩니다.",
       "addition_skill": "{{name}}의 워커에 {{skill}} 스킬을 추가합니다.",
@@ -8106,6 +8109,7 @@
         "reason_goal_loop": "목표 루프가 실행 중입니다. 닫으면 루프가 중지됩니다.",
         "reason_monitor": "변경 사항을 감시하는 모니터가 있습니다. 닫으면 모니터가 중지됩니다.",
         "reason_work": "아직 진행 중인 작업이 있습니다. 닫으면 그 작업이 중지됩니다.",
+        "reason_background_tasks_other": "백그라운드 작업 {{count}}개가 실행 중입니다. 닫으면 중지됩니다.",
         "reason_setting": "실행 중인 것은 없습니다. 설정에서 ‘{{setting}}’이(가) 켜져 있어서 확인합니다.",
         "actions": "대화와 메시지 입력란의 초안은 유지되며 나중에 세션을 다시 열 수 있습니다.",
         "confirm": "세션 닫기",
@@ -12183,6 +12187,10 @@
       "keep_sign_in_how": "버튼으로 {{productName}} 로그인 설정을 열어 켜져 있는지 확인하세요.",
       "run_on_kiro_agent_how": "설정 → {{tab}}에서 Kiro Agent를 선택하세요.",
       "google_client_how": "‘{{type}}’ 유형을 선택하고 ‘{{field}}’에 주소를 하나씩 추가한 다음 ‘{{option}}’ 항목을 선택하세요."
+    },
+    "connectPage": {
+      "no_handler": "이 버전의 {{productName}}에서는 이 링크를 열 수 없습니다. {{productName}}을(를) 업데이트한 다음 링크를 다시 여세요.",
+      "link_used": "이 연결 링크는 이미 사용되었거나 불완전합니다. 링크를 보낸 앱에서 링크를 다시 여세요."
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}}번째 턴",
@@ -18178,9 +18186,9 @@
           "turn_all_off": "모두 끄기",
           "turn_all_on": "모두 켜기",
           "all_off_title": "되돌릴 수 없는 클라우드 명령을 모두 끌까요?",
-          "all_off_body": "이후 이 {{number}}개 명령은 일반 및 신뢰 모드를 포함한 모든 채팅에서 카드 없이 실행됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
+          "all_off_body": "이후 이 {{number}}개 행의 명령에는 다른 명령과 똑같이 승인 설정이 적용됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
           "cancel": "취소",
-          "all_off_notice": "모두 꺼짐: 이 명령은 카드 없이 실행됩니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용하세요.",
+          "all_off_notice": "모두 껐습니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용할 때까지, 명령에는 다른 명령과 똑같이 승인 설정이 적용됩니다.",
           "switch_label": "먼저 확인",
           "allows_title": "내가 허용한 항목",
           "allow_exact": "이 명령 그대로만",
@@ -19631,6 +19639,7 @@
         "woke": "마지막 메시지: {{when}}",
         "last_check_failed": "마지막 확인에 실패했습니다",
         "paused_needs_access": "로그인 또는 권한이 필요합니다",
+        "paused_program_missing": "필요한 프로그램이 없거나 실행할 수 없습니다",
         "paused_target_gone": "대상 채팅, Bot 또는 에이전트가 없습니다",
         "paused_by_hand": "직접 일시중지함",
         "paused_after_failures": "실패로 일시중지됨",
@@ -21604,6 +21613,7 @@
       "open_session": "세션 열기",
       "new_chat_with": "{{name}}과(와) 새 채팅",
       "session_closed": "세션을 닫았습니다.",
+      "session_closed_tasks_stopped_other": "세션을 닫았습니다. 실행 중인 백그라운드 작업 {{count}}개를 중지했습니다.",
       "undo_close": "실행 취소"
     },
     "channelOrigin": {

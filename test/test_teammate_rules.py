@@ -23,11 +23,11 @@ from yarl import URL
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
+from kiro_crew.dashboard import config_all_settings as settings
 from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers import change_cards as card_routes
-from kiro_crew.dashboard.handlers import config_all_settings as settings
 from kiro_crew.dashboard.handlers import knowledge
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CARD_UNDO_CREWMATE_EXPECT
 from kiro_crew.shared_crew import owner, teammate_gate

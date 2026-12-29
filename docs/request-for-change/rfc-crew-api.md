@@ -1285,8 +1285,8 @@ replaces "The event does not say what the turn used" in item 4 above.
    `acp_backend`, or `claude_code` when that is the machine's provider. `engine_version` is the
    version it reported when it started; for a harness reached through an adapter, the adapter's
    version. Each is left out when it is not known. `model` is also left out when the engine chose it
-   and did not say which, when the engine takes a model only as it starts and never confirms it, when
-   the engine did not end the turn itself, and when Claude Code moved to another model by itself.
+   and did not say which, when the engine takes a model only as it starts and never confirms it, and
+   when the engine did not end the turn itself.
 5. The gateway keeps these fields beside the stream and adds them to the event when it is read. When
    they cannot be read, or the oldest of them were dropped to keep to a size limit, the event comes
    without them, and no reader is told to resync for that. A gateway older than this amendment gives

@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "サーバー停止中",
+      "server_starting": "サーバー起動中…",
       "server_down_retry": "今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。",
       "restart_exhausted_title": "{{app}} の再起動が繰り返し失敗しています",
       "restart_exhausted_message_other": "{{app}} は {{count}} 回連続で再起動に失敗し、数分ごとに再試行を続けます。今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。"
@@ -1687,7 +1688,7 @@
       "yolo_approves_everything": "YOLO はカードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。",
       "normal_line": "変更する前に確認します。",
       "reads_line": "メモリと過去のチャットも検索します。",
-      "approve_for_me_line": "定型の操作を承認します。迷ったら確認します。",
+      "approve_for_me_line": "定型の操作を承認します。迷ったら確認するか拒否します。",
       "trust_line": "危険な操作だけ確認します。",
       "yolo_line": "固定の制限と YOLO 停止ルール以外はすべて承認します。",
       "how_approvals_work_link": "モードの詳細を見る",
@@ -5152,6 +5153,7 @@
       "search": "検索",
       "search_everywhere": "すべてを検索",
       "show_or_focus_the_kiro_crew_window": "{{productName}} ウィンドウを表示・フォーカス",
+      "split_view_read_failed": "分割表示の設定を読み取れなかったため、分割表示のショートカットはこの一覧に表示されていません。",
       "use_ctrl_not_option_for_chat_1_9": "チャット 1–9 には ⌃ Ctrl を使用してください (⌥ Option ではなく)",
       "use_ctrl_not_option_for_chat_1_to_9": "チャット 1 から 9 には Ctrl を使用してください (Option ではなく)",
       "browser_reserved_hint": "ブラウザーのタブでは、これらのショートカットはページに届く前にブラウザーが処理します。代替の組み合わせはどこでも使え、デスクトップアプリでは両方が使えます。",
@@ -5695,6 +5697,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "ほか {{n}} 件",
       "work_kind_approval": "承認待ち",
+      "work_kind_background_job": "バックグラウンドジョブ",
       "work_kind_callback": "受信メッセージ",
       "work_kind_channel_handler": "チャネルのメッセージ",
       "work_kind_other": "その他の作業",
@@ -7060,7 +7063,7 @@
       "addition_from_registry": "MCP レジストリ（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_source": "{{source}}（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_card": "このカードで {{name}} 専用に設定されます。",
-      "addition_runs_unasked": "確認なしで実行: {{tools}}。",
+      "addition_runs_unasked": "確認なしで実行: {{tools}}。ほかのツールには今の承認設定が適用されます。",
       "addition_no_new_grants": "確認なしでツールを実行する新しい許可は追加しません。今の承認設定はそのまま適用されます。",
       "addition_runs_all_unasked": "すべてのツールが確認なしで実行されます。",
       "addition_skill": "{{name}} のワーカーにスキル {{skill}} を追加します。",
@@ -8106,6 +8109,7 @@
         "reason_goal_loop": "ゴールループが実行中です。閉じるとループは停止します。",
         "reason_monitor": "変更を監視するモニターが動作しています。閉じるとモニターは停止します。",
         "reason_work": "まだ実行中の作業があります。閉じるとその作業は停止します。",
+        "reason_background_tasks_other": "バックグラウンドタスクが {{count}} 件実行中です。閉じると停止します。",
         "reason_setting": "実行中のものはありません。設定で「{{setting}}」がオンになっているため確認しています。",
         "actions": "会話とメッセージ欄の下書きは保持され、後でセッションを再び開けます。",
         "confirm": "セッションを閉じる",
@@ -12183,6 +12187,10 @@
       "keep_sign_in_how": "ボタンで {{productName}} サインイン設定を開き、オンになっていることを確認してください。",
       "run_on_kiro_agent_how": "設定 → {{tab}}で Kiro Agent を選択してください。",
       "google_client_how": "「{{type}}」を選び、「{{field}}」に各アドレスを追加して、「{{option}}」にチェックを入れてください。"
+    },
+    "connectPage": {
+      "no_handler": "このバージョンの {{productName}} ではこのリンクを開けません。{{productName}} を更新してから、もう一度リンクを開いてください。",
+      "link_used": "この接続リンクは使用済みか、不完全です。リンクを送ったアプリから、もう一度リンクを開いてください。"
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}} ターン目",
@@ -18178,9 +18186,9 @@
           "turn_all_off": "すべてオフ",
           "turn_all_on": "すべてオン",
           "all_off_title": "元に戻せないクラウドコマンドをすべてオフにしますか？",
-          "all_off_body": "この {{number}} 件のコマンドは、通常モードと信頼モードを含むすべてのチャットで、カードなしで実行されるようになります。ここで 1 行ずつ、または「すべてオン」でまとめて再びオンにできます。",
+          "all_off_body": "この {{number}} 行のコマンドには、ほかのコマンドと同じように承認設定が適用されます。ここで 1 行ずつ、または「すべてオン」でまとめて再び有効にできます。",
           "cancel": "キャンセル",
-          "all_off_notice": "すべてオフ：これらのコマンドはカードなしで実行されます。下で行を再びオンにするか、「すべてオン」を使ってください。",
+          "all_off_notice": "すべてオフにしました。下で行を再びオンにするか「すべてオン」を使うまで、コマンドにはほかと同じように承認設定が適用されます。",
           "switch_label": "先に確認",
           "allows_title": "許可したもの",
           "allow_exact": "このコマンドそのもの",
@@ -19631,6 +19639,7 @@
         "woke": "最後のメッセージ: {{when}}",
         "last_check_failed": "前回の確認に失敗しました",
         "paused_needs_access": "サインインまたは許可が必要です",
+        "paused_program_missing": "必要なプログラムがないか、実行できません",
         "paused_target_gone": "送り先のチャット、Bot、またはエージェントがありません",
         "paused_by_hand": "手動で一時停止中",
         "paused_after_failures": "失敗が続いたため一時停止中",
@@ -21604,6 +21613,7 @@
       "open_session": "セッションを開く",
       "new_chat_with": "{{name}} と新しいチャット",
       "session_closed": "セッションを閉じました。",
+      "session_closed_tasks_stopped_other": "セッションを閉じました。実行中のバックグラウンドタスク {{count}} 件を停止しました。",
       "undo_close": "元に戻す"
     },
     "channelOrigin": {
