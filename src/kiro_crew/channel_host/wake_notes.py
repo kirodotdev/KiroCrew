@@ -96,6 +96,7 @@ def _note(
     """The note's words and links. None when there is nothing to say. Blocking."""
     from kiro_crew.cron_service.schedule import get_local_tz
     from kiro_crew.history_derivation import is_incognito_transcript
+    from kiro_crew.history_files import transcript_stem
     from kiro_crew.row_cut import cut_text
 
     text = " ".join(said.split())
@@ -122,10 +123,12 @@ def _note(
         body += " It comes when you open the chat."
         copy = "wake_waits" + ("_named" if name else "") + ("" if text else "_event")
         meta["slot"] = chat.tab
-        # A tab not named after its transcript (a Task Runner result) opens by this key.
+        # A tab not named after its transcript (a Task Runner result) opens by this key. A
+        # channel tab with no channel session runs on a dashboard one, which names another
+        # file, so only a key of this chat's own transcript is taken.
         key = chat_wakes.closed_chat_session_key(state, chat)
-        if key:
-            meta["history_key"] = key
+        own = key and transcript_stem(key) == chat.history
+        meta["history_key"] = key if own else chat.history
     i18n = {"id": copy, "params": params}
     return replace(
         payload_from_legacy("agent", title, body, meta, i18n=i18n),

@@ -42,6 +42,7 @@ class _Bell:
         self.conversation_log = log
         self.notes: list[dict[str, Any]] = []
         self.stores = True
+        self.sessions: Any = None
 
     def get_slot(self, _key: str) -> None:
         return None
@@ -186,12 +187,24 @@ async def test_an_export_leaves_out_a_private_chats_reminder(
 
 
 @pytest.mark.asyncio
-async def test_resume_opens_a_chat_not_named_after_its_transcript(
-    bell: _Bell, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("tab", "history", "linked", "opens"),
+    [
+        ("result-7", "taskrunner_7", "taskrunner:7", "taskrunner:7"),
+        ("slack_1785.08", "slack_1785.08", "slack:1785.08", "slack:1785.08"),
+        # Shown without its channel session: its turns run on dashboard:slack_1785.08, and
+        # no transcript has that name.
+        ("slack_1785.08", "slack_1785.08", "", "slack_1785.08"),
+    ],
+)
+async def test_resume_opens_the_chats_own_transcript(
+    bell: _Bell, tab: str, history: str, linked: str, opens: str
 ) -> None:
-    monkeypatch.setattr(chat_wakes, "closed_chat_session_key", lambda state, chat: "taskrunner:7")
-    await wake_receiver.WakeNotes().tell(bell, CHAT, "w", due=DUE, said="x")
-    assert bell.notes[0]["meta"]["history_key"] == "taskrunner:7"
+    chat = chat_wakes.Conversation(tab, history, CHAT.born)
+    bell.sessions = SimpleNamespace(channel_key_for_stem=lambda stem: linked)
+    bell.conversation_log.found[history] = {"created_at": CHAT.born}
+    await wake_receiver.WakeNotes().tell(bell, chat, "w", due=DUE, said="x")
+    assert bell.notes[0]["meta"] == {"slot": tab, "history_key": opens}
 
 
 @pytest.mark.asyncio
