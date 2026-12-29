@@ -60,16 +60,16 @@ def _usable(token: KasToken) -> bool:
 def vault_holds_identity(*, warn: bool = True) -> bool:
     """True when Crew's own vault is the sign-in: it stores an entry, usable or not.
 
-    The spawn-time question the KAS relay asks before choosing its auth owner
-    (:mod:`kiro_crew.acp.kas_host_auth`), also reported by ``kirocrew doctor``
-    and asked by the dashboard's usage poll. Answered by the shared sign-in
-    resolver's vault half (:func:`kiro_crew.lts_sign_in.vault_selection`), so it picks
-    the source the LTS checks pick: a vault entry means the vault and only
-    the vault; an empty vault means kiro-cli (``False``). A lapsed entry, or a vault
-    that cannot be read, is still ``True`` (fail closed): the spawn is Crew-owned
-    and its first token callback reports "not signed in", never a silent switch to
-    kiro-cli's account. Remove the Crew sign-in (``kirocrew kas logout``) to use
-    kiro-cli's. A workload-identity host (:mod:`kiro_crew.workload_identity`) is
+    Reported by ``kirocrew doctor`` and asked by the engine sign-in answer and the
+    dashboard's usage poll. Answered by the shared sign-in resolver's vault half
+    (:func:`kiro_crew.lts_sign_in.vault_selection`), so it picks the source the LTS
+    checks pick: a vault entry means the vault and only the vault; an empty vault
+    is ``False``. Neither answer hands a KAS spawn to kiro-cli's sign-in: the engine
+    is Crew-owned either way, and with an empty vault its first token callback
+    reports "sign in" (only ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``
+    makes that spawn sign in by itself). A lapsed entry, or a vault that cannot be
+    read, is still ``True`` (fail closed): its first token callback reports "not
+    signed in". A workload-identity host (:mod:`kiro_crew.workload_identity`) is
     ``True`` without a read. A plain store read -- no refresh, no network -- that
     never raises.
     Blocking file IO -- call off the loop.
@@ -159,6 +159,30 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
             and not workload_identity.active()
             and not _api_key_first()
             and vault_holds_identity(warn=warn)
+        )
+    except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
+        logger.warning("KAS key sign-in check failed (%s)", type(exc).__name__)
+        return False
+
+
+def api_key_off_for_unread_config(environ: Mapping[str, str]) -> bool:
+    """True when ``KIRO_API_KEY`` would sign the engine in, but the config is unreadable.
+
+    :func:`api_key_sign_in_setting` answers off for a config that was not read whole,
+    because the lost part may hold the owner's ``false``. With nothing in the vault the
+    spawn is then signed out, and a sign-in message for it names the settings file, not
+    only the sign-in. Blocking file IO -- call off the loop. Never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return (
+            kiro_cli_api_key_set(environ)
+            and configured_machine_auth() is None
+            and not _read_whole(KiroCrewConfig.load())
+            and not vault_holds_identity(warn=False)
         )
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS key sign-in check failed (%s)", type(exc).__name__)
@@ -500,7 +524,7 @@ def describe_vault_identity() -> str | None:
     renew = "refresh token present" if token.refresh_token else "no refresh token"
     lapse = token.client_secret_expires_at
     lapsed_on = ""
-    if isinstance(lapse, int) and lapse <= now.timestamp():
+    if isinstance(lapse, int) and token.registration_lapsed():
         # SSO-OIDC refuses a refresh past this date with a bare invalid_client.
         lapsed_on = datetime.fromtimestamp(lapse, timezone.utc).date().isoformat()
         renew += f", client registration expired on {lapsed_on}"
@@ -519,9 +543,15 @@ def describe_vault_identity() -> str | None:
     return f"{token.identity}/{token.provider}, {expiry}, {renew} -> {verdict}"
 
 
-async def handle_get_access_token(provider: KasAuthProvider) -> dict:
-    """Answer a ``_kiro/auth/getAccessToken`` acp-callback (empty request body)."""
-    return await provider.get_access_token_callback()
+async def handle_get_access_token(
+    provider: KasAuthProvider, *, rejected_access_token: str | None = None
+) -> dict:
+    """Answer a ``_kiro/auth/getAccessToken`` acp-callback.
+
+    *rejected_access_token*: a token the engine says the service refused; see
+    :meth:`KasAuthProvider.current`.
+    """
+    return await provider.get_access_token_callback(rejected_access_token=rejected_access_token)
 
 
 def as_iauthprovider(provider: KasAuthProvider) -> dict:

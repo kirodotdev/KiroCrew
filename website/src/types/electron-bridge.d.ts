@@ -525,7 +525,7 @@ declare global {
     installHandoff?: 'windows-installer' | 'automatic-relaunch'
     // On the feed lane's `installing`: the stage of the quit-time install, and
     // whether the app comes back by itself afterwards. Absent from an older shell.
-    // On `downloading`, `preparing`: the bytes are here and Windows unpacks them.
+    // On `downloading`, `preparing`: the bytes are here and are unpacked (Windows, macOS).
     stage?: 'checking' | 'stopping' | 'preparing' | 'closing'
     reopens?: boolean
     laneVersion?: string

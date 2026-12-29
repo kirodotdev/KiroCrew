@@ -583,6 +583,9 @@ class CronService:
     # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
     # on the instance; the class default covers a service built without __init__.
     _claims_held: bool = False
+    # True from the first line of stop() until the next start(): a manual run asked for
+    # meanwhile would start a child that the stop has already passed by.
+    _stopped: bool = False
 
     def __init__(
         self,

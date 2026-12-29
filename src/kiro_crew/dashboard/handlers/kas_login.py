@@ -19,6 +19,7 @@ from kiro_crew.auth.service import (
     LoopbackUnavailableError,
     MissingStartUrlError,
     ProfileChoiceUnavailable,
+    RegionNotServedError,
     SignedOutDuringLoginError,
     UnknownIdentityError,
     UnknownLoginError,
@@ -292,6 +293,8 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
             {"error": "Company SSO requires a start URL.", "code": "missing_start_url"},
             status=400,
         )
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},
@@ -431,11 +434,11 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             status=409,
         )
     if result.get("code") == "signed_in_during_login":
-        # A profile pick came after another sign-in finished: that one is kept,
-        # and the card ends this sign-in the same way.
+        # A profile pick, or the save of a browser sign-in, came after another sign-in
+        # finished: that one is kept, and the card ends this sign-in the same way.
         return web.json_response(
             {
-                "error": "Another sign-in finished while this one waited for a profile.",
+                "error": "Another sign-in finished while this one was waiting.",
                 "code": "signed_in_during_login",
             },
             status=409,
@@ -592,6 +595,8 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    except RegionNotServedError as err:
+        return web.json_response({"error": str(err), "code": "region_not_served"}, status=400)
     except InvalidRegionError:
         return web.json_response(
             {"error": "Not a valid AWS region name.", "code": "invalid_region"},

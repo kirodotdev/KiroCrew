@@ -27,6 +27,7 @@ import aiohttp
 from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
+    _REGION_RE,
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
     USER_AGENT,
@@ -50,7 +51,7 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, is_signed_in, recorded_start_url
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
 from kiro_crew.connections.l0_probe import _https_url
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -189,6 +190,10 @@ class InvalidRegionError(Exception):
     """
 
 
+class RegionNotServedError(InvalidRegionError):
+    """A caller-supplied region is in an AWS partition Kiro does not run in."""
+
+
 class InvalidStartUrlError(Exception):
     """A caller-supplied Identity Center start URL is not one SSO-OIDC can take.
 
@@ -308,11 +313,6 @@ def _clean_external_idp_start_url(value: str) -> str:
         raise InvalidExternalIdpInputError("not a Kiro start URL") from err
 
 
-# AWS region names: two-letter partition, one or more dash-joined words, numeric
-# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
-# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
-_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
-
 # Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
 # GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
 _PORTAL_HOST_RE = re.compile(
@@ -320,6 +320,20 @@ _PORTAL_HOST_RE = re.compile(
     r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
     r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
 )
+
+
+# The China partition's access portal hosts, which name no Region.
+_CHINA_PORTAL_HOST_RE = re.compile(r"https://[^/]+\.(?:awsapps|amazonaws\.com)\.cn(?:/.*)?")
+
+
+def _clean_region(raw: str) -> str:
+    """A typed Region, or ``""``; refuses one Kiro does not serve or not a Region name."""
+    region = (raw or "").strip()
+    if not kiro_cps_hosts.is_served(region):
+        raise RegionNotServedError(f"Kiro isn't available in the AWS Region {region[:64]!r}.")
+    if region and not _REGION_RE.fullmatch(region):
+        raise InvalidRegionError(f"not an AWS region name: {region[:64]!r}")
+    return region
 
 
 def _portal_region(start_url: str) -> str:
@@ -402,11 +416,12 @@ class _PendingProfileChoice:
 def _profile_changeable(token: KasToken | None) -> bool:
     """Whether *token*'s Kiro profile can be changed without a new sign-in.
 
-    Only an IAM Identity Center sign-in lists profiles to choose from. Not one whose
-    start URL an edition pins a profile for, and not on an LTS build, where the
-    account lock holds the profile the gateway started with. Blocking (reads config).
+    Only a company sign-in (IAM Identity Center or External IdP) lists profiles to
+    choose from. Not one whose start URL an edition pins a profile for, and not on
+    an LTS build, where the account lock holds the profile the gateway started
+    with. Blocking (reads config).
     """
-    if token is None or token.identity != "identity_center":
+    if token is None or token.identity not in _COMPANY_IDENTITIES:
         return False
     from kiro_crew import edition
 
@@ -416,7 +431,17 @@ def _profile_changeable(token: KasToken | None) -> bool:
     return pinned is None or not pinned.profile_arn
 
 
-def _choice_answer(pending: _PendingOidcLogin | _PendingProfileChoice) -> dict[str, Any]:
+#: What a company sign-in with no Kiro profile is told: the organization assigns
+#: profiles, so only its administrator can fix it.
+_NO_PROFILE_TEXT = (
+    "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run "
+    "chats."
+)
+
+
+def _choice_answer(
+    pending: _PendingOidcLogin | _PendingProfileChoice | _PendingLoopbackLogin,
+) -> dict[str, Any]:
     """The ``choose_profile`` poll answer: the profiles offered, token-free."""
     return {
         "status": "choose_profile",
@@ -464,11 +489,36 @@ class _PendingLoopbackLogin:
     later tab until the attempt's deadline or the next sign-in.
     """
 
-    task: asyncio.Task[KasToken]
+    # Answers the token and the store's sign-in generation read as it was approved: the
+    # poll that saves it can come much later (a hidden tab), after a newer sign-in.
+    task: asyncio.Task[tuple[KasToken, str]]
     # The social provider the user clicked, or None for the organization
     # (external IdP) sign-in, which has no device-flow fallback.
     provider: SocialProvider | None
     expires_at: datetime
+    # The organization sign-in's listing, filled by its task when it lists several
+    # profiles (the token then carries none). The poll that finds the task done
+    # holds its token here, as ``_PendingOidcLogin`` does, until a pick or
+    # ``choice_deadline``.
+    listed: _ProfileListed | None = None
+    held_token: KasToken | None = field(default=None, repr=False)
+    profiles: list[control_plane.KiroProfile] = field(default_factory=list)
+    selected: str = ""
+    choice_deadline: datetime | None = None
+    signin_gen: str = ""
+
+
+@dataclass
+class _ProfileListed:
+    """What an organization sign-in's task read when it listed several profiles."""
+
+    profiles: list[control_plane.KiroProfile] = field(default_factory=list)
+    # The store's sign-in generation read at approval, before the lookup.
+    signin_gen: str = ""
+    # The pick's deadline, counted from approval as an IdC wait is.
+    choice_deadline: datetime | None = None
+    # The listing answered and held no profile: nothing is stored.
+    no_profile: bool = False
 
 
 def _parse_provider(provider_str: str) -> SocialProvider:
@@ -512,9 +562,15 @@ def _social_from_login_option(login_option: str) -> SocialProvider | None:
         return None
 
 
+def _choice_deadline(token: KasToken) -> datetime:
+    """When a wait for a profile pick of *token*, approved now, ends."""
+    return min(datetime.now(timezone.utc) + PROFILE_CHOICE_WAIT, token.expires_at)
+
+
 def _expires_at(entry: _PendingKind) -> datetime:
     if isinstance(entry, _PendingLoopbackLogin):
-        return entry.expires_at
+        listed = entry.listed.choice_deadline if entry.listed else None
+        return entry.choice_deadline or listed or entry.expires_at
     if isinstance(entry, _PendingProfileChoice):
         return entry.choice_deadline
     if isinstance(entry, _PendingOidcLogin) and entry.choice_deadline is not None:
@@ -679,10 +735,7 @@ class KasLoginService:
         replaces = _validate_replaces(replaces)
         normalized = (provider_str or "").strip().lower()
         if normalized in ("builder_id", "idc"):
-            cleaned_region = (region or "").strip()
-            if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-                raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
-            region = cleaned_region
+            region = _clean_region(region)
         if normalized == "builder_id":
             return await self._begin_oidc(
                 start_url=BUILDER_ID_START_URL,
@@ -698,9 +751,17 @@ class KasLoginService:
             cleaned = _canonical_start_url(start_url)
             if not cleaned:
                 raise MissingStartUrlError("idc login requires the company start URL")
+            portal_region = _portal_region(cleaned)
+            if _CHINA_PORTAL_HOST_RE.fullmatch(cleaned) or not kiro_cps_hosts.is_served(
+                portal_region
+            ):
+                raise InvalidStartUrlError(
+                    "Kiro isn't available in this start URL's AWS Region.",
+                    reason="region_not_served",
+                )
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
+                region=region or portal_region or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -855,7 +916,13 @@ class KasLoginService:
             raise UnknownLoginError(login_id)
 
         if isinstance(pending, _PendingLoopbackLogin):
-            return await self._poll_loopback(login_id, pending)
+            held_loopback = pending.held_token
+            if held_loopback is None:
+                return await self._poll_loopback(login_id, pending)
+            if datetime.now(timezone.utc) >= _expires_at(pending):
+                await self._forget(login_id)
+                return {"status": "expired"}
+            return await self._pick_profile(login_id, pending, held_loopback, profile_arn)
 
         if _poll_in_flight(pending):
             # Ahead of the expiry check: the poll in flight may have redeemed the
@@ -1009,12 +1076,9 @@ class KasLoginService:
         await self._clear_transport_failures(login_id)
         if token is None:
             return {"status": "pending"}
-        # Read at approval, before the profile lookup, for a wait for a pick.
-        signin_gen = (
-            await asyncio.to_thread(self._store.signin_generation)
-            if pending.resolve_profile
-            else ""
-        )
+        # Read as the token arrives: a sign-in that finishes during the profile lookup
+        # or the wait for a pick is newer, and the save below then gives way to it.
+        signin_gen = await asyncio.to_thread(self._store.signin_generation)
         if pending.start_url:
             token.extra[START_URL_EXTRA_KEY] = pending.start_url
         pinned = (
@@ -1076,24 +1140,29 @@ class KasLoginService:
             if len(profiles) > 1:
                 return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
-        return await self._persist_and_finish(login_id, token)
+        return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
 
     async def _wait_for_pick(
         self,
         login_id: str,
-        pending: _PendingOidcLogin,
+        pending: _PendingOidcLogin | _PendingLoopbackLogin,
         token: KasToken,
         profiles: list[control_plane.KiroProfile],
         signin_gen: str,
+        deadline: datetime | None = None,
     ) -> dict[str, Any]:
         """Hold an approved token that lists several profiles until the user picks one.
 
         ``selected`` is the profile this sign-in slot is signed in with now when it
         is offered, else the first. Nothing is stored here.
         """
-        current = await asyncio.to_thread(self._stored_profile_arn, pending.identity)
+        current = await asyncio.to_thread(self._stored_profile_arn, token.identity)
         arns = [profile.arn for profile in profiles]
-        deadline = min(datetime.now(timezone.utc) + PROFILE_CHOICE_WAIT, token.expires_at)
+        deadline = deadline or _choice_deadline(token)
+        if datetime.now(timezone.utc) >= deadline:
+            # A first poll after the wait already ran out: nothing is offered.
+            await self._forget(login_id)
+            return {"status": "expired"}
         async with self._lock:
             # A cancel or sign-out during the listing wins: nothing is held.
             if self._pending.get(login_id) is not pending:
@@ -1103,7 +1172,9 @@ class KasLoginService:
             pending.selected = current if current in arns else arns[0]
             pending.choice_deadline = deadline
             pending.signin_gen = signin_gen
-        logger.info("IdC login lists %d Kiro profiles; asking which to use", len(profiles))
+        logger.info(
+            "%s login lists %d Kiro profiles; asking which to use", token.identity, len(profiles)
+        )
         return _choice_answer(pending)
 
     def _stored_profile_arn(self, identity: str) -> str:
@@ -1117,7 +1188,7 @@ class KasLoginService:
     async def _pick_profile(
         self,
         login_id: str,
-        pending: _PendingOidcLogin | _PendingProfileChoice,
+        pending: _PendingOidcLogin | _PendingProfileChoice | _PendingLoopbackLogin,
         held: KasToken,
         profile_arn: str | None,
     ) -> dict[str, Any]:
@@ -1139,7 +1210,7 @@ class KasLoginService:
 
         Lists the profiles with the stored sign-in's own token, refreshed if due,
         and registers a login that waits for a pick as a sign-in that listed
-        several does. The answer is that ``choose_profile`` answer plus its
+        several does. One listed profile is offered too, as a list of one. The answer is that ``choose_profile`` answer plus its
         ``login_id`` and ``current``, the profile in use. :meth:`poll_device`
         naming one of the profiles stores it through ``_persist_and_finish``, and
         ``cancel`` drops it. Nothing is stored here, and no device code exists to
@@ -1147,7 +1218,7 @@ class KasLoginService:
 
         Raises ProfileChoiceUnavailable when the sign-in's profile cannot be changed
         (:func:`_profile_changeable`), it cannot be renewed, the lookup is refused
-        or it lists fewer than two profiles; SignedOutDuringLoginError when a
+        or it lists no profile; SignedOutDuringLoginError when a
         sign-out landed meanwhile; and a transport error as a begin does.
         """
         epoch = self._epoch  # before the first await; see _register_pending
@@ -1175,6 +1246,7 @@ class KasLoginService:
                 region=token.region or BUILDER_ID_REGION,
                 session=session,
                 viewer_cps_url=await _relay_viewer_cps_url(),
+                token_type="EXTERNAL_IDP" if token.identity == "external_idp" else "",
             )
         except control_plane.ControlPlaneError as err:
             logger.warning("could not list the stored sign-in's Kiro profiles: %s", err)
@@ -1183,14 +1255,12 @@ class KasLoginService:
             ) from None
         profiles = listing.profiles
         if len(profiles) < 2 and listing.incomplete:
-            # A control plane failed, so the other profile may only be unlisted.
+            # A control plane failed, so another profile may only be unlisted.
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )
-        if len(profiles) < 2:
-            raise ProfileChoiceUnavailable(
-                "no_other_profile", "This sign-in has no other Kiro profile to change to."
-            )
+        if not profiles:
+            raise ProfileChoiceUnavailable("no_kiro_profile", _NO_PROFILE_TEXT)
         arns = [profile.arn for profile in profiles]
         current = token.profile_arn or ""
         pending = _PendingProfileChoice(
@@ -1317,10 +1387,9 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
-        Without *replaces*, only an outranking slot that does not count as signed
-        in (:func:`kiro_crew.auth.whoami.is_signed_in`), or is expired with a
-        ``refresh_blocker``, is removed, the same way, so a dead slot cannot shadow
-        the new sign-in for any caller; an outranking slot that stays is reported.
+        Without *replaces*, every slot that outranks the new one is removed the same
+        way: another sign-in can finish while this one waits for its approval, and
+        the older of the two must never be the one in use.
 
         *profile_only* (a profile choice of the stored sign-in,
         :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
@@ -1334,56 +1403,6 @@ class KasLoginService:
             refused = ""
             removed: list[str] = []
             failed = False
-
-            def _drop_dead_shadows() -> None:
-                # A sign-in that names no slot to replace (the dashboard
-                # card at the "sign in" banner) still lands under any slot that
-                # outranks it, so a lapsed or refresh-refused entry there would
-                # keep the user signed out. Such a slot is removed; a slot that
-                # still counts as signed in, or whose state cannot be read, stays.
-                # Judged under the slot's refresh lock (``delete_if``), so a refresh
-                # in another process cannot renew it between the check and the delete.
-                nonlocal failed
-
-                shadowing = False
-
-                def _dead(held: KasToken) -> bool:
-                    nonlocal shadowing
-                    # Dead is what every reader already calls signed out
-                    # (``is_signed_in``), plus an expired token that cannot even
-                    # attempt a refresh (``refresh_blocker``), which those readers
-                    # still count as usable. Any slot kept here outranks the new
-                    # sign-in, so the poll says the previous one may still win.
-                    # SSO-OIDC refuses a refresh past the client registration's
-                    # own expiry with a bare invalid_client, so that counts too.
-                    lapse = held.client_secret_expires_at
-                    unrenewable = bool(held.refresh_blocker()) or (
-                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
-                    )
-                    if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
-                        return True
-                    shadowing = True
-                    return False
-
-                for other in KNOWN_IDENTITIES:
-                    if other == token.identity:
-                        break  # only slots that outrank the new one shadow it
-                    try:
-                        shadowing = False
-                        if self._store.delete_if(other, _dead):
-                            removed.append(other)
-                        elif shadowing:
-                            failed = True
-                    except TokenStoreError as err:
-                        logger.warning("could not remove lapsed KAS identity %s: %s", other, err)
-                        failed = True
-                    except (OSError, ValueError) as err:
-                        # An unreadable refused-refresh marker: keep the slot, and say
-                        # the new sign-in may still be shadowed.
-                        logger.warning(
-                            "kept KAS identity %s, its state is unreadable: %s", other, err
-                        )
-                        failed = True
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
@@ -1409,11 +1428,10 @@ class KasLoginService:
                 # moved marker, which reads as an account change -- the safe side.
                 self._store.bump_signin_generation()
                 self._store.save(token)
-                if not replaces:
-                    _drop_dead_shadows()
-                    return
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:
+                        if not replaces:
+                            break  # a slot below the new one hides nothing
                         continue
                     try:
                         held = self._store.load(other) is not None
@@ -1503,13 +1521,19 @@ class KasLoginService:
             raise LoopbackUnavailableError(str(err)) from err
         verifier = portal.generate_code_verifier()
         state = portal.generate_state()
-        auth_url = portal.build_auth_url(port, state, portal.generate_code_challenge(verifier))
+        auth_url = portal.build_auth_url(
+            port,
+            state,
+            portal.generate_code_challenge(verifier),
+            # This sign-in is built for Google and GitHub; offer the one clicked.
+            signin_methods=provider.value.lower(),
+        )
         task = asyncio.create_task(
             self._run_loopback(sock, port, provider, state, verifier),
             name=f"kas-loopback-{port}",
         )
 
-        def _close_socket(done: asyncio.Task[KasToken]) -> None:
+        def _close_socket(done: asyncio.Task[tuple[KasToken, str]]) -> None:
             # Also after a cancel before the first step; a second close is a no-op.
             # A signed-in listener keeps it until that listener closes.
             if done.cancelled() or done.exception() is not None:
@@ -1542,9 +1566,7 @@ class KasLoginService:
         signout_gen: str,
     ) -> dict[str, Any]:
         """The organization branch of :meth:`begin_loopback` (arguments already clean)."""
-        cleaned_region = (region or "").strip()
-        if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-            raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
+        cleaned_region = _clean_region(region)
         if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
         await portal.close_finished_listeners()
@@ -1568,12 +1590,15 @@ class KasLoginService:
             # The device ID opt-in is for Google and GitHub; this leg never returns one.
             ask_device_id=False,
         )
+        listed = _ProfileListed()
         task = asyncio.create_task(
-            self._run_external_idp_loopback(sock, port, state, region=cleaned_region),
+            self._run_external_idp_loopback(
+                sock, port, state, region=cleaned_region, listed=listed
+            ),
             name=f"kas-loopback-external-idp-{port}",
         )
 
-        def _close_socket(done: asyncio.Task[KasToken]) -> None:
+        def _close_socket(done: asyncio.Task[tuple[KasToken, str]]) -> None:
             # As in begin_loopback: a signed-in listener keeps it until it closes.
             if done.cancelled() or done.exception() is not None:
                 sock.close()
@@ -1581,7 +1606,7 @@ class KasLoginService:
         task.add_done_callback(_close_socket)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=LOOPBACK_TIMEOUT_SECS)
         result = await self._register_pending(
-            _PendingLoopbackLogin(task=task, provider=None, expires_at=expires_at),
+            _PendingLoopbackLogin(task=task, provider=None, expires_at=expires_at, listed=listed),
             user_code="",
             verification_uri_complete=auth_url,
             expires_at=expires_at,
@@ -1594,8 +1619,8 @@ class KasLoginService:
         return result
 
     async def _run_external_idp_loopback(
-        self, sock: Any, port: int, state: str, *, region: str
-    ) -> KasToken:
+        self, sock: Any, port: int, state: str, *, region: str, listed: _ProfileListed
+    ) -> tuple[KasToken, str]:
         """Serve both legs of the organization sign-in and return its token.
 
         Leg one is the portal naming the org's IdP client (issuer, client id,
@@ -1604,10 +1629,13 @@ class KasLoginService:
         PKCE pair and a fresh state. Leg two is the IdP's redirect with the code,
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
-        ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here. An empty *region* becomes the one leg one names, else the default. A typed
+        ``EXTERNAL_IDP`` token type. Several profiles fill *listed* and leave the
+        token without one, for the poll to ask which. Like :meth:`_run_loopback`
+        nothing is persisted here. An empty *region* becomes the one leg one names (its
+        partition's default when that one has no control plane), else the default. A typed
         one wins, except over a leg-one Region in the other AWS partition: that ends the
-        sign-in before discovery.
+        sign-in before discovery. A typed GovCloud Region also ends it when leg one names
+        no Region.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
@@ -1617,15 +1645,26 @@ class KasLoginService:
             nonlocal region
             handoff = external_idp.handoff_from_callback(query)
             # No code is exchanged yet, so stopping here leaves no token to misroute.
-            if region and handoff.region:
-                found = kiro_cps_hosts.is_govcloud(handoff.region)
-                if kiro_cps_hosts.is_govcloud(region) != found:
+            # A callback without a Region counts as commercial: a typed GovCloud Region
+            # needs the page to confirm it.
+            if region and kiro_cps_hosts.is_govcloud(handoff.region) != kiro_cps_hosts.is_govcloud(
+                region
+            ):
+                if not handoff.region:
                     raise external_idp.ExternalIdpAuthError(
-                        f"Your organization was found in {handoff.region}, but you typed "
-                        f"{region}. Leave Region empty, or enter the Region your organization "
-                        "uses together with your work e-mail."
+                        f"Kiro could not confirm that your organization is in {region}. Check "
+                        "the Region and your work e-mail, then try again."
                     )
-            region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
+                raise external_idp.ExternalIdpAuthError(
+                    f"Your organization was found in {handoff.region}, but you typed "
+                    f"{region}. Leave Region empty, or enter the Region your organization "
+                    "uses together with your work e-mail."
+                )
+            region = region or (
+                kiro_cps_hosts.cps_region(handoff.region)
+                if handoff.region
+                else _EXTERNAL_IDP_DEFAULT_REGION
+            )
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta
             idp_state = portal.generate_state(32)
@@ -1637,7 +1676,7 @@ class KasLoginService:
             )
             return url, idp_state
 
-        async def _finish(callback: dict) -> KasToken:
+        async def _finish(callback: dict) -> tuple[KasToken, str]:
             session = await self._http()
             token = await external_idp.exchange_code(
                 resolved["meta"],
@@ -1647,6 +1686,10 @@ class KasLoginService:
                 session=session,
             )
             token.region = region
+            # Both read at approval, before the lookup: a sign-in that finishes during it
+            # or during a wait for a pick is newer.
+            listed.choice_deadline = _choice_deadline(token)
+            signin_gen = await asyncio.to_thread(self._store.signin_generation)
             listing = await control_plane.list_available_profiles(
                 token.access_token,
                 region=region,
@@ -1656,17 +1699,16 @@ class KasLoginService:
             )
             profiles = listing.profiles
             if not profiles:
-                raise control_plane.ControlPlaneError(
-                    "the organization sign-in has no available Kiro profiles"
-                )
+                # The token carries no profile, and the poll stores nothing.
+                listed.no_profile = True
+                return token, signin_gen
             if len(profiles) > 1:
-                logger.info(
-                    "external IdP login has %d profiles; using %r",
-                    len(profiles),
-                    profiles[0].profile_name,
-                )
+                # The poll asks which one; the token carries none until then.
+                listed.profiles = profiles
+                listed.signin_gen = signin_gen
+                return token, signin_gen
             token.profile_arn = profiles[0].arn
-            return token
+            return token, signin_gen
 
         # The tab's page waits for the exchange and the profile, as on the social path.
         return await portal.wait_for_callback(
@@ -1676,6 +1718,12 @@ class KasLoginService:
             _finish,
             timeout_secs=LOOPBACK_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
+            # Several profiles: the dashboard still asks which one.
+            signed_in_page=lambda done: (
+                ""
+                if done[0].profile_arn
+                else portal.NO_PROFILE_PAGE if listed.no_profile else portal.CHOOSE_PROFILE_PAGE
+            ),
         )
 
     async def _run_loopback(
@@ -1685,7 +1733,7 @@ class KasLoginService:
         provider: SocialProvider,
         state: str,
         verifier: str,
-    ) -> KasToken:
+    ) -> tuple[KasToken, str]:
         """Serve the callback and exchange the code.
 
         The socket is closed by the task's done callback when the task fails (see
@@ -1698,22 +1746,23 @@ class KasLoginService:
         never leave a credential behind that the user did not see land.
         """
 
-        async def _exchange(callback: dict) -> KasToken:
+        async def _exchange(callback: dict) -> tuple[KasToken, str]:
             redirect_uri = portal.rebuild_redirect_uri(
                 port, callback["path"], callback["login_option"]
             )
-            # The portal page is where the user actually picks Google vs GitHub;
-            # the button they clicked here only chose the transport. Trust the
-            # callback's login_option so the stored provider matches the account.
+            # The page is asked to offer only the clicked provider, but the sign-in
+            # happens there. Trust the callback's login_option so the stored provider
+            # matches the account.
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:
-                return await portal.exchange_code(
+                token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
+            return token, await asyncio.to_thread(self._store.signin_generation)
 
         # The tab's page waits for the exchange, so it never says "Login complete"
         # for a sign-in the exchange then fails.
@@ -1731,7 +1780,9 @@ class KasLoginService:
         ``loopback_failed``.
         """
         if not pending.task.done():
-            if datetime.now(timezone.utc) < pending.expires_at:
+            # An approved organization sign-in still listing its profiles lives by
+            # the pick's deadline, not the callback's.
+            if datetime.now(timezone.utc) < _expires_at(pending):
                 return {"status": "pending"}
             # Deadline passed but the listener has not unwound yet: same outcome as
             # its own timeout, reported now rather than one poll later.
@@ -1752,7 +1803,22 @@ class KasLoginService:
             if err is not None:
                 self._drop_records(login_id)
         if err is None:
-            return await self._persist_and_finish(login_id, pending.task.result())
+            token, signin_gen = pending.task.result()
+            listed = pending.listed
+            if listed is not None and listed.no_profile:
+                logger.warning("external IdP login has no available Kiro profiles")
+                await self._forget(login_id)
+                return {"status": "error", "code": "no_kiro_profile"}
+            if listed is not None and listed.profiles and not token.profile_arn:
+                return await self._wait_for_pick(
+                    login_id,
+                    pending,
+                    token,
+                    listed.profiles,
+                    listed.signin_gen,
+                    listed.choice_deadline,
+                )
+            return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)

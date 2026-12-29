@@ -293,20 +293,25 @@ paths:
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
         image yet. Capabilities report `input_modalities` [text, file] for every agent. Accepted amendment, 2026-12-22: a remote owner credential''s every `input_file` part is 422 capability_unavailable in place of the 404 of (3).
         Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format`
-        of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The
+        of type `json_schema` is served for every agent but one whose own spec withholds the kirocrew-core server or that is given no tools at all.
+        That one can never call the tool of (2), so capabilities report its `structured_output` false and the
+        request is 422 capability_unavailable before anything runs. Every other agent reports true. (2) The
         gateway gives the turn''s session one tool, `submit_result`, whose input schema is the request''s `schema`,
         and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are
         answered as the tool''s error, so the agent can call again in the same turn. The call runs without asking
         the owner, also in an app''s turn: the tool only hands the result to this turn, so it is the one exception
         to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may
-        approve (an operator confirm pattern or an ask rule) still asks. (3) The answer''s `output_text`
+        approve (an operator confirm pattern or an ask rule) still asks. On an engine that does not mark which
+        calls are a sub-agent''s, the call is approved as any other tool call of the turn is: in an app''s turn it
+        waits until the owner approves it once. (3) The answer''s `output_text`
         is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose
         redaction would change a property name or break the schema is answered as the tool''s error instead. The
         reply''s own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends
         without a result is asked once more, on the same session; with still none it is `incomplete`,
-        `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds
-        the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails
-        or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its
+        `incomplete_details.reason` `output_schema_mismatch`, with no output. A turn that is cancelled or fails
+        keeps its status and has no output. A turn that runs out of time is `incomplete`,
+        `incomplete_details.reason` `turn_time_limit`, and its output holds the last matching result when it
+        handed one in, as one `message` item with status `incomplete`. A turn whose stop was asked for between its
         two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not
         1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and
         `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.
@@ -325,7 +330,7 @@ paths:
         `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
         the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
         and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
-        its result as one `message` item once the turn completed with one; the reply''s own text is no item.
+        its result as one `message` item once the turn completed, or ran out of time, with one; the reply''s own text is no item.
         Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
         too, with responses:write. It uploads no file, so its input_file part is 422 whatever the id is.
 
