@@ -536,6 +536,10 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
+  /** `interrupted` is about an older turn: only wake-ups followed it, the newest one
+   * finished, and the offered choices are a wake-up's, so they still wait. Absent from an
+   * older gateway. */
+  interrupted_below_wakes?: boolean
   /** A resume run holds this interrupted chat behind its bound; its turn starts by itself. */
   resume_waiting?: boolean
   /** A loop wake is opening the running turn and its row is not in the
@@ -798,6 +802,8 @@ export interface SubagentActivity {
    *  snapshot or done frame carries it. */
   thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
+  /** A person rejected this run's start card, so it never ran: `stopped`, not a failure. */
+  startRejected?: boolean
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
   /** True when `startedAt` was ASSUMED rather than observed, which is the case
@@ -1135,6 +1141,8 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** The job-wake hold that kept the chat's Trust or YOLO off this call (ModeSetAsideNote). */
+  mode_set_aside?: string
   /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
@@ -1163,6 +1171,8 @@ export interface SubagentInfo {
   started?: number
   last_tool?: string
   stopped?: boolean
+  /** Present when the stop is a person's no on the run's start card. */
+  start_rejected?: boolean
   awaiting_approval?: boolean
 }
 

@@ -2024,6 +2024,18 @@ not retried for that fault: the conversation is already cleared and only the rec
 missing. A refused press shows a notice by cause:
 `slot_queue_pending` says to wait, `turn_in_flight` says to stop the turn first.
 
+**What Resume runs first.** Resume all owes each session the turn the pause stopped.
+Until that turn is handed back, whatever starts or queues without a person (a loop, a
+finished terminal command, another chat's or an app's message, a job's or a sub-agent's
+report) waits behind it and then runs once, in order. All of them ask one question,
+`crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
+and carry the thread on in place of a Continue. A person's Stop ends what is owed, before,
+during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
+already idle; in memory only). It names that one turn: Pause all still records a later one it
+stops. The debt ends with the
+Resume however that ends; a session whose Continue is refused (live sub-agents, say) stays
+paused with its queue kept.
+
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
 (decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the
@@ -2281,7 +2293,7 @@ Bot's chat and asks for no greeting. A create refused with 409 `data_home_not_ow
 to another account, see `cli.md` "Data home owned by another account") shows that
 cause in one sentence naming the folder and its owner, then the likely cause (a
 root run) and a link to the docs section that explains giving the files back; it
-offers no command to copy. Settings shows the same notice on every tab while
+offers no command to copy. A 409 `data_home_read_only` says only that the disk is read-only. Settings shows the same notice on every tab while
 `/api/status` reports `data_home_access.ok` false.
 The dialog's own success path (cache
 invalidation, the post-failure reconcile, the goal stored as
@@ -3033,7 +3045,9 @@ It is the shared `ChatInput` (text, attachments, Stop while work runs and the
 composer is empty, and an ordinary Send icon -- never the steer/queue split --
 once the person types), in responsive mode without the session toolbar line: no agent, model or effort chip, no context
 meter, no approval picker, and no prompt optimizer (as in the pop-out crew
-window). With that line gone the toolbar holds only attach, mic and send, so
+window). What is typed, attached or quoted and not sent is parked per slot
+(`useChatPaneDraft`) and comes back with the chat, after a reload too. With that
+line gone the toolbar holds only attach, mic and send, so
 the box is ONE row -- a capsule: attach, the text, mic, send on a single line
 -- while the draft fits on that line (`ChatInput`'s `inlineToolbarWhileFits`).
 The text wrapping, a newline, or a staged file, quote or session ref moves the
@@ -4584,8 +4598,12 @@ never replaces another's real text with redaction placeholders. Deleting a Bot r
 the slug; the goal record stays, like the rules file. The other schedules that wake the
 Bot (`bot_pause.runs_as_bot_alone`, so a Crew API schedule that stores only its name too) are
 paused and kept (`member_schedules.pause_member_schedules`, by the same rule about the
-slug): every run would fail. A reminder, a script, a command and an app's schedule run no
-turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
+slug): every run would fail. One that selects no Bot and whose name is also an agent the
+person or its project has installed, readable now and no Bot's private copy, runs that agent and
+stays on (`member_schedules._runs_without_the_bot`), as a schedule made for a Bot of the older
+agent sync does; a Crew API schedule must also pass the judgement each of its runs starts
+with. The deleted Bot's own file, which stays in `mates/agents`, never counts. A reminder, a
+script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
 runs both through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
 whose spec is gone, the startup prune of never-chatted generated mates, and an

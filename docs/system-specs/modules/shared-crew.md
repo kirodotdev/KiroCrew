@@ -799,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -865,7 +865,11 @@ so a handler that asks it gets the same answer. Two kinds of request pass on:
   (409 `source_changed` once someone confirmed it) and removes no other entity.
 
 A card's step is held against its whole plan first (`teammate_may_run_plan`): a plan with a
-step the teammate may not take is refused at its first step, so it never stops halfway.
+step the teammate may not take is refused at its first step, so it never stops halfway. A step
+on a job is left to the job's own handler (`ROUTINES_START` alone, no other row with
+`held_in`): the step is the teammate's own request, and only the handler knows whether the job
+is a routine. So an "Update schedule" card applies for them on any job, and no card can set
+Trust.
 
 `PATCH /api/config/kirocrew` refuses a teammate 403 `owner_only` on a key
 `owner_rule_for_config_key` covers: `config.access` is the `dashboard.shared_crew`,
@@ -909,7 +913,8 @@ with what is saved, searches every source and adds servers from them. A cron job
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
+refuses the owner too on a relayed request and on the trusted-front port, 403
+`relay_remote_control_refused`, for the
 same reason); reading its state stays open. A tool grant is a teammate's: "Always allow
 this tool" on a card and the MCP list's switch write it for the whole machine, as the
 owner's do. "Always allow" on a chat card stays a
@@ -921,8 +926,10 @@ handler asks for the owner once it reads that field. A remote crew's delete take
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
 mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
-secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
-relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+secret or its exchange, a webhook bearer, a built-in app's own credential mints, the
+routes that write a credential (connection mints, an MCP client secret, a cron job's
+secrets, the Kiro API key, the Tailscale credential and invites, the sign-in link
+status) and the relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
 outlive the teammate's access, or the gateway process, so one table holds a teammate on
 any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
 refuses a teammate on a `kiro_managed_env` job.
@@ -1384,6 +1391,10 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
 | No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
+
+A guest's open page learns of a revoke from the same refusal: once its WebSocket is
+closed, `useDashboardHealthProbe` reads `ssm_refused` from `/api/status` and reloads, so
+the guest sees the "You can't open this Crew" page and not the gateway-offline notice.
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
 request is the dashboard user `ssm:<invite id>` (never the owner subject), carries
@@ -2854,7 +2865,7 @@ The sidebar's interrupted-session count is unchanged.
 | `admitted`, `running`, `cancelling`, `reconciling` | the chat's running turn | sent |
 | `completed`, `failed`, `expired`, `cancelled`, `unknown_outcome` | the transcript; no extra label | sent |
 | `rejected` | refusal notice by the composer, with whose limit and the next step | restored |
-| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action), Dismiss; no bubble or error row | restored |
+| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action; it does nothing while a new chat is being made, as Send is held then), Dismiss; no bubble or error row | restored |
 | someone else typing (typing lease, never an `OperationState`) | composer read-only, button row replaced by "X is typing…"; Stop and Steer stay for a running turn; with `KIROCREW_SHARED_CREW_PREVIEW=1`, a Take over button | kept, read-only |
 | someone took the lease over from this person (preview only) | composer read-only, "X took over typing" in the banner, Take over to take it back | kept, read-only |
 | this person took the lease over (preview only) | composer unlocks once the lease is re-read | kept, editable |

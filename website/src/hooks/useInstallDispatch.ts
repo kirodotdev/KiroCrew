@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { UpdateState } from './useUpdateSubscription'
 import { useAppRelaunch } from './useAppRelaunch'
+import { api } from '../api/client'
+import { WorkConfirmDeclined } from '../utils/workInFlight'
 
 /**
  * The desktop "Install update & restart" action, shared by every surface that
@@ -36,7 +38,9 @@ export function useInstallDispatch(update: UpdateState | null | undefined) {
   const installMutation = useMutation({ mutationFn: () => window.updateAPI!.install() })
   const [installFor, setInstallFor] = useState<string | undefined>(undefined)
   // Restart now: a plain quit and relaunch. Absent on a shell that predates it.
-  const relaunchMutation = useAppRelaunch()
+  // Running work gets the question that "Restart gateway" asks, and so does a gateway
+  // that gives no answer, or none in 15 seconds: this button must still restart a stuck one.
+  const relaunchMutation = useAppRelaunch(() => api.confirmRestartIfWorkRunning(15_000))
   const state = update?.state
   const stateVersion = update?.version
   const armed = state === 'downloaded' && update?.armed === true
@@ -99,6 +103,7 @@ export function useInstallDispatch(update: UpdateState | null | undefined) {
       && (!hasRelaunchCheck || relaunchAccepted),
     restartNow: () => relaunchMutation.mutate(),
     restartNowPending: relaunchMutation.isPending || relaunchMutation.isSuccess,
-    restartNowFailed: relaunchMutation.isError,
+    // A "no" to that question is a quiet cancel.
+    restartNowFailed: relaunchMutation.isError && !(relaunchMutation.error instanceof WorkConfirmDeclined),
   }
 }

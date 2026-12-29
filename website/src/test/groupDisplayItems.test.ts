@@ -10,6 +10,8 @@ import { describe, it, expect } from 'vitest'
 import {
   applyRunningState,
   groupDisplayItems,
+  isDroppedResourceSteerRow,
+  isHiddenSupersededSteer,
   supersededSuccessorIdx,
 } from '../pages/chat/groupDisplayItems'
 import type { ChatMessage } from '../types'
@@ -867,5 +869,104 @@ describe('superseded steer rows', () => {
 
     expect(supersededSuccessorIdx(rows, 0)).toBe(-1)
     expect(drawnContents(groupDisplayItems(rows).turns, 'nudge')).toEqual([WAKE, WAKE])
+  })
+
+  // Resource steer nudge -> inject pairing
+  const RESOURCE_WAKE = '[Webhook wake] subscription resource-sub'
+  const resourceNudgeSteer = (steerState: string): ChatMessage =>
+    ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+       meta: { steer: true, steerState, mid: 'm-1', supersededBy: 'm-2', nudge: { cycle: 0, loop_id: 'resource:sub-123' } } } as unknown as ChatMessage)
+  const resourceInjectRow = (meta: Record<string, unknown>): ChatMessage =>
+    ({ role: 'inject', content: RESOURCE_WAKE, cls: 'msg msg-inject', meta: { injectKind: 'resource', ...meta } } as unknown as ChatMessage)
+
+  it('hides a superseded resource nudge steer when its inject successor has the matching mid', () => {
+    const rows = [
+      msg('user', 'first'), msg('assistant', 'working'),
+      resourceNudgeSteer('superseded'), msg('stop_event', 'Stopped'),
+      resourceInjectRow({ mid: 'm-2' }), msg('assistant', 'ok'),
+    ]
+
+    expect(supersededSuccessorIdx(rows, 2)).toBe(4)
+    expect(drawnContents(groupDisplayItems(rows).turns, 'nudge')).toEqual([])
+    expect(drawnContents(groupDisplayItems(rows).turns, 'inject')).toHaveLength(1)
+  })
+
+  it('hides a superseded resource nudge steer when its inject successor has no mid (live tab)', () => {
+    const rows = [resourceNudgeSteer('superseded'), resourceInjectRow({})]
+
+    expect(supersededSuccessorIdx(rows, 0)).toBe(1)
+  })
+
+  it('does NOT pair a non-resource nudge steer with an inject row', () => {
+    // A regular nudge steer (loop_id does not start with 'resource:') should not
+    // be hidden by an inject row, even if everything else matches.
+    const regularNudgeSteer: ChatMessage =
+      ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+         meta: { steer: true, steerState: 'superseded', mid: 'm-1', supersededBy: 'm-2', nudge: { cycle: 1, loop_id: 'loop-regular' } } } as unknown as ChatMessage)
+    const rows = [regularNudgeSteer, resourceInjectRow({ mid: 'm-2' })]
+
+    expect(supersededSuccessorIdx(rows, 0)).toBe(-1)
+  })
+
+  it('does NOT pair a resource nudge steer with a non-resource inject row', () => {
+    const nonResourceInject: ChatMessage =
+      ({ role: 'inject', content: RESOURCE_WAKE, cls: 'msg msg-inject', meta: { mid: 'm-2', injectKind: 'cron' } } as unknown as ChatMessage)
+    const rows = [resourceNudgeSteer('superseded'), nonResourceInject]
+
+    expect(supersededSuccessorIdx(rows, 0)).toBe(-1)
+  })
+
+  // A resource steer row the stale-wake sweep retired with no successor
+  const droppedResourceSteer: ChatMessage =
+    ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+       meta: { steer: true, steerState: 'superseded', mid: 'm-1', nudge: { cycle: 0, loop_id: 'resource:sub-123' } } } as unknown as ChatMessage)
+
+  it('hides a resource steer row retired with no successor', () => {
+    const rows = [msg('user', 'first'), droppedResourceSteer, msg('assistant', 'done')]
+
+    expect(isDroppedResourceSteerRow(droppedResourceSteer)).toBe(true)
+    expect(isHiddenSupersededSteer(rows, 1)).toBe(true)
+    expect(drawnContents(groupDisplayItems(rows).turns, 'nudge')).toEqual([])
+  })
+
+  it('still draws a non-resource steer row retired with no successor', () => {
+    const regular: ChatMessage =
+      ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+         meta: { steer: true, steerState: 'superseded', mid: 'm-1', nudge: { cycle: 3, loop_id: 'loop-abc' } } } as unknown as ChatMessage)
+    const rows = [msg('user', 'first'), regular]
+
+    expect(isDroppedResourceSteerRow(regular)).toBe(false)
+    expect(isHiddenSupersededSteer(rows, 1)).toBe(false)
+  })
+
+  // A cancelled requeued wake (`settle_cancelled_requeue` -> retracted), or one a
+  // containment drop or Force Stop removed from the queue (row left requeued).
+  it.each(['retracted', 'requeued'])('hides a resource steer row left %s', (steerState) => {
+    const row: ChatMessage =
+      ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+         meta: { steer: true, steerState, mid: 'm-1', nudge: { cycle: 0, loop_id: 'resource:sub-123' } } } as unknown as ChatMessage)
+    const rows = [msg('user', 'first'), row, msg('assistant', 'done')]
+
+    expect(isHiddenSupersededSteer(rows, 1)).toBe(true)
+    expect(drawnContents(groupDisplayItems(rows).turns, 'nudge')).toEqual([])
+  })
+
+  it.each(['retracted', 'requeued'])('still draws a loop or person steer row left %s', (steerState) => {
+    const loop: ChatMessage =
+      ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+         meta: { steer: true, steerState, mid: 'm-1', nudge: { cycle: 2, loop_id: 'loop-abc' } } } as unknown as ChatMessage)
+    const person: ChatMessage =
+      ({ role: 'user', content: 'typed', cls: 'msg msg-user', meta: { steer: true, steerState, mid: 'm-2' } } as unknown as ChatMessage)
+
+    expect(isHiddenSupersededSteer([loop], 0)).toBe(false)
+    expect(isHiddenSupersededSteer([person], 0)).toBe(false)
+  })
+
+  it('still draws a consumed resource steer row', () => {
+    const row: ChatMessage =
+      ({ role: 'nudge', content: RESOURCE_WAKE, cls: 'msg msg-nudge',
+         meta: { steer: true, steerState: 'consumed', mid: 'm-1', nudge: { cycle: 0, loop_id: 'resource:sub-123' } } } as unknown as ChatMessage)
+
+    expect(isHiddenSupersededSteer([row], 0)).toBe(false)
   })
 })

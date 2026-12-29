@@ -287,7 +287,9 @@ export function splitPaneMessages(allMessages: ChatMessage[]): {
     // Both queue predicates are independent, not mutually exclusive: a
     // sub-agent delivery is excluded from the interactive stack AND counted
     // for the progress line.
-    if (!isNonInteractiveQueued(m)) queuedMessages.push(m)
+    // A resource wake whose steer row is still drawn is shown by that row, which
+    // becomes its `inject` row (`heldByRow`, `appendQueuedMessage`).
+    if (!isNonInteractiveQueued(m) && m.meta?.heldByRow !== true) queuedMessages.push(m)
     if (isSystemDelivery(m)) systemDeliveryCount++
   }
   return { messages, queuedMessages, systemDeliveryCount }

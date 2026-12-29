@@ -26,6 +26,7 @@ import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, GitPullRequest, Globe, KeyRo
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
+import { connectionCallLabel } from './connectionCallLabel'
 import { api } from '../../api/client'
 import { queryClient } from '../../api/queryClient'
 import { isNotFoundError } from '../../api/apiError'
@@ -105,6 +106,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browser?: string[]
   /** The `permissions.kiroOperations` names: the Kiro operations the gateway calls for it as you. */
   kiroOperations?: string[]
+  /** The `permissions.connectionCalls` entries as `<connection>/<tool>`: the Connection tools the gateway calls for it with your sign-in. */
+  connectionCalls?: string[]
   /** The `permissions.harnessRequirements` names: the guarantees its runs may require. Install approves none. */
   harnessRequirements?: string[]
   /** The `permissions.browserRecipes`: the fixed clicks Crew makes on its agent's browser tab. Install approves none. */
@@ -630,6 +633,49 @@ function admitsApiPath(entry: string, path: string): boolean {
   return path === pattern || path.startsWith(`${pattern}/`)
 }
 
+/** The channel agent approve route, its two ids left open: `/api/channels/<id>/agents/<aid>/approve`. */
+const CHANNEL_APPROVE_ROUTE = ['', 'api', 'channels', null, 'agents', null, 'approve'] as const
+
+/** Whether the gateway's `strip()` takes *ch* off an entry's end. JS `trim()` differs:
+ *  it keeps U+001C to U+001F and U+0085, and only it removes U+FEFF. */
+const gatewayStrips = (ch: string) =>
+  ch !== '\uFEFF' && (ch.trim() === '' || (ch >= '\u001c' && ch <= '\u001f') || ch === '\u0085')
+
+/** The form of the ids the gateway issues for a channel and for an agent (`uuid4().hex[:8]`). */
+const ISSUED_ID = /^[0-9a-f]{8}$/
+
+/**
+ * Whether a declared `permissions.api` entry admits the channel agent approve route for
+ * a channel and an agent the gateway can have, so the grant's box can say what the app
+ * may do in Channels. One path is tried per entry: the route with, in each id's place,
+ * the entry's own part when it is an issued id, the stem of a `*` that ends the entry
+ * filled up to one, else a placeholder of that form. An entry that admits the route only
+ * for another id, such as `/api/channels/presets`, reaches no channel and is not counted.
+ */
+export function callsChannelApprove(paths: unknown): boolean {
+  // The app's page passes the manifest's list as it reads it: only a string entry of a list counts.
+  return Array.isArray(paths) && paths.some(entry => {
+    if (typeof entry !== 'string') return false
+    let start = 0
+    let end = entry.length
+    while (start < end && gatewayStrips(entry[start])) start++
+    while (end > start && gatewayStrips(entry[end - 1])) end--
+    const pattern = entry.slice(start, end)
+    // `admitsApiPath` trims as JS does. The gateway keeps an end only JS trims, and no
+    // path with issued ids holds one.
+    if (pattern !== pattern.trim()) return false
+    const exact = pattern.startsWith('=')
+    const parts = (exact ? pattern.slice(1) : pattern).split('/')
+    const path = CHANNEL_APPROVE_ROUTE.map((fixed, i) => {
+      if (fixed !== null) return fixed
+      let part = parts[i] ?? ''
+      if (!exact && i === parts.length - 1 && part.endsWith('*')) part = part.slice(0, -1).padEnd(8, '0')
+      return ISSUED_ID.test(part) ? part : '00000000'
+    }).join('/')
+    return admitsApiPath(pattern, path)
+  })
+}
+
 /**
  * Whether a listed host path has a `*` part before its last one, which the gateway
  * reads as exactly one segment of the path there (never inside an `=` exact entry),
@@ -796,11 +842,14 @@ export default function TrustAppModal({
   const name = app ? (app.displayName || app.name) : ''
   // Only the verbs the gateway knows; anything else in a manifest grants nothing.
   const hostApi = app ? hostApiPaths(app.name, app.api) : []
+  // The Channels lines read the declared entries as written, as the app's page and the enable dialog do.
+  const declaredApi = (Array.isArray(app?.api) ? app.api : []).filter((entry): entry is string => typeof entry === 'string')
   const reachVerbs = (Array.isArray(app?.reachableByUserSessions) ? app.reachableByUserSessions : [])
     .filter(verb => verb === 'read' || verb === 'send')
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const connectionCalls = Array.isArray(app?.connectionCalls) ? app.connectionCalls.filter(e => typeof e === 'string') : []
   const harnessRequirements = knownHarnessRequirements(app?.harnessRequirements)
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
@@ -943,6 +992,12 @@ export default function TrustAppModal({
                 <p className="text-text leading-relaxed">
                   {i18nT('components.appstore.trustAppModal.session_approval_member_threads')}
                 </p>
+              )}
+              {callsChannelApprove(declaredApi) && (
+                <>
+                  <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</p>
+                  <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</p>
+                </>
               )}
               <SessionApprovalModes label={i18nT('components.appstore.trustAppModal.session_approval_modes')} />
             </div>
@@ -1095,6 +1150,22 @@ export default function TrustAppModal({
                 ))}
               </div>
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
+            </div>
+          )}
+          {/* `permissions.connectionCalls`: listed so the owner knows which Connection tools the app will ask for. Installing approves none of them; the app's page does. */}
+          {connectionCalls.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-connection-calls">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Plug size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.connection_calls_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {connectionCalls.map(e => (
+                  <code key={e} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{connectionCallLabel(e)}</code>
+                ))}
+              </div>
+              <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note_standing')}</p>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note')}</p>
             </div>
           )}
           {/* `permissions.harnessRequirements`: the install screen line (RFC app-run tool enforcement, section 3). Installing approves none of it; the app's page does. */}

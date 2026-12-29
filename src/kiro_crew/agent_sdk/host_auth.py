@@ -442,6 +442,11 @@ _KIRO_SIGNED_OUT = (
 _KAS_CARD = "Settings → Kiro account"
 _KAS_REMEDY = f"Sign in from {_KAS_CARD}, then send your message again."
 _KAS_SIGNED_OUT = f"Not signed in to Kiro. Sign in from {_KAS_CARD}, then send your message again."
+#: A sign-in that could not be renewed now and was not refused: no sign-in needed.
+KAS_SIGN_IN_NOT_RENEWED = (
+    "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
+    "minute. If it keeps happening, check your network."
+)
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"
@@ -701,7 +706,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.63.0, driven live with no provider configured, answers
+        # goose 1.64.0, driven live with no provider configured, answers
         # ``session/new`` with -32603 and ``Failed to resolve provider and model:
         # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
         # ``Failed to resolve provider:``). No session opens, so no retry can help
@@ -1139,7 +1144,12 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
         route = None
     if route is None:
         return text
-    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    if getattr(route, "key_waits", False):
+        note = kas_key_waits_note(quoted=quoted)
+    elif getattr(route, "config_unread", False):
+        note = kas_config_unread_note(quoted=quoted)
+    else:
+        note = ""
     # After the sentence, so the sentence still reads back as its route
     # (:func:`kas_sentence_route`).
     return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
@@ -1165,6 +1175,22 @@ def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = N
         "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
         "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
         f"run {logout}, then {restart}."
+    )
+
+
+def kas_config_unread_note(*, quoted: bool) -> str:
+    """Why ``KIRO_API_KEY`` does not sign in while the settings cannot be read.
+
+    For a caller that knows it (``KasRoute.config_unread``,
+    ``auth.bridge.api_key_off_for_unread_config``). *quoted* wraps the command in
+    backticks, as in :func:`kas_key_waits_note`.
+    """
+    doctor = "`kirocrew doctor`" if quoted else "kirocrew doctor"
+    return (
+        "KIRO_API_KEY is set, but Kiro Crew does not use it while it cannot read its "
+        "settings (config.json or config.local.json), which may say to keep the key off. "
+        "Fix the damaged file, or review a held change in Settings > Security; "
+        f"{doctor} says what is wrong."
     )
 
 

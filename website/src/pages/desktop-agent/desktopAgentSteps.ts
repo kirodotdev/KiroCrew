@@ -124,6 +124,8 @@ export interface DesktopAgentFeed {
   /** The request row this feed follows, as one comparable value ('' before
    *  the first): a feed that follows another request is another turn's. */
   request?: string
+  /** The name of the routine whose run this is: no one at the panel asked for it (`meta.routine`). */
+  routine?: string
 }
 
 /** The Computer Use tool *text* is the name of, or null. The whole text must be the name
@@ -287,6 +289,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   let replyLast = false
   let streaming = false
   let ending: DesktopAgentFeed['ending']
+  let routine: string | undefined
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
     const step = stepFromRow(row, i) ?? otherStep(row, i)
@@ -296,6 +299,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
       replyLast = false
       continue
     }
+    if (row.role === 'notice' && typeof row.meta?.routine === 'string') routine = row.meta.routine
     if (row.role === 'assistant' || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
       if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming'; ending = ENDINGS.find(e => e === row.meta?.ending) }
@@ -303,7 +307,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   }
   const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
-  return { steps, reply, replyLast, streaming, ending, request }
+  return { steps, reply, replyLast, streaming, ending, request, ...(routine ? { routine } : {}) }
 }
 
 /** One row of the step list: a run of consecutive steps that read the same

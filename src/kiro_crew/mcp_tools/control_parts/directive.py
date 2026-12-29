@@ -170,9 +170,14 @@ def set_project(name: str, args: dict[str, Any]) -> str:
         {"project": args.get("path", ""), "clear": bool(args.get("clear"))},
         "Project change requested for this session. It takes effect on the "
         "next message (cold-start with the new CWD and project steering) only "
-        "when a person sent this turn and the path is valid and permitted. "
+        "when a person sent this turn, the path is valid and permitted, and no "
+        "background job runs in this chat (the restart would stop it). "
         f"{_REFUSED_TURNS}. An invalid or sensitive path is rejected when this "
-        "turn's result is processed.",
+        "turn's result is processed. Tell the person the change was requested, not "
+        "done. In a dashboard chat, if the change is refused, your next turn starts "
+        "with that refusal; the person may not have seen it, so tell them then. A "
+        "turn without a dashboard chat (a messaging channel) cannot switch projects "
+        "at all.",
     )
 
 

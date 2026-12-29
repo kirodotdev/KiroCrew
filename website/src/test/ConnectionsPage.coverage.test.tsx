@@ -462,7 +462,7 @@ describe('a connected provider', () => {
     fireEvent.click(within(await openPanel('notion')).getByRole('button', { name: 'Check now' }))
 
     const failure = await screen.findByRole('alert')
-    expect(failure).toHaveTextContent('Action failed: The provider did not pass the connection test.')
+    expect(failure).toHaveTextContent('Couldn\'t finish this action. The provider did not pass the connection test.')
     // A generic action failure is a FAILED request, so it renders through the
     // shared error surface (`ErrorNotice`) rather than a hand-written alert box
     // -- its inline variant is a <span role="alert">, while this page's plain
@@ -585,7 +585,7 @@ describe('a connected provider', () => {
     const warning = await screen.findByRole('alert')
     expect(warning).toHaveTextContent('A connection test for Notion is already running')
     expect(warning).not.toHaveTextContent('Unknown error')
-    expect(warning).not.toHaveTextContent('Action failed')
+    expect(warning).not.toHaveTextContent("Couldn't finish this action")
     // A rejected request renders through the SHARED error surface, so the
     // structured context (endpoint, status, backend `code`) is recoverable
     // rather than thrown away by a hand-written line. ErrorNotice's inline
@@ -884,7 +884,7 @@ describe('a connected provider', () => {
 
     await disconnect('notion')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Action failed: config is read-only')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn\'t finish this action. config is read-only')
   })
 
   it('names an unknown thrown value rather than rendering "undefined"', async () => {
@@ -894,7 +894,7 @@ describe('a connected provider', () => {
 
     await disconnect('notion')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Action failed: Unknown error')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn\'t finish this action. Unknown error')
   })
 })
 
@@ -907,6 +907,18 @@ describe('a provider that needs attention', () => {
     expect(card('notion')).toHaveAttribute('data-state', 'needs-attention')
     expect(within(notion).getByText('Notion says this connection is no longer valid.')).toBeInTheDocument()
     expect(within(notion).getByText('invalid_grant')).toBeInTheDocument()
+    expect(within(notion).getByRole('button', { name: 'Sign in to Notion' })).toBeEnabled()
+  })
+
+  it('offers a new sign-in for a held sign-in the provider refused on a call', async () => {
+    // The gateway's dead-grant record (`authGrantRefused`) outranks a cached `ok`
+    // probe: the stored pair signs nothing in, so the card must not read Connected.
+    mcpServers.mockResolvedValue([server({ status: 'ok', authCrewHeld: true, authGrantRefused: true })])
+    mount()
+
+    const notion = await openPanel('notion')
+    expect(card('notion')).toHaveAttribute('data-state', 'needs-attention')
+    expect(within(card('notion')).getByText('Sign in needed')).toBeInTheDocument()
     expect(within(notion).getByRole('button', { name: 'Sign in to Notion' })).toBeEnabled()
   })
 
