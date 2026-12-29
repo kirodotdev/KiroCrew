@@ -27,7 +27,20 @@ describe('approval reading', () => {
 
   const plain: ReadingStep = { title: { k: 's.define', a: { name: 'first' } }, lines: [] }
 
-  it('marks only the deleting step, with its title for the cue, on one surface', () => {
+  it("boxes each step's command and leaves its words outside", () => {
+    render(<Steps steps={[plain, { ...plain, title: { k: 's.define', a: { name: 'second' } }, uses: [] }]} />)
+    const boxes = screen.getAllByTestId('approval-code')
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) {
+      expect(box.className.split(' ')).toContain('border')
+      expect(box.textContent).toBe('')
+    }
+    // Unprefixed classes are the stacked layout: no surface around a step's words.
+    const list = screen.getAllByTestId('approval-step')[0].parentElement!
+    expect(list.className.split(' ').filter(c => /^(bg-|border)/.test(c))).toEqual([])
+  })
+
+  it('marks only the deleting step, with its title for the cue', () => {
     render(<Steps steps={[plain, step]} />)
     const rows = screen.getAllByTestId('approval-step')
     expect(rows.map(li => li.getAttribute('data-bad') !== null)).toEqual([false, true])
