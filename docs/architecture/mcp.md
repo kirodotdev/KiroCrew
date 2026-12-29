@@ -3039,12 +3039,19 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   same descriptor it reads (`PinnedDirectory._read_bytes`).
 - The server removes the copy after reading or refusing it. The daemon's cleanup of
   `mcp_spill/` removes the rest after 24 hours.
-- The stub waits up to 20 seconds for the child, and forwards the call either way. It
+- The stub waits up to 20 seconds for the child (a browser op's own budget,
+  `budgets.OP_TIMEOUT_S`), and forwards the call either way. A child that took longer is
+  stopped, and the call says so (`kirocrew.sent-file-slow`), so the tool can too. It
   notes the request first, so a bridge that ends meanwhile still answers it.
-- A file the chat could not open is refused with the advice to save it in the working
-  folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A file the chat could not open is refused with the advice to ask the user to put it in
+  the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
+  own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
+  under the same token. The `browser` tool passes the token on and removes the copy when
+  the call ends. See [browser](../system-specs/modules/browser.md), "Who reads an
+  `upload`'s files".
 - This covers a chat whose engine starts its `kirocrew-core` stub.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
