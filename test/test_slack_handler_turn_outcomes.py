@@ -157,6 +157,24 @@ class TestStopReasonUnfinishedTurn:
 
         assert not any(r.startswith("reset:") for r in sessions.removed), sessions.removed
         assert "timed out" not in _thread_text(slack)
+        assert "Kiro Crew stopped or restarted" not in _thread_text(slack)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["half a story", ""])
+    async def test_a_turn_the_gateway_cut_on_its_way_down_says_so(self, text):
+        from kiro_crew.acp.types import STOP_REASON_CANCELLED
+
+        slack = MockSlackClient()
+        events = [LLMEvent(kind="text_chunk", text=text)] if text else []
+        sessions = _BookingSessions(
+            FakeProvider([*events, LLMEvent(kind="complete", stop_reason=STOP_REASON_CANCELLED)])
+        )
+        sessions.final_drain_started = True
+
+        await handle_message(slack, sessions, "C1", "hello", None, "msg1", "U1")
+
+        final = _thread_text(slack)
+        assert final.startswith(text) and "Kiro Crew stopped or restarted before this answer" in final, final
 
     # The per-process client ends a turn at its prompt deadline by RAISING
     # AcpTimeoutError instead of yielding a terminal, and leaves its process

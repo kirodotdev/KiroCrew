@@ -89,6 +89,7 @@ from kiro_crew.messaging.dispatch_recovery import (
     _set_replay_gap,
     await_replay_gap,
     charge_turn_failure,
+    gateway_exiting,
     session_conversation_generation,
     session_stop_generation,
 )
@@ -1341,6 +1342,7 @@ class ChannelTurns:
                     is_new_session=is_new,
                     stopped=lambda: session_stop_generation(sessions, session_key)
                     != stop_gen_at_entry,
+                    gateway_exiting=lambda: gateway_exiting(sessions),
                     turn_awaited=(
                         None if monitor is not None else lambda: sessions.turn_awaited(session_key)
                     ),

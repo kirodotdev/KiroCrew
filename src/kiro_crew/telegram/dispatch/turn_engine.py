@@ -62,6 +62,7 @@ from kiro_crew.messaging.dispatch import (
     slot_workspace,
     store_predecessor,
 )
+from kiro_crew.messaging.dispatch_recovery import gateway_exiting
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
@@ -776,6 +777,7 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=hook_turn.cancelled,
+            gateway_exiting=lambda: gateway_exiting(self.sessions),
             turn_awaited=lambda: self.sessions.turn_awaited(session_key),
         )
         # The owner's grants above do not reach work another sender's turn dispatches.
