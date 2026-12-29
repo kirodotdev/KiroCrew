@@ -2781,9 +2781,21 @@ continuation in an open chat on Trust is denied it too where the open chat that 
 the conversation asks, and its prompts are asked under that chat, as there. A Bot's
 session that has had no turn since the restart takes its Profile's mode first. This only
 withholds: under Trust or YOLO, and for every other parent with no live session (a
-scheduled job, a channel conversation, another sub-agent, a closed or deleted chat), the
-global mode answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided in
-[2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+scheduled job, a channel conversation, a closed or deleted chat), the global mode
+answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided
+in [2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+
+**A sub-agent of a sub-agent.** A sub-agent on its parent's shared runtime has no session
+of its own. For its own sub-agents step 4 reads the open chat the chain started from
+(`SubagentInfo.root_session_key`, `turn_session._chain_chat_asks`). Where that is a
+person's chat (`deny_override.slot_takes_chat_mode`) whose own mode asks, the run is denied
+the global mode and its prompts are asked under the chat, as its direct sub-agent's are:
+the card shows there, and a Trust that expires answers only the calls made while it lasts.
+Under the chat's Trust or YOLO, and for a chain that leads to no such chat, nothing
+changes. That holds for a continued conversation too: the check of the chat that started it,
+above, is for a direct sub-agent only, and a nested run under Trust shows no card for it, as
+before. Decided in
+[2026-12-28](../../decisions/2026-12-28-a-sub-agent-of-a-sub-agent-asks-by-the-mode-of-the-open-chat-it-started-from.md).
 
 **Revoked parent trust.** A person revoking the parent's trust (the dashboard
 toggle, the yolo override's expiry clearing an inherited `"auto"`, a channel's
