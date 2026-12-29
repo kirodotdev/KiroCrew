@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -410,8 +411,11 @@ def _sweep_dead_keep_marks(name: str) -> None:
     try:
         # Held open across the listing and the deletes: both act on this folder, not its name.
         pin = pinned_directory(staging, links_only=True)
-    except (FileNotFoundError, NotADirectoryError):
-        return
+    except OSError as exc:
+        # Absent, or a link at the name (the errno differs by platform): nothing of ours.
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK):
+            return
+        raise
     with pin:
         entries = pin.names()
         held = {
@@ -424,7 +428,8 @@ def _sweep_dead_keep_marks(name: str) -> None:
         for entry in entries:
             stem = entry[len(prefix) :]
             if entry.startswith(prefix) and stem not in held and _leftover_owner_dead(stem):
-                pin.unlink(entry)
+                with contextlib.suppress(FileNotFoundError):
+                    pin.unlink(entry)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:
