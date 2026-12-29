@@ -1452,6 +1452,7 @@
       "approval_title_more": "Show more",
       "approval_title_less": "Show less",
       "approval_command_more": "Show full command",
+      "approval_position": "{{current}} of {{total}}",
       "approval_input_label": "Input",
       "approval_cramped": "Too little room to show this request whole. Make the window taller or close the on-screen keyboard to allow it.",
       "receipt_allowed_once": "Allowed once — {{productName}} asks again next time",
