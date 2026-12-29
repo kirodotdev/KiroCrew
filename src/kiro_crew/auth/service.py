@@ -27,6 +27,7 @@ import aiohttp
 from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
+    _REGION_RE,
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
     USER_AGENT,
@@ -307,11 +308,6 @@ def _clean_external_idp_start_url(value: str) -> str:
     except ValueError as err:
         raise InvalidExternalIdpInputError("not a Kiro start URL") from err
 
-
-# AWS region names: two-letter partition, one or more dash-joined words, numeric
-# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
-# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
-_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 
 # Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
 # GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
@@ -1605,9 +1601,10 @@ class KasLoginService:
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
         ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here. An empty *region* becomes the one leg one names, else the default. A typed
-        one wins, except over a leg-one Region in the other AWS partition: that ends the
-        sign-in before discovery.
+        here. An empty *region* becomes the one leg one names (its partition's default when
+        that one has no control plane), else the default. A typed one wins, except over
+        a leg-one Region in the other AWS partition: that ends the sign-in before
+        discovery.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
@@ -1625,7 +1622,11 @@ class KasLoginService:
                         f"{region}. Leave Region empty, or enter the Region your organization "
                         "uses together with your work e-mail."
                     )
-            region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
+            region = region or (
+                kiro_cps_hosts.cps_region(handoff.region)
+                if handoff.region
+                else _EXTERNAL_IDP_DEFAULT_REGION
+            )
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta
             idp_state = portal.generate_state(32)
