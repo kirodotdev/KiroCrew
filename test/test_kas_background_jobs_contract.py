@@ -156,7 +156,7 @@ def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
     assert hours in limits._TIME_LIMIT_NOTICE
 
 
-_NEVER_BY_NAME = "by name or command line to stop it (`pkill`, `killall`, `pgrep`): the person's"
+_NEVER_BY_NAME = "by name or command line (`pkill`, `killall`, `pgrep`): the person's"
 
 
 @pytest.mark.parametrize(
@@ -168,7 +168,7 @@ def test_an_agent_with_jobs_stops_what_it_started_and_nothing_else(rule):
     """A kill by name also ends the person's process of the same command, in any folder."""
     assert "Stop a job with `job_cancel`" in rule
     assert "Have any other process you start print its PID" in rule
-    assert "stop it with `kill` on that PID" in rule
+    assert "stop it with `kill PID`" in rule
     assert _NEVER_BY_NAME in rule
 
 

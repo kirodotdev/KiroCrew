@@ -1088,13 +1088,13 @@ def person_chat_section(prompt: str, session_key: str) -> str:
 # server or test run of the same command, in any folder, and nobody is told. A session
 # with jobs names ``job_cancel``; one without stops by PID only.
 _PRINT_PID = "`echo $!`"
-WINDOWS_PRINT_PID = "`(Start-Process ... -PassThru).Id`"
+WINDOWS_PRINT_PID = "`Start-Process -PassThru`"
 _STOP_BY_PID = (
-    f"process you start print its PID ({_PRINT_PID}), stop it with `kill` on that PID, then "
-    "check that it is gone (a server: its port is free). Never look for one by name or command line to stop it "
-    "(`pkill`, `killall`, `pgrep`): the person's own processes match too."
+    f"process you start print its PID ({_PRINT_PID}), stop it with `kill PID`, check it is "
+    "gone (a server: port free). Never find it by name or command line "
+    "(`pkill`, `killall`, `pgrep`): the person's own match too."
 )
-STOP_OWN_PROCESS_RULE = f"Have each {_STOP_BY_PID}"
+STOP_OWN_PROCESS_RULE = f"Have a {_STOP_BY_PID}"
 JOBS_STOP_OWN_PROCESS_RULE = f"Stop a job with `job_cancel`. Have any other {_STOP_BY_PID}"
 
 # The places in ``config/prompt.md`` that are wrong for a KAS session whose start
