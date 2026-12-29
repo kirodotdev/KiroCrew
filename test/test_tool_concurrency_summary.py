@@ -45,12 +45,25 @@ def test_a_listed_tool_over_the_line_stays_green(summary):
 
 @pytest.mark.parametrize(
     "x1, x20",
-    [(100, 800), (400, 1000)],  # under 3x the baseline; then under 3x its own x1
+    [(100, 800), (400, 850)],  # under 3x the baseline; then also under 3x its own x1
 )
 def test_a_listed_tool_under_the_line_is_printed_as_take_it_off(summary, x1, x20):
     text, red, take_off = summary.table([_result(_rows("fixed", x1, x20))], {"fixed"})
     assert red == [] and take_off == ["fixed"]
     assert "Take it off `known_slow.txt`: fixed." in text
+
+
+def test_a_slow_single_call_does_not_make_a_listed_tool_look_fixed(summary):
+    # 2,800 ms is under 3x its own 1,300 ms, but over 3x the baseline's 300 ms.
+    text, red, take_off = summary.table([_result(_rows("slow_alone", 1300, 2800))], {"slow_alone"})
+    assert red == [] and take_off == []
+    assert "Take it off" not in text
+
+
+def test_take_it_off_needs_every_run_under_the_baseline_line(summary):
+    runs = [_result(_rows("fixed", 400, x20)) for x20 in (500, 600, 1000)]
+    _, _, take_off = summary.table(runs, {"fixed"})
+    assert take_off == []
 
 
 def test_a_timeout_is_red_even_for_a_listed_tool(summary):

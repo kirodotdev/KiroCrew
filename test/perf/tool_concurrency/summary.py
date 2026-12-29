@@ -10,7 +10,9 @@ tool does no work, so its time at 20 callers is what every call pays on this run
 
 ``known_slow.txt`` lists the tools known to be over the line. With ``--gate`` the exit
 status is 1 on any timeout, on a harness error, or on a tool over the line that the
-list does not name. A listed tool that is under the line is printed as "take it off".
+list does not name. A listed tool is printed as "take it off" only when it is under the
+line AND its p95(20) is under 3 times that of ``nothing_to_do`` in every run: a slow
+single call can shrink the ratio without the tool being any faster under load.
 """
 
 from __future__ import annotations
@@ -50,14 +52,19 @@ def _cell(value: float | None) -> str:
 def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[str], list[str]]:
     """The Markdown text, what turns the check red, and the listed tools to take off."""
     rows: dict[str, dict[int, list[dict[str, Any]]]] = {}
+    #: Per run, each tool's p95 at 20 callers.
+    runs: list[dict[str, float]] = []
     errors: list[str] = []
     for result in results:
+        runs.append({})
         for row in result.get("rows", []):
             if "harness_error" in row:
                 errors.append(f"{row['tool']}: {row['harness_error']}")
                 continue
             if row.get("shape") == "per-session":
                 rows.setdefault(row["tool"], {}).setdefault(row["level"], []).append(row)
+                if row["level"] == 20:
+                    runs[-1][row["tool"]] = row["p95_ms"]
     base = _median([row["p95_ms"] for row in rows.get(BASELINE, {}).get(20, [])])
     if base is None:
         errors.append(f"{BASELINE}: no x20 measurement, so the floor is unknown")
@@ -75,7 +82,10 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             over = True
         if timeouts or (over and tool not in listed):
             red.append(tool)
-        if tool in listed and over is False:
+        fast_in_every_run = all(
+            tool in run and BASELINE in run and run[tool] <= LIMIT * run[BASELINE] for run in runs
+        )
+        if tool in listed and over is False and fast_in_every_run:
             take_off.append(tool)
         spread = f"{min(p95[20])}-{max(p95[20])}" if p95.get(20) else "-"
         cells = [
