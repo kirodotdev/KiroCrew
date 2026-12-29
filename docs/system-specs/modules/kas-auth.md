@@ -438,6 +438,20 @@ transport that can receive the result.** kiro-cli already does this with `is_rem
 ancestry (`dashboard.urls.is_remote_session`); `KIRO_AUTH_INSTALL_SHAPE` overrides it. The
 ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
 
+**The browser is asked too.** A service on a remote host has none of those signs, and an
+`ssh -L` forward puts its dashboard on `localhost`, so both the shape and the page's own
+address say "same machine" there. So `POST /api/kas-login/loopback` also answers
+`reach_check`, a random value made for that one question, and before it opens the
+sign-in page the dashboard GETs the begin's `reach_url`, `/reach-check` at the very host
+and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to different places)
+(`website/src/utils/browserReach.ts`). The listener answers the value once, and only to
+the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
+"Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
+PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
+released: Google and GitHub take the device code, with no "couldn't come back" line, and
+the organization sign-in says to open the dashboard on the machine that runs it.
+A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
+
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is
 uncertain.
@@ -511,13 +525,14 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   exchange has succeeded, and a failed or timed-out exchange, or a sign-in cancelled
   mid-exchange, gets a fixed failure page sending the user back to the dashboard's
   code. A callback carrying
-  `error` (with this sign-in's `state`, or none) fails the sign-in at once, and the
+  `error` with this sign-in's `state` fails the sign-in at once, and the
   tab names the reason in fixed words for each RFC 6749 §4.1.2.1 code
   (`_PORTAL_ERROR_REASONS`); nothing the request carries, `error_description`
   included, reaches the page. Every page the tab can land on (signed in, failed,
   already finished, replaced, wrong address) is one titled HTML page, "Kiro Crew
   sign-in", whose line sends the user back to the Kiro Crew dashboard (`_page`); a
-  stray hit without this sign-in's `state` gets a plain-text "Not found.".
+  stray hit without this sign-in's `state` gets a plain-text "Not found.". A callback with no
+  `state`, or another's, never ends or changes a sign-in: any page in the browser can send one.
 - **Device code:** `POST {host}/oauth/device/authorization`
   `{clientId:"Kiro-CLI", loginProvider:"Google"|"Github"}` →
   `{deviceCode, userCode, verificationUri, verificationUriComplete,
@@ -899,7 +914,8 @@ keep `LOOPBACK_TIMEOUT_SECS` (5 minutes), after which they show a code instead.
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a
 dashboard served from a loopback address), the begin answers 409
-`loopback_unavailable` elsewhere, and a timeout or failure ends on the problem screen
+`loopback_unavailable` elsewhere, a browser that cannot reach the listener is told so
+before any page opens (*Transport selection*), and a timeout or failure ends on the problem screen
 instead of restarting on the device flow. kiro-cli and the IDE have the same limit.
 
 ## Refresh
@@ -1423,8 +1439,8 @@ started in a new process, runs on whatever account the vault holds then.
   pending sign-in and releases the loopback callback port at once instead of at its
   deadline. Start over re-binds that same port, so a tab of the replaced sign-in can
   come back to the new listener: a callback carrying another sign-in's `state` gets a
-  "replaced by a newer one" page and changes nothing (one with no `state` still fails
-  the sign-in). After a successful sign-in the listener keeps answering until the
+  "replaced by a newer one" page and changes nothing, and neither does one
+  with no `state`. After a successful sign-in the listener keeps answering until the
   attempt's deadline, so a second tab gets an "already finished" page rather than the
   browser's error for a closed port. A new sign-in inside that window retires it first,
   as it does an older pending one, so it can take the same port; a sign-out does not
