@@ -5344,7 +5344,9 @@ with background jobs on read such a turn. Design record:
   (`kept_grants.void_record`, which also ends one it could not read), so a later start
   never wakes them twice. A stop before the start has read the files, also one that comes
   before that step has begun (`_last_stop_unread`), leaves both as
-  they are, so the next start still wakes those chats. A job that a cron or `spawn_run` run
+  they are, so the next start still wakes those chats. Once a stop has begun, the gateway
+  starts no such turn and takes no wake record, so the stop's record, or the one the start
+  had not read, gives them to the next start. A job that a cron or `spawn_run` run
   waits for (`background_settle.provider_for_session`) is neither ended nor saved here: the
   run would finish on it, and `subagent_restart_resume` would not resume it. The run's own
   stop settles it.
