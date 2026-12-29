@@ -137,9 +137,9 @@ describe('approval nudge trigger (B2)', () => {
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Want fewer approval prompts?' })).toBeInTheDocument())
   })
 
-  it('is held back while a Crew Mode worker approval card shows above the composer', async () => {
+  it.each(['crew_root', 'mate_root'])('is held back while a worker approval card shows above the composer (%s)', async root => {
     const base = stateWithApproval()
-    const withWorker = { ...base, dashboard: { ...base.dashboard, slots: [...(base.dashboard as RootState['dashboard']).slots, { key: 'w-1', crew_root: 'slot-1', pending_approval: true, messages: 0, running: true, waiting_for_input: false }] } as unknown as RootState['dashboard'] }
+    const withWorker = { ...base, dashboard: { ...base.dashboard, slots: [...(base.dashboard as RootState['dashboard']).slots, { key: 'w-1', [root]: 'slot-1', pending_approval: true, messages: 0, running: true, waiting_for_input: false }] } as unknown as RootState['dashboard'] }
     const { store } = await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(withWorker) }))
     await approveN(store, 3)
     expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
@@ -179,13 +179,17 @@ describe('review-round fixes (hint retirement + coexistence)', () => {
   async function approveThreeAndLeaveOneOpen() {
     const store = createTestStore(stateWithApproval())
     await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store }))
+    await approveThree(store)
+    return store
+  }
+
+  async function approveThree(store: ReturnType<typeof createTestStore>) {
     for (let i = 1; i <= 3; i++) {
       fireEvent.click(screen.getByText('Allow once'))
       await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(i))
       act(() => { store.dispatch(sseChatMessage({ slot: 'slot-1', ...permissionMsg(i + 1) } as never)) })
       await waitFor(() => expect(screen.getByText('Allow once')).toBeInTheDocument())
     }
-    return store
   }
 
   it('the callout waits while a card is open, then shows once it is answered', async () => {
@@ -200,6 +204,16 @@ describe('review-round fixes (hint retirement + coexistence)', () => {
   it('the held-back callout does not show after the picker was found from the card', async () => {
     const store = await approveThreeAndLeaveOneOpen()
     fireEvent.click(screen.getByText('Adjust approval mode'))
+    fireEvent.click(screen.getByText('Allow once'))
+    await waitFor(() => expect(selectSlotPendingApproval(store.getState(), 'slot-1')).toBeNull())
+    expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
+  })
+
+  it('the held-back callout does not show in a chat that left Normal meanwhile', async () => {
+    const store = createTestStore(stateWithApproval())
+    const view = await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store }))
+    await approveThree(store)
+    view.rerender(<ChatInput {...defaultProps} approvalMode="trust_reads" />)
     fireEvent.click(screen.getByText('Allow once'))
     await waitFor(() => expect(selectSlotPendingApproval(store.getState(), 'slot-1')).toBeNull())
     expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
