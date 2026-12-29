@@ -301,12 +301,8 @@ class TestConversationRegistryRebuild:
             p = _agent_dir(run_id) / "state.json"
             state = _json.loads(p.read_text(encoding="utf-8"))
             state.update(
-                keep=True,
-                session_id="sid-x",
-                provider="acp",
-                cwd="",
-                conversation_key=conv_key,
-                updated_at=ts,
+                keep=True, session_id="sid-x", provider="acp", cwd="",
+                conversation_key=conv_key, updated_at=ts,
             )
             p.write_text(_json.dumps(state), encoding="utf-8")
             remember_live_cleanup_identity(
@@ -420,7 +416,9 @@ class TestRetentionSourceOfTruth:
     def test_manager_installs_fallback_on_sessions(self) -> None:
         sessions = _mock_sessions()
         mgr = _manager(sessions)
-        sessions.set_continuable_fallback.assert_called_once_with(mgr._keep_recorded_on_disk)
+        sessions.set_continuable_fallback.assert_called_once_with(
+            mgr._keep_recorded_on_disk
+        )
 
     def test_promote_conversation_writes_all_three_surfaces(self) -> None:
         sessions = _mock_sessions()

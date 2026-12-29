@@ -1,4 +1,4 @@
-"""The sub-agent reaper's ages are measured on ``awake_now``, both sides (#32756).
+"""The sub-agent reaper's ages are measured on ``awake_now``, both sides.
 
 On Windows ``time.monotonic()`` counts a host sleep and ``awake_now()`` does not.
 Every age the reaper and its sweeps compare (run timeout, startup watchdogs, idle
