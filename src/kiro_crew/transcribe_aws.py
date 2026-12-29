@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -290,6 +291,60 @@ async def use_proxy(session_manager: Any, endpoint: str) -> None:
         logger.warning("This amazon-transcribe client cannot use the configured proxy")
         return
     session_manager.HTTP_CONNECTION_CLS = _ProxiedConnection(target, session_manager)
+
+
+#: How long the network thread waits for something to send. It reads the answers too, so not long.
+_ASK_SECS = 0.01
+
+
+def waiting_body() -> Any:
+    """What a stream has still to send, for a request that stays open.
+
+    ``awscrt`` asks for more without a pause for as long as the request is open, on its network
+    thread. The SDK's own body answers "nothing yet" at once: that took a whole core, and every
+    step of the event loop waited for that thread.
+    """
+    from amazon_transcribe.structures import BufferableByteStream
+
+    class Body(BufferableByteStream):
+        def __init__(self) -> None:
+            super().__init__()
+            self._more = threading.Event()
+
+        def read(self, size: Any = -1) -> Any:
+            try:
+                return super().read(size)
+            except BlockingIOError:
+                self._more.wait(_ASK_SECS)
+                self._more.clear()
+                raise
+
+        def write(self, b: Any) -> int:
+            taken = super().write(b)
+            self._more.set()
+            return taken
+
+    return Body()
+
+
+def use_waiting_body(client: Any) -> None:
+    """Have *client*, the SDK's, send its live sound through :func:`waiting_body`.
+
+    The SDK makes the body as it writes the request and takes none, so this one client's writer
+    gets it. A voice note does not need it: all its sound is there at once, and then the body ends.
+    """
+    writer: Any = getattr(client, "_serializer", None)
+    write = getattr(writer, "serialize_start_stream_transcription_request", None)
+    if write is None:
+        logger.warning("This amazon-transcribe client keeps a processor core busy while it listens")
+        return
+
+    def with_waiting_body(*args: Any, **kwargs: Any) -> Any:
+        request = write(*args, **kwargs)
+        request.body = waiting_body()
+        return request
+
+    writer.serialize_start_stream_transcription_request = with_waiting_body
 
 
 async def _transcribe_aws(audio_path: str, stt_config) -> str | None:  # type: ignore[no-untyped-def]

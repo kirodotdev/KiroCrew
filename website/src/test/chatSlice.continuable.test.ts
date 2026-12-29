@@ -321,9 +321,18 @@ describe('selectContinuable', () => {
     }))).toBe(true)
   })
 
-  it('is false when only a non-heartbeat inject row is present', () => {
+  it.each(['webhook', 'cron', 'resource'])("is true when a %s message is the chat's only request and its turn was cut", (injectKind) => {
     expect(selectContinuable(state({
-      messages: [msg('inject', 'resume', { injectKind: 'recovery' })],
+      messages: [
+        msg('inject', 'report the build', { injectKind }),
+        msg('error', 'cut', { kind: 'gateway_restart_interruption' }),
+      ],
+    }))).toBe(true)
+  })
+
+  it.each(['recovery', 'user_replay'])('is false when only a %s inject row is present', (injectKind) => {
+    expect(selectContinuable(state({
+      messages: [msg('inject', 'resume', { injectKind })],
     }))).toBe(false)
   })
 })

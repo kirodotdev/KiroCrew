@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, stall_attribution
 from kiro_crew.cron_history import CronRunRecord
-from kiro_crew.cron_service.execution import interruption_note
+from kiro_crew.cron_service.execution import interruption_note, starts_before_due
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
@@ -298,11 +298,12 @@ def _parked_for_run(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
 
 def _parks_cut(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
     """Whether a cut of the run *marker* names parks *job*: a dispatched run, not
-    one still in its jitter wait, of a ``delete_after_run`` one-shot."""
+    one still in its jitter wait, of a ``delete_after_run`` one-shot whose time had come."""
     return (
         job.schedule.kind == "at"
         and job.delete_after_run
         and marker.phase != cron_inflight.JITTER_PHASE
+        and not starts_before_due(job.schedule, marker.trigger, marker.started_at)
     )
 
 

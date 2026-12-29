@@ -5282,7 +5282,10 @@ with background jobs on read such a turn. Design record:
   chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
   other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
-  goes to its parent as any prompt's does. A cron run ends as unfinished and says so. A
+  goes to its parent as any prompt's does. A cron run goes on in the same
+  session with the same prompt (`_read_wake` in `slack/gateway_runtime/cron_turn.py`), its
+  failures retried and its time bounded as those of the job's own prompt; when these are
+  spent, the run ends as unfinished and says so. A
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
@@ -5480,6 +5483,19 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told of a person's stop.** That end notice reads the same when a
+  person stops the job, and the job rule tells the model not to name a person without proof,
+  so it said that it did not know who stopped the job, and often started it again. So each
+  Stop a person presses sends the job's session a note first, by the same steer: a person
+  stopped it on purpose, do not start it again unless they ask
+  (`background_stop_notices.tell_model_person_stop`). These are the chat's Stop and Stop all
+  (one note names every job), the Stop of a cron run's or a sub-agent's job, and a Slack
+  thread's `!jobs stop` (`stop_for_person`). Only a dashboard user's own request counts
+  (`asked_by_person`): an app's call and an agent's, which carries the internal secret, send
+  no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
+  is never called a person's. The jobs the engine refused to stop, or did not
+  answer for, and that still run get the second note above, one for all of them: the reply
+  to the person waits for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client
@@ -7592,6 +7608,25 @@ it; that residue stays with the orphan sweep and is bounded the same way it was
 before this change. The capacity bound this retention needs,
 and the manual-handling state an unbounded tree lands in, are owned by
 [platform-compat](../common/platform-compat.md#windows-session-tree-teardown).
+
+**On Windows a KAS engine is asked to exit before that drain.** The engine keeps
+one lease file per open session (`~/.kiro/session-leases/<id>.lease`) and deletes
+them as it exits. It judges a lease by whether its pid is alive, with no start
+time, so a lease left behind makes a later `session/load` fail with "loaded in
+another program" once Windows gives that pid to another process. The file and the
+check are the engine's; Crew owns only how it ends the engine. POSIX asks with
+`SIGTERM`. Windows has only a forced termination, so a deliberate kill closes the
+engine's stdin and waits up to `_EOF_EXIT_GRACE_SECS`
+(`runtime_tree_kill._engine_exits_on_eof`), then drains the tree whatever the wait
+returned; a wait that is cancelled drains first and is cancelled after. It polls
+`returncode`, because `process.wait()` wakes only once every pipe has closed and a
+descendant can hold one. It also gives back its `close_all` slot for the wait
+(`close_slot.wait_outside_slot`), so a gateway stop asks every engine at once and
+only the drains stay bounded. A kill of a runtime found dead or broken, another
+backend, and a tree without a Job object do not wait: only the job reaches a process
+whose parent already exited. An engine that needs longer, or a host that stops at
+once, can still leave a lease, and Crew never reads, deletes or
+acts on one. Pinned by `test/test_acp_runtime_windows_engine_exit.py`.
 
 `AcpClient._kill_process` keeps the same reaped-root window **on POSIX**, and
 there it is known and
