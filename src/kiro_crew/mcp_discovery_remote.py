@@ -187,13 +187,28 @@ def _needs_authorization(
     return False
 
 
-def _sent_a_key(sent_headers: Mapping[str, str]) -> bool:
-    """Whether the probe sent any configured header with a filled-in value.
+# The probe sets these itself, over whatever the entry configured, so a
+# configured value for one of them never left the process as a key.
+_PROBE_OWN_HEADERS = frozenset({"content-type", "accept", "accept-encoding"})
 
-    Configured headers are the server's credentials as far as the probe can tell;
-    a value still holding a ``${VAR}`` reference supplied nothing.
+
+def _sent_a_key(server: McpServerInfo) -> bool:
+    """Whether the probe sent the entry's own key: a filled-in configured header.
+
+    Configured headers are the server's credentials as far as the probe can tell.
+    A blank value, a value still holding a ``${VAR}`` reference, and a header the
+    probe overwrote supplied nothing. An entry with a ``headersHelper`` gets its
+    key from the helper, which the probe does not run, so it sent no key at all.
     """
-    return any(not _header_reference_unresolved(v) for v in sent_headers.values())
+    if server.runs_headers_helper:
+        return False
+    return any(
+        k.lower() not in _PROBE_OWN_HEADERS
+        and isinstance(v, str)
+        and v.strip()
+        and not _header_reference_unresolved(v)
+        for k, v in (server.sent_headers or {}).items()
+    )
 
 
 # A challenge comes from an endpoint that has not authenticated anything yet, so
@@ -490,10 +505,17 @@ async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -
         # report "needs_auth" instead of a misleading error.
         if not server.auth_challenge and resp.status == 401:
             server.auth_challenge = await advertises_protected_resource(server.url)
-        if not server.auth_challenge and _sent_a_key(server.sent_headers or {}):
+        if (
+            resp.status == 401
+            and not any(k.lower() == "www-authenticate" for k in resp.headers)
+            and not server.auth_challenge
+            and _sent_a_key(server)
+        ):
             # A key in another header (``X-Api-Key``) that a server with no
-            # sign-in on offer refused: nothing can sign in to it, so the row
-            # reads as a refused key the owner fixes by editing the header.
+            # sign-in on offer refused with a bare 401: nothing can sign in to
+            # it, so the row reads as a refused key the owner fixes by editing
+            # the header. Any challenge, even one too thin to sign in with,
+            # keeps ``needs_auth``.
             server.status = "error"
             server.error = _redirect_error(resp.status, resp.headers, server.url)
             return

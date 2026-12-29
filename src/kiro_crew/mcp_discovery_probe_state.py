@@ -27,6 +27,7 @@ from typing import Any
 from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
 from kiro_crew.env import MCP_PATH_HINT, describe_search_path
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, redact_mcp_error
+from kiro_crew.mcp_error_hint import hint_for
 from kiro_crew.mcp_gateway.hashing import hash_command, hash_effective_env
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -390,6 +391,11 @@ class _ProbeResult:
     # The probe's declared-temp refusals (see ``McpServerInfo.temp_refusals``),
     # cached so the panel keeps showing them for the whole TTL.
     temp_refusals: list[dict[str, str]] = field(default_factory=list)
+    # The fix hint (``mcp_error_hint.hint_for``) of an ``error`` answer, read from
+    # the error BEFORE redaction: a header value such as ``1`` would otherwise cut
+    # ``HTTP 401`` apart, and the quarantine store, the other source, keeps no
+    # record when its threshold is 0.
+    error_hint: str = ""
     # Fingerprint of the config inputs this answer was probed UNDER, so an entry
     # cannot outlive the configuration that produced it. The cache is keyed on
     # the server NAME alone, and a name is not an identity: editing a command,
@@ -683,6 +689,7 @@ def _cache_probe(server: McpServerInfo) -> None:
         auth_grant_present=server.auth_grant_present,
         auth_crew_held=server.auth_crew_held,
         temp_refusals=[dict(r) for r in server.temp_refusals],
+        error_hint=hint_for(server.status, server.error) if server.status == "error" else "",
         identity=identity,
         keys=keys,
         read_seq=max(server.read_seq, prior.read_seq if prior is not None else 0),

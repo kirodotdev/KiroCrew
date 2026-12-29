@@ -269,6 +269,9 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
     for row in rows:
         name = str(row.get("name") or "")
         state = snap.get(name)
+        probed = probe_metadata(name)
+        if probed and probed.identity != launches.get(name):
+            probed = None
         if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
@@ -277,9 +280,6 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
             # `needs_auth` or `error` is the latest verdict and needs no time check: each
             # probe replaces the one before, and `probed_at_wall` is then the last good
             # tool list's. A `declared` ok is no answer.
-            probed = probe_metadata(name)
-            if probed and probed.identity != launches[name]:
-                probed = None
             if probed and probed.status in ("needs_auth", "error"):
                 row["answeredSinceFailure"] = probed.status == "needs_auth"
             else:
@@ -296,6 +296,15 @@ def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo
                 row["lastErrorHint"] = hint_for(state["lastStatus"], state["lastError"])
             if state["lastFailedAt"]:
                 row["lastFailedAt"] = state["lastFailedAt"]
+        # The latest answer's own hint, when the store gave none: with the threshold
+        # at 0 it keeps no record, and its copy of the text is the redacted one.
+        if (
+            not row.get("lastErrorHint")
+            and probed
+            and probed.status == "error"
+            and probed.error_hint
+        ):
+            row["lastErrorHint"] = probed.error_hint
 
 
 def _annotate_agent_drops(rows: list[dict[str, Any]]) -> None:
