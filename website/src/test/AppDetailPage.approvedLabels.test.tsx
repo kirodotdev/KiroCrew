@@ -99,6 +99,41 @@ describe('AppDetailPage — approved flag grants', () => {
     expect(screen.queryByText(/^Approved: /)).toBeNull()
   })
 
+  it.each([
+    ['hosts', 'hostsGrant', /^Launching machines in your AWS account/],
+    ['members', 'membersGrant', /^Adding bots of its own/],
+    ['unattended', 'unattendedGrant', /^Running tasks of its own agents/],
+    ['slack', 'slackGrant', /^Posting and editing its own messages/],
+    ['pods', 'podsGrant', /^Reading a running pod's API/],
+    ['pullRequests', 'pullRequestsGrant', /^Reading pull requests/],
+  ])('lists %s in the permissions card while it waits and once approved', async (key, grant, text) => {
+    const app = (staged: boolean) => ({
+      ...installedApp({ [grant]: { approved: !staged, staged } }),
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], [key]: true } },
+    })
+    getApp.mockResolvedValue(app(true))
+    const { unmount } = renderDetail()
+    const box = await screen.findByTestId(`flag-grant-${key}`)
+    expect(box.querySelector('span')?.textContent).toMatch(text)
+    expect(box.textContent).toContain('not approved')
+    unmount()
+    getApp.mockResolvedValue(app(false))
+    renderDetail()
+    expect((await screen.findByTestId(`flag-grant-${key}`)).textContent).not.toContain('not approved')
+  })
+
+  it('names no approved permissions to stay on while none was approved', async () => {
+    const waiting = { hostsGrant: { approved: false, staged: true } }
+    getApp.mockResolvedValue(installedApp(waiting))
+    const { unmount } = renderDetail()
+    await screen.findByTestId('hosts-staged')
+    expect(screen.queryByText(/on the permissions you already approved/)).toBeNull()
+    unmount()
+    getApp.mockResolvedValue(installedApp({ ...waiting, slackGrant: { approved: true, staged: false } }))
+    renderDetail()
+    expect(await screen.findByText(/on the permissions you already approved/)).toBeTruthy()
+  })
+
   it('names a held-back pods grant by its label', async () => {
     const text = await approve({ podsGrant: { approved: false, staged: true } }, () => {
       expect(screen.getByTestId('pods-staged').textContent).toMatch(/^Reading a running pod's API/)

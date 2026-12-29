@@ -14,6 +14,7 @@ import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../compone
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+import type { StagedGrantRows } from '../components/appstore/types'
 import { ownBotsAskAgainHow } from './AppDetailOwnBotNames'
 // The App page's Crew API rows use the trust prompt's plain scope lines.
 export { crewApiScopeLine, runsToolsUnasked } from '../components/appstore/crewApiScopes'
@@ -38,6 +39,42 @@ export function WorkerAutoApproveBox({ staged }: { staged: boolean }) {
         {staged && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
       </div>
     </div>
+  )
+}
+
+/** The whole-permission grants with no box of their own: the manifest key, the app row's grant, and what it allows. */
+const FLAG_GRANTS = [
+  ['members', 'membersGrant', () => i18nT('pages.appDetailPage.grants_reconsent_members')],
+  ['unattended', 'unattendedGrant', () => i18nT('pages.appDetailPage.grants_reconsent_unattended')],
+  ['slack', 'slackGrant', () => i18nT('pages.appDetailPage.grants_reconsent_slack')],
+  ['pods', 'podsGrant', podsLine],
+  ['pullRequests', 'pullRequestsGrant', () => i18nT('pages.appDetailPage.grants_reconsent_pull_requests')],
+  ['hosts', 'hostsGrant', () => i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())],
+] as const
+
+function podsLine() {
+  return `${i18nT('pages.appDetailPage.grants_reconsent_pods')} ${i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} ${i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}`
+}
+
+/** One box for each of `FLAG_GRANTS` the manifest declares, tagged while it waits for the owner. */
+export function FlagGrantBoxes({ app }: {
+  app: StagedGrantRows & { manifest?: { permissions?: { [K in (typeof FLAG_GRANTS)[number][0]]?: boolean } } }
+}) {
+  return (
+    <>
+      {FLAG_GRANTS.filter(([key]) => app.manifest?.permissions?.[key] === true).map(([key, grant, line]) => (
+        <div key={key} className="rounded-md border border-border px-2.5 py-2" data-testid={`flag-grant-${key}`}>
+          <div className="flex items-start gap-2 text-text">
+            <KeyRound size={13} className="mt-[2px] shrink-0 text-muted" />
+            <span>{line()}</span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-muted">
+            {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>{key}</code>
+            {app[grant]?.staged && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+          </div>
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -197,7 +234,7 @@ export function SlackStaged() {
 export function PodsStaged() {
   return (
     <div className="text-[13px]" data-testid="pods-staged">
-      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+      {podsLine()}
     </div>
   )
 }

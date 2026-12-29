@@ -73,7 +73,7 @@ import { AgentToolsStaged, crewApiScopeLine, runsToolsUnasked, GrantsReconsentUn
 import { ApprovalsUnreadable, CrewApiWaiting, OwnBotsUnreadableHint, confirmOwnBots } from './AppDetailOwnBotNames'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { OWN_BOTS_PREFIX } from '../components/appstore/stagedGrants'
+import { OWN_BOTS_PREFIX, hasAnyApproval } from '../components/appstore/stagedGrants'
 import { PODS_GRANT_ENTRIES, hasApprovalBanner, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
@@ -1137,7 +1137,7 @@ export default function AppDetailPage() {
                   : reconsentInGrantsBox ? reconsentMsg
                   : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && !firstApproval && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
+              {app.enabled && !firstKiroApproval && !firstApproval && (onlyOwnBots || hasAnyApproval(app)) && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
               {stagedApi.length > 0 && (
                 <div>
                   <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_api')}</div>
