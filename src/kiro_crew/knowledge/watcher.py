@@ -367,13 +367,19 @@ class KnowledgeWatcher:
                             # cannot re-create items for a deleted source. A row
                             # paused since the snapshot is left alone the same way.
                             current = await self._store_rows(
-                                "SELECT sync_status FROM sources WHERE id = ?", (row["id"],)
+                                "SELECT sync_status, properties FROM sources WHERE id = ?",
+                                (row["id"],),
                             )
                             if not current:
                                 logger.info("Source %s removed before its sync; skipping", row["id"])
                                 continue
                             if current[0]["sync_status"] in _UNSWEPT_STATUSES:
                                 continue
+                            # An add or a Sync is reading this file right now. The
+                            # next sweep checks the row against what that stored.
+                            if current[0]["sync_status"] == "syncing":
+                                continue
+                            props = self._parse_props(current[0]["properties"])
                             # Check content hash to avoid re-ingesting touched-but-unchanged files
                             content_hash = await asyncio.get_running_loop().run_in_executor(
                                 None, self._hash_file, Path(uri)

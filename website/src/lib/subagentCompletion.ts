@@ -552,3 +552,23 @@ export function isSubagentCompletionMessage(message: ChatMessage): boolean {
   if (!hasSubagentCompletionPrefix(content)) return false
   return parseSubagentCompletionMessage(message) !== null
 }
+
+/**
+ * True for a sub-agent card the gateway wrote under the assistant role: a run a
+ * restart cut, or a report that could not be delivered. It is no reply and opens
+ * no turn, so a scan for how the chat's newest turn ended reads past it. The
+ * drained completion (role `subagent`) opens a turn and is not one. Twin of
+ * `is_gateway_subagent_card` in `dashboard/system_notices.py`.
+ */
+export function isGatewaySubagentCard(message: ChatMessage): boolean {
+  return message.role === 'assistant' && isSubagentCompletionMessage(message)
+}
+
+/**
+ * True for an assistant row that reads as a sub-agent card but lacks the tag the
+ * gateway puts on its own (`META_KEY`). The usage-limit wait takes such a row for the
+ * agent's answer: `usage_limit_row` in `dashboard/limit_continue.py`.
+ */
+export function isUntaggedSubagentCard(message: ChatMessage): boolean {
+  return isGatewaySubagentCard(message) && !(message.meta && META_KEY in message.meta)
+}

@@ -46,6 +46,7 @@ import {
   AgentStatusBadge,
   CopyCommand,
   WorkloadPodSandboxHint,
+  agentInstalledLine,
   localizedServerCopy,
   type AgentNotReadyReason,
 } from './agentHarness'
@@ -1105,7 +1106,7 @@ function OtherCodingAgents({
                             <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
-                              {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
+                              {agentInstalledLine(name, shown)}
                             </p>
                           )}
                           {/* Server-owned sentence, rendered like Settings → Agent Harness does: it
