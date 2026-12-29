@@ -85,11 +85,9 @@ _NO_PATH = {
         "the vault identity's name, provider, expiry and verdict"
     ),
     ("doctor_checks/agents.py", "_doctor_agent_auth", "source"): "an entitlement label",
-    (
-        "doctor_checks/confinement.py",
-        "_doctor_sandbox_apparmor",
-        "cli_doctor.apparmor.PROFILE_NAME",
-    ): "the AppArmor profile name",
+    ("doctor_checks/confinement.py", "_doctor_sandbox_apparmor", "profile_name"): (
+        "the AppArmor profile name"
+    ),
     ("doctor_checks/confinement.py", "_doctor_kiro_internal_sandbox", "key"): "a settings key",
     ("doctor_checks/confinement.py", "_doctor_kiro_internal_sandbox", "remedy"): (
         "fixed sentences"

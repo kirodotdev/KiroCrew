@@ -26,8 +26,9 @@
 
 "use strict";
 
-// LAUNCHER_PROFILE_NAME in src/kiro_crew/service/apparmor.py.
-const LAUNCHER_PROFILE = "kirocrew-launcher";
+// LAUNCHER_PROFILE_NAME in src/kiro_crew/service/apparmor.py, or that name with the uid
+// (apparmor_slots.py), as the kernel prints it: with the mode after it.
+const LAUNCHER_PROFILE = /^kirocrew-launcher(-\d+)? \(\w+\)$/;
 
 /**
  * Decide whether this launch needs the sandbox profile advisory.
@@ -81,7 +82,7 @@ function describeSandboxProfileNeed({ platform, env, readSysctl, readLabel, cliB
   } catch {
     // No label to read: advise as before.
   }
-  if (String(label || "").trim().split(" ")[0] === LAUNCHER_PROFILE) return null;
+  if (LAUNCHER_PROFILE.test(String(label || "").trim())) return null;
 
   // Name the CLI by absolute path. The AppImage is documented as needing "no
   // Python, pip, npm, or Node", so the CLI exists only INSIDE this bundle —

@@ -1193,6 +1193,10 @@ path. The unit carries no
 top-level process, and the gateway's sandbox probe runs in a child reached
 through a fork the directive's labelling never reaches.
 
+When several accounts share the computer, each has its own profile: one that finds
+`kirocrew-userns` in use by another account writes `kirocrew-userns-<uid>` beside it.
+The same holds for the `kirocrew-launcher` profile below.
+
 This uses the sudo prompt `service install` already needs for the unit file, so
 it costs no additional privilege, and it **cannot fail your install**: if the
 profile cannot be written, loaded, or verified, you get a warning and the

@@ -663,7 +663,7 @@ def install_apparmor_profile(expected_uid: int | None) -> apparmor.ProfileOutcom
 
 def remove_apparmor_profile() -> apparmor.ProfileOutcome:
     """Unload and delete the profile so uninstall leaves the host as it was."""
-    return apparmor.uninstall(_sudo_run_checked)
+    return apparmor.uninstall(_sudo_run_checked, service_attach_path(kirocrew_bin()))
 
 
 def install_launcher_profile(exec_path: str | None = None) -> apparmor.ProfileOutcome:

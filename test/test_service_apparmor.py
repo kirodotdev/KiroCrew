@@ -26,6 +26,16 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_profile_of_another_account(monkeypatch):
+    """The plain profile names, whatever this host's own /etc/apparmor.d holds."""
+    from kiro_crew.service import apparmor_slots
+
+    monkeypatch.setattr(
+        apparmor_slots, "own_profile", lambda shared, name, _attached, _uid: (shared, name)
+    )
+
+
 class TestAppArmorGate:
     """The profile must install ONLY where that mechanism is the one in play.
 
@@ -264,9 +274,7 @@ class TestAppArmorInstall:
         monkeypatch.setattr(aa, "parser_version", lambda _p: (5, 0))
         monkeypatch.setattr(aa, "detect_abi", lambda: "5.0")
         monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
-        monkeypatch.setattr(
-            aa, "verify_enforcement", lambda _c, _u, _g: (False, "probe still fails")
-        )
+        monkeypatch.setattr(aa, "verify_enforcement", lambda *_a: (False, "probe still fails"))
         self._accept_exec_path(monkeypatch)
 
         outcome = aa.install(write, run, lambda *_a: (0, ""), 1000, 1000, self._EXEC)
@@ -290,7 +298,7 @@ class TestAppArmorInstall:
         monkeypatch.setattr(
             aa,
             "verify_enforcement",
-            lambda _c, _u, _g: (order.append("verify"), (True, None))[1],
+            lambda *_a: (order.append("verify"), (True, None))[1],
         )
 
         def tracked_write(text, dest):
@@ -341,7 +349,7 @@ class TestAppArmorInstall:
         monkeypatch.setattr(aa, "parser_version", lambda _p: (5, 0))
         monkeypatch.setattr(aa, "detect_abi", lambda: None)
         monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
-        monkeypatch.setattr(aa, "verify_enforcement", lambda _c, _u, _g: (True, None))
+        monkeypatch.setattr(aa, "verify_enforcement", lambda *_a: (True, None))
         expected_uid = launcher.stat().st_uid
 
         outcome = aa.install(
@@ -1017,7 +1025,7 @@ class TestServiceAttachmentFollowsUpdates:
         monkeypatch.setattr(aa, "parser_version", lambda _p: (4, 0))
         monkeypatch.setattr(aa, "detect_abi", lambda: None)
         monkeypatch.setattr(aa, "validate", lambda _p, _t: (True, ""))
-        monkeypatch.setattr(aa, "verify_enforcement", lambda _c, _u, _g: (True, None))
+        monkeypatch.setattr(aa, "verify_enforcement", lambda *_a: (True, None))
         return aa
 
     @staticmethod

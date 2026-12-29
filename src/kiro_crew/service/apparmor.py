@@ -89,6 +89,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.service import apparmor_slots
 
 logger = logging.getLogger(__name__)
 
@@ -306,7 +307,9 @@ profile {profile_name} "{exec_path}" flags=(unconfined) {{
 """
 
 
-def render_profile(abi: str | None, exec_path: Path | str) -> str:
+def render_profile(
+    abi: str | None, exec_path: Path | str, profile_name: str = PROFILE_NAME
+) -> str:
     """Render the service profile, attached to the launcher script.
 
     ``exec_path`` is the attachment :func:`service_attachment` chose for the
@@ -339,7 +342,7 @@ def render_profile(abi: str | None, exec_path: Path | str) -> str:
 # will refuse to spawn the agent instead of running it without isolation.
 # `kirocrew service uninstall` removes it for you.
 """
-    return _render_attached_profile(abi, PROFILE_NAME, exec_path, comment)
+    return _render_attached_profile(abi, profile_name, exec_path, comment)
 
 
 def validate(parser: str, text: str) -> tuple[bool, str]:
@@ -528,7 +531,8 @@ def install(
         )
 
     attachment = service_attachment(resolved_exec, expected_uid=expected_uid)
-    text = render_profile(detect_abi(), attachment)
+    profile_path, profile_name = service_profile(resolved_exec)
+    text = render_profile(detect_abi(), attachment, profile_name)
     valid, detail = validate(parser, text)
     if not valid:
         # Refuse to install something that does not compile: loading a broken
@@ -537,8 +541,8 @@ def install(
             False, f"AppArmor profile did NOT compile, so it was not installed: {detail}", ok=False
         )
     try:
-        sudo_install_file(text, PROFILE_PATH)
-        sudo_run(parser, "-r", "-W", str(PROFILE_PATH))
+        sudo_install_file(text, profile_path)
+        sudo_run(parser, "-r", "-W", str(profile_path))
     except Exception as exc:  # noqa: BLE001 - any failure here is non-fatal
         return ProfileOutcome(
             False,
@@ -547,17 +551,17 @@ def install(
             "spawns will fail closed until this is resolved.",
             ok=False,
         )
-    enforced, problem = verify_enforcement(sudo_capture, uid, gid)
+    enforced, problem = verify_enforcement(sudo_capture, uid, gid, profile_name)
     if not enforced:
         return ProfileOutcome(
             True,
-            f"AppArmor profile written to {PROFILE_PATH} and loaded, but "
+            f"AppArmor profile written to {profile_path} and loaded, but "
             f"enforcement was not confirmed ({problem}). Not claiming success.",
             ok=False,
         )
     return ProfileOutcome(
         True,
-        f"AppArmor profile installed at {PROFILE_PATH}, attached to {attachment} "
+        f"AppArmor profile installed at {profile_path}, attached to {attachment} "
         "— grants unprivileged userns to processes executed through the attached "
         "kirocrew launcher path (the service's ExecStart, and any launch that "
         "resolves to a file it matches), and enforcement is confirmed",
@@ -581,7 +585,8 @@ def _administrator_command(parser: str, profile_path: Path, text: str) -> str:
 
 def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
     """What a user whom sudo refused is told where the profile is needed; "" if there is one."""
-    ours = any(map(os.path.lexists, (PROFILE_PATH, LAUNCHER_PROFILE_PATH)))
+    profile_path, profile_name = service_profile(exec_path)
+    ours = any(map(os.path.lexists, (profile_path, launcher_profile(exec_path)[0])))
     if ours or conflicting_attachment(Path(os.path.realpath(exec_path))):
         return ""
     head = (
@@ -591,38 +596,39 @@ def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
     resolved, problem = validate_exec_path(exec_path, expected_uid=expected_uid)
     if resolved is not None:
         attachment = service_attachment(resolved, expected_uid=expected_uid)
-        text = _render_attached_profile(detect_abi(), PROFILE_NAME, attachment, "# By Kiro Crew\n")
+        text = _render_attached_profile(detect_abi(), profile_name, attachment, "# By Kiro Crew\n")
         parser = parser_path() or ""
         valid, problem = validate(parser, text)
         if valid:
             return (
                 f"{head}   An administrator must run this one command (copy all of it):\n\n"
-                f"{_administrator_command(parser, PROFILE_PATH, text)}\n\n"
+                f"{_administrator_command(parser, profile_path, text)}\n\n"
                 "   After that, restart the gateway. Without a service, keep it under tmux or screen."
             )
     return f"{head}   {problem}"
 
 
-def uninstall(sudo_run) -> ProfileOutcome:
-    """Unload and remove the profile. Idempotent, and never raises.
+def uninstall(sudo_run, exec_path: str | None = None) -> ProfileOutcome:
+    """Unload and remove the profile of *exec_path*'s account. Idempotent, and never raises.
 
     Whatever removes the service removes the profile, so a host is left exactly as
     it was found rather than carrying an orphaned grant.
     """
-    if not PROFILE_PATH.exists():
+    profile_path, _name = service_profile(exec_path)
+    if not profile_path.exists():
         return ProfileOutcome(False, "")
     parser = parser_path()
     try:
         if parser is not None:
             # -R unloads; tolerate failure since the file removal is what matters.
-            sudo_run(parser, "-R", str(PROFILE_PATH))
+            sudo_run(parser, "-R", str(profile_path))
     except Exception:  # noqa: BLE001
         logger.warning("Could not unload the AppArmor profile", exc_info=True)
     try:
-        sudo_run("rm", "-f", str(PROFILE_PATH))
+        sudo_run("rm", "-f", str(profile_path))
     except Exception as exc:  # noqa: BLE001
-        return ProfileOutcome(False, f"could not remove {PROFILE_PATH}: {exc}", ok=False)
-    return ProfileOutcome(True, f"AppArmor profile removed from {PROFILE_PATH}")
+        return ProfileOutcome(False, f"could not remove {profile_path}: {exc}", ok=False)
+    return ProfileOutcome(True, f"AppArmor profile removed from {profile_path}")
 
 
 # ── Direct launch (AppImage / desktop app) ────────────────────────────────────
@@ -1174,7 +1180,9 @@ def conflicting_attachment(resolved: Path) -> str | None:
         return None
     for entry in entries:
         try:
-            if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
+            if apparmor_slots.is_profile_of(entry.name, LAUNCHER_PROFILE_NAME):
+                continue
+            if not entry.is_file():
                 continue
             body = entry.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -1184,7 +1192,9 @@ def conflicting_attachment(resolved: Path) -> str | None:
     return None
 
 
-def render_launcher_profile(abi: str | None, exec_path: Path) -> str:
+def render_launcher_profile(
+    abi: str | None, exec_path: Path, profile_name: str = LAUNCHER_PROFILE_NAME
+) -> str:
     """Render the attached profile for a directly launched Kiro Crew.
 
     Same single grant and same ``flags=(unconfined)`` shape as the service
@@ -1216,7 +1226,7 @@ def render_launcher_profile(abi: str | None, exec_path: Path) -> str:
 # will refuse to spawn the agent instead of running it without isolation.
 # `kirocrew sandbox remove-profile` removes it for you.
 """
-    return _render_attached_profile(abi, LAUNCHER_PROFILE_NAME, exec_path, comment)
+    return _render_attached_profile(abi, profile_name, exec_path, comment)
 
 
 def installed_attachment(
@@ -1253,6 +1263,29 @@ def installed_attachment(
     return match.group("path") if match else None
 
 
+def service_profile(exec_path: str | Path | None) -> tuple[Path, str]:
+    """File and name of the service profile of the account *exec_path* belongs to."""
+    return apparmor_slots.own_profile(
+        PROFILE_PATH,
+        PROFILE_NAME,
+        installed_attachment(PROFILE_PATH, PROFILE_NAME),
+        apparmor_slots.program_owner(exec_path),
+    )
+
+
+def launcher_profile(exec_path: str | Path | None) -> tuple[Path, str]:
+    """File and name of the launcher profile of the account *exec_path* belongs to; with
+    no program named, this account's own, or the plain one for root."""
+    if exec_path is None and apparmor_slots.this_account() == 0:
+        return LAUNCHER_PROFILE_PATH, LAUNCHER_PROFILE_NAME
+    return apparmor_slots.own_profile(
+        LAUNCHER_PROFILE_PATH,
+        LAUNCHER_PROFILE_NAME,
+        installed_attachment(),
+        apparmor_slots.program_owner(exec_path),
+    )
+
+
 def service_profile_attachment(
     launcher: str,
     unit_path: Path,
@@ -1274,14 +1307,13 @@ def service_profile_attachment(
     profile. Shared by ``kirocrew doctor`` and the update engine's re-attach
     question.
 
-    *profile_path*/*profile_name* default to the service profile, resolved in
-    the body so a test's ``monkeypatch.setattr(apparmor, "PROFILE_PATH", ...)``
-    applies.
+    *profile_path*/*profile_name* default to the service profile of the account
+    *launcher* belongs to (:func:`service_profile`).
     """
     if profile_path is None:
-        profile_path = PROFILE_PATH
+        profile_path, _name = service_profile(launcher)
     if profile_name is None:
-        profile_name = PROFILE_NAME
+        profile_name = profile_path.name
     attached = installed_attachment(profile_path, profile_name)
     if attached is None:
         return None
@@ -1345,7 +1377,8 @@ def install_launcher(
     if parser is None:  # pragma: no cover - should_install covers this
         return ProfileOutcome(False, "AppArmor profile skipped: parser unavailable")
 
-    text = render_launcher_profile(detect_abi(), resolved)
+    profile_path, profile_name = launcher_profile(resolved)
+    text = render_launcher_profile(detect_abi(), resolved, profile_name)
     valid, detail = validate(parser, text)
     if not valid:
         return ProfileOutcome(
@@ -1357,12 +1390,12 @@ def install_launcher(
     conflict = conflicting_attachment(resolved)
     written = False
     try:
-        sudo_install_file(text, LAUNCHER_PROFILE_PATH)
+        sudo_install_file(text, profile_path)
         written = True
-        sudo_run(parser, "-r", "-W", str(LAUNCHER_PROFILE_PATH))
+        sudo_run(parser, "-r", "-W", str(profile_path))
     except Exception as exc:  # noqa: BLE001 - any failure here is non-fatal
         # An administrator's command replaces no file, so one that is there goes first.
-        old = LAUNCHER_PROFILE_PATH if os.path.lexists(LAUNCHER_PROFILE_PATH) else conflict
+        old = profile_path if os.path.lexists(profile_path) else conflict
         if written:
             advice = ""
         elif old:
@@ -1374,7 +1407,7 @@ def install_launcher(
             advice = (
                 " Without sudo rights, ask an administrator to run this one command (copy "
                 "all of it), then restart the app:\n\n"
-                f"{_administrator_command(parser, LAUNCHER_PROFILE_PATH, text)}\n"
+                f"{_administrator_command(parser, profile_path, text)}\n"
             )
         return ProfileOutcome(
             False,
@@ -1391,18 +1424,18 @@ def install_launcher(
             "claiming one path is ambiguous — remove the older one and re-run."
         )
 
-    enforced, why = verify_enforcement(sudo_capture, uid, gid, LAUNCHER_PROFILE_NAME)
+    enforced, why = verify_enforcement(sudo_capture, uid, gid, profile_name)
     if not enforced:
         return ProfileOutcome(
             True,
-            f"AppArmor profile written to {LAUNCHER_PROFILE_PATH} for {resolved} and "
+            f"AppArmor profile written to {profile_path} for {resolved} and "
             f"loaded, but enforcement was not confirmed ({why}). Not claiming "
             f"success.{suffix}",
             ok=False,
         )
     return ProfileOutcome(
         True,
-        f"AppArmor profile installed at {LAUNCHER_PROFILE_PATH} — grants "
+        f"AppArmor profile installed at {profile_path} — grants "
         f"unprivileged userns to {resolved} only, and enforcement is confirmed. "
         "Restart the app so the kernel applies it at exec time."
         + suffix,
@@ -1410,22 +1443,23 @@ def install_launcher(
 
 
 def uninstall_launcher(sudo_run) -> ProfileOutcome:
-    """Unload and remove the launcher profile. Idempotent, and never raises."""
-    if not LAUNCHER_PROFILE_PATH.exists():
+    """Unload and remove this account's launcher profile. Idempotent, and never raises."""
+    profile_path, _name = launcher_profile(None)
+    if not profile_path.exists():
         return ProfileOutcome(False, "")
     parser = parser_path()
     try:
         if parser is not None:
-            sudo_run(parser, "-R", str(LAUNCHER_PROFILE_PATH))
+            sudo_run(parser, "-R", str(profile_path))
     except Exception:  # noqa: BLE001
         logger.warning("Could not unload the launcher AppArmor profile", exc_info=True)
     try:
-        sudo_run("rm", "-f", str(LAUNCHER_PROFILE_PATH))
+        sudo_run("rm", "-f", str(profile_path))
     except Exception as exc:  # noqa: BLE001
         return ProfileOutcome(
-            False, f"could not remove {LAUNCHER_PROFILE_PATH}: {exc}", ok=False
+            False, f"could not remove {profile_path}: {exc}", ok=False
         )
-    return ProfileOutcome(True, f"AppArmor profile removed from {LAUNCHER_PROFILE_PATH}")
+    return ProfileOutcome(True, f"AppArmor profile removed from {profile_path}")
 
 
 def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
@@ -1438,8 +1472,10 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     """
     if not apparmor_is_active() or not userns_restricted():
         return (True, "this host does not restrict unprivileged user namespaces")
-    attached = installed_attachment()
     target = exec_path or default_exec_path()
+    attached = installed_attachment(*launcher_profile(target))
+    if attached is None and not target:
+        attached = installed_attachment()
     if attached is None:
         if not target:
             return (

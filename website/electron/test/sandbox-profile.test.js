@@ -121,7 +121,11 @@ describe("describeSandboxProfileNeed", () => {
   // The label the kernel gave this process is the one proof that the profile
   // applies: a file in /etc/apparmor.d may name a path the app has moved from.
   it("says nothing once this launch runs under the launcher profile", () => {
-    for (const label of ["kirocrew-launcher (unconfined)\n", "kirocrew-launcher (enforce)\n"]) {
+    for (const label of [
+      "kirocrew-launcher (unconfined)\n",
+      "kirocrew-launcher (enforce)\n",
+      "kirocrew-launcher-1001 (unconfined)\n",
+    ]) {
       assert.equal(describeSandboxProfileNeed({ ...restricted, readLabel: () => label }), null);
     }
   });

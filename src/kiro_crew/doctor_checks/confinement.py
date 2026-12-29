@@ -187,11 +187,14 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
       to verify — NOT a claim that the sandbox works, and NOT counted as an
       issue.
     """
-    if not cli_doctor.apparmor.PROFILE_PATH.is_file():
+    service = cli_doctor.service_linux
+    launcher = service.service_attach_path(service.kirocrew_bin())
+    profile_path, profile_name = cli_doctor.apparmor.service_profile(launcher)
+    if not profile_path.is_file():
         print(f"  backend:     ❌ none — {reason}")
         render._print_wrapped(
             f"This host restricts unprivileged user namespaces and the "
-            f"{cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is not installed, so no context "
+            f"{profile_name} AppArmor profile is not installed, so no context "
             f"on this host can build the sandbox. Run `kirocrew service install` to "
             f"install the profile and confine the gateway service with it. If something "
             f"has to stop first, the command says what and how."
@@ -200,25 +203,23 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
         return
 
     confinement = _process_apparmor_confinement()
-    if confinement and confinement.split(" ")[0] == cli_doctor.apparmor.PROFILE_NAME:
+    if confinement and confinement.split(" ")[0] == profile_name:
         # The one context that SHOULD be able to build the sandbox refused to:
         # this is a genuine fault, not a vantage-point artifact.
         print(f"  backend:     ❌ broken — {reason}")
         render._print_wrapped(
-            f"This process already runs confined by {cli_doctor.apparmor.PROFILE_NAME}, which "
+            f"This process already runs confined by {profile_name}, which "
             f"should grant user namespaces, yet the probe still failed. Re-run "
             f"`kirocrew service install` to re-render and reload the profile."
         )
         issues.append("sandbox: probe failed under the AppArmor profile")
         return
 
-    if not _service_profile_applies(
-        cli_doctor.apparmor.PROFILE_PATH, cli_doctor.apparmor.PROFILE_NAME
-    ):
+    if not _service_profile_applies(profile_path, profile_name):
         print(f"  backend:     ❌ none — {reason}")
         # A shared drop-in (`service.d`) is not named: its line may confine other services.
         render._print_wrapped(
-            f"The {cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is installed, but it is not "
+            f"The {profile_name} AppArmor profile is installed, but it is not "
             f"attached to the kirocrew launcher script this host currently resolves — "
             f"or the systemd unit still carries the retired `AppArmorProfile=` "
             f"directive, which silently overrides a path attachment (#3463). Either "
@@ -233,7 +234,7 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
     # success claim either.
     print("  backend:     ⏭  cannot be verified from this shell")
     render._print_wrapped(
-        f"The {cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is installed and attached to "
+        f"The {profile_name} AppArmor profile is installed and attached to "
         f"the kirocrew launcher script this host resolves, but this process was not "
         f"invoked through that exact path (or this shell is otherwise unconfined) — "
         f"so this probe cannot confirm the service's confinement from here no matter "

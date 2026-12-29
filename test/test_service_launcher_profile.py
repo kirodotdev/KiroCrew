@@ -34,6 +34,16 @@ posix_only = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_profile_of_another_account(monkeypatch):
+    """The plain profile names, whatever this host's own /etc/apparmor.d holds."""
+    from kiro_crew.service import apparmor_slots
+
+    monkeypatch.setattr(
+        apparmor_slots, "own_profile", lambda shared, name, _attached, _uid: (shared, name)
+    )
+
+
 def _trust_ancestors_above(monkeypatch, base, *, extra=None, tight=False):
     """Pin ancestor owners while preserving fixture ownership and permission bits.
 
@@ -842,7 +852,7 @@ class TestLauncherStatusTellsTheTruth:
         from kiro_crew.service import apparmor as aa
 
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: None)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: None)
 
         ok, detail = aa.launcher_status("/home/u/Apps/kirocrew.AppImage")
 
@@ -854,7 +864,7 @@ class TestLauncherStatusTellsTheTruth:
         from kiro_crew.service import apparmor as aa
 
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: None)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: None)
         monkeypatch.setattr(aa, "default_exec_path", lambda: None)
 
         ok, detail = aa.launcher_status(None)
@@ -869,7 +879,7 @@ class TestLauncherStatusTellsTheTruth:
         app = durable_dir / "kirocrew.AppImage"
         app.write_text("#!/bin/sh\n")
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: "/old/place/kirocrew.AppImage")
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: "/old/place/kirocrew.AppImage")
 
         ok, detail = aa.launcher_status(str(app))
 
@@ -900,7 +910,7 @@ class TestLauncherStatusTellsTheTruth:
         elif left == "the app":
             attached.write_text("#!/bin/sh\n")
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: str(attached))
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: str(attached))
         monkeypatch.setattr(aa, "default_exec_path", lambda: None)
 
         ok, detail = aa.launcher_status(None)
@@ -923,7 +933,8 @@ class TestLauncherStatusTellsTheTruth:
         own_path = SimpleNamespace(**{**vars(os.path), "realpath": realpath})
         monkeypatch.setattr(aa, "os", SimpleNamespace(**{**vars(os), "path": own_path}))
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: str(durable_dir.resolve() / name))
+        attached = str(durable_dir.resolve() / name)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: attached)
         monkeypatch.setattr(aa, "default_exec_path", lambda: None)
 
         assert aa.launcher_status(None)[0] is True
@@ -934,7 +945,7 @@ class TestLauncherStatusTellsTheTruth:
         app = durable_dir / "kirocrew.AppImage"
         app.write_text("#!/bin/sh\n")
         self._restricted(monkeypatch, aa)
-        monkeypatch.setattr(aa, "installed_attachment", lambda: str(app.resolve()))
+        monkeypatch.setattr(aa, "installed_attachment", lambda *_a: str(app.resolve()))
 
         ok, detail = aa.launcher_status(str(app))
 
