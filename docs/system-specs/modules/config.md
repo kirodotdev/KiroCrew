@@ -333,7 +333,10 @@ seals these files, both serve the endorsed copy whenever the on-disk bytes diffe
 before the merge, so an unrelated save cannot re-endorse a tampered file. They compare their
 normalized read (one leading byte-order mark dropped, universal newlines), and a copy equal to the
 file once normalized the same way is the same file, so a restored file saved with a byte-order mark
-or CRLF is not an outside edit. Under enforcement the
+or CRLF is not an outside edit. A read beside a save can pair the old file with the new copy; the
+warning "is not the gateway's own write" is then not logged, because the note of the save names those
+bytes or a second read agrees (`_own_save_underway`), and the bytes served are the endorsed ones either
+way. Under enforcement the
 store fails closed: a failed copy write keeps the previous copy and aborts the save before
 publishing, a failed publish restores the prior copy (when that restore fails too, the process
 keeps answering the prior copy while the file still holds the unpublished bytes, so the next
@@ -1837,7 +1840,11 @@ kirocrew config set agent.log_level debug
 
 Both forms check the dotted key (`_refuse_unknown_key`): a key the
 loaded config does not hold and the schema does not declare exits 1 with
-`Unknown key` before anything is written. The check matters most for `--local`:
+`Unknown key` before anything is written. The keys code reads from the raw `config.json`
+and no section declares (`_SECTION_KEYS_READ_FROM_THE_FILE`: `agent.kiro_hooks`,
+`agent.kiro_hooks_autoimport`, `agent.kiro_hooks_dir`) exit 1 too, naming
+`kirocrew config edit`, which also endorses the saved file where hand edits wait for review.
+The check matters most for `--local`:
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member

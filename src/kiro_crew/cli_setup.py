@@ -410,6 +410,7 @@ def _setup_impl(
         install_agent,
     )
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.host_import_ledger import RecordFilesBlocked  # imports agent
     from kiro_crew.unusable_agent_settings import unusable_settings_files
 
     if electron_only:
@@ -458,6 +459,8 @@ def _setup_impl(
     wrote_out: list[bool] = []
     try:
         agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except RecordFilesBlocked as exc:
+        sys.exit(f"  ❌ Agent config not written: {exc}, then run this command again.")
     except CrewConfigUnreadable as exc:
         # No spec to keep: nothing is installed until the file is fixed.
         print(f"  ❌ Agent config not installed: {exc}. Then run this command again.")

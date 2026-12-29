@@ -187,18 +187,32 @@ def test_wake_reason_reads_only_agent_initiated_chunks():
     assert jobs.wake_reason(chunk()) is None
 
 
+_HEX = "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize(
+    ("key", "backend", "decision"),
+    [
+        # A pooled KAS session stated jobs off for no session key; a plain chat
+        # cold-starts so its own start states them on.
+        ("chat-1", "kas", "bypass_kas_jobs"),
+        # An API turn gets no jobs, but its result tool is on its own session's list only.
+        (f"resp-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-g-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-r-{_HEX}", "kas", "bypass_one_turn"),
+        (f"oai-chatcmpl-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-{_HEX}", "claude", "bypass_one_turn"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
-    # A pooled KAS session stated jobs off for no session key; a plain chat
-    # cold-starts so its own start states them on.
+async def test_a_chat_the_warm_pool_cannot_serve_skips_it(monkeypatch, key, backend, decision):
     from test_aws_project_profiles import _cfg, _recording_factory
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session import SessionManager
 
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     cfg = _cfg({}, pool_size=2)
-    cfg.agent.acp_backend = ACP_BACKEND_KAS
+    cfg.agent.acp_backend = backend
     manager = SessionManager(cfg, provider_factory=_recording_factory([]))
     claim = AsyncMock(return_value=None)
     manager._drain_and_claim = claim
@@ -206,10 +220,10 @@ async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
     decisions: list[str] = []
     manager._record_pool_decision = lambda decision, _key: decisions.append(decision)
     try:
-        await manager.get_or_create("dashboard:chat-1")
+        await manager.get_or_create(f"dashboard:{key}")
     finally:
         await manager.close_all()
-    assert decisions == ["bypass_kas_jobs"]
+    assert decisions == [decision]
     assert claim.await_count == 0
 
 

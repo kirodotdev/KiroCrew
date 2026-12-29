@@ -1231,10 +1231,10 @@ describe('KasLoginGate', () => {
     expect(screen.getAllByText(sentence)).toHaveLength(1)
   }
 
-  it('says plainly that an account with no Kiro profile cannot run chats', async () => {
+  it('tells a company sign-in with no Kiro profile to ask the administrator', async () => {
     await companySsoPollAnswers('no_kiro_profile')
     await expectCodedProblem(
-      "This account has no Kiro profile, so it can't run chats. Sign in with an account that has a Kiro subscription.",
+      "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats.",
     )
     // The provider list stays one click away for switching method.
     fireEvent.click(screen.getByRole('button', { name: 'Use a different sign-in' }))

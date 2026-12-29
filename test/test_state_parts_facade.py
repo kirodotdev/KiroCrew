@@ -671,6 +671,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_rejection_reasons": ("value", "{}"),
     "_deferred_approvals": ("value", "{}"),
     "_late_answers": ("value", "{}"),
+    "_card_answers_out": ("value", "0"),
     "_responsive": ("value", "None"),
     "_resumed_count": ("value", "0"),
     "_revived_by": ("value", "''"),

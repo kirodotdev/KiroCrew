@@ -205,3 +205,35 @@ async def test_a_work_account_sign_in_gives_way_to_one_that_landed_in_its_lookup
     await _get(begun["port"], "/oauth/callback", {"code": "c", "state": idp_state})
     _builder_id_stays(store, await _poll_until_terminal(service, begun["login_id"]), landed)
     assert store.load("external_idp") is None
+
+
+@pytest.mark.parametrize("lands_during", ["lookup", "wait"])
+@pytest.mark.asyncio
+async def test_a_work_account_pick_gives_way_to_a_newer_sign_in(
+    tmp_path, loopback_shape, monkeypatch, lands_during  # noqa: F811
+):
+    """A Work account that lists several profiles waits for a pick. Builder ID lands
+    during the lookup or during that wait, so the later pick stores nothing."""
+    store = TokenStore(tmp_path)
+    profiles = [
+        {"arn": f"arn:aws:codewhisperer:us-east-1:1:profile/{n}", "profileName": n} for n in "AB"
+    ]
+    session = _happy_session()
+    session._posts[1]._payload = {"profiles": profiles}
+    service = KasLoginService(store, session=session)
+    begun = await service.begin_loopback("external_idp", region="us-east-1")
+    if lands_during == "lookup":
+        landed = _land_builder_id_during_the_lookup(store, monkeypatch)
+    state = _query(begun["auth_url"])["state"]
+    _, location = await _get(begun["port"], "/signin/callback", _portal_leg(state))
+    idp_state = _query(location)["state"]
+    await _get(begun["port"], "/oauth/callback", {"code": "c", "state": idp_state})
+    offered = await _poll_until_terminal(service, begun["login_id"])
+    assert offered["status"] == "choose_profile"
+    if lands_during == "wait":
+        store.bump_signin_generation()
+        store.save(_builder_id())
+        landed = ["builder_id"]
+    picked = await service.poll_device(begun["login_id"], profiles[1]["arn"])
+    _builder_id_stays(store, picked, landed)
+    assert store.load("external_idp") is None

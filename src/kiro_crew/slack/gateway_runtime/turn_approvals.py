@@ -377,6 +377,7 @@ def _interactive_approval(
             )
 
         from kiro_crew.subagent_backend_guards import guard_hold_in
+        from kiro_crew.subagent_manager.admission.spawn_preview import whole_text
 
         # A start held for a backend guard: a bulk Trust or YOLO change is not a
         # person's answer to it, and its card offers a one-time answer only.
@@ -837,7 +838,7 @@ def _interactive_approval(
                             approval_id,
                             source,
                             event.title,
-                            tool_input=event.tool_input,
+                            tool_input=event.tool_input or whole_text(),
                             tool_purpose=stated_reason(event),
                             slot=prompt_slot,
                             is_background=is_background,
@@ -939,7 +940,7 @@ def _interactive_approval(
                     approval_id,
                     source,
                     event.title,
-                    tool_input=event.tool_input,
+                    tool_input=event.tool_input or whole_text(),
                     tool_purpose=stated_reason(event),
                     slot=prompt_slot,
                     is_background=is_background,
