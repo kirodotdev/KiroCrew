@@ -6346,7 +6346,10 @@ so absence clears it.
   the dequeue, because a close can begin during the drain's own reads. The turn a
   close cuts off therefore writes no row for the next message and starts no turn for
   it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
-  waiting under the same rule as a gateway restart. That save keeps no cron result,
+  waiting under the same rule as a gateway restart. The queue's own save for a message
+  queued right before the close can commit while the archive runs, and the archive is
+  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when that is why it was refused. That save keeps no cron result,
   webhook message or app message, and no typed or Bot's message past its size and count
   bounds. Each message still queued that the saved queue does not hold rings the bell
   once, with its whole text, cut into several notes when it is longer than one note
@@ -6367,6 +6370,10 @@ so absence clears it.
     order. A message that needs more than its share is cut at its end, and its first note
     starts by saying how many characters are missing. When more messages wait than there
     are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
   - The check for a permanent delete is the last wait before the notes are pushed, so a
     chat deleted by then rings nothing. A slot that went back into the table rings
     nothing either.
