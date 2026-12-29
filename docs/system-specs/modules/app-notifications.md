@@ -213,7 +213,8 @@ chat kinds.
 **A recorded question** (`crew_work.person_asks_of`) is on the asker's slot row as `person_asks`, for a
 conductor, a conductor another chat opened and a Bot's thread: the Board's own test
 (`awaits_person`), redacted, the longest wait first; an app token's rows never carry the field
-(`ws_event_scope._PERSON_ONLY_SLOT_KEYS`). The bell lists it while the
+(`ws_event_scope._PERSON_ONLY_SLOT_KEYS`). Every open board is followed (`crew_work.follow`), however
+many Bots are open: a board left out would hide its question. The bell lists it while the
 question stands, also after later turns replaced the reply that passed it on. It is not listed
 while its worker runs again or has a tool approval open, nor for a Crew Mode worker whose
 conductor is open. When the chat's newest reply offers the same labels, the two are one item, the
