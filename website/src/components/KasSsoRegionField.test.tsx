@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import KasSsoRegionField from './KasSsoRegionField'
@@ -59,12 +59,40 @@ describe('KasSsoRegionField', () => {
     render(<Form />)
     typeUrl(GOVCLOUD)
     await userEvent.click(field())
+    await userEvent.type(screen.getByPlaceholderText('Search or type a Region'), 'us-gov-east-1')
     await userEvent.click(screen.getByRole('option', { name: /us-gov-east-1/ }))
     expect(field()).toHaveTextContent('us-gov-east-1')
     expect(note()).toHaveTextContent('Only if your admin gave you one.')
+    await userEvent.click(field())
+    expect(screen.getByPlaceholderText('Search or type a Region')).toHaveValue('')
+    await userEvent.click(screen.getByLabelText('url'))
     typeUrl(NAMED)
     expect(field()).toHaveTextContent('us-gov-east-1')
     expect(screen.getByTestId('sent')).toHaveTextContent('us-gov-east-1')
+  })
+
+  it.each([
+    ['Tab', () => userEvent.keyboard('{Tab}')],
+    ['Shift+Tab', () => userEvent.keyboard('{Shift>}{Tab}{/Shift}')],
+    ['Escape in the search box', () => userEvent.keyboard('{Escape}')],
+    ['Escape on an option', () => userEvent.keyboard('{ArrowDown}{Escape}')],
+    ['click outside', () => userEvent.click(screen.getByLabelText('url'))],
+    ['focus outside', () => act(() => screen.getByLabelText('url').focus())],
+    ['click the trigger', () => userEvent.click(field())],
+  ] as const)('discards an abandoned search after %s', async (_name, close) => {
+    render(<Form />)
+    typeUrl('https://ssoins-0123456789abcdef.portal.eu-west-1.app.aws')
+    await userEvent.click(field())
+    await userEvent.type(screen.getByPlaceholderText('Search or type a Region'), 'Oregon')
+    expect(screen.getByRole('option', { name: /us-west-2/ })).toBeInTheDocument()
+    await close()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.click(field())
+    expect(screen.getByPlaceholderText('Search or type a Region')).toHaveValue('')
+    await userEvent.keyboard('{Enter}')
+    expect(field()).toHaveTextContent('eu-west-1')
+    expect(screen.getByTestId('sent')).toBeEmptyDOMElement()
+    expect(note()).toHaveTextContent("Filled in from the URL. Change it if it's wrong.")
   })
 
   it('keeps a Region the form opened with', () => {
@@ -92,6 +120,7 @@ describe('KasSsoRegionField', () => {
     render(<><Form errorId="err" /><p id="err">Bad Region.</p></>)
     typeUrl(NAMED)
     expect(field()).toHaveAttribute('aria-invalid', 'true')
+    expect(field()).toHaveClass('aria-invalid:border-danger')
     expect(field()).toHaveAccessibleDescription("Filled in from the URL. Change it if it's wrong. Bad Region.")
   })
 })

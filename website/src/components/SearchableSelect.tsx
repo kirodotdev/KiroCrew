@@ -163,17 +163,17 @@ export default function SearchableSelect({
     return rows
   }, [options, filter, customValueOption])
 
-  // Radix returns focus to the trigger itself on close, so this only has to
-  // flip the state; keeping the name matches the hook's contract.
-  const closeToTrigger = useCallback(() => setOpen(false), [])
+  // Radix handles focus on close; every closing path discards the search.
+  const closeToTrigger = useCallback(() => {
+    setOpen(false)
+    setFilter('')
+  }, [])
 
   const choose = useCallback((opt: SearchableSelectOption) => {
     if (opt.disabled) return
     onChange(opt.value)
-    setOpen(false)
-    // Closing here skips onOpenChange, which clears the filter on every other close.
-    setFilter('')
-  }, [onChange])
+    closeToTrigger()
+  }, [onChange, closeToTrigger])
 
   const { onListKeyDown } = useListboxKeyboard({
     open,
@@ -211,7 +211,7 @@ export default function SearchableSelect({
   return (
     <Popover
       open={open}
-      onOpenChange={o => { setOpen(o); if (!o) setFilter('') }}
+      onOpenChange={o => { if (o) setOpen(true); else closeToTrigger() }}
       modal={modal}
     >
       <PopoverTrigger

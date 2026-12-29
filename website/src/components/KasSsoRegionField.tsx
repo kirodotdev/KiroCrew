@@ -63,7 +63,7 @@ export default function KasSsoRegionField({ startUrl, region, onRegion, errorId 
         onChange={onRegion}
         searchPlaceholder={i18nT('components.kasLogin.sso_region_search')}
         customValueOption={typed => ({ label: i18nT('components.kasLogin.sso_region_use_typed', { region: typed }) })}
-        className="mt-1 rounded-lg bg-bg text-[13px] text-text-strong aria-invalid:border-danger"
+        className="mt-1"
       />
       {/* One live region for both lines: a Region that appears while the URL is typed is announced. */}
       <p id={FROM_URL_ID} role="status" className="mt-1 text-[12px] leading-relaxed text-muted" data-testid="kas-login-sso-region-note">
