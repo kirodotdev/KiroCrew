@@ -4,7 +4,7 @@
  * is confirmed first, and a cancelled or refused pick leaves the old one showing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 const mockApi = vi.hoisted(() => ({
   kirocrewConfig: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
 import { ApiError } from '../api/apiError'
 import type { CrewmateHarnessReadout } from '../api/client'
-import { openDefaultMenu, pickDefault, probeRow, row, schemaWith, wrap } from './AgentBackendTabTestUtils'
+import { openDefaultMenu, pickDefault, probeRow, row, schemaWith, wrap, wrapWithClient } from './AgentBackendTabTestUtils'
 
 const bot = (name: string, over: Record<string, unknown> = {}) =>
   ({ name, slug: name, slot_key: '', running: false, model: '', ...over })
@@ -139,10 +139,14 @@ describe('Default harness', () => {
   it.each([[true, false], [false, true]])('with a key signing Kiro Agent in: %s, says signed out: %s', async (keyInUse, said) => {
     mockApi.kasLoginStatus.mockResolvedValue({ authenticated: false })
     mockApi.kasBundleStatus.mockResolvedValue({ api_key_in_use: keyInUse })
-    await ready()
-    await waitFor(() => expect(mockApi.kasBundleStatus).toHaveBeenCalled())
+    const { qc } = wrapWithClient()
+    await screen.findByTestId('bot-row-atlas')
+    // Two reads in a row: the engine is asked only once the sign-in read says "signed out".
+    await waitFor(() => expect(qc.getQueryState(['kas-bundle'])?.status).toBe('success'), { timeout: 5000 })
     openDefaultMenu()
-    await waitFor(() => expect(screen.queryAllByText('Not signed in to Kiro.')).toHaveLength(said ? 1 : 0))
+    // The page reads that answer in the same notification, so one flush settles both cases.
+    await act(async () => {})
+    expect(screen.queryAllByText('Not signed in to Kiro.')).toHaveLength(said ? 1 : 0)
   })
 
   it('jumps to the setup list from the link and from the last menu row, with the focus', async () => {

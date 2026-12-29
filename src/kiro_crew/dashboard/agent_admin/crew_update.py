@@ -493,7 +493,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # A re-sent stored value is not judged unless the harness moves; the locked
     # check below repeats this against the record it writes.
     prior = None
-    if "model" in body or "worker_model" in body:
+    if "model" in body or "worker_model" in body or pending_backend is not None:
         prior = (await asyncio.to_thread(KiroCrewConfig.load)).agents.get(name)
     # The Bot's harness can depend on its files on disk; read that answer fresh,
     # off the loop, before any model below is judged on it.
@@ -525,6 +525,26 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": pending_reason, "code": "invalid_worker_model"}, status=400
             )
+    # The locked check judges the stored models on a harness move, so read their
+    # evidence too. While it is being re-read a stored model is neither served nor
+    # refused, so the save waits: a refusal would tell the caller to clear it.
+    if prior is not None and pending_backend is not None and prior_moves:
+        from kiro_crew.dashboard.handlers.core import _ROLE_PIN_REVALIDATING
+
+        for field in ("model", "worker_model"):
+            if field in body:
+                continue
+            stored_reason = await _revalidate_crew_pin(
+                getattr(prior, field),
+                request,
+                for_workers=field == "worker_model",
+                crew=name,
+                acp_backend=pending_backend,
+            )
+            if stored_reason == _ROLE_PIN_REVALIDATING:
+                return web.json_response(
+                    {"error": stored_reason, "code": "model_list_revalidating"}, status=503
+                )
     harness_changed = False
     harness_refreshed = False
     from kiro_crew.dashboard.bot_chat_follow import (
