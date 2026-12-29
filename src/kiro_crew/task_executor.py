@@ -10,7 +10,7 @@ import asyncio
 import functools
 import logging
 import time as _time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
@@ -460,6 +460,7 @@ async def execute_single_task(
                     logger.debug("Git revert before retry failed", exc_info=True)
             hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
+            before = await git_coord.head_sha(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -475,15 +476,14 @@ async def execute_single_task(
                 **_exec_kw,
             )
             if success and run.branch_name:
-                try:
+                with suppress(Exception):
                     await git_coord.commit_step(run, task)
-                except Exception:
-                    pass
-                if await git_coord.step_changed_nothing(run, task):
-                    # Rejected, and nothing on the branch to show for the re-run: it passes
-                    # only when the reviewer finds the task done in the files as they are.
+                if await git_coord.unchanged_since(run, before):
+                    # The reviewer has to find the task done in the files as they are.
                     task.status = TaskStatus.FAILED
-                    success = await self_review(run, task, sessions, agent, session_key, ctx=ctx)
+                    success = await self_review(
+                        run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
+                    )
                     if not success:
                         task.resume_hint = hint
                         review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
@@ -1737,6 +1737,7 @@ async def self_review(
     *,
     ctx: "ContextBuilder | None" = None,
     commit_failed: bool = False,
+    need_verdict: bool = False,
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
@@ -1764,6 +1765,7 @@ async def self_review(
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
         ignored = [] if diff.strip() else await git_coord.ignored_paths(run)
+        task.ignored_output = git_coord.asks_for_ignored(task, ignored)
         prompt = step_review_prompt(task, diff, ignored)
 
         client, *_ = await sessions.open_task_session(
@@ -1830,7 +1832,7 @@ async def self_review(
         if unfinished is not None:
             raise unfinished
         verdict = result or {}
-        if unexplained and "ok" not in verdict:
+        if (unexplained or need_verdict) and "ok" not in verdict:
             raise ValueError("no verdict on a step that changed nothing")
         ok = verdict.get("ok", True)
         # The reviewer can quote a secret from the diff, and task.error is shown and saved.

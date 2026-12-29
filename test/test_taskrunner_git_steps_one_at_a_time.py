@@ -24,6 +24,7 @@ from conftest import requires_git
 from kiro_crew import context as context_mod
 from kiro_crew import git_coord, task_executor
 from kiro_crew.task_executor import build_task_prompt
+from kiro_crew.task_reporter import format_completion_summary
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 
 Turn = Callable[[Step], Awaitable[None]]
@@ -173,10 +174,12 @@ async def test_a_step_that_leaves_a_tag_checked_out_is_not_taken_for_one_that_ch
 
 @requires_git
 @pytest.mark.asyncio
-async def test_the_reviewer_is_told_which_files_go_away_with_the_worktree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_file_git_ignores_is_not_lost_when_the_step_was_asked_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool
 ) -> None:
-    run = await _git_run(tmp_path, Step(index=1, title="report", description="out/report.txt"))
+    text = "Write out/report.txt" if asked else "Read seed.txt without a change"
+    run = await _git_run(tmp_path, Step(index=1, title="report", description=text))
     exclude = Path(run.repo_root) / ".git" / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     exclude.write_text("out/\n")
@@ -188,7 +191,10 @@ async def test_the_reviewer_is_told_which_files_go_away_with_the_worktree(
     prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
 
     assert "deleted when the run ends:\n- out/\n" in prompts[0]
+    assert run.tasks[0].status is StepStatus.PASSED
+    assert ("git ignores a file" in format_completion_summary(run)) is asked
     await git_coord.finalize(run)
+    assert (Path(run.worktree_path) / "out" / "report.txt").exists() is asked
 
 
 @requires_git
@@ -263,6 +269,58 @@ async def test_a_re_run_that_makes_nothing_passes_only_when_the_reviewer_agrees(
 
 @requires_git
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second", [{"ok": True}, {"ok": False, "issue": "no test"}, {}])
+async def test_a_commit_of_the_first_attempt_does_not_hide_a_re_run_that_made_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: dict
+) -> None:
+    """The agent's own commit stays when the runner's is taken back."""
+    step = Step(index=1, title="add a and its test", description="a.txt, test_a.txt")
+    run = await _git_run(tmp_path, step)
+    turns: list[int] = []
+
+    async def turn(_step: Step) -> None:
+        turns.append(1)
+        if len(turns) == 1:
+            (Path(run.work_dir) / "a.txt").write_text("made")
+            await git_coord._git(run.work_dir, "add", "-A")
+            await git_coord._git(run.work_dir, "commit", "-m", "a")
+            (Path(run.work_dir) / "test_a.txt").write_text("made")
+
+    def judge(prompt: str) -> dict:
+        return {"ok": False, "issue": "wrong"} if "+++ b/test_a.txt" in prompt else second
+
+    prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
+
+    assert len(turns) == 2 and len(prompts) == 2
+    assert "+++ b/a.txt" in prompts[1]
+    assert step.status is (StepStatus.PASSED if second.get("ok") else StepStatus.FAILED)
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_re_run_that_only_detaches_head_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = Step(index=1, title="write a", description="a.txt")
+    run = await _git_run(tmp_path, step)
+    turns: list[int] = []
+
+    async def turn(_step: Step) -> None:
+        turns.append(1)
+        if len(turns) == 1:
+            (Path(run.work_dir) / "a.txt").write_text("made")
+        else:
+            await git_coord._git(run.work_dir, "checkout", "--detach")
+
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": False, "issue": "wrong"})
+
+    assert len(turns) == 2 and step.status is StepStatus.FAILED
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
 async def test_a_rejected_commit_that_holds_a_passed_steps_work_is_not_taken_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -282,14 +340,19 @@ async def test_a_rejected_commit_that_holds_a_passed_steps_work_is_not_taken_bac
             hook.unlink(missing_ok=True)
             (Path(run.work_dir) / "b.txt").write_text("made")
 
+    of_two: list[str] = []
+
     def judge(prompt: str) -> dict:
-        return {"ok": "task 'write b'" not in prompt, "issue": "a.txt does not belong here"}
+        if "task 'write b'" in prompt:
+            of_two.append(prompt)
+        return {"ok": len(of_two) != 1, "issue": "a.txt does not belong here"}
 
     await _execute(monkeypatch, tmp_path, run, turn, judge)
 
     assert [one.status, two.status] == [StepStatus.PASSED, StepStatus.PASSED]
     assert {"a.txt", "b.txt"} <= await _branch_files(run)
     assert "a.txt does not belong here" in two.resume_hint
+    assert len(of_two) == 2, "its re-run had nothing to add, so the reviewer is asked again"
     await git_coord.finalize(run)
 
 

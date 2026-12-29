@@ -258,6 +258,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                             # Written only when set: a passed step's work that no
                             # commit took keeps the worktree after a restart too.
                             **({"uncommitted_work": True} if t.uncommitted_work else {}),
+                            **({"ignored_output": True} if t.ignored_output else {}),
                             "verification": t.verification,
                         }
                         for t in run.tasks
@@ -475,6 +476,7 @@ def _load_runs(self: TaskRunner) -> None:
                     resume_hint=t.get("resume_hint", ""),
                     superseded=t.get("superseded", False) is True,
                     uncommitted_work=t.get("uncommitted_work") is True,
+                    ignored_output=t.get("ignored_output") is True,
                     verification=str(t.get("verification", "")),
                     attempts=t.get("attempts", 1),
                     depends_on=t.get("depends_on", []),

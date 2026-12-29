@@ -211,7 +211,8 @@ class TestScenarioReviewRetryNoSecondReview:
         ):
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
-            mock_git.step_changed_nothing = AsyncMock(return_value=False)
+            mock_git.head_sha = AsyncMock(return_value="tip")
+            mock_git.unchanged_since = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, step, "hk")
 
         # Review called once (failed), then retry succeeded — no second review
@@ -652,7 +653,8 @@ class TestScenarioGitCommitNoChanges:
         ):
             mock_git.commit_step = AsyncMock(return_value="")  # no changes
             mock_git.revert_step = AsyncMock()
-            mock_git.step_changed_nothing = AsyncMock(return_value=True)
+            mock_git.head_sha = AsyncMock(return_value="tip")
+            mock_git.unchanged_since = AsyncMock(return_value=True)
 
             passed = await runner._execute_single_task(run, step, "hk")
 
@@ -860,6 +862,7 @@ class TestScenarioReviewRetryAlsoFails:
         ):
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
+            mock_git.head_sha = AsyncMock(return_value="tip")
             result = await runner._execute_single_task(run, step, "hk")
 
         assert not result

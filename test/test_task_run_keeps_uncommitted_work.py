@@ -385,14 +385,16 @@ def test_the_mark_survives_a_restart_and_is_left_out_when_unset(tmp_path: Path) 
     run.tasks = _two_steps()
     for step in run.tasks:
         step.status = StepStatus.PASSED
-    run.tasks[0].uncommitted_work = True
+    run.tasks[0].uncommitted_work = run.tasks[0].ignored_output = True
     runner._runs[run.task_id] = run
     runner._persist_runs()
 
     rows = json.loads(runner._runs_path().read_text(encoding="utf-8"))
     details = rows[0]["task_details"]
     assert details[0].get("uncommitted_work") is True
-    assert "uncommitted_work" not in details[1]
+    assert details[0].get("ignored_output") is True
+    assert "uncommitted_work" not in details[1] and "ignored_output" not in details[1]
     reloaded = TaskRunner(sessions=MagicMock(), auto_test=False, work_dir=tmp_path)
     reloaded._load_runs()
     assert [t.uncommitted_work for t in reloaded._runs["kept"].tasks] == [True, False]
+    assert [t.ignored_output for t in reloaded._runs["kept"].tasks] == [True, False]

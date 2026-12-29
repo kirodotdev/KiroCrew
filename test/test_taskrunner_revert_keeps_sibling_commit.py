@@ -265,6 +265,8 @@ async def test_a_rejected_steps_rerun_is_told_whether_its_work_was_undone(
         return True
 
     async def fake_self_review(_run, task, *_a, **_k) -> bool:
+        if len(hints) == 2:  # the re-run made nothing, so the reviewer is asked again
+            return True
         await _commit(run, 2, sibling_edits, "step 2")  # on top of the step under review
         task.error = "review: a.txt is wrong"
         return False

@@ -188,15 +188,25 @@ def _commit_lock(run: Project) -> asyncio.Lock:
     return lock
 
 
-async def mark_step_start(run: Project, step: Task) -> None:
-    """Record in ``step.start_sha`` where the run's branch is before *step* begins."""
-    step.start_sha = ""
+async def head_sha(run: Project) -> str:
+    """The commit checked out in the run's own worktree, "" when that cannot be told."""
     if not run.branch_name or not _git_runs_in_own_worktree(run):
-        return
+        return ""
     try:
-        step.start_sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+        return (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     except Exception:
         logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+        return ""
+
+
+async def mark_step_start(run: Project, step: Task) -> None:
+    """Record in ``step.start_sha`` where the run's branch is before *step* begins."""
+    step.start_sha = await head_sha(run)
+
+
+async def unchanged_since(run: Project, sha: str) -> bool:
+    """True when ``HEAD`` is still *sha* and the run's worktree lists no change."""
+    return bool(sha) and await head_sha(run) == sha and not await _worktree_has_changes(run)
 
 
 async def step_changed_nothing(run: Project, step: Task) -> bool:
@@ -206,17 +216,14 @@ async def step_changed_nothing(run: Project, step: Task) -> bool:
     and when the step left another branch or a detached ``HEAD`` checked out: the next
     step's commit would miss the run's branch.
     """
-    if not step.start_sha or step.commit_sha or not _git_runs_in_own_worktree(run):
+    if step.commit_sha or not await unchanged_since(run, step.start_sha):
         return False
     try:
-        head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
         ref = (await _git(run.work_dir, "symbolic-ref", "HEAD")).strip()
     except Exception:
-        logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+        logger.debug("no branch is checked out in %s", run.work_dir, exc_info=True)
         return False
-    if head != step.start_sha or ref != f"refs/heads/{run.branch_name}":
-        return False
-    return not await _worktree_has_changes(run)
+    return ref == f"refs/heads/{run.branch_name}"
 
 
 async def commit_step(run: Project, step: Task) -> str:
@@ -537,8 +544,8 @@ async def get_step_diff(run: Project, step: Task | None = None) -> str:
         return ""
 
 
-async def ignored_paths(run: Project, limit: int = 20) -> list[str]:
-    """What git ignores in the run's own worktree, a folder as one path, at most *limit*.
+async def ignored_paths(run: Project) -> list[str]:
+    """What git ignores in the run's own worktree, a folder as one path.
 
     All of it was made during the run: a new worktree holds tracked files only.
     """
@@ -546,12 +553,19 @@ async def ignored_paths(run: Project, limit: int = 20) -> list[str]:
         return []
     try:
         status = await _git(
-            run.work_dir, "status", "--porcelain", "--ignored", errors="replace", partial=True
+            run.work_dir, "status", "--porcelain", "-z", "--ignored", errors="replace", partial=True
         )
     except Exception:
         logger.debug("could not list ignored files of %s", run.work_dir, exc_info=True)
         return []
-    return [line[3:] for line in status.splitlines() if line.startswith("!! ")][:limit]
+    return [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
+
+
+def asks_for_ignored(step: Task, ignored: list[str]) -> bool:
+    """True when the text of *step* names one of the *ignored* files or folders."""
+    text = f"{step.title}\n{step.description}"
+    names = (path.rstrip("/").rpartition("/")[2] for path in ignored)
+    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) for name in names)
 
 
 async def _worktree_has_changes(run: Project) -> bool:
@@ -579,13 +593,14 @@ async def _worktree_has_changes(run: Project) -> bool:
 
 
 def keeps_worktree(run: Project) -> bool:
-    """True when the run's worktree holds a passed step's work that no commit took.
+    """True when the run's worktree holds a passed step's work that no commit holds.
 
     :func:`finalize` keeps such a worktree, and the completion notice
     (``task_reporter.format_completion_summary``) names it as the folder.
     """
     return bool(run.worktree_path) and any(
-        task.status is TaskStatus.PASSED and task.uncommitted_work for task in run.tasks
+        task.status is TaskStatus.PASSED and (task.uncommitted_work or task.ignored_output)
+        for task in run.tasks
     )
 
 

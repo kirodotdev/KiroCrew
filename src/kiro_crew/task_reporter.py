@@ -395,7 +395,15 @@ def format_completion_summary(run: Project) -> str:
     own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
     if git_coord.keeps_worktree(run):
         lines.append(f"Folder: `{run.worktree_path}`")
-        lines.append("Not committed: a step's commit failed, so its work is only in this folder")
+        passed = [t for t in run.tasks if t.status is TaskStatus.PASSED]
+        if any(t.uncommitted_work for t in passed):
+            lines.append(
+                "Not committed: a step's commit failed, so its work is only in this folder"
+            )
+        if any(t.ignored_output for t in passed):
+            lines.append(
+                "Not committed: git ignores a file a step was asked for, so it is only here"
+            )
         lines.append(f"Branch: `{run.branch_name}` (checked out in that folder)")
     else:
         lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")

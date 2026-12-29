@@ -97,6 +97,9 @@ class Task:
     # cleared by the run's next commit (git_coord.commit_step). A passed step
     # that carries it keeps the run's worktree (git_coord.keeps_worktree).
     uncommitted_work: bool = False
+    # Set by the review of a step with no diff when the step's text names a file or folder
+    # git ignores: no commit takes it, so a passed step that carries it keeps the worktree.
+    ignored_output: bool = False
     # The commit this step's latest attempt made (git_coord.commit_step), "" when it
     # made none. In memory only: the review and revert that read it follow the commit.
     commit_sha: str = ""
