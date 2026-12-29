@@ -5171,6 +5171,9 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # window-request-cookie.test.js holds a real [::1] socket and reads the
+  # gateway's login-host record through real Windows paths (#58167); it too
+  # needs only the stdlib.
   electron-test-windows:
     name: Electron Shell Tests (Windows port identity)
     needs: [changes, await-fast-gate, lint-gate]
@@ -5192,7 +5195,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/window-request-cookie.test.js
 
   frontend-test:
     name: Frontend Tests

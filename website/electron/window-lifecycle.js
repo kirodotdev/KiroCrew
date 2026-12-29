@@ -10,6 +10,7 @@ const {
   loadDashboardWithToken,
 } = require("./token-retry");
 const { createRendererRecovery, withSafeReload, hasSafeReload } = require("./renderer-recovery");
+const { sessionPortShared } = require("./gateway-session-token");
 const { createRendererExhaustedNotice } = require("./renderer-exhausted-notice");
 const { createHangRecovery, endHungRenderer } = require("./hang-recovery");
 const { armSplashHistoryClear, fileShellPageBasename } = require("./splash-history");
@@ -113,8 +114,23 @@ const WINDOWS_TITLEBAR_MENU_IDS = new Set([
   "help-menu",
 ]);
 
+// Whether a dashboard request URL names a port the gateway reports as shared.
+// An unparsable URL is not a dashboard request and keeps its headers.
+function requestPortShared(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "ws:") parsed.protocol = "http:";
+  else if (parsed.protocol === "wss:") parsed.protocol = "https:";
+  return sessionPortShared(parsed.href);
+}
+
 /**
- * The dashboard session's request headers with the Referer cut down.
+ * The dashboard session's request headers with the Referer cut down, and with
+ * no Cookie while the request's port is shared (requestPortShared).
  *
  * The dashboard URL can carry its sign-in token, so no request sends it. A frame
  * the page embeds keeps the referring page's origin, never its path or query:
@@ -126,6 +142,15 @@ const WINDOWS_TITLEBAR_MENU_IDS = new Set([
  */
 function dashboardRequestHeaders(details) {
   const headers = { ...details.requestHeaders };
+  // While the gateway reports that another process holds one of its loopback
+  // families (run/gateway-<port>.login-host), a `localhost` request may reach
+  // that process, so no cookie goes with it (#58167). The window then asks for
+  // a token again. A WebSocket is checked as the http URL of the same origin.
+  if (requestPortShared(details.url)) {
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === "cookie") delete headers[name];
+    }
+  }
   const referer = headers.Referer;
   delete headers.Referer;
   if (referer && details.resourceType === "subFrame") {
