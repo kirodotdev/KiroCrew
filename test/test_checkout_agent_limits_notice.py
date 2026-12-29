@@ -220,6 +220,38 @@ def test_a_bots_crewmate_file_of_the_name_hides_the_line_on_kas_alone(
     assert told == (() if backend == ACP_BACKEND_KAS else (GUARD_SHELL, GUARD_WEB))
 
 
+_SPAWN_ONLY = {"subagent": {"availableAgents": ["helper-*"]}}
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_spawn_allowlist_alone_names_nothing_and_beside_a_limit_names_that_limit(
+    tmp_path, backend
+):
+    """Crew's spawn gate applies ``subagent.availableAgents`` on every backend."""
+    only = _checkout(tmp_path / "only", {"toolsSettings": _SPAWN_ONLY})
+    assert guards.checkout_lost_limits(_AGENT, str(only), backend) == ()
+    beside = _checkout(tmp_path / "beside", {"toolsSettings": {**_SPAWN_ONLY, **_LIMITS}})
+    assert guards.checkout_lost_limits(_AGENT, str(beside), backend) == (GUARD_SHELL, GUARD_WEB)
+
+
+def test_a_filter_that_throws_says_the_line_as_before(tmp_path, monkeypatch):
+    from kiro_crew.platform import tools_settings_aliases
+
+    only = _checkout(tmp_path, {"toolsSettings": _SPAWN_ONLY})
+    real = tools_settings_aliases.canonical_tools_settings
+    calls: list[int] = []
+
+    def first_throws(raw):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("filter")
+        return real(raw)
+
+    monkeypatch.setattr(tools_settings_aliases, "canonical_tools_settings", first_throws)
+    # Unfiltered, KAS names the field whole, as it did before the filter.
+    assert guards.checkout_lost_limits(_AGENT, str(only), ACP_BACKEND_KAS) == ("tool settings",)
+
+
 @pytest.mark.asyncio
 async def test_two_racing_starts_say_the_line_once(project):
     lines: list[str] = []

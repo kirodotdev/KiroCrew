@@ -184,12 +184,19 @@ def checkout_lost_limits(agent: str, folder: str, backend: str) -> tuple[str, ..
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
     from kiro_crew.agent_sdk.checkout_agent_limits import checkout_only_tools_settings
+    from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 
     if backend == ACP_BACKEND_KIRO or not folder:
         return ()
     raw = checkout_only_tools_settings(agent, folder, backend)
     if not raw:
         return ()
+    try:  # Crew's spawn gate applies subagent.availableAgents on every backend: not lost.
+        folded = dict(canonical_tools_settings(raw)[0])
+        spawn = {k: v for k, v in folded.pop("subagent", {}).items() if k != "availableAgents"}
+        raw = {**folded, "subagent": spawn} if spawn else folded
+    except Exception:  # noqa: BLE001 - unfiltered, the line is said as before
+        logger.debug("checkout agent %r: spawn allowlist not filtered", agent, exc_info=True)
     try:
         # Not handed: KAS gets none of a checkout-only spec, and the other backends'
         # branch of _lost_limits never reads it.
