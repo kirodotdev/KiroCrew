@@ -580,8 +580,10 @@ def test_slim_start_primes_config_keys_without_admission_side_effects(
 def test_full_cli_keeps_registry_scan_off_the_gateway_readiness_path() -> None:
     cli_src = (Path(SRC) / "kiro_crew" / "cli.py").read_text(encoding="utf-8")
     gateway = cli_src.index("\n        gateway_entry.start(args)\n        return\n")
-    prime = cli_src.index("\n    prime_extension_config_keys()\n")
-    first_load = cli_src.index("\n    _setup_cli_logging(args.command, args.verbose)\n")
+    # These two calls sit inside the data-home skip branch, one indent deeper
+    # than ``main``'s body. The gateway still returns before either runs.
+    prime = cli_src.index("\n        prime_extension_config_keys()\n")
+    first_load = cli_src.index("\n        _setup_cli_logging(args.command, args.verbose)\n")
     assert gateway < prime < first_load
     entry_src = (Path(SRC) / "kiro_crew" / "gateway_entry.py").read_text(encoding="utf-8")
     assert "prime_extension_config_keys" not in entry_src
