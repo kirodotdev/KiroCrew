@@ -48,10 +48,15 @@ class ExternalIdpMetadata:
 
     def with_offline_access(self) -> str:
         """Return scopes guaranteed to include offline_access (for refresh tokens)."""
-        parts = self.scopes.split()
-        if "offline_access" not in parts:
-            parts.append("offline_access")
-        return " ".join(parts)
+        return with_offline_access(self.scopes)
+
+
+def with_offline_access(scopes: str) -> str:
+    """*scopes* (space-separated) with ``offline_access`` among them."""
+    parts = scopes.split()
+    if "offline_access" not in parts:
+        parts.append("offline_access")
+    return " ".join(parts)
 
 
 def build_authorization_url(

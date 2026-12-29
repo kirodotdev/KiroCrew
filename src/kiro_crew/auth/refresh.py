@@ -29,7 +29,7 @@ from kiro_crew.auth.login.endpoints import (
     oidc_url,
     social_service_url,
 )
-from kiro_crew.auth.login.external_idp import granted_scope
+from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
@@ -278,7 +278,18 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
     if token.identity == "social":
         return await _refresh_social(token, session=session)
     if token.identity == "external_idp":
-        return await _refresh_external_idp(token, session=session)
+        # Every Work account sign-in asks for offline_access, but a provider may leave
+        # it out of the scope it names. A renewal asks for it still: without it a
+        # provider may send no new refresh token, and the sign-in then ends early.
+        named = token.scopes or ""
+        asked = with_offline_access(named) if named else ""
+        try:
+            return await _refresh_external_idp(token, scope=asked, session=session)
+        except RefreshRejected:
+            if asked == named:
+                raise
+        # A provider may refuse a scope it did not name: ask for exactly what it did.
+        return await _refresh_external_idp(token, scope=named, session=session)
     return await _refresh_sso_oidc(token, session=session)
 
 
@@ -340,7 +351,9 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
     )
 
 
-async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
+async def _refresh_external_idp(
+    token: KasToken, *, scope: str, session: aiohttp.ClientSession
+) -> KasToken:
     # Bound for the type checker, which cannot see that `refresh_blocker()` in `_refresh`
     # already required it. Not a second precondition: the reason string lives there.
     endpoint = token.token_endpoint
@@ -351,8 +364,8 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
     }
     if token.client_id:
         form["client_id"] = token.client_id
-    if token.scopes:
-        form["scope"] = token.scopes
+    if scope:
+        form["scope"] = scope
     if token.audience:
         form["audience"] = token.audience
     async with session.post(
