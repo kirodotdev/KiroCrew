@@ -92,7 +92,7 @@ async def asks_for_sign_in(url: str, *, timeout: float = PROBE_TIMEOUT_SECS) -> 
         _is_bearer_challenge,
         advertises_protected_resource,
     )
-    from kiro_crew.mcp_remote_route import route_remote_url
+    from kiro_crew.mcp_remote_route import failed_lookups_once, route_remote_url
 
     body = {
         "jsonrpc": "2.0",
@@ -128,7 +128,8 @@ async def asks_for_sign_in(url: str, *, timeout: float = PROBE_TIMEOUT_SECS) -> 
         return await advertises_protected_resource(url)
 
     try:
-        return await asyncio.wait_for(_ask(), timeout=timeout)
+        with failed_lookups_once():
+            return await asyncio.wait_for(_ask(), timeout=timeout)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, UnfurlRejected):
         return False
 

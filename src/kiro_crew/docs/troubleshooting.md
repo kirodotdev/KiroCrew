@@ -599,6 +599,8 @@ starts with. If none is set, it uses the proxy in the Windows or macOS settings.
 - **"The HTTP proxy ... answered HTTP 407"** means that the proxy asks for a user name and
   a password. Put them in the variable: `HTTPS_PROXY=http://user:password@proxy.example.com:8080`.
 - **"answered HTTP 403" or "502"** comes from the proxy: ask who runs it to allow the host.
+  If your computer can look the host up itself, the proxy is asked for the host's address,
+  not its name. A proxy that allows by name only can refuse that.
 - Only an `https://` address goes through the proxy. An `http://` address is reached directly.
 - A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
 

@@ -10,14 +10,18 @@ is refused as before. Then:
 
 - a name with any address that is not public is a server on this computer or in the
   private network: it stays direct and pinned, whatever ``NO_PROXY`` says;
-- a name with public addresses only goes through the proxy;
+- a name with public addresses only goes through the proxy, which is asked for one of the
+  addresses the vet approved and never for the name;
 - a name this computer cannot look up goes through the proxy, which looks it up, unless
   it can only be a local one (``localhost``, one label, ``.local``, ``.internal``).
 
-The proxy does its own lookup in both cases, so there is no address to pin behind it. The
-certificate is what binds the connection: it is checked end to end inside the ``CONNECT``
-tunnel, so whatever address the proxy picks must prove that it is the host in the url
-before a request is sent. A plain ``http`` url has no such proof and stays direct.
+So the proxy resolves a name only when this computer cannot, and only then is there no
+address to hold it to. The certificate is checked end to end inside the ``CONNECT`` tunnel
+in both cases, so whatever answers must prove that it is the host in the url before a
+request is sent. A plain ``http`` url has no such proof and stays direct.
+
+A proxy that allows by name only can refuse the address. That refusal is reported; the
+name is not tried after it.
 
 The Kiro agent engine follows the same rule for its own requests
 (:mod:`kiro_crew.acp.kas_engine_proxy`).
@@ -27,7 +31,9 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,10 +46,61 @@ logger = logging.getLogger(__name__)
 
 #: How long the local lookup may take while a proxy is configured. A network whose only
 #: way out is the proxy often drops DNS queries for outside names instead of refusing them.
-#: One sign-in step looks up as many as three urls and has 5 or 8 seconds in all.
+#: A sign-in step has 5 or 8 seconds in all and fetches several urls of one or two hosts:
+#: :func:`failed_lookups_once` makes it wait at most once for each host.
 LOCAL_LOOKUP_SECS = 1.5
 #: Name endings that no proxy outside this network can answer for.
 LOCAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".onion")
+
+_failed_hosts: ContextVar[set[str] | None] = ContextVar("mcp_route_failed_hosts", default=None)
+
+
+@contextmanager
+def failed_lookups_once() -> Iterator[None]:
+    """Inside, a host whose bounded lookup failed is not looked up again.
+
+    For one operation with a time limit of its own, tasks and threads it starts included.
+    """
+    if _failed_hosts.get() is not None:
+        yield
+        return
+    token = _failed_hosts.set(set())
+    try:
+        yield
+    finally:
+        _failed_hosts.reset(token)
+
+
+class ProxyConnector(aiohttp.TCPConnector):
+    """A connector for requests with a proxy that asks it for *addresses*, not for the name.
+
+    aiohttp takes the ``CONNECT`` target and that request's ``Host`` from the request, so
+    both name the address while the tunnel is made. The certificate, SNI and the request
+    inside the tunnel keep the url's own host. Without addresses the proxy gets the name.
+    """
+
+    def __init__(self, addresses: Sequence[str] = (), **options: Any) -> None:
+        super().__init__(limit=1, **options)
+        # IPv4 first: many proxies have no way out over IPv6.
+        self._targets = sorted(addresses, key=lambda address: ":" in address)
+
+    async def connect(self, req: Any, traces: Any, timeout: Any) -> Any:
+        if not self._targets:
+            return await super().connect(req, traces, timeout)
+        url, host = req.url, req.headers["Host"]
+        req.server_hostname = req.server_hostname or req.host
+        try:
+            for address in self._targets:
+                req.url = url.with_host(address)
+                req.headers["Host"] = f"{req.url.host_subcomponent}:{url.port}"
+                try:
+                    return await super().connect(req, traces, timeout)
+                except aiohttp.ClientHttpProxyError as exc:
+                    # A 5xx says that the proxy cannot reach this address; 4xx is a refusal.
+                    if exc.status < 500 or address == self._targets[-1]:
+                        raise
+        finally:
+            req.url, req.headers["Host"] = url, host
 
 
 @dataclass(frozen=True)
@@ -51,7 +108,7 @@ class RemoteRoute:
     """One vetted url and the way to it."""
 
     connector: Callable[[], aiohttp.TCPConnector]
-    """Makes the connector for one session: pinned when direct."""
+    """Makes the connector for one session: it reaches only the vetted addresses, if any."""
     proxy: str | None = None
 
     @property
@@ -89,6 +146,10 @@ def _bounded_lookup(host: str, port: int) -> list[str]:
     """The local lookup, given up as failed after :data:`LOCAL_LOOKUP_SECS`."""
     from kiro_crew import link_unfurl
 
+    already_failed = _failed_hosts.get()
+    if already_failed is not None and host in already_failed:
+        raise TimeoutError("local lookup failed just before")
+
     found: list[list[str]] = []
     failed: list[BaseException] = []
 
@@ -103,6 +164,8 @@ def _bounded_lookup(host: str, port: int) -> list[str]:
     worker.join(LOCAL_LOOKUP_SECS)
     if found:
         return found[0]
+    if already_failed is not None:
+        already_failed.add(host)
     raise failed[0] if failed else TimeoutError("local lookup timed out")
 
 
@@ -131,7 +194,9 @@ def route_remote_url(
     except link_unfurl.UnfurlUnresolved:
         if is_local_name(urlsplit(url.strip()).hostname or ""):
             raise
+        addresses: tuple[str, ...] = ()
     else:
         if any(link_unfurl.address_is_not_public(address) for address in vetted.addresses):
             return RemoteRoute(lambda: link_unfurl.pinned_connector(vetted))
-    return RemoteRoute(lambda: aiohttp.TCPConnector(limit=1), proxy)
+        addresses = tuple(vetted.addresses)
+    return RemoteRoute(lambda: ProxyConnector(addresses), proxy)

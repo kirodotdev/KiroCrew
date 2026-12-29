@@ -3390,14 +3390,16 @@ that origin and vetted and pinned again. The send runs as one task under
 `asyncio.wait_for` bounded by the request timeout, so a stalled origin is
 cancelled at the deadline inside the task and nothing is written after it.
 
-**Behind an HTTP proxy the pin does not hold for the remote MCP fetches.**
+**Behind an HTTP proxy the remote MCP fetches keep the vetted address where there is one.**
 `mcp_remote_route.route_remote_url` (the MCP row probe, the MCP OAuth metadata, client
 registration and token requests, and the opencode sign-in probe) runs the same vet, then
-sends an `https` url with a public name, or one this computer cannot look up, through the
-configured proxy. The proxy looks the name up again, so it decides which address gets the
-connection. The certificate check inside the tunnel is what stands in for the pin: an
-address that cannot prove the url's host name gets a TLS greeting and no request, so a
-name that leads to an internal or metadata address there reads nothing and sends nothing.
+sends an `https` url with public addresses through the configured proxy and asks it for one
+of the addresses the vet approved (`CONNECT` target and its `Host`), never for the name. A
+name this computer cannot look up is the only one the proxy resolves, so only there does
+the proxy decide which address gets the connection. The certificate is checked inside the
+tunnel in both cases: an address that cannot prove the url's host name gets a TLS greeting
+and no request. A refusal by the proxy is reported and never followed by the name. The
+engine's preload (`acp/kas_engine_proxy.py`) does the same for its own requests.
 Plain `http` has no such proof and never goes through the proxy. What the vet can see is
 refused as before: a literal address, a metadata name, and a name that resolves here to a
 refused address. Media downloads through WeCom's own proxy setting (`wecom/media.py`)

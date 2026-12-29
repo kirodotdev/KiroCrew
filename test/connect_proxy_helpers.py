@@ -66,6 +66,11 @@ def _read_head(conn: socket.socket) -> bytes:
     return data
 
 
+def _host_of(head: bytes) -> str:
+    lines = head.decode("latin-1").split("\r\n")
+    return next((x[5:].strip() for x in lines if x.lower().startswith("host:")), "")
+
+
 class _Server:
     """One daemon thread for each connection on a free loopback port, until ``close``."""
 
@@ -105,13 +110,18 @@ class _Server:
 
 
 class Origin(_Server):
-    """Answers each ``https`` request with ``answers[path]``, else 200 and its ``Host``."""
+    """Answers each ``https`` request with ``answers[path]``, else 200 and its ``Host``.
+
+    ``names`` lists the server name (SNI) of each connection.
+    """
 
     def __init__(self, certificate: Path, answers: dict[str, bytes] | None = None) -> None:
         self.answers = answers or {}
         self.hosts: list[str] = []
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._context.load_cert_chain(certificate)
+        self.names: list[str | None] = []
+        self._context.sni_callback = lambda _sock, name, _context: self.names.append(name)
         super().__init__()
 
     def handle(self, conn: socket.socket) -> None:
@@ -120,13 +130,12 @@ class Origin(_Server):
             self._answer(secure)
 
     def _answer(self, conn: socket.socket) -> None:
-        head = _read_head(conn).decode("latin-1")
+        head = _read_head(conn)
         if not head:
             return
-        lines = head.split("\r\n")
-        host = next((x[5:].strip() for x in lines if x.lower().startswith("host:")), "")
+        host = _host_of(head)
         self.hosts.append(host)
-        path = lines[0].split(" ")[1]
+        path = head.decode("latin-1").split(" ")[1]
         body = host.encode()
         plain = (
             b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body
@@ -135,10 +144,22 @@ class Origin(_Server):
 
 
 class ConnectProxy(_Server):
-    """Tunnels every ``CONNECT`` to *origin_port*; ``asked`` lists the targets in order."""
+    """Tunnels every ``CONNECT`` to *origin_port*; ``asked`` lists the targets in order.
 
-    def __init__(self, origin_port: int, *, user: str = "", password: str = "") -> None:
+    ``named`` lists the ``Host`` of each. A target in *unreachable* gets a 502.
+    """
+
+    def __init__(
+        self,
+        origin_port: int,
+        *,
+        user: str = "",
+        password: str = "",
+        unreachable: tuple[str, ...] = (),
+    ) -> None:
         self.asked: list[str] = []
+        self.named: list[str] = []
+        self._unreachable = unreachable
         self._origin_port = origin_port
         self._wanted = ""
         if user:
@@ -150,7 +171,12 @@ class ConnectProxy(_Server):
         head = _read_head(conn)
         method, _, rest = head.decode("latin-1").partition(" ")
         assert method == "CONNECT", "only an https url goes through the proxy"
-        self.asked.append(rest.split(" ")[0])
+        target = rest.split(" ")[0]
+        self.asked.append(target)
+        self.named.append(_host_of(head))
+        if target in self._unreachable:
+            conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            return
         if self._wanted and self._wanted not in head.decode("latin-1").lower():
             conn.sendall(
                 b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n"

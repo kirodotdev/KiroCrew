@@ -492,11 +492,14 @@ async def prepare(slug: str, store: ClientStore | None = None) -> Plan:
     provider = get_provider(slug)
     if provider is None:
         raise CrewOAuthError("client_not_configured")
+    from kiro_crew.mcp_remote_route import failed_lookups_once
+
     store = store or ClientStore()
     try:
-        doc, issuer, scope = await asyncio.wait_for(
-            _discover(dict(provider)), _DISCOVERY_TIMEOUT_SECS
-        )
+        with failed_lookups_once():
+            doc, issuer, scope = await asyncio.wait_for(
+                _discover(dict(provider)), _DISCOVERY_TIMEOUT_SECS
+            )
         endpoints = _endpoints(doc, issuer, str(provider["mcp_url"]))
     except asyncio.TimeoutError:
         raise CrewOAuthError("discovery_failed") from None
@@ -645,11 +648,14 @@ async def prepare_custom(
             [s for s in scopes if isinstance(s, str)] if isinstance(scopes, list) else []
         ),
     }
+    from kiro_crew.mcp_remote_route import failed_lookups_once
+
     store = store or ClientStore()
     try:
-        doc, issuer, scope = await asyncio.wait_for(
-            _discover(provider, need_dcr=not client_id), _DISCOVERY_TIMEOUT_SECS
-        )
+        with failed_lookups_once():
+            doc, issuer, scope = await asyncio.wait_for(
+                _discover(provider, need_dcr=not client_id), _DISCOVERY_TIMEOUT_SECS
+            )
         endpoints = _endpoints(doc, issuer, mcp_url)
     except (asyncio.TimeoutError, ValueError):
         raise CrewOAuthError("discovery_failed") from None

@@ -11,8 +11,9 @@ When a proxy is configured, the engine starts with a ``--require`` preload
 request, redirects included, it applies the rule the MCP Servers page's check applies
 (:mod:`kiro_crew.mcp_remote_route`): direct for plain ``http``, a host on the bypass list,
 a local name, or a name with an address that is not public; else a ``CONNECT`` tunnel
-through the proxy, with the server's certificate checked end to end. A direct request goes to Node's
-own dispatcher, unchanged.
+through the proxy, with the server's certificate checked end to end. The tunnel is asked for
+an address found here; only a name this computer cannot look up is left to the proxy. A
+direct request goes to Node's own dispatcher, unchanged.
 
 The choice of proxy is made here, from the environment the engine gets or the Windows or
 macOS settings (:func:`kiro_crew.http_proxy.child_proxy`). It reaches the preload in one
@@ -115,30 +116,37 @@ __IS_INNER__
     });
   }
 
-  async function needsProxy(url) {
+  // What to ask the proxy for: public addresses found here, or the name when this computer
+  // cannot look it up. null: connect directly.
+  async function proxyTargets(url) {
     // Plain http proves nothing about who answers behind the proxy, so it stays direct.
-    if (url.protocol !== 'https:') return false;
+    if (url.protocol !== 'https:') return null;
     let host = url.hostname.replace(/^\\[|\\]$/g, '').toLowerCase();
     const typed = domainToUnicode(host);  // a bypass entry can hold either spelling
     const port = Number(url.port) || 443;
     if (rules.some((rule) => (rule.port ?? port) === port && (rule.scheme ?? 'https') === 'https'
-      && (rule.test.test(host) || rule.test.test(typed)))) return false;
+      && (rule.test.test(host) || rule.test.test(typed)))) return null;
     host = host.replace(/\\.$/, '');
-    if (net.isIP(host)) return !isInner(host);
+    if (net.isIP(host)) return isInner(host) ? null : [host];
     const found = await lookup(host);
-    if (found) return !found.some(isInner);
-    return host.includes('.') && !config.localSuffixes.some((suffix) => host.endsWith(suffix));
+    if (found) {
+      // IPv4 first: many proxies have no way out over IPv6.
+      return found.some(isInner) ? null : found.sort((a, b) => net.isIP(a) - net.isIP(b));
+    }
+    const local = !host.includes('.') || config.localSuffixes.some((suffix) => host.endsWith(suffix));
+    return local ? null : [host];
   }
 
   // One answer per origin for a short time, so a chat's calls do not each wait for a lookup.
   const KEEP_MS = 30000;
   const answers = new Map();
-  function decide(origin) {
+  function decide(url) {
+    const { origin } = new URL(url);
     const now = Date.now();
     let kept = answers.get(origin);
     if (!kept || kept.until < now) {
       if (answers.size > 500) answers.clear();
-      kept = { until: now + KEEP_MS, answer: needsProxy(new URL(origin)) };
+      kept = { until: now + KEEP_MS, answer: proxyTargets(new URL(origin)) };
       answers.set(origin, kept);
     }
     return kept.answer;
@@ -146,8 +154,16 @@ __IS_INNER__
 
   function connect(options, done) {
     const host = options.hostname.replace(/^\\[|\\]$/g, '');
+    const shown = net.isIPv6(host) ? '[' + host + ']' : host;
+    decide('https://' + shown + ':' + (options.port || 443)).then((targets) => {
+      if (!targets) throw new Error('The address of ' + host + ' changed; try again');
+      openTunnel(options, targets, host, done);
+    }).catch((error) => done(error, null));
+  }
+
+  function openTunnel(options, [address, ...others], host, done) {
     const port = options.port || 443;
-    const target = (net.isIPv6(host) ? '[' + host + ']' : host) + ':' + port;
+    const target = (net.isIPv6(address) ? '[' + address + ']' : address) + ':' + port;
     let socket = null;
     let finished = false;
     const finish = (error, result) => {
@@ -165,8 +181,19 @@ __IS_INNER__
     });
     request.once('error', (error) => finish(new Error(
       'Cannot connect to the HTTP proxy ' + config.label + ' (' + (error.code || 'error') + ')')));
-    const refused = (response) => finish(new Error(
-      'The HTTP proxy ' + config.label + ' answered HTTP ' + response.statusCode));
+    const refused = (response) => {
+      if (response.statusCode >= 500 && others.length && !finished) {
+        // The proxy cannot reach this address of the server; another may work.
+        finished = true;
+        clearTimeout(timer);
+        request.destroy();
+        if (socket) socket.destroy();
+        openTunnel(options, others, host, done);
+        return;
+      }
+      finish(new Error(
+        'The HTTP proxy ' + config.label + ' answered HTTP ' + response.statusCode));
+    };
     request.once('response', refused);
     request.once('connect', (response, tunnel, head) => {
       if (finished) { tunnel.destroy(); return; }
@@ -188,8 +215,8 @@ __IS_INNER__
   const tunnel = new direct.constructor({ connect });
   globalThis[KEY] = {
     dispatch(options, handler) {
-      decide(String(options.origin)).then((through) => {
-        (through ? tunnel : direct).dispatch(options, handler);
+      decide(String(options.origin)).then((targets) => {
+        (targets ? tunnel : direct).dispatch(options, handler);
       }).catch((error) => handler.onError(error));
       return true;
     },

@@ -44,7 +44,8 @@ and must be HTTPS on port 443, a rule this caller adds on top of the vet, which
 also admits port 80. The fetch then runs on that URL's own
 ``link_unfurl.pinned_connector`` session, so the socket dials exactly the
 addresses the vet approved and there is no second lookup to rebind. Where the
-computer has an HTTP proxy, :mod:`kiro_crew.mcp_remote_route` sends it there instead.
+computer has an HTTP proxy, :mod:`kiro_crew.mcp_remote_route` sends it there instead,
+still for an approved address where this computer can look the name up.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ from kiro_crew.connections.l0_probe import (
     same_issuer,
 )
 from kiro_crew.link_unfurl import UnfurlRejected, vet_unfurl_url
-from kiro_crew.mcp_remote_route import RemoteRoute, route_remote_url
+from kiro_crew.mcp_remote_route import RemoteRoute, failed_lookups_once, route_remote_url
 
 logger = logging.getLogger(__name__)
 
@@ -304,7 +305,8 @@ async def approve_discovered_oauth_endpoint(server_name: str, oauth_url: str) ->
             return False
         mcp_url = _mcp_endpoint(configured)
         try:
-            advertised = await asyncio.wait_for(_discover(mcp_url), _VERIFY_TIMEOUT_SECONDS)
+            with failed_lookups_once():
+                advertised = await asyncio.wait_for(_discover(mcp_url), _VERIFY_TIMEOUT_SECONDS)
         except Exception:
             _remember_failure(failure_key)
             raise

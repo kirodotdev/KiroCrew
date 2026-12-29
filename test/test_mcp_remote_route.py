@@ -1,8 +1,8 @@
 """Which way the gateway takes to a remote MCP server: direct and pinned, or the HTTP proxy.
 
 A server on this computer or in the private network, and a host ``NO_PROXY`` names, stay
-direct. A public name, or one this computer cannot look up, goes through the proxy. What the
-vet refuses without a proxy it refuses with one.
+direct. A public name goes through the proxy, which is asked for an address found here; a
+name this computer cannot look up is left to the proxy. What the vet refuses without a proxy it refuses with one.
 """
 
 from __future__ import annotations
@@ -28,7 +28,8 @@ _PASSWORD = "synthetic-pass"
 _PROXY = f"http://user:{_PASSWORD}@proxy.example:3128"
 _PROBE_RULES = {"allow_any_port": True, "allow_private": True}
 _NAMES = {
-    "public.example": ["93.184.216.34"],
+    "public.example": ["2600:1f14::1", "93.184.216.34"],
+    "one.example": ["93.184.216.34"],
     "private.example": ["10.1.2.3"],
     "split.example": ["93.184.216.34", "10.1.2.3"],
     "metadata.example": ["169.254.169.254"],
@@ -95,7 +96,7 @@ def test_without_a_usable_proxy_the_connection_is_pinned(monkeypatch, proxy):
         _use_proxy(monkeypatch, proxy)
     pinned = []
     monkeypatch.setattr(link_unfurl, "pinned_connector", lambda vetted: pinned.append(vetted))
-    route = route_remote_url("https://public.example/mcp", **_PROBE_RULES)
+    route = route_remote_url("https://one.example/mcp", **_PROBE_RULES)
     route.connector()
     assert route.proxy is None
     assert list(pinned[0].addresses) == ["93.184.216.34"]
@@ -149,6 +150,41 @@ def test_a_lookup_that_never_answers_counts_as_unknown(monkeypatch):
         release.set()
 
 
+def test_one_sign_in_waits_once_for_a_host_that_cannot_be_looked_up(monkeypatch):
+    """The lookups of one sign-in run inside its time limit; each can take the full wait."""
+    from kiro_crew.acp import mcp_sign_in_probe
+
+    _use_proxy(monkeypatch)
+    looked_up, fetched = [], []
+
+    def look_up(host, _port):
+        looked_up.append(host)
+        raise OSError("no such name")
+
+    async def fetch(_session, url, _timeout, **_options):
+        fetched.append(url)
+        raise ValueError("no document")
+
+    class _Bare:
+        status, headers = 401, {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+    monkeypatch.setattr(link_unfurl, "_default_resolve", look_up)
+    monkeypatch.setattr(mcp_oauth_discovery, "_get_json", fetch)
+    monkeypatch.setattr(aiohttp.ClientSession, "post", lambda *_a, **_k: _Bare())
+    assert asyncio.run(mcp_sign_in_probe.asks_for_sign_in("https://far.example/mcp")) is False
+    assert len(fetched) == 2
+    assert looked_up == ["far.example"]
+    # The next sign-in looks again.
+    asyncio.run(mcp_sign_in_probe.asks_for_sign_in("https://far.example/mcp"))
+    assert looked_up == ["far.example"] * 2
+
+
 # ---------------------------------------------------------------------------
 # The MCP Servers page's check, against a real proxy on loopback
 # ---------------------------------------------------------------------------
@@ -183,11 +219,10 @@ def _check(url: str) -> McpServerInfo:
 
 
 def _trust(monkeypatch, certificate):
-    """Connectors that trust *certificate* alone."""
+    """Connectors behind a proxy that trust *certificate* alone."""
     context = ssl.create_default_context(cafile=str(certificate))
-    monkeypatch.setattr(
-        aiohttp, "TCPConnector", functools.partial(aiohttp.TCPConnector, ssl=context)
-    )
+    connector = functools.partial(mcp_remote_route.ProxyConnector, ssl=context)
+    monkeypatch.setattr(mcp_remote_route, "ProxyConnector", connector)
 
 
 def test_the_check_reaches_an_outside_server_through_the_proxy(monkeypatch, tmp_path):
@@ -201,15 +236,57 @@ def test_the_check_reaches_an_outside_server_through_the_proxy(monkeypatch, tmp_
         assert set(proxy.asked) == {"unknown.example:443"}
 
 
+def test_the_proxy_gets_a_checked_address_when_this_computer_has_one(monkeypatch, tmp_path):
+    """The proxy cannot look up a name it never gets; the server still sees its own name."""
+    certificate = write_certificate(tmp_path / "origin.pem", ["public.example"])
+    _trust(monkeypatch, certificate)
+    origin = Origin(certificate, {"/mcp": _ANSWER})
+    first, second = "93.184.216.34:443", "[2600:1f14::1]:443"
+    with origin, ConnectProxy(origin.port, unreachable=(first,)) as proxy:
+        _use_proxy(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+        result = _check("https://public.example/mcp")
+        assert (result.status, result.error) == ("ok", "")
+        # IPv4 first; the next address only when the proxy cannot reach that one.
+        assert proxy.asked[:2] == [first, second]
+        assert set(proxy.asked) == {first, second}
+        assert proxy.named == proxy.asked
+        assert set(origin.names) == set(origin.hosts) == {"public.example"}
+
+
+def test_a_refused_address_is_not_followed_by_the_name(monkeypatch, tmp_path):
+    with ConnectProxy(0, user="user", password="other") as proxy:
+        _use_proxy(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+        assert "HTTP 407" in _check("https://public.example/mcp").error
+        assert proxy.asked == ["93.184.216.34:443"]
+    every = ("93.184.216.34:443", "[2600:1f14::1]:443")
+    with ConnectProxy(0, unreachable=every) as proxy:
+        _use_proxy(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+        assert "HTTP 502" in _check("https://public.example/mcp").error
+        assert tuple(proxy.asked) == every
+
+
+def test_a_name_with_a_private_answer_is_never_asked_of_the_proxy(monkeypatch):
+    dialed = []
+    monkeypatch.setattr(link_unfurl, "pinned_connector", lambda vetted: dialed.append(vetted))
+    with ConnectProxy(0) as proxy:
+        _use_proxy(monkeypatch, f"http://127.0.0.1:{proxy.port}")
+        for name in ("private.example", "split.example", "metadata.example"):
+            with pytest.raises(UnfurlRejected):
+                asyncio.run(mcp_oauth_discovery._fetch_json(f"https://{name}/meta"))
+        with pytest.raises(UnfurlRejected):
+            route_remote_url("https://metadata.example/mcp", **_PROBE_RULES)
+        assert dialed == [] and proxy.asked == []
+
+
 def test_a_proxy_that_leads_to_another_host_gets_no_request(monkeypatch, tmp_path):
-    """The proxy's own lookup may differ; the certificate check stops the request."""
+    """Whatever the proxy connects to, the certificate check stops the request."""
     certificate = write_certificate(tmp_path / "origin.pem", ["internal.example"])
     _trust(monkeypatch, certificate)
     with Origin(certificate) as origin, ConnectProxy(origin.port) as proxy:
         _use_proxy(monkeypatch, f"http://127.0.0.1:{proxy.port}")
-        result = _check("https://public.example/mcp")
+        result = _check("https://unknown.example/mcp")
         assert result.status == "error"
-        assert proxy.asked == ["public.example:443"]
+        assert proxy.asked == ["unknown.example:443"]
         assert origin.hosts == []
 
 

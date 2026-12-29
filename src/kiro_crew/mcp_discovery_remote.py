@@ -243,18 +243,20 @@ async def advertises_protected_resource(mcp_url: str) -> bool:
     from kiro_crew.connections.l0_probe import _read_resource_metadata, _resource_metadata_urls
     from kiro_crew.connections.tool_aliases import normalized_endpoint
     from kiro_crew.mcp_oauth_discovery import _FETCH_ERRORS, _fetch_json
+    from kiro_crew.mcp_remote_route import failed_lookups_once
 
     want = normalized_endpoint(mcp_url)
-    for url in _resource_metadata_urls(mcp_url):
-        try:
-            document = await _fetch_json(url)
-            _read_resource_metadata(document, mcp_url)
-        except _FETCH_ERRORS:
-            continue
-        resource = document.get("resource")
-        values = resource if isinstance(resource, list) else [resource]
-        if want is not None and any(normalized_endpoint(v) == want for v in values):
-            return True
+    with failed_lookups_once():
+        for url in _resource_metadata_urls(mcp_url):
+            try:
+                document = await _fetch_json(url)
+                _read_resource_metadata(document, mcp_url)
+            except _FETCH_ERRORS:
+                continue
+            resource = document.get("resource")
+            values = resource if isinstance(resource, list) else [resource]
+            if want is not None and any(normalized_endpoint(v) == want for v in values):
+                return True
     return False
 
 

@@ -985,13 +985,19 @@ one (`test/test_mcp_probe_stale_error.py`).
   as above, and so is every plain `http` url. For `https` with a proxy the same vet runs
   first, so the same ports, literal addresses and names are refused. Then a name with any address that is not public
   stays direct and pinned, so a server on this computer or in the private network
-  never goes through the proxy. A name with public addresses only goes through it. So
+  never goes through the proxy. A name with public addresses only goes through it, and
+  the proxy is asked for one of those checked addresses (IPv4 first, the next one only
+  after a 5xx), never for the name. So
   does a name this computer cannot look up within 1.5 seconds, unless it can only be a
   local one (one label, `.localhost`, `.local`, `.internal`), which is refused.
-  The request runs inside a `CONNECT` tunnel. The proxy does its own lookup, so no
-  address is pinned behind it; the certificate binds the connection instead. It is
-  checked end to end, so another address the name leads to gets a TLS greeting and never
-  the request. Plain `http` has no such check, which is why it stays direct. The error texts name the
+  Only that last kind reaches the proxy as a name, for the proxy to look up. The request
+  runs inside a `CONNECT` tunnel with the url's own host as the server name (SNI), the
+  certificate's name and the `Host` header. The certificate is checked end to end, so a
+  host that cannot prove the name gets a TLS greeting and never the request.
+  Known limit: a proxy that allows by name only can refuse the address, on a computer
+  whose own DNS answers; the refusal is shown and the name is not tried after it. A host
+  whose lookup failed is not looked up again within one sign-in
+  (`failed_lookups_once`), so the waits fit in the sign-in's own time limit. Plain `http` has no such check, which is why it stays direct. The error texts name the
   proxy's host and port and never its user name or password. The probe, its older
   HTTP+SSE transport, the OAuth metadata fetch (`mcp_oauth_discovery.py`), the sign-in
   that Crew does itself (`connections/crew_oauth_dcr.py`) and the opencode sign-in probe

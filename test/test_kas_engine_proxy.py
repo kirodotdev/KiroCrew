@@ -175,7 +175,7 @@ def test_only_an_outside_https_host_goes_through_the_proxy(tmp_path, origin):
             "NO_PROXY": "skipped.example,stra\u00dfe.example",
         }
         names = {
-            "public.example": ["93.184.216.34", "2600:1f14::1"],
+            "public.example": ["2600:1f14::1", "93.184.216.34"],
             "private.example": ["127.0.0.1"],
             "a.skipped.example": ["127.0.0.1"],
             "localhost": ["127.0.0.1"],
@@ -190,10 +190,13 @@ def test_only_an_outside_https_host_goes_through_the_proxy(tmp_path, origin):
         # Nobody knows these two, so what shows that they went direct is the failed lookup.
         unproxied = ["http://unknown.example/", "https://stra\u00dfe.example/"]
         out = _run(tmp_path, env, names, [*direct, *outside, *unproxied])
-        asked = list(proxy.asked)
+        asked, named = list(proxy.asked), list(proxy.named)
     hosts = [url.split("/")[2] for url in (*direct, *outside)]
     assert out["answers"] == [*hosts, *["failed: unknown name"] * 2]
-    assert asked == ["public.example:443", "unknown.example:8443", "93.184.216.34:443"]
+    # The proxy gets a name only where this computer has no address for it.
+    assert asked == ["93.184.216.34:443", "unknown.example:8443", "93.184.216.34:443"]
+    assert named == asked
+    assert "public.example" in origin.names
     # What the engine starts inherits this environment.
     assert kas_engine_proxy.CONFIG_ENV not in out["env"]
 
@@ -215,7 +218,7 @@ def test_each_redirect_is_judged_on_its_own(tmp_path, origin):
         urls = ["https://public.example/in", f"https://127.0.0.1:{origin.port}/out"]
         out = _run(tmp_path, env, {"public.example": ["93.184.216.34"]}, urls)
         assert out["answers"] == [f"127.0.0.1:{origin.port}", "unknown.example"]
-        assert proxy.asked == ["public.example:443", "unknown.example:443"]
+        assert proxy.asked == ["93.184.216.34:443", "unknown.example:443"]
 
 
 @needs_node
@@ -229,6 +232,21 @@ def test_what_the_proxy_must_not_get(tmp_path, origin):
         assert "other.example" in out["answers"][2] and "failed: " in out["answers"][2]
         assert proxy.asked == ["other.example:443"]
         assert origin.hosts == []
+
+
+@needs_node
+def test_the_proxy_gets_every_checked_address_and_never_the_name(tmp_path, origin):
+    names = {"public.example": ["2600:1f14::1", "93.184.216.34"]}
+    first, second = "93.184.216.34:443", "[2600:1f14::1]:443"
+    url = "https://public.example/"
+    with ConnectProxy(origin.port, unreachable=(first,)) as proxy:
+        env = {"HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}"}
+        assert _run(tmp_path, env, names, [url])["answers"] == ["public.example"]
+        assert proxy.asked == [first, second]
+    with ConnectProxy(origin.port, unreachable=(first, second)) as proxy:
+        env = {"HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}"}
+        assert "answered HTTP 502" in _run(tmp_path, env, names, [url])["answers"][0]
+        assert proxy.asked == [first, second]
 
 
 @needs_node
