@@ -666,6 +666,8 @@ def _included(*, include: bool = True) -> str:
         ),
         (None, _pyproject(), "pyproject.toml at the base could not be read"),
         ("not = [toml", _pyproject(), "the black pin or [tool.black] changed"),
+        # tomllib accepts an array of tables named `tool`; it is not black's config.
+        ("[[tool]]\nx = 1\n", _pyproject(), "the black pin or [tool.black] changed"),
         # The pin text stays in the file but moves to a group `dev` does not include.
         (_included(), _included(include=False), "the black pin or [tool.black] changed"),
         (
@@ -681,6 +683,7 @@ def _included(*, include: bool = True) -> str:
         "line-length-int-to-bool",
         "base-unreadable",
         "base-unparsable",
+        "base-tool-not-a-table",
         "pin-leaves-ci-group",
         "no-pin-in-ci-group",
     ],
@@ -727,7 +730,7 @@ def test_an_unreadable_head_pyproject_measures_the_whole_tree(
 
 
 def test_a_pyproject_edit_outside_black_settings_stays_scoped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A dev-dependency pin cannot change black's verdict; forcing the whole tree
     # for one made backend-lint run ~20 min of black and time out on a hosted runner.
@@ -743,6 +746,8 @@ def test_a_pyproject_edit_outside_black_settings_stays_scoped(
     monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
     assert gate.main(argv) == 0
     assert calls == [("src/a.py",)]
+    # The log counts both touched files, not just the one left after rescoping.
+    assert "(2 changed file(s); 1 checked)" in capsys.readouterr().out
 
 
 def test_a_pin_reached_through_include_group_stays_scoped(
@@ -761,6 +766,39 @@ def test_a_pin_reached_through_include_group_stays_scoped(
     monkeypatch.setattr(gate, "_base_pyproject", lambda label: _included())
     assert gate.main(argv) == 0
     assert calls == [("src/a.py",)]
+
+
+_TWICE = (
+    '[dependency-groups]\ndev = [\n    {include-group = "dev-base"},\n    {include-group = "extra"},\n]\n'
+    'extra = [\n    {include-group = "dev-base"},\n]\n'
+    'dev-base = [\n    "black==1.0",\n]\n\n[tool.black]\nline-length = 100\n'
+)
+
+
+@pytest.mark.parametrize(
+    "head",
+    [_included().replace('include-group = "dev-base"', 'include-group = "dev_base"'), _TWICE],
+    ids=["equivalent-group-spelling", "pin-included-twice"],
+)
+def test_equivalent_group_includes_resolve_the_same_black_pin(head: str) -> None:
+    assert gate._black_settings(head) == gate._black_settings(_included())
+
+
+def test_a_base_pyproject_that_is_not_utf8_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Scope:
+        @staticmethod
+        def base_ref(label: str, *, cwd: Path | None = None) -> str | None:
+            return "BASE"
+
+        @staticmethod
+        def show_at(base: str, path: str, *, cwd: Path | None = None) -> str | None:
+            # What show_at returns for a byte that is not UTF-8.
+            return "# caf\ufffd\n" + _pyproject()
+
+    monkeypatch.setattr(gate, "_load_scope", lambda: _Scope)
+    assert gate._base_pyproject("main...HEAD") is None
 
 
 def test_the_real_pyproject_resolves_the_ci_black_pin() -> None:

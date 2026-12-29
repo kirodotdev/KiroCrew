@@ -252,17 +252,24 @@ def _base_baseline(scope_label: str) -> set[str] | None:
     return {line for line in lines if line and not line.startswith("#")}
 
 
-def _group_black_pins(groups: dict, name: str, seen: frozenset[str] = frozenset()) -> list[str]:
+def _group_name(name: str) -> str:
+    """A dependency-group name as PEP 735 compares it: ``dev_base`` is ``dev-base``."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _group_black_pins(groups: dict, name: str, seen: frozenset[str] = frozenset()) -> set[str]:
     """Every ``black`` requirement the dependency group *name* installs, through its
-    ``include-group`` entries; a cycle or a missing group adds nothing."""
+    ``include-group`` entries; a cycle or a missing group adds nothing. *groups* is
+    keyed by normalized name."""
+    name = _group_name(name)
     if name in seen or not isinstance(groups.get(name), list):
-        return []
-    pins: list[str] = []
+        return set()
+    pins: set[str] = set()
     for item in groups[name]:
         if isinstance(item, dict) and isinstance(item.get("include-group"), str):
-            pins += _group_black_pins(groups, item["include-group"], seen | {name})
+            pins |= _group_black_pins(groups, item["include-group"], seen | {name})
         elif isinstance(item, str) and re.match(r"\s*black\s*(?:[=<>!~;\[@]|$)", item):
-            pins.append(item.strip())
+            pins.add(item.strip())
     return pins
 
 
@@ -274,8 +281,15 @@ def _black_settings(text: str) -> tuple[object, list[str]] | None:
     except tomllib.TOMLDecodeError:
         return None
     groups = data.get("dependency-groups")
-    pins = _group_black_pins(groups, CI_GROUP) if isinstance(groups, dict) else []
-    return data.get("tool", {}).get("black"), pins
+    if isinstance(groups, dict):
+        normalized = {_group_name(key): value for key, value in groups.items()}
+        pins = sorted(_group_black_pins(normalized, CI_GROUP))
+    else:
+        pins = []
+    tool = data.get("tool", {})
+    if not isinstance(tool, dict):
+        return None
+    return tool.get("black"), pins
 
 
 def _same_settings(a: object, b: object) -> bool:
@@ -289,7 +303,12 @@ def _base_pyproject(scope_label: str) -> str | None:
     """pyproject.toml at the base this change is diffed against, or None."""
     scope = _load_scope()
     base = scope.base_ref(scope_label, cwd=ROOT)
-    return scope.show_at(base, PYPROJECT_REL, cwd=ROOT) if base else None
+    shown = scope.show_at(base, PYPROJECT_REL, cwd=ROOT) if base else None
+    # show_at decodes with replacement, so U+FFFD marks bytes that were not UTF-8:
+    # such a base was never a valid config to compare against.
+    if shown is None or "\ufffd" in shown:
+        return None
+    return shown
 
 
 def _rescope_pyproject(changed: set[str], scope_label: str) -> tuple[set[str], str | None]:
@@ -384,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
 
     changed, scope_label = _load_scope().changed_paths()
     why_full: str | None = None
+    # The scope log counts what the change touched, not what is left after rescoping.
+    touched = len(changed) if changed is not None else 0
     if changed is not None:
         changed, why_full = _rescope_pyproject(changed, scope_label)
     if changed is not None and why_full is None:
@@ -394,9 +415,9 @@ def main(argv: list[str] | None = None) -> int:
         print("")
     elif targets is None:
         reason = why_full or "a black-config or baseline file changed"
-        print(f" ({len(changed)} changed file(s); whole tree, {reason})")
+        print(f" ({touched} changed file(s); whole tree, {reason})")
     else:
-        print(f" ({len(changed)} changed file(s); {len(targets)} checked)")
+        print(f" ({touched} changed file(s); {len(targets)} checked)")
 
     if targets is None:
         unformatted = _unformatted(DEFAULT_TARGETS)
