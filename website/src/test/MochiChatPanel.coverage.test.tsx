@@ -18,7 +18,7 @@
  * through `requestAnimationFrame`, so the committed-message channel is used to
  * drive turn state instead.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -48,6 +48,8 @@ function emit(channel: string, ...args: unknown[]): void {
 
 /** Chat history handed back by `getChatHistory`; set per test before render. */
 let history: unknown[] = []
+/** Set to let `history` arrive as messages sent since the panel opened: only those offer an edit. */
+let sentSince = false
 /** Initial backend reachability, so the offline banner can be exercised. */
 let backendOnline = true
 
@@ -95,7 +97,9 @@ vi.mock('../apps/mochi/src/mochiApi', () => ({
       },
     }),
     getPetStateInfo: async () => ({ state: 'idle', mood: 'happy' }),
-    getChatHistory: async () => history,
+    // A stored row carries the gateway's `ts`, never a `timestamp`.
+    getChatHistory: async () => sentSince ? [] : (history as { timestamp: number }[]).map(({ timestamp, ...row }) =>
+      ({ ...row, ts: new Date(timestamp).toISOString() })),
     getBackendStatus: async () => backendOnline,
     onStateChange: subscribe('onStateChange'),
     onMood: subscribe('onMood'),
@@ -145,6 +149,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   subscribers.clear()
   history = []
+  sentSince = false
   backendOnline = true
   electronShell = true
   sendMessage.mockResolvedValue(undefined)
@@ -162,6 +167,7 @@ async function renderPanel(props: Partial<React.ComponentProps<typeof ChatPanel>
   // The header state comes from `getPetStateInfo`; waiting on it means every
   // mount effect has flushed before a test starts interacting.
   await screen.findByText(/Idle/)
+  if (sentSince) history.forEach((row, i) => emit('onChatMessage', { id: `m-${i}`, ...(row as object) }))
   return view
 }
 
@@ -439,6 +445,29 @@ describe('ChatPanel header', () => {
 })
 
 describe('ChatPanel history', () => {
+  it('gives a stored row its time and an answer Copy, and leaves the edit to a message sent since', async () => {
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1800000000000)
+    history = [
+      { role: 'user', content: 'ping', timestamp: 1700000000000 },
+      { role: 'assistant', content: 'pong', timestamp: 1700000001000 },
+      { role: 'user', content: 'from a clock ahead', timestamp: 4102444800000 },
+    ]
+    await renderPanel()
+    expect(await screen.findAllByText(/^11\/14, 10:13/)).toHaveLength(2)
+    expect(screen.getByText('now')).toBeInTheDocument()
+    const copy = screen.getByRole('button', { name: 'Copy markdown' })
+    expect(getComputedStyle(copy).opacity).toBe('0')
+    // The keyboard reaches Copy without a pointer over the answer, so focus shows it.
+    act(() => copy.focus())
+    expect(getComputedStyle(copy).opacity).toBe('1')
+    expect(screen.queryByRole('button', { name: 'Edit & resend' })).not.toBeInTheDocument()
+
+    emit('onChatMessage', { id: 'm-9', role: 'user', content: 'just sent' })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
+    expect(composer()).toHaveValue('just sent')
+  })
+
   it('renders the loaded conversation, dropping non-chat roles', async () => {
     history = [
       { role: 'user', content: 'ping', timestamp: 1700000000000 },
@@ -817,6 +846,8 @@ describe('ChatPanel context menu', () => {
 })
 
 describe('ChatPanel edit and resend', () => {
+  beforeEach(() => { sentSince = true })
+
   it('loads the message back into the composer and resends it to the edit route', async () => {
     history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000, meta: { mid: 'mid-1' } }]
     await renderPanel()
