@@ -11,7 +11,7 @@ Instance fields written: ``_answer_tasks``, ``_last_activity``, ``_load_replay_f
 ``_pending_requests``, ``_routed_requests``, ``_session_activity_at``,
 ``_unrouted_child_frames``.
 
-Instance fields read: ``_acp_backend``, ``_announced_children``, ``_announced_overflow``,
+Instance fields read: ``_acp_backend``, ``_agent_version``, ``_announced_children``, ``_announced_overflow``,
 ``_agent_capabilities``, ``_fold_mcp_frame``, ``_follow_shared_model_picker``, ``_kas_host_auth``, ``_launch_cwd_roots``,
 ``_map_launch_cwd_paths``, ``_max_answer_tasks``,
 ``_mcp_secret_server``, ``_native_skill_projection``, ``_process``, ``_repeated_payloads``,
@@ -35,6 +35,10 @@ from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker, tool_commands
+from kiro_crew.acp._dispatch_parts.permission_requests import (
+    codex_states_shell_line,
+    unwrap_codex_shell_line,
+)
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -62,6 +66,7 @@ from kiro_crew.acp.transport_framing import (
     _drain_oversize_line,
 )
 from kiro_crew.acp.types import (
+    ACP_BACKENDS_EXEC_SHELL_LINE,
     METHOD_AGENT_SWITCHED,
     METHOD_KAS_OPEN_EXTERNAL_URL,
     METHOD_REQUEST_PERMISSION,
@@ -608,6 +613,12 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 data = projection.frame(data)
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
+            if self._acp_backend in ACP_BACKENDS_EXEC_SHELL_LINE and codex_states_shell_line(
+                self._agent_version
+            ):
+                # Before any reader: the approval rules, the card and the
+                # reused-id check all see the script, not the shell line.
+                unwrap_codex_shell_line(data)
             msg = JsonRpcMessage.from_dict(data)
             if tool_commands.is_tool_call_frame(data):
                 tool_commands.note_tool_call(self)
