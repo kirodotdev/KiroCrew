@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 from pathlib import Path
 from typing import Any, Iterator
@@ -131,10 +132,42 @@ def test_a_reader_after_a_long_hold_refuses_as_held_not_from_the_cache(tmp_path:
     assert isinstance(held.value, CronStoreBusy)
     assert isinstance(held.value, CronStoreUnreadable)
     assert "retry" in str(held.value) and "aside" not in str(held.value)
-    # The Schedule list's refusal: a 409, not a 500 from an uncaught busy error.
-    assert _cron_unreadable_response(held.value).status == 409
+    # The Schedule list's refusal: a 409 that says to retry, not a 500 from an uncaught
+    # busy error and not the answer of a store that needs repair.
+    answer = _cron_unreadable_response(held.value)
+    assert answer.status == 409
+    body = json.loads(answer.text or "")
+    assert (body["code"], body["retryable"]) == ("cron_store_busy", True)
+    damaged = json.loads(_cron_unreadable_response(CronStoreUnreadable("bad")).text or "")
+    assert (damaged["code"], damaged["retryable"]) == ("cron_store_unreadable", False)
     asyncio.run(service.list_jobs_async(include_disabled=True))
     service.raise_if_store_unreadable()
+
+
+def test_a_reader_can_bound_its_whole_wait_for_a_held_store(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    with _hold(windows=True, held=True) as clock, read_sharing_violation(match=_STORE, times=10**6):
+        asyncio.run(service.list_jobs_async(include_disabled=True, wait_secs=2.0))
+        assert sum(clock.sleeps) == pytest.approx(2.0, abs=_FILE_LOCK_POLL_SECS)
+        with pytest.raises(CronStoreBusy):
+            service.raise_if_store_unreadable()
+
+
+def test_a_bounded_reader_shares_one_wait_between_the_lock_and_the_hold(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    with _hold(windows=True, held=True) as clock, read_sharing_violation(match=_STORE, times=10**6):
+        real_lock = service._file_lock
+
+        @contextlib.contextmanager
+        def slow_lock(*, timeout: float) -> Iterator[None]:
+            assert timeout == 2.0
+            clock.advance(1.5)
+            with real_lock():
+                yield
+
+        service._file_lock = slow_lock  # type: ignore[method-assign]
+        asyncio.run(service.list_jobs_async(include_disabled=True, wait_secs=2.0))
+    assert sum(clock.sleeps) == pytest.approx(0.5, abs=_FILE_LOCK_POLL_SECS)
 
 
 def test_readers_refuse_the_cache_while_a_held_read_is_still_waiting(tmp_path: Path) -> None:

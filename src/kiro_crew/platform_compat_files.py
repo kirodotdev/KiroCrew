@@ -30,6 +30,7 @@ from typing import Any
 
 from kiro_crew import windows_acl
 from kiro_crew.platform_compat_links import (
+    _WIN_FILE_SHARE_READ_WRITE,
     _WIN_GENERIC_READ,
     _WIN_GENERIC_WRITE,
     _WIN_OPEN_EXISTING,
@@ -979,10 +980,12 @@ def open_lock_file_for_sweep(path: "str | os.PathLike[str]") -> int:
 _WIN_ERROR_SHARING_VIOLATION = 32
 
 
-def file_held_open_elsewhere(path: str | os.PathLike) -> bool:
+def file_held_open_elsewhere(path: str | os.PathLike, *, refuses_reads: bool = False) -> bool:
     """Does another handle hold *path* open right now?
 
-    Windows: one ``CreateFileW`` read open that shares nothing, closed at once.
+    Windows: one ``CreateFileW`` read open that shares nothing, closed at once. With
+    *refuses_reads* it shares reads and writes, as ``open()`` does, so a program that
+    lets others read the file does not count.
     True only when it fails with ``ERROR_SHARING_VIOLATION``. Any other answer
     (it opened, access denied, not found, any error) is False. POSIX has no
     share modes and an open handle never blocks a rename there, so it is always
@@ -1005,7 +1008,13 @@ def file_held_open_elsewhere(path: str | os.PathLike) -> bool:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         handle = kernel32.CreateFileW(
-            os.fspath(path), _WIN_GENERIC_READ, 0, None, _WIN_OPEN_EXISTING, 0, None
+            os.fspath(path),
+            _WIN_GENERIC_READ,
+            _WIN_FILE_SHARE_READ_WRITE if refuses_reads else 0,
+            None,
+            _WIN_OPEN_EXISTING,
+            0,
+            None,
         )
         if handle is None or handle == wintypes.HANDLE(-1).value:
             return bool(ctypes.get_last_error() == _WIN_ERROR_SHARING_VIOLATION)  # type: ignore[attr-defined]
