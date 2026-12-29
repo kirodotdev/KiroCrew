@@ -10298,6 +10298,8 @@
         "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다.",
         "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
         "background_job_memory_stopped": "메모리가 매우 부족해 {{productName}}이(가) 이 채팅의 백그라운드 작업 ‘{{description}}’을(를) 중지하고 있습니다. 이 작업은 메모리를 가장 많이 사용한 백그라운드 작업 중 하나였습니다({{mb}} MB).",
+        "background_job_left_running": "백그라운드 작업 ‘{{description}}’이(가) 중지되었지만, 별도 세션에서 시작했을 수 있는 프로세스가 아직 실행 중입니다: {{processes}}. {{productName}}은(는) 이 프로세스들을 중지하지 않았습니다. 계속 실행할 필요가 없는 프로세스는 `kill <pid>`로 종료하세요.",
+        "background_job_left_unchecked": "백그라운드 작업 ‘{{description}}’이(가) 중지되었습니다. {{productName}}은(는) 이 작업이 별도 세션에서 시작한 프로세스가 아직 실행 중인지 확인하지 못했습니다.",
         "queue_removal_unsaved": "대기 중인 메시지를 제거했지만 이 제거는 아직 저장되지 않았습니다. 재시작 후 실행되면 중지하세요.",
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
       },

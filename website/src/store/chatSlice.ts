@@ -698,6 +698,7 @@ export type DeleteSlotArg = string | { key: string; discard: true }
 interface ClosedSlotAnswer {
   background_jobs_running?: number
   background_jobs_left_running?: { pid: number; cmd: string }[]
+  background_jobs_left_total?: number
   background_jobs_left_unchecked?: boolean
 }
 
@@ -709,8 +710,8 @@ export const deleteSlot = createAsyncThunk<
   // view state for a slot the close that did pop it may still restore.
   // `tasksStopped`: the running background tasks this close stopped, as the
   // server counted them. `tasksLeft`: what those tasks left running in a
-  // session of its own (`N (cmd)`), or `null` when the server could not check.
-  { fulfilledMeta: { alreadyGone: boolean; tasksStopped: number; tasksLeft: string[] | null } }
+  // session of its own (`N (cmd)`). A separate flag carries any unchecked session.
+  { fulfilledMeta: { alreadyGone: boolean; tasksStopped: number; tasksLeft: string[]; tasksLeftTotal: number; tasksLeftUnchecked: boolean } }
 >(
   'chat/deleteSlot',
   async (arg: DeleteSlotArg, { dispatch, getState, requestId, fulfillWithValue }) => {
@@ -794,16 +795,18 @@ export const deleteSlot = createAsyncThunk<
     // so it completes the close instead of failing it.
     let alreadyGone = false
     let tasksStopped = 0
-    let tasksLeft: string[] | null = []
+    let tasksLeft: string[] = []
+    let tasksLeftTotal = 0
+    let tasksLeftUnchecked = false
     try {
       const closed = await (discard ? api.discardChatSlot(key) : api.deleteChatSlot(key, deletedSlot?.incarnation)).catch((err: unknown) => {
         if (!isNotFoundError(err)) throw err
         alreadyGone = true
       }) as ClosedSlotAnswer | undefined
       tasksStopped = closed?.background_jobs_running ?? 0
-      tasksLeft = closed?.background_jobs_left_unchecked === true
-        ? null
-        : (closed?.background_jobs_left_running ?? []).map(p => `${p.pid} (${p.cmd})`)
+      tasksLeft = (closed?.background_jobs_left_running ?? []).map(p => `${p.pid} (${p.cmd})`)
+      tasksLeftTotal = closed?.background_jobs_left_total ?? tasksLeft.length
+      tasksLeftUnchecked = closed?.background_jobs_left_unchecked === true
       if (alreadyGone) {
         // Another `_close_slot` popped the key first. Wait for its outcome:
         // `push_slot_removed` confirms the durable close, while the restore arm
@@ -879,7 +882,7 @@ export const deleteSlot = createAsyncThunk<
     // A closed chat is never shown again, so a failure held for it never would
     // be. A 404 closed nothing here: the close that did may still restore it.
     if (!alreadyGone) forgetSlotUploadFailure(key)
-    return fulfillWithValue(key, { alreadyGone, tasksStopped, tasksLeft })
+    return fulfillWithValue(key, { alreadyGone, tasksStopped, tasksLeft, tasksLeftTotal, tasksLeftUnchecked })
   },
 )
 

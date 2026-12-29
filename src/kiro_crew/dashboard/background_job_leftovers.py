@@ -68,7 +68,7 @@ def mark_row(row: dict[str, Any], check: jl.LeftCheck | None) -> None:
         row["left_unchecked"] = True
     elif check.left:
         row["confirmed"] = False
-        row["left_running"] = jl.to_wire(check.left)
+        row.update(jl.wire_fields(check.left))
 
 
 async def mark_cancel_rows(provider: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -121,6 +121,7 @@ def install(state: Any) -> Callable[[], None]:
 async def _tell(state: Any, session_id: str, task: bt.BackgroundTask) -> None:
     """Read what *task*'s stop left, and tell its chat and model. Never raises."""
     from kiro_crew.dashboard import background_stop_notices as stop_notices
+    from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.background_tasks import _provider_for, chat_teller
 
     try:
@@ -128,12 +129,25 @@ async def _tell(state: Any, session_id: str, task: bt.BackgroundTask) -> None:
         checks = await asyncio.to_thread(jl.check_jobs, provider, session_id, [task])
         check = (checks or {}).get(task.id)
         notice = notice_for(task, check) if check is not None else None
-        if notice is None:
+        if check is None or notice is None:
             return
         tell, _placed = chat_teller(state, session_id)
-        tell(notice)
+        description = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
+        meta = (
+            gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_BACKGROUND_JOB_LEFT_RUNNING,
+                description=description,
+                processes=jl.named(check.left),
+                count=len(check.left),
+            )
+            if check.checked
+            else gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_BACKGROUND_JOB_LEFT_UNCHECKED, description=description
+            )
+        )
+        tell(notice, meta)
         if provider is not None:
-            await stop_notices.tell_model_left(provider, session_id, task, notice)
+            await stop_notices.tell_model_left(provider, session_id, task, check)
     except Exception:  # noqa: BLE001 -- the job's end is already recorded
         logger.warning("background job %s: what its stop left was not told", task.id, exc_info=True)
 

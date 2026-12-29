@@ -19,6 +19,7 @@ from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.agent_sdk import job_leftovers as jl
 
 logger = logging.getLogger(__name__)
 
@@ -149,10 +150,19 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
 
 
 async def tell_model_left(
-    provider: Any, session_id: str, task: bt.BackgroundTask, notice: str
+    provider: Any, session_id: str, task: bt.BackgroundTask, check: jl.LeftCheck
 ) -> None:
-    """Tell the model what *task*'s stop may have left running, in the person's words."""
-    said = bt.one_line(notice.removeprefix("⚠ "), _NOTICE_MAX)
+    """Tell the model only fixed wording, the job id, the count and integer pids."""
+    if check.checked:
+        pids = ", ".join(str(int(p.pid)) for p in check.left[: jl.MAX_NAMED])
+        said = (
+            f"The stopped background job may have left {len(check.left)} processes running "
+            f"in a session of their own. Process ids: {pids}."
+        )
+    else:
+        said = (
+            "Kiro Crew could not check whether the stopped background job left a process running."
+        )
     await _tell(provider, session_id, task, _LEFT_NOTE.format(notice=said, job=task.id))
 
 

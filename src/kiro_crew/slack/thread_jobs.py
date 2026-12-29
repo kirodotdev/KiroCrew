@@ -101,29 +101,51 @@ def _outcome(results: dict[str, str]) -> str:
     """The audit word of a stop: ``stopped`` when the engine confirmed one,
     ``stop_refused`` when it refused one and confirmed none, else ``stop_unconfirmed``."""
     ends = set(results.values())
-    if "confirmed" in ends:
+    if ends & {"confirmed", "left_running"}:
         return "stopped"
     return "stop_refused" if "refused" in ends else "stop_unconfirmed"
 
 
-def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> str:
+def _stopped_text(
+    tasks: list[bt.BackgroundTask], results: dict[str, str], left: dict[str, dict[str, Any]]
+) -> str:
     """The reply to a stop: the jobs it asked, grouped by how each stop ended, each by its
     id (two jobs can run the same command) and its description."""
     by_id = {t.id: t for t in tasks}
 
-    def named(end: str) -> list[str]:
+    def named(end: str, *, unchecked: bool = False) -> list[str]:
         out = []
         for job_id, got in results.items():
             if got != end:
                 continue
+            detail = left.get(job_id, {})
+            if end == "left_running" and bool(detail.get("left_unchecked")) != unchecked:
+                continue
             task = by_id.get(job_id)
             what = _slack_safe(task.description) if task and task.description else ""
-            out.append(f"`{_id_safe(job_id)}`" + (f" {what}" if what else ""))
+            label = f"`{_id_safe(job_id)}`" + (f" {what}" if what else "")
+            if processes := detail.get("left_running"):
+                pids = ", ".join(f"pid {p['pid']}" for p in processes)
+                more = detail["left_running_total"] - len(processes)
+                if more > 0:
+                    pids += f", +{more}"
+                label += f" ({pids})"
+            out.append(label)
         return out
 
     parts = []
     if done := named("confirmed"):
         parts.append(f"⏹ Stopped {len(done)} background job(s): {', '.join(done)}.")
+    if survivors := named("left_running"):
+        parts.append(
+            f"⏹ Stopped {len(survivors)} background job(s), but they may have left processes "
+            f"running in a session of their own: {', '.join(survivors)}."
+        )
+    if unchecked := named("left_running", unchecked=True):
+        parts.append(
+            f"⏹ Stopped {len(unchecked)} background job(s), but Kiro Crew could not check "
+            f"whether they left a process running: {', '.join(unchecked)}."
+        )
     if refused := named("refused"):
         parts.append(
             f"The engine refused to stop {len(refused)} background job(s): {', '.join(refused)}."
@@ -162,17 +184,20 @@ async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -
     if not words:
         return _listing(tasks), "listed"
     target = words[1]
+    left: dict[str, dict[str, Any]] = {}
     if target.lower() == "all":
         if not bt.STORE.running(session_id):
             return NO_RUNNING_TEXT, "not_running"
         results: dict[str, str] = {}
-        await background_settle.stop_running(provider, "", reason=None, results=results)
-        return _stopped_text(tasks, results), _outcome(results)
+        await background_settle.stop_running(provider, "", reason=None, results=results, left=left)
+        return _stopped_text(tasks, results, left), _outcome(results)
     task = next((t for t in tasks if t.id == target), None)
     if task is None:
         return f"No background job `{_id_safe(target)}` in this thread.", "not_running"
     if task.status != bt.STATUS_RUNNING:
         return f"Background job `{_id_safe(target)}` is not running.", "not_running"
     one: dict[str, str] = {}
-    await background_settle.stop_running(provider, "", reason=None, only=task.id, results=one)
-    return _stopped_text(tasks, one), _outcome(one)
+    await background_settle.stop_running(
+        provider, "", reason=None, only=task.id, results=one, left=left
+    )
+    return _stopped_text(tasks, one, left), _outcome(one)

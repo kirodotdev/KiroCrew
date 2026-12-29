@@ -98,6 +98,7 @@ class JobsAtClose:
         out: dict[str, Any] = {}
         if left:
             out["background_jobs_left_running"] = jl.to_wire(left)
+            out["background_jobs_left_total"] = len(left)
         if unchecked:
             out["background_jobs_left_unchecked"] = True
         return out

@@ -121,12 +121,12 @@ describe('Undo after closing a session', () => {
     vi.mocked(api.deleteChatSlot).mockResolvedValue({
       ok: true,
       background_jobs_running: 1,
-      background_jobs_left_running: [{ pid: 4242, cmd: 'sleep 3000' }],
+      background_jobs_left_running: [{ pid: 4242, cmd: 'sleep' }],
     } as never)
     const { store, close } = setup()
     close('chat-a')
     await waitFor(() => expect(screen.getByTestId('agent-switch-notice').textContent)
-      .toContain('still run: 4242 (sleep 3000).'))
+      .toContain('still run: 4242 (sleep).'))
     expect(store.getState().chat.agentSwitchNotice?.undoClose?.key).toBe('chat-a')
   })
 
@@ -140,6 +140,24 @@ describe('Undo after closing a session', () => {
     close('chat-a')
     await waitFor(() => expect(screen.getByTestId('agent-switch-notice').textContent)
       .toContain('could not check whether they left a process running'))
+  })
+
+  it('keeps named survivors and the omitted count alongside an unchecked session', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({
+      ok: true,
+      background_jobs_running: 2,
+      background_jobs_left_running: [{ pid: 4242, cmd: 'sleep' }],
+      background_jobs_left_total: 4,
+      background_jobs_left_unchecked: true,
+    } as never)
+    const { close } = setup()
+    close('chat-a')
+    await waitFor(() => {
+      const text = screen.getByTestId('agent-switch-notice').textContent
+      expect(text).toContain('still run: 4242 (sleep), +3.')
+      expect(text).toContain('could not check whether they left a process running')
+    })
+    expect(undoButton()).toBeTruthy()
   })
 
   it('leaves a newer notice alone when the count arrives late', async () => {

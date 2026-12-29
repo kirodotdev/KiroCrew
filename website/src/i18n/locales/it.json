@@ -10774,6 +10774,8 @@
         "terminal_output_not_queued_secret": "Incolla tu l'output se l'agente ne ha bisogno. Sembrava una password o una chiave.",
         "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
         "background_job_memory_stopped": "La memoria è quasi esaurita, quindi {{productName}} sta interrompendo l'attività in background \"{{description}}\" in questa chat. Era una delle attività in background che usavano più memoria ({{mb}} MB).",
+        "background_job_left_running": "L’attività in background \"{{description}}\" è stata interrotta, ma i processi che potrebbe aver avviato in una sessione separata sono ancora in esecuzione: {{processes}}. {{productName}} non li ha interrotti. Se un processo non deve continuare, terminalo con `kill <pid>`.",
+        "background_job_left_unchecked": "L’attività in background \"{{description}}\" è stata interrotta. {{productName}} non ha potuto verificare se un processo avviato dall’attività in una sessione separata sia ancora in esecuzione.",
         "queue_removal_unsaved": "Un messaggio in coda è stato rimosso, ma la rimozione non è ancora salvata. Se viene eseguito dopo un riavvio, fermalo.",
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },

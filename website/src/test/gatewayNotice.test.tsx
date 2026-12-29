@@ -507,6 +507,18 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. It was one of the background tasks using the most memory (1,024 MB).',
       tone: 'warn',
     })
+    expect(resolveGatewayNotice(row('notice', 'background_job_left_running', {
+      description: 'build', processes: 'pid 42 (sleep)', count: 1,
+    }), [], 0)).toEqual({
+      card: 'notice', tone: 'warn',
+      text: 'The background job "build" was stopped, but processes it may have started in a session of its own still run: pid 42 (sleep). Kiro Crew did not stop them. If one is not meant to keep running, end it with `kill <pid>`.',
+    })
+    expect(resolveGatewayNotice(row('notice', 'background_job_left_unchecked', {
+      description: 'build',
+    }), [], 0)).toEqual({
+      card: 'notice', tone: 'warn',
+      text: 'The background job "build" was stopped. Kiro Crew could not check whether a process it started in a session of its own still runs.',
+    })
     // Where a harness behind the Windows mask can write, said before its first card.
     expect(resolveGatewayNotice(row('notice', 'harness_write_limit', { harness: 'OpenCode' }), [], 0)).toEqual({
       card: 'notice',

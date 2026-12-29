@@ -31,7 +31,7 @@ export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootS
   if (ref) dispatch(setAgentSwitchNotice({ message: i18nT('utils.agentSwitchFeedback.session_closed'), undoClose: ref }))
   else if (getState().chat.agentSwitchNotice?.undoClose) dispatch(setAgentSwitchNotice(null))
   void close.then(action => {
-    if (deleteSlot.fulfilled.match(action)) nameStoppedTasks(dispatch, getState, ref, action.meta.tasksStopped, action.meta.tasksLeft)
+    if (deleteSlot.fulfilled.match(action)) nameStoppedTasks(dispatch, getState, ref, action.meta.tasksStopped, action.meta.tasksLeft, action.meta.tasksLeftTotal, action.meta.tasksLeftUnchecked)
     if (!deleteSlot.rejected.match(action)) return
     forgetClosedSessionRef(ref)
     if (ref) clearUndoNotice(dispatch, getState, ref)
@@ -39,17 +39,17 @@ export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootS
 }
 
 /** Say in the close's notice that it stopped `count` running tasks, and what they
- *  `left` running in a session of their own (`null`: that could not be checked).
+ *  `left` running in a session of their own, plus any unchecked sessions.
  *  A notice about something else that came up meanwhile stays, and a dismissed
  *  one stays gone. */
-function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef | null, count: number, left: string[] | null = []): void {
+function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef | null, count: number, left: string[] = [], total = left.length, unchecked = false): void {
   const shown = getState().chat.agentSwitchNotice
   if (!count || (ref ? shown?.undoClose !== ref : shown)) return
-  const message = left === null
-    ? i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_unchecked')
-    : left.length
-      ? i18nT('utils.agentSwitchFeedback.session_closed_tasks_left', { processes: left.join(', ') })
-      : i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count })
+  const processes = left.join(', ') + (total > left.length ? `, +${total - left.length}` : '')
+  const messages = []
+  if (left.length) messages.push(i18nT('utils.agentSwitchFeedback.session_closed_tasks_left', { processes }))
+  if (unchecked) messages.push(i18nT('utils.agentSwitchFeedback.session_closed_tasks_left_unchecked'))
+  const message = messages.length ? messages.join(' ') : i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count })
   dispatch(setAgentSwitchNotice({
     message,
     ...(ref ? { undoClose: ref } : {}),

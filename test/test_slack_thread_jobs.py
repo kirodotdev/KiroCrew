@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import quiescence
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk import job_leftovers as jl
 from kiro_crew.messaging import dispatch
 from kiro_crew.slack import handler, thread_jobs
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -42,6 +43,9 @@ def provider(monkeypatch):
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
     )
     monkeypatch.setattr(bt, "provider_job_call", _job_call)
+    monkeypatch.setattr(
+        jl, "check_jobs", lambda p, sid, jobs: {t.id: jl.LeftCheck(True) for t in jobs}
+    )
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="npm test")
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "j2", status=bt.STATUS_RUNNING, description="make")
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "j0", status=bt.STATUS_COMPLETED, description="lint")
@@ -548,3 +552,20 @@ async def test_a_jobs_the_channels_policy_refuses_after_intake_is_dropped(provid
         orch.sessions.reserve_inbound_callback.assert_not_called()
     finally:
         await _end(turn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ["stop j1", "stop all"])
+@pytest.mark.parametrize("checked", [True, False])
+async def test_stop_reports_survivors_and_unchecked_jobs(provider, monkeypatch, args, checked):
+    monkeypatch.setattr(jl, "checks_here", lambda: True)
+    check = jl.LeftCheck(checked, (jl.Leftover(42, "private-program", 0),) if checked else ())
+    monkeypatch.setattr(jl, "check_jobs", lambda p, sid, jobs: {t.id: check for t in jobs})
+    reply, outcome = await _run(args, provider)
+    assert outcome == "stopped" and "`j1` `npm test`" in reply
+    assert "private-program" not in reply and "did not confirm" not in reply
+    if checked:
+        assert "may have left processes running in a session of their own" in reply
+        assert "(pid 42)" in reply
+    else:
+        assert "could not check whether they left a process running" in reply

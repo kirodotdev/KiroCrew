@@ -10774,6 +10774,8 @@
         "terminal_output_not_queued_secret": "Colle toi-même la sortie si l'agent en a besoin. Elle ressemblait à un mot de passe ou une clé.",
         "program_wake_failed": "Ce bot a échoué sur la demande de ton programme (ref : {{ref}}) et ne réessaiera pas. Vérifie ce qu'il a déjà fait, puis demande à ton programme de la renvoyer.",
         "background_job_memory_stopped": "La mémoire est presque épuisée, donc {{productName}} arrête la tâche en arrière-plan « {{description}} » de ce chat. C’était l’une des tâches en arrière-plan qui utilisaient le plus de mémoire ({{mb}} Mo).",
+        "background_job_left_running": "La tâche en arrière-plan « {{description}} » a été arrêtée, mais des processus qu’elle a pu lancer dans une session distincte sont toujours actifs : {{processes}}. {{productName}} ne les a pas arrêtés. Si l’un d’eux ne doit pas continuer, terminez-le avec `kill <pid>`.",
+        "background_job_left_unchecked": "La tâche en arrière-plan « {{description}} » a été arrêtée. {{productName}} n’a pas pu vérifier si un processus qu’elle a lancé dans une session distincte est toujours actif.",
         "queue_removal_unsaved": "Un message en file d’attente a été retiré, mais ce n’est pas encore enregistré. S’il s’exécute après un redémarrage, arrête-le.",
         "webhook_message_waiting": "Un message de webhook attend, car les réglages des webhooks sont illisibles. Il sera exécuté dès qu'ils seront de nouveau lisibles."
       },

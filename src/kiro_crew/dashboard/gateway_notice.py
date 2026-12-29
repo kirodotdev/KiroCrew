@@ -272,6 +272,12 @@ GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 # job's own text, and ``mb``, what it held (int).
 GATEWAY_NOTICE_BACKGROUND_JOB_MEMORY_STOPPED = "background_job_memory_stopped"
 
+# A stopped background job may have left processes running in their own session
+# (``dashboard/background_job_leftovers``). Args: ``description``, ``processes``
+# (pid and program names), and ``count`` (int). An unchecked stop has only ``description``.
+GATEWAY_NOTICE_BACKGROUND_JOB_LEFT_RUNNING = "background_job_left_running"
+GATEWAY_NOTICE_BACKGROUND_JOB_LEFT_UNCHECKED = "background_job_left_unchecked"
+
 # A chat whose saves are refused because it is stored under an old file name
 # (``dashboard/unsaved_notice``). A Bot has one chat, so its row names no new chat.
 GATEWAY_NOTICE_CHAT_NOT_SAVED = "chat_not_saved"

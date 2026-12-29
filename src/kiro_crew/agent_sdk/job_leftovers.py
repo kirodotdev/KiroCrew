@@ -54,11 +54,11 @@ _START_SLACK_SECS = 1.0
 
 #: Most processes one answer names; the count says how many there were.
 MAX_NAMED = 10
-_CMD_MAX = 200
+_CMD_MAX = 64
 
 
 class Leftover(NamedTuple):
-    """One process left running: its pid, its command line, when it started (epoch s)."""
+    """One process left running: its pid, its program (not arguments), when it started (epoch s)."""
 
     pid: int
     cmd: str
@@ -93,8 +93,8 @@ def job_call_start(store: "BackgroundTaskStore", task: "BackgroundTask") -> floa
 
     The earliest of what is known: the end KAS reported (its ``durationMs`` counts from
     the call's start), a person's move (``background_job_moves``), the start of the
-    call Kiro Crew saw, and KAS's job start less :data:`KAS_AUTO_MOVE_SECS` (KAS names
-    the move as the start). The earliest names the most processes.
+    call Kiro Crew saw. Only when none is known, use KAS's job start less
+    :data:`KAS_AUTO_MOVE_SECS` (KAS names the move as the start).
     """
     from kiro_crew.agent_sdk import background_job_moves
 
@@ -108,10 +108,10 @@ def job_call_start(store: "BackgroundTaskStore", task: "BackgroundTask") -> floa
     seen = store.calls_running.get(task.tool_call_id or "")
     if seen is not None:
         starts.append(seen)
+    if starts:
+        return min(starts)
     moved = _epoch(task.started_at)
-    if moved is not None:
-        starts.append(moved - KAS_AUTO_MOVE_SECS)
-    return min(starts) if starts else None
+    return moved - KAS_AUTO_MOVE_SECS if moved is not None else None
 
 
 def engine_pid(provider: Any) -> int | None:
@@ -186,7 +186,8 @@ def _pids(proc_root: Path) -> Iterable[int]:
 
 def _scan(session_id: str, engine: int | None, proc_root: Path) -> LeftCheck:
     marker = f"{SESSION_ENV}={session_id}".encode()
-    uid = os.getuid()
+    # The gateway's own user, from its own /proc entry (Linux only, as the scan is).
+    uid = Path("/proc/self").stat().st_uid
     parents: dict[int, int] = {}
     found: list[tuple[int, int]] = []
     for pid in _pids(proc_root):
@@ -212,10 +213,13 @@ def _scan(session_id: str, engine: int | None, proc_root: Path) -> LeftCheck:
     for pid, ticks in sorted(found):
         if pid in in_tree:
             continue
+        name = _cmdline(proc_root, pid)
+        if name is None:  # the process exited before its program could be read
+            continue
         age = platform_compat.process_age_secs(ticks)
         if age is None:
             return LeftCheck(False)
-        left.append(Leftover(pid, _cmdline(proc_root, pid), now - age))
+        left.append(Leftover(pid, name, now - age))
     return LeftCheck(True, tuple(left))
 
 
@@ -235,13 +239,16 @@ def _tree(root: int | None, parents: dict[int, int]) -> set[int]:
     return tree
 
 
-def _cmdline(proc_root: Path, pid: int) -> str:
+def _cmdline(proc_root: Path, pid: int) -> str | None:
+    """The program, not its arguments: an argument may hold a credential."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+
     try:
         raw = (proc_root / str(pid) / "cmdline").read_bytes()
     except OSError:
-        return ""
-    text = raw.rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
-    return text[:_CMD_MAX]
+        return None
+    name = os.path.basename(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
+    return bt.one_line(name, _CMD_MAX)
 
 
 def to_wire(left: Iterable[Leftover]) -> list[dict[str, Any]]:
@@ -249,8 +256,13 @@ def to_wire(left: Iterable[Leftover]) -> list[dict[str, Any]]:
     return [{"pid": p.pid, "cmd": p.cmd} for p in list(left)[:MAX_NAMED]]
 
 
+def wire_fields(left: tuple[Leftover, ...]) -> dict[str, Any]:
+    """The bounded process list together with its full count."""
+    return {"left_running": to_wire(left), "left_running_total": len(left)}
+
+
 def named(left: tuple[Leftover, ...]) -> str:
-    """*left* in a sentence: ``pid 12 (sleep 3000), pid 14 (python3 server.py)``."""
+    """*left* in a sentence: ``pid 12 (sleep), pid 14 (python3)``."""
     shown = ", ".join(f"pid {p.pid} ({p.cmd or '?'})" for p in left[:MAX_NAMED])
     more = len(left) - MAX_NAMED
     return f"{shown} and {more} more" if more > 0 else shown
@@ -269,4 +281,5 @@ __all__ = [
     "job_call_start",
     "named",
     "to_wire",
+    "wire_fields",
 ]

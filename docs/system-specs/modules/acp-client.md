@@ -5279,15 +5279,25 @@ with background jobs on read such a turn. Design record:
   Linux only, from `/proc`: a process of the gateway's user, not finished, whose
   environment carries `KIRO_SESSION_ID=<the job's session>` (KAS sets it on each
   command), outside the engine's process tree, and started no earlier than the job's
-  command (`job_call_start`: the end's `durationMs` counts from the call's start). A
+  command (`job_call_start`: the minimum observed start from the end's `durationMs`,
+  a person's move or the running call; only without those, the job start minus 60 s). A
   person's Stop, one job or all, answers that row `confirmed: false` with
-  `left_running: [{pid, cmd}]` (`dashboard/background_job_leftovers.mark_cancel_rows`);
+  `left_running: [{pid, cmd}]` plus `left_running_total`
+  (`dashboard/background_job_leftovers.mark_cancel_rows`). The list names at most ten
+  processes; `cmd` is the redacted, single-line program basename, not its arguments:
+  an argument may hold a credential;
   a run's Stop and a run's deadline do the same (`background_settle.stop_running`,
   result `left_running`). Every stopped end but a close and the gateway's shutdown,
   the agent's own stop and the run-time limit included, posts a `background_job_stop`
-  row in the job's chat and a note to the model (`background_job_leftovers.install`).
-  A close answers `background_jobs_left_running` once its sessions are torn down
-  (`JobsAtClose.left_reply`), which the close notice names. A check that cannot run
+  row in the job's chat with a localized `background_job_left_running` or
+  `background_job_left_unchecked` token (`background_job_leftovers.install`). The model
+  note uses only fixed wording, the job id, count and integer pids, never process text.
+  A close answers `background_jobs_left_running` plus `background_jobs_left_total` once
+  its sessions are torn down (`JobsAtClose.left_reply`). The close notice names those
+  processes and appends `, +N` for omitted entries, independently of any unchecked
+  session. Slack stops and run-deadline notes distinguish survivors from an engine
+  that did not confirm a stop. A run stop bounds its scan by the stop timeout (at
+  least 1 s); a timeout is unchecked. A check that cannot run
   (no start known, `/proc` unreadable) answers `left_unchecked` /
   `background_jobs_left_unchecked` and never `confirmed: true`. Off Linux every answer
   is the engine's. A process another command of the same chat detached while the job
