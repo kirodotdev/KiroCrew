@@ -37,6 +37,8 @@ def _gate(_floor_monkeypatch):
     bt.note_slack_binding(_BOUND, bound=True)  # `!bot` or a channel's Crew agent record
 
 
+_HEX = "0123456789abcdef0123456789abcdef"
+
 # (key, agent) -> (kind, gets jobs). The gets column is main's answer before the fold:
 # ``chat_gets_jobs`` or the separate native-thread check.
 _EVERY_KIND = [
@@ -62,6 +64,13 @@ _EVERY_KIND = [
     ("cron:nightly", "kirocrew", bt.CHAT_CRON, False),
     (f"cron:{_THREAD}", "default", bt.CHAT_CRON, False),
     ("subagent:abc", "kirocrew", bt.CHAT_SUBAGENT, False),
+    # A chat that runs one API turn: nobody reads there again once it ends.
+    (f"dashboard:resp-{_HEX}", "kirocrew", "one_turn", False),
+    (f"dashboard:resp-{_HEX}", "kirocrew-worker", "one_turn", False),
+    (f"dashboard:resp-g-{_HEX}", "kirocrew", "one_turn", False),
+    (f"dashboard:resp-r-{_HEX}", "kirocrew", "one_turn", False),
+    (f"dashboard:oai-chatcmpl-{_HEX}", "kirocrew", "one_turn", False),
+    ("dashboard:resp-notes", "kirocrew", bt.CHAT_PLAIN, True),  # a person's own chat
     ("side:chat-1:1", "kirocrew", bt.CHAT_OTHER, False),
     (_THREAD, "default", bt.CHAT_OTHER, False),  # a bare legacy thread key
     ("", "kirocrew", bt.CHAT_OTHER, False),

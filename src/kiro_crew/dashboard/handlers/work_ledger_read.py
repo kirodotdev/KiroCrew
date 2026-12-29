@@ -140,8 +140,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
     patrolled = conductor_patrol.has_active_patrol(state, key)
-    undelivered = await asyncio.to_thread(
-        lambda: {item.item_id: work_ledger.read_undelivered(key, item) for item in shown}
+    undelivered, not_started = await asyncio.to_thread(
+        lambda: (
+            {item.item_id: work_ledger.read_undelivered(key, item) for item in shown},
+            {item.item_id for item in shown if work_ledger.not_started_at(key, item)},
+        )
     )
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, shown)
     rows: list[dict[str, Any]] = []
@@ -153,6 +156,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             conductor_alive=conductor_alive,
             patrolled=patrolled,
             report_undelivered=undelivered.get(item.item_id),
+            not_started=item.item_id in not_started,
             board=key,
             remote_live=remote_live.get(item.item_id),
             ask_events=ask_tails.get(item.item_id),
@@ -344,6 +348,7 @@ def _row_with_flags(
     conductor_alive: bool,
     patrolled: bool,
     report_undelivered: dict[str, str] | None = None,
+    not_started: bool = False,
     board: str = "",
     remote_live: tuple[bool, bool] | None = None,
     ask_events: list[dict[str, Any]] | None = None,
@@ -361,6 +366,10 @@ def _row_with_flags(
     (:func:`kiro_crew.work_ledger.read_undelivered`, read by the caller
     off the event loop). It is what tells "couldn't send its report" apart from a
     worker that went quiet.
+
+    ``not_started`` says the worker's last turn never reached its agent
+    (:func:`kiro_crew.work_ledger.not_started_at`): ``stale`` then holds at once, as in
+    the wake that names the item.
 
     Liveness is read straight off the dashboard's own slot table rather than over
     HTTP: every caller runs in the process that owns it. ``orphaned`` asks whether
@@ -412,6 +421,7 @@ def _row_with_flags(
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            not_started=not_started,
         )
         if ask_events is not None:
             from kiro_crew.dashboard.handlers import work_ledger_board

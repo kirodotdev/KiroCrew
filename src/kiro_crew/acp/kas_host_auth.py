@@ -3,13 +3,13 @@
 The relay described in :mod:`kiro_crew.acp.kas_transport` has two auth owners.
 This module is the runtime's seam to the one where Crew owns the credential:
 
-- :func:`vault_holds_identity_off_loop` decides, at spawn time, whether the
-  relay is started without ``--auth-method cli`` -- true only when Crew's own
-  vault (:mod:`kiro_crew.auth.store`) holds a usable identity. It is
-  :func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread: a plain
-  read of the vault, no refresh and no network, that never raises -- a vault that
-  cannot be read is reported as "no identity", which keeps the spawn on the
-  cli-owned path a signed-out operator already has.
+- :func:`vault_holds_identity_off_loop` is
+  :func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread: whether
+  Crew's own vault (:mod:`kiro_crew.auth.store`) stores an entry, usable or not. A
+  plain read of the vault, no refresh and no network, that never raises -- a vault
+  that cannot be read is reported as holding one (fail closed). It does not pick
+  the auth owner: a bundle spawn is Crew-owned whatever the vault holds
+  (:meth:`kiro_crew.acp.harness.kas.KasHarness.resolve_spawn`).
 - :func:`api_key_sign_in_applies_off_loop` is the bundle route's one exception to
   Crew owning the credential: with ``agent.kas_api_key_sign_in`` on, an empty vault
   and ``KIRO_API_KEY`` set, that spawn is planned cli-owned and the engine signs in
@@ -45,6 +45,10 @@ import hashlib
 import logging
 import time
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.auth.store import TokenStore
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +106,30 @@ def _refresh_failure_text(exc: BaseException) -> str:
     return "refresh failed"
 
 
+async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: str | None) -> None:
+    """Keep a 5xx or 429 for a while once the callback's tries are spent.
+
+    Not done where the issuer is asked (``refresh.ensure_fresh``): the callback's own
+    second and third try would then be answered from memory. A sign-in that landed
+    meanwhile is live, so it is not the token this failure is about.
+    """
+    from kiro_crew.auth.refresh import RefreshError, _hold_failure
+    from kiro_crew.auth.store import TokenStoreError
+
+    if not isinstance(exc, RefreshError) or exc.held or exc.status is None:
+        return
+    if not _is_transient_refresh_error(exc):
+        return
+    try:
+        stored = await asyncio.to_thread(store.resolve)
+    except TokenStoreError:
+        return
+    if stored is not None and (
+        stored.is_expired() or token_digest(stored.access_token) == rejected_digest
+    ):
+        _hold_failure(stored, exc.status)
+
+
 class HostAuthCallbackError(Exception):
     """The callback could not be answered. ``str(exc)`` is token-free by construction."""
 
@@ -115,9 +143,9 @@ def token_digest(access_token: str) -> str:
 async def vault_holds_identity_off_loop() -> bool:
     """:func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread.
 
-    The probe is blocking file IO with a never-raises contract (a broken vault
-    reads as "no identity", so the spawn degrades to cli-owned); this is the
-    shape the async spawn path calls it in.
+    The probe is blocking file IO with a never-raises contract (a vault that
+    cannot be read reads as holding an entry, fail closed); this is the shape an
+    async caller asks it in.
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew.auth.bridge import vault_holds_identity
@@ -141,8 +169,20 @@ async def api_key_waits_on_sign_out_off_loop(environ: Mapping[str, str]) -> bool
     return await asyncio.to_thread(api_key_waits_on_sign_out, environ)
 
 
+async def api_key_off_for_unread_config_off_loop(environ: Mapping[str, str]) -> bool:
+    """:func:`kiro_crew.auth.bridge.api_key_off_for_unread_config` on a worker thread."""
+    # Deferred: see the module docstring (boot-path and cryptography gates).
+    from kiro_crew.auth.bridge import api_key_off_for_unread_config
+
+    return await asyncio.to_thread(api_key_off_for_unread_config, environ)
+
+
 class HostNotSignedIn(HostAuthCallbackError):
     """The vault that was asked holds nothing: only a sign-in fixes it."""
+
+
+class HostSignInNotRenewed(HostAuthCallbackError):
+    """The stored sign-in could not be renewed now; it was not refused."""
 
 
 async def answer_get_access_token(
@@ -194,8 +234,9 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
     """:func:`answer_get_access_token` from this data home's vault alone.
 
     No workload identity, no environment API key and no host: what the vault
-    holds, refreshed under its lock, or :class:`HostNotSignedIn` when it holds
-    nothing. The host answers a pod with this.
+    holds, refreshed under its lock, :class:`HostNotSignedIn` when it holds
+    nothing, or :class:`HostSignInNotRenewed` when the renewal failed without a
+    refusal. The host answers a pod with this.
 
     *rejected_digest*: while the vault still holds the token with that digest,
     it is renewed before its expiry (``rejected_access_token``, under the refresh
@@ -204,7 +245,11 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew.auth.bridge import default_token_store, handle_get_access_token
-    from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
+    from kiro_crew.auth.provider import (
+        KasAuthProvider,
+        NotAuthenticated,
+        renewal_may_work_later,
+    )
     from kiro_crew.auth.store import TokenStoreError
 
     try:
@@ -226,9 +271,12 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
                 if (
                     delay is None
                     or not _is_transient_refresh_error(exc)
+                    # From memory: another try gets the same answer.
+                    or getattr(exc, "held", False)
                     # The next try must START inside the window, after the backoff.
                     or time.monotonic() - started + delay >= REFRESH_RETRY_WINDOW_SECS
                 ):
+                    await _hold_outage(store, exc, rejected_digest)
                     raise
                 # Type only: see the last handler below.
                 logger.info(
@@ -254,6 +302,8 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
             type(exc).__name__,
             getattr(exc, "status", None),
         )
+        if renewal_may_work_later(exc):
+            raise HostSignInNotRenewed(_refresh_failure_text(exc)) from exc
         raise HostAuthCallbackError(_refresh_failure_text(exc)) from exc
 
 

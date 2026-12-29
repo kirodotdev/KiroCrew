@@ -148,6 +148,17 @@ def turn_spec_declared(provider: object, agent: str) -> bool:
     return bool(spec)
 
 
+def spec_opts_out_of_server(spec: dict[str, Any], server: str) -> bool:
+    """Whether *spec* itself withholds *server* whole (``acp.default_crew_servers.opted_out``).
+
+    With none of the bounds past which ``agent_sdk.spec_withholds_server_whole`` answers
+    yes for every server.
+    """
+    from kiro_crew.acp.default_crew_servers import opted_out
+
+    return opted_out(spec, server)
+
+
 def session_mcp_server_is_disabled(
     name: str, agent: str | None, *, work_dir: str | Path | None = None, session_key: str = ""
 ) -> bool:

@@ -262,13 +262,13 @@ class TestSlotDetailPagination:
             handle.write(b'{"role": "user", "content": "a\xe2\x80\xa8b"}\n')
         state.conversation_log._invalidate_cache("dashboard:u2028-row")
         attempts: list[int] = []
-        original = chat_handlers._bounded_slot_page
+        original = chat_handlers._bounded_page_suffix
 
         def counting(*args, **kwargs):
             attempts.append(1)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_bounded_slot_page", counting)
+        monkeypatch.setattr(chat_handlers, "_bounded_page_suffix", counting)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/u2028-row?limit=10")
             assert resp.status == 200, await resp.text()
@@ -314,13 +314,13 @@ class TestSlotDetailPagination:
         # Force the two counters apart the way a half-finished flush leaves them.
         slot._disk_older_durable_count = slot._disk_older_count + 1
         attempts: list[int] = []
-        original = chat_handlers._bounded_slot_page
+        original = chat_handlers._bounded_page_suffix
 
         def counting(*args, **kwargs):
             attempts.append(1)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(chat_handlers, "_bounded_slot_page", counting)
+        monkeypatch.setattr(chat_handlers, "_bounded_page_suffix", counting)
         with caplog.at_level(logging.DEBUG, logger=chat_handlers.logger.name):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.get("/api/chat/slots/prefix-skew?limit=10")

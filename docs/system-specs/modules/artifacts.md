@@ -342,7 +342,7 @@ in-app-browser hand-off below applies.
 
 | Field | Type | Notes |
 |---|---|---|
-| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed |
+| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed, and a new one may not be a Windows device name (`WINDOWS_DEVICE_STEMS`: `nul`, `con`, …) on any platform, because Windows reports that name as present in every folder; an artifact already stored under one stays readable and deletable |
 | `name` | string | Human-readable display name |
 | `kind` | enum | `widget`, `html`, `markdown`, `svg`, `json`, `text`, `webapp`, `image`, `dashboard`, `canvas` — inferred on save when the caller omits it (see [Kind inference](#kind-inference)), except `dashboard`, which inference never returns and a caller passes explicitly (see [Dashboard packages](#dashboard-packages-kinddashboard)), and `canvas`, which only a `.canvas` source path infers (see [Canvases](#canvases-kindcanvas)) |
 | `source` | enum | `chat` (default), `cron`, `subagent`, `manual`, `import`, `dashboard`, `slack`, `cli`, `task-runner`, `unknown`; a non-string the store is asked to record is a validation error (400 on the create route). The create route still falls back to the request's own source for a falsy value (`{}`, `[]`), and a `source_path` dedup update never reads the field |
@@ -682,7 +682,10 @@ misses and two or more listed paths match: the list is sorted by depth and then 
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so
 one chain left there and a slash-named folder rendering the same path are refused
-together. Only when the path as
+together. `artifact_save`, `artifact_move` and `artifact_folder_create` refuse a path the
+same way before they send it, on the longest leading part that exists
+(`_artifact_folder_path_error`); the routes themselves take the first match in file order,
+so an app's save never stops on it. Only when the path as
 typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so

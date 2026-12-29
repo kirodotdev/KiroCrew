@@ -50,6 +50,9 @@ logger = logging.getLogger("kiro_crew.dashboard.crew_api_responses")
 #: Crew API's own keepalive interval for a stream (15 seconds).
 WAKE_SECS: float = 15.0
 
+#: ``incomplete_details.reason`` of a turn that reached its time limit.
+TIME_LIMIT: Final = "turn_time_limit"
+
 #: The state ``turn_stop`` settles a Stop card on when the press stopped nothing.
 _STOP_DECLINED: Final = "stop_declined_compacting"
 
@@ -417,7 +420,7 @@ async def _answer(
         ran = [item for item in output("failed") if item["type"] != "message"]
         return respond("failed", ran, error=_redact(slot._request_error) or None)
     if isinstance(failure, TurnTimeoutError):
-        return respond("incomplete", output("incomplete"), incomplete="turn_time_limit")
+        return respond("incomplete", output("incomplete"), incomplete=TIME_LIMIT)
     cancelled = isinstance(failure, asyncio.CancelledError)
     if failure is not None and not cancelled:
         # It raised: the same answer whether or not a Stop was pressed meanwhile.
@@ -491,10 +494,12 @@ async def _answer_turn(
     A turn that wants its answer as data is answered with its result, as JSON, and
     never with its reply text. One that ends without a result is asked once more, unless
     a stop was asked for or pressed meanwhile (``cancelled``); with still none it is
-    ``incomplete``, reason ``output_schema_mismatch``. A turn that did not complete keeps
-    its own status and has no result. Each answer gives the turn's tool calls and
-    approvals before the result (:func:`_as_data`); whether the turn completed is its own
-    outcome, the status its record keeps (:attr:`_Answering.kept`).
+    ``incomplete``, reason ``output_schema_mismatch``. A turn that ran out of time stays
+    ``incomplete``, reason ``turn_time_limit``, and gives the last result it handed in,
+    which was checked. Any other turn that did not complete keeps its own status and has
+    no result. Each answer gives the turn's tool calls and approvals before the result
+    (:func:`_as_data`); whether the turn completed is its own outcome, the status its
+    record keeps (:attr:`_Answering.kept`).
     """
     final = await _answer(request, state, slot, task, answering, said, turn_stream)
     if result is None:
@@ -510,7 +515,12 @@ async def _answer_turn(
         # holds the tool items of both.
         final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)
     if answering.kept["status"] != "completed":
-        return _as_data(answering, final, {**answering.kept, "output": []})
+        kept = {**answering.kept, "output": []}
+        timed_out = kept["incomplete_details"] == {"reason": TIME_LIMIT}
+        if timed_out and result.turn.result is not None:
+            text = structured.output_text(result.turn.result)
+            kept["output"] = answering.reply("incomplete", text)["output"]
+        return _as_data(answering, final, kept)
     if result.turn.result is None:
         mismatch = answering.response("incomplete", incomplete=structured.MISMATCH)
         return _as_data(answering, final, mismatch)

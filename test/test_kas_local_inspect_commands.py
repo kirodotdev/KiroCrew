@@ -719,15 +719,25 @@ class TestUsage:
         assert "Try `/usage` again" not in _reply(slot)
 
     @pytest.mark.asyncio
-    async def test_the_key_as_the_sign_in_says_so(self, tmp_path, usage_cache) -> None:
+    @pytest.mark.parametrize(
+        ("reason", "ending"),
+        [
+            ("api_key", "No balance is shown here."),
+            ("api_key_no_credits", "Credits aren't available for this key."),
+        ],
+    )
+    async def test_the_key_as_the_sign_in_says_so(
+        self, tmp_path, usage_cache, reason, ending
+    ) -> None:
         """RED on main: the key's marker read "No credit reading yet. Try again"."""
         state, slot, _client, calls = _live(tmp_path)
-        usage_cache({"available": False, "reason": "api_key"})
+        usage_cache({"available": False, "reason": reason})
 
         await _run_chat(state, slot, "/usage")
 
         _assert_local(state, calls)
         assert "running on a KIRO_API_KEY" in _reply(slot), _reply(slot)
+        assert ending in _reply(slot), _reply(slot)
         assert "Try `/usage` again" not in _reply(slot)
 
 

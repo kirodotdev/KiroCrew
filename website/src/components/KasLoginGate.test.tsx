@@ -67,6 +67,13 @@ function loopbackShape() {
   })
 }
 
+/** Type *region* into the Company SSO form's Region list and take the row for it. */
+function chooseSsoRegion(region: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: 'AWS Region (optional)' }))
+  fireEvent.change(screen.getByPlaceholderText('Search or type a Region'), { target: { value: region } })
+  fireEvent.keyDown(screen.getByPlaceholderText('Search or type a Region'), { key: 'Enter' })
+}
+
 describe('KasLoginGate', () => {
   let openSpy: ReturnType<typeof vi.spyOn>
   beforeEach(() => {
@@ -568,9 +575,7 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: 'https://acme.awsapps.com/start' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     // Cancel collapses the form without beginning anything and restores the button.
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
@@ -582,15 +587,24 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: 'https://acme.awsapps.com/start' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', {
       start_url: 'https://acme.awsapps.com/start',
       region: 'eu-west-1',
     })
+  })
+
+  it('company SSO shows the Region its URL names and still sends the sign-in without one', async () => {
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
+    const start_url = 'https://ssoins-0123456789abcdef.portal.us-west-2.app.aws'
+    fireEvent.change(await screen.findByLabelText('Company sign-in URL'), { target: { value: start_url } })
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('us-west-2')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', { start_url })
   })
 
   it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
@@ -603,9 +617,7 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: ' https://acme.awsapps.com/start ' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBe('https://acme.awsapps.com/start'))
     first.unmount()
@@ -616,7 +628,7 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://acme.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('eu-west-1')
     expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
   })
@@ -634,7 +646,7 @@ describe('KasLoginGate', () => {
     await screen.findByTestId('kas-login-sso-form')
     const input = screen.getByLabelText('Company sign-in URL')
     expect(input).toHaveValue('https://default-org.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('us-east-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('us-east-1')
     // The form says where the URL came from, tied to the field.
     const note = screen.getByTestId('kas-login-sso-prefilled')
     expect(note).toHaveTextContent("Filled in from your organization's settings.")
@@ -747,7 +759,7 @@ describe('KasLoginGate', () => {
 
     await openSsoForm()
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue(ORG_DEFAULT.region)
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent(ORG_DEFAULT.region)
     expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
   })
 
@@ -758,14 +770,14 @@ describe('KasLoginGate', () => {
     )
     withOrgDefault()
     const first = await openSsoForm()
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), { target: { value: 'eu-north-9' } })
+    chooseSsoRegion('eu-north-9')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await screen.findByRole('alert')
     first.unmount()
 
     await openSsoForm()
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://mine.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('eu-west-1')
     expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
   })
 
@@ -784,6 +796,7 @@ describe('KasLoginGate', () => {
   // [status, code, reason, headline, message under it, fields marked invalid]
   it.each([
     [400, 'invalid_region', '', 'Check the AWS Region. A Region name looks like us-east-1.', 'Not a valid AWS region name.', [REGION]],
+    [400, 'region_not_served', '', 'Enter another AWS Region, or clear the field.', "Kiro isn't available in this AWS Region.", [REGION]],
     [400, 'invalid_start_url', 'characters', 'Check the company sign-in URL.', `The URL contains a space or a symbol that is not allowed. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_a_url', 'Check the company sign-in URL.', `That does not look like a web address. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_https', 'Check the company sign-in URL.', `The URL must begin with https://. ${PORTAL}`, [START_URL]],
@@ -791,6 +804,7 @@ describe('KasLoginGate', () => {
     [400, 'invalid_start_url', 'port', 'Check the company sign-in URL.', `The URL must not include a port number (a colon and digits after the site name). ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'hostname', 'Check the company sign-in URL.', `That does not look like a web address. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'aws_rejected', 'Check the company sign-in URL.', `AWS did not accept this URL. ${PORTAL}`, [START_URL]],
+    [400, 'invalid_start_url', 'region_not_served', 'Check the company sign-in URL.', "Kiro isn't available in this URL's AWS Region.", [START_URL]],
     // A reason this build has no sentence for keeps the gateway's own text.
     [400, 'invalid_start_url', 'a_future_rule', 'Check the company sign-in URL.', 'gateway detail (AWS: Invalid request)', [START_URL]],
     [
@@ -817,6 +831,7 @@ describe('KasLoginGate', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(headline)
     expect(alert).toHaveTextContent(message)
+    if (code === 'region_not_served') expect(alert).not.toHaveTextContent('looks like us-east-1')
     // A sentence from the catalog replaces the gateway's English and AWS's raw answer.
     if (message !== detail) expect(alert).not.toHaveTextContent('(AWS:')
     if (fields.length) expect(alert).not.toHaveTextContent('Check your connection')
@@ -1231,10 +1246,10 @@ describe('KasLoginGate', () => {
     expect(screen.getAllByText(sentence)).toHaveLength(1)
   }
 
-  it('says plainly that an account with no Kiro profile cannot run chats', async () => {
+  it('tells a company sign-in with no Kiro profile to ask the administrator', async () => {
     await companySsoPollAnswers('no_kiro_profile')
     await expectCodedProblem(
-      "This account has no Kiro profile, so it can't run chats. Sign in with an account that has a Kiro subscription.",
+      "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats.",
     )
     // The provider list stays one click away for switching method.
     fireEvent.click(screen.getByRole('button', { name: 'Use a different sign-in' }))
