@@ -1516,11 +1516,12 @@ def self_served_install_command(backend: str) -> str:
     return launch_for(backend).install_command
 
 
-def self_served_wrong_version(backend: str) -> str:
+def self_served_wrong_version(backend: str) -> str | None:
     """The release *backend*'s binary would run, when it is not the one Crew verified.
 
-    ``""`` when the binary does not resolve, when its release cannot be read, when it
-    is the verified one, and for every harness with no verified release. Copilot CLI
+    ``None`` when OpenCode's release cannot be read. ``""`` when the binary does not
+    resolve, when Copilot CLI's release cannot be read, when the release is the
+    verified one, and for every harness with no verified release. Copilot CLI
     has one release (``COPILOT_VERIFIED_VERSION``) and OpenCode one major line
     (``OPENCODE_TESTED_RELEASE``): a session on any other is refused at the start, so
     an install row that only looked for the binary would call a harness ready that
@@ -1550,7 +1551,7 @@ def self_served_wrong_version(backend: str) -> str:
 
 
 def self_served_verified_release(backend: str) -> str:
-    """The release a wrong-version row of *backend* names as missing (Copilot or OpenCode)."""
+    """The release *backend* must be, named by its install row (Copilot or OpenCode)."""
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, COPILOT_VERIFIED_VERSION
 
     if backend == ACP_BACKEND_OPENCODE:

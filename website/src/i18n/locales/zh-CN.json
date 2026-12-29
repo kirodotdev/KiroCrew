@@ -1217,6 +1217,13 @@
       "owned_by": "{{home}} 里部分 {{productName}} 文件属于 {{owner}}，所以 {{productName}} 无法读取它们。",
       "unusable": "{{home}} 里部分 {{productName}} 文件无法被当前账户使用，所以 {{productName}} 无法读取它们。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "磁盘已满：新消息未保存",
+      "title_quota": "已达到磁盘配额：新消息未保存",
+      "title_read_only": "数据文件夹为只读：新消息未保存",
+      "message_free_space": "请在存放 {{productName}} 数据文件夹的磁盘上释放空间。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。",
+      "message_read_only": "请让存放 {{productName}} 数据文件夹的磁盘重新可写。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。"
+    },
     "mateWorkers": {
       "approvals_label": "来自此 Bot 会话的工具批准：{{n}}",
       "trust": "信任此会话",
@@ -3758,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}} 已安装在网关主机上。点击“重新检查”以识别它。如果这行仍然出现，请在该主机上重启 {{productName}}。",
       "agent_unverified_detail": "{{productName}} 无法确认 {{name}} 是否已安装。使用此代理前，点击“重新检查”验证安装。在你选择的代理准备就绪之前，安装设置会保持打开。你可以在这里切换代理，也可以稍后在“设置 > 代理运行框架”中切换。",
       "agent_ready_to_use": "{{name}} 已安装，可以使用。",
+      "agent_version_unreadable_detail": "{{name}} 已安装，但 {{productName}} 无法在此读取其版本。{{productName}} 只支持 {{version}} 版本。如果是其他版本，第一条消息会被拒绝。",
       "sandbox_blocked_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。此主机目前无法提供该沙箱，因此在它能够提供之前 {{name}} 将一直不可用。",
       "sandbox_windows_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。{{productName}} 无法在原生 Windows 上为 {{name}} 创建该沙箱，因此 {{name}} 无法在这里运行。请在这里选择一个能在 Windows 上运行的代理，或在 WSL、Linux 或 macOS 上运行 {{productName}} 以使用 {{name}}。",
       "workload_pod_no_sandbox": "这台主机无法创建沙箱，例如 Kubernetes Restricted Pod。要让容器成为唯一的边界，请设置这一项并重启 {{productName}}。",
@@ -4242,7 +4250,13 @@
         "cron_deny_refused_body": "规则 {{rule}} 拒绝了：{{command}}。此规则不能为任务单独允许。",
         "cron_deny_refused_body_about": "规则 {{rule}} 拒绝了：{{command}}。关于此规则：{{about}}。此规则不能为任务单独允许。",
         "cron_deny_allow_once_action": "允许一次并立即重跑",
-        "cron_deny_review_action": "在任务中查看"
+        "cron_deny_review_action": "在任务中查看",
+        "wake_waits_title": "一个已关闭的会话有唤醒在等待",
+        "wake_waits_named_title": "“{{chat}}”有唤醒在等待",
+        "wake_waits_body": "“{{text}}”本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_waits_event_body": "它本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_chat_deleted_title": "已删除会话的唤醒",
+        "wake_chat_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属会话已删除，因此无法触发。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
@@ -4931,7 +4945,8 @@
       "run": "运行",
       "run_anyway": "仍然运行",
       "title": "在终端中运行",
-      "title_copy": "复制到终端"
+      "title_copy": "复制到终端",
+      "written_for_linux_or_macos": "这段代码是为 Linux 或 macOS 写的，在 Windows 终端里运行结果可能不同。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "从预设计划开始 — 在任何任务运行前，你先审阅并保存。",
@@ -5731,7 +5746,8 @@
       "update_available": "有可用更新",
       "update_ready": "更新已就绪",
       "update_when_i_restart": "重启时更新",
-      "installing": "正在安装更新…"
+      "installing": "正在安装更新…",
+      "did_not_install": "更新没有装上"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc 取消，点击麦克风完成",
@@ -8355,7 +8371,7 @@
       "close": "关闭",
       "confirm_uninstall": "确认卸载",
       "copy_command": "复制命令",
-      "cron_yes": "Cron：是",
+      "cron_yes": "按计划运行",
       "desktop_app_hint": "在这里可以启用，但该应用自己的窗口需要 {{productName}} 桌面端才能使用。",
       "details": "详情",
       "disable": "禁用",
@@ -8400,7 +8416,7 @@
       "memory_value": "记忆：{{value}}",
       "memory_yes": "记忆：是",
       "min_product_version": "最低 {{productName}}：v{{version}}",
-      "network_yes": "网络：是",
+      "network_yes": "使用网络",
       "hidden_sessions_desc": "它作为自身私有对话创建的对话不显示在侧边栏和会话列表中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",
       "next": "下一步",
       "once_launched_the_app_will_automatically_connect": "启动后，此应用会自动连接到此 {{productName}} 实例并出现在“应用”中。",
@@ -8429,7 +8445,7 @@
       "screenshots": "截图",
       "self_managed": "自管理",
       "starting_install": "正在开始安装…",
-      "storage_yes": "存储：是",
+      "storage_yes": "保存自己的数据",
       "sync": "同步",
       "sync_app_from_its_source_directory": "从源目录同步应用",
       "trust_repository_and_update": "信任该仓库并更新",
@@ -9813,7 +9829,8 @@
         "tool_call_blocked": "工具调用被阻止",
         "tool_stopped_responding": "工具停止响应",
         "turn_interrupted": "轮次被中断",
-        "turn_stalled": "轮次停滞"
+        "turn_stalled": "轮次停滞",
+        "wake_up": "定时唤醒"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "在“显示”设置中更改你的配色方案",
@@ -21214,6 +21231,7 @@
       "in_connections_other": "<names/> 在<connectionsLink>“连接”</connectionsLink>页面。",
       "staged_other": "{{count}} 项更改尚未应用",
       "saved_not_in_chats": "已保存。新聊天会使用它，已打开的聊天可能需要重启才能用上。",
+      "change_restarts_chats": "添加、移除、打开或关闭服务器可能会重启已打开的聊天。正在回复的聊天会在回复结束后重启，但它正在对共享服务器进行的调用可能会失败。",
       "later": "稍后",
       "restart_hint": "自己改了配置文件？重启已打开的聊天即可生效。",
       "remove_title": "要移除 {{name}} 吗？",
@@ -23121,6 +23139,7 @@
       "state_failed": "无法连接 {{productName}}",
       "allow_mic": "请在设置中允许使用麦克风",
       "busy": "仍在处理上一个请求",
+      "start_helper": "启动一个助手：{{task}}？",
       "not_taken": "请等这个对话空闲后再发送。",
       "not_taken_editor": "请先编辑完对话中等待发送的消息，然后再发送。",
       "not_taken_stopping": "请稍等片刻再发送。",

@@ -2222,6 +2222,7 @@
       "agent_restart_required_detail": "{{name}} is installed on the gateway host. Press Check again to pick it up. If this line is still here after that, restart {{productName}} on that host.",
       "agent_unverified_detail": "{{productName}} could not confirm that {{name}} is installed. Press Check again to verify the installation before using this agent. Setup stays open until your chosen agent is ready. You can switch agents here, or later in Settings > Agent Harness.",
       "agent_ready_to_use": "{{name}} is installed and ready to use.",
+      "agent_version_unreadable_detail": "{{name}} is installed, but {{productName}} can't read its version here. {{productName}} works only with version {{version}}. With another one, the first message is refused.",
       "sandbox_blocked_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so {{name}} stays unavailable until it can.",
       "sandbox_windows_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. {{productName}} cannot build that sandbox for {{name}} on native Windows, so {{name}} does not run here. Choose an agent here that runs on Windows, or run {{productName}} under WSL, on Linux or on macOS to use {{name}}.",
       "workload_pod_no_sandbox": "This host can't build a sandbox, as in a Kubernetes Restricted pod. To make the container the only boundary, set this and restart {{productName}}.",
@@ -2549,7 +2550,13 @@
         "cron_deny_refused_body": "Rule {{rule}} refused: {{command}}. This rule cannot be allowed for a job.",
         "cron_deny_refused_body_about": "Rule {{rule}} refused: {{command}}. About this rule: {{about}}. This rule cannot be allowed for a job.",
         "cron_deny_allow_once_action": "Allow once and rerun now",
-        "cron_deny_review_action": "Review in job"
+        "cron_deny_review_action": "Review in job",
+        "wake_waits_title": "Wake-up waiting in a closed chat",
+        "wake_waits_named_title": "Wake-up waiting in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
+        "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
+        "wake_chat_deleted_title": "Wake-up of a deleted chat",
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -5209,6 +5216,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -7025,6 +7033,9 @@
         "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
         "move_all_failed": "Couldn't move the running tasks to the background.",
         "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
+      },
+      "recoveryCard": {
+        "wake_up": "Wake-up"
       }
     },
     "chatPage": {

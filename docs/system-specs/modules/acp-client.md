@@ -2549,7 +2549,8 @@ The details below describe the Kiro and Claude paths implemented directly here:
     UTF-16/UTF-32 one is `user_json.wide_bom_reason`, which the default-backend
     readers and the dashboard's `GET /api/mcp/unreadable` share, and the
     not-UTF-8 one is `user_json.NOT_UTF8_REASON`, which that route shares; the
-    route also names a file that is not JSON or cannot be opened) that the
+    route also names a file that is not JSON or cannot be opened, and like the MCP
+    writers takes an empty one, `loads_user_json(blank_ok=True)`, as no servers) that the
     WARNING and the user-facing message repeat; the reason never quotes the
     file's content. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
@@ -4903,7 +4904,7 @@ Right after a restart every session cold-starts its private managed backends at 
 
 The reset goes out in the background, so a snapshot the host sent before processing it still lists the old failure. Until a snapshot shows the server in another state (`connecting`, as the reset starts it), a `failed` entry for it, or a snapshot that does not list it, keeps it pending as `re-attempting`; from then on a `failed` entry is the re-attempt's own result and ends the start with `AcpRuntimeError`. A host that never acts on the reset leaves the server `re-attempting` until `AcpRequestTimeout`, which names it so. With no reset request on the host (`reattempts_mcp_servers` false), a refused re-attempt (a sign-in holds the slot, the session is not registered), or a second failure, the start fails exactly as it does without the re-attempt.
 
-A host can refuse every server it would start itself under an organization's sandbox rule. Each refused server is then `failed` with the `errorMessage` `Your organization requires the sandbox for MCP servers, and it is not running.`, and the start error names only the first required one. For exactly that state and text, the error adds (`acp/mcp_reattempt.sandbox_refusal_hint`, through `KasMcpReadiness.failure`) that this is the organization's sandbox rule, that every Crew tool server is refused and not only the one named, and that turning the named server off will not help. It points at the organization's admin and advises no step that drops the rule. Any other wording adds nothing.
+A host can refuse every server it would start itself under an organization's sandbox rule. Each refused server is then `failed` with the `errorMessage` `Your organization requires the sandbox for MCP servers, and it is not running.`, and the start error names only the first required one. For exactly that state and text, the error adds (`acp/mcp_reattempt.sandbox_refusal_hint`, through `KasMcpReadiness.failure`) that the named server is not at fault, that every Crew tool server is refused, and that turning the named server off will not help. The engine gives the same refusal when it cannot read the account's rules, as with a wrong API key, so the text says to check the key first and then points at the organization's admin. It advises no step that drops the rule. Any other wording adds nothing.
 
 ### Idle reader and agent-started turns (`AcpClient`)
 

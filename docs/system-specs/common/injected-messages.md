@@ -244,6 +244,23 @@ What <author> asked for when this arrives: <instruction>
   ([memory](../modules/memory-skills-hooks.md#outside-messages-leave-nothing-in-memory)).
 - Answer the message in the chat: the caller got only `started` or `queued`.
 
+## Chat wake-up
+
+A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`):
+
+```
+[Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] <text>
+```
+
+An event whose text the chat's own agent did not write opens with `[Wake-up, untrusted, due …]`,
+and a turn that takes several starts with `[N events waited for this chat, oldest first]`. The
+row is a `user` row, written by the path a peer's `session_send` takes, so the turn it opens
+keeps that turn's rights. `meta.wake` (`session_deliver.WAKE_META_KEY`, which no client can
+send) says it is not the person's: every transcript draws it as a folded "Wake-up" note
+(`RecoveryCard.tsx`, `resolveWakeCard`). `meta.wake.envelope` holds the positions of the
+bracketed parts, as `meta.relay.envelope` does for a peer's row: the closed note leaves them
+out, and the open one shows the row whole. A row written before the mark stays a bubble.
+
 ## Sub-agent completion
 
 A background sub-agent finished. `slack/gateway_runtime/subagent_report.py` builds the envelope on the
