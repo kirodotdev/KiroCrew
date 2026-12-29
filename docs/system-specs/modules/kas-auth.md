@@ -1189,9 +1189,15 @@ processes without refusing the send.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
   marker the same way (§ Changing the profile after sign-in).
 - **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes
-  every slot. A Google or GitHub one is then revoked at the sign-in service
-  (`POST {host}/logout` `{refreshToken}`, `KasLoginService._revoke_social`), with the
-  token the delete returned. The call runs after the local sign-out, in its own task,
+  every slot. A Google or GitHub sign-in made in the browser is then revoked at the
+  sign-in service (`POST {host}/logout` `{refreshToken}`,
+  `KasLoginService._revoke_social`), with the token the delete returned. One made with a
+  code never is: it can share its session with the browser page that approved it, so
+  revoking it would also end the person's Kiro website sign-in in that browser and every
+  other machine approved from it. A browser sign-in has its own session.
+  `portal.exchange_code` marks it (`BROWSER_SIGN_IN_EXTRA_KEY` in the token's `extra`,
+  kept by a renewal, never sent anywhere); a sign-in stored without the mark is only
+  deleted. The call runs after the local sign-out, in its own task,
   for at most `REVOKE_TIMEOUT` (5s); any failure is only logged, without the token. The
   shell command waits for it before it ends. A switch, a new sign-in over the same slot
   and the crew container's seed remove a social token without revoking it. `kirocrew kas login` on a vault that already holds a usable sign-in

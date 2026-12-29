@@ -1813,8 +1813,10 @@ class KasLoginService:
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
 
-        A Google or GitHub sign-in is then also revoked at the sign-in service
-        (:meth:`_revoke_social`), in a task this does not wait for; :meth:`close` does.
+        A Google or GitHub sign-in made in the browser is then also revoked at the
+        sign-in service (:meth:`_revoke_social`), in a task this does not wait for;
+        :meth:`close` does. One made with a code, or stored before the mark existed, is
+        only deleted (:data:`portal.BROWSER_SIGN_IN_EXTRA_KEY`).
         """
         social: KasToken | None = None
         async with self._lock:
@@ -1850,7 +1852,11 @@ class KasLoginService:
                 await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
             finally:
                 # Also when a later step failed: this token is gone from here for good.
-                if social is not None and social.refresh_token:
+                if (
+                    social is not None
+                    and social.refresh_token
+                    and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
+                ):
                     task = asyncio.create_task(self._revoke_social(social.refresh_token))
                     self._revokes.add(task)
                     task.add_done_callback(self._revokes.discard)
@@ -1860,7 +1866,7 @@ class KasLoginService:
                 raise TokenStoreError("a stored Kiro identity survived sign-out")
 
     async def _revoke_social(self, refresh_token: str) -> None:
-        """Ask the sign-in service to revoke a signed-out Google or GitHub sign-in.
+        """Ask the sign-in service to revoke a signed-out browser sign-in.
 
         Best effort: the local sign-out is done, so a failure is only logged, and
         never with the token.
@@ -1868,11 +1874,13 @@ class KasLoginService:
         url = f"{social_service_url()}/logout"
         try:
             session = await self._http()
+            # Off the loop: on Windows it reads the registry.
+            proxy = await asyncio.to_thread(resolve_proxy, url)
             async with session.post(
                 url,
                 json={"refreshToken": refresh_token},
                 headers=_HEADERS,
-                proxy=resolve_proxy(url),
+                proxy=proxy,
                 timeout=REVOKE_TIMEOUT,
                 allow_redirects=False,  # the token goes to this host only
             ) as resp:

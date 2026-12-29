@@ -59,6 +59,11 @@ _HEADERS = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
 
 _T = TypeVar("_T")
 
+#: ``KasToken.extra`` key marking a sign-in made in the browser, which has a session of
+#: its own, so a sign-out may revoke it. One made with a code has no mark: it can share
+#: its session with the browser page that approved it. Renewals keep it; it is never sent.
+BROWSER_SIGN_IN_EXTRA_KEY = "browser_sign_in"
+
 # The tab's answer once the code exchange has run. Fixed words: the exchange error
 # can carry the auth service's response body, which never reaches the page.
 _SIGNED_IN_PAGE = (
@@ -327,6 +332,7 @@ async def exchange_code(
         identity="social",
         refresh_token=data.get("refreshToken"),
         profile_arn=profile_arn,
+        extra={BROWSER_SIGN_IN_EXTRA_KEY: True},
     )
 
 
