@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import git_coord, task_executor
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.taskrunner_parts import run_steps
 from kiro_crew.workflow_memory import TaskSnapshotError
@@ -98,3 +99,41 @@ async def test_a_failed_save_does_not_fail_the_step(
     monkeypatch.setattr(runner, "_apersist_runs", AsyncMock(side_effect=TaskSnapshotError("full")))
     assert await runner._execute_single_task(run, step, "hk") is True
     assert step.status is StepStatus.PASSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [False, True])
+async def test_a_step_is_not_saved_as_passed_before_its_review_accepted_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected: bool
+) -> None:
+    """Another step of the group saves the run while this one commits or is reviewed."""
+    runner = _runner(tmp_path)
+    step = Step(index=1, title="S1", description="d")
+    run = _registered(runner, tmp_path, step)
+    run.branch_name = "task/r1"
+    seen: list[StepStatus] = []
+
+    async def execute(_run, task: Step, *_a, **_kw) -> bool:
+        task.status = StepStatus.PASSED
+        return True
+
+    async def commit(_run, _task: Step) -> str:
+        await runner._apersist_runs()
+        seen.append(_after_a_crash(tmp_path)[1])
+        return "sha"
+
+    async def review(_run, task: Step, *_a, **_kw) -> bool:
+        await runner._apersist_runs()
+        seen.append(_after_a_crash(tmp_path)[1])
+        task.error = "Self-review: wrong"
+        return not rejected
+
+    monkeypatch.setattr(task_executor, "execute_task", execute)
+    monkeypatch.setattr(task_executor, "self_review", review)
+    monkeypatch.setattr(git_coord, "commit_step", commit)
+    monkeypatch.setattr(git_coord, "revert_step", AsyncMock(return_value=True))
+    assert await runner._execute_single_task(run, step, "hk") is True
+
+    assert len(seen) == (3 if rejected else 2)
+    assert StepStatus.PASSED not in seen
+    assert _after_a_crash(tmp_path)[1] is StepStatus.PASSED

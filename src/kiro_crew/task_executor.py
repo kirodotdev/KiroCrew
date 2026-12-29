@@ -430,6 +430,8 @@ async def execute_single_task(
 
     review_unverified = False
     if success:
+        # Before the first await: another step's save must not record this one as passed.
+        task.status = TaskStatus.REVIEWING
         committed = commit_failed = False
         if run.branch_name:
             try:
@@ -439,7 +441,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        task.status = TaskStatus.REVIEWING
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -476,6 +477,7 @@ async def execute_single_task(
                 **_exec_kw,
             )
             if success and run.branch_name:
+                task.status = TaskStatus.REVIEWING
                 try:
                     await git_coord.commit_step(run, task)
                 except Exception:
@@ -1570,12 +1572,12 @@ async def execute_task(
                 task.status = TaskStatus.FAILED
                 return False
 
-        task.status = TaskStatus.PASSED
         task.error = ""
         # The ONE place the resume hint is cleared: a question to the person or a failed
         # test ends an attempt, not the step. See Task.resume_hint.
         task.resume_hint = ""
         await _consume_applied_answers()
+        task.status = TaskStatus.PASSED
         return True
 
     task.status = TaskStatus.FAILED
