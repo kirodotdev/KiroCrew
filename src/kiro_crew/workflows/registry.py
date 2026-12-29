@@ -180,6 +180,9 @@ class RunHandle:
     _cancel_requested: bool = field(default=False, init=False, repr=False, compare=False)
     # A record of this run reached the store, so the next start finds the run.
     _stored: bool = field(default=False, init=False, repr=False, compare=False)
+    # When this process saw the run end, as the registry's ended counter; 0 for a
+    # run still going or one a load restored. Eviction drops the lowest first.
+    _ended_order: int = field(default=0, init=False, repr=False, compare=False)
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
@@ -509,6 +512,8 @@ class RunRegistry:
         self._ended_by_restart: list[RunHandle] = []
         # Set once by :meth:`begin_shutdown`.
         self._shutdown_started = False
+        # Counts terminal transitions, so eviction follows end order, not admission.
+        self._ended_count = 0
 
     # --- wiring (set by the gateway at startup) ---
     def set_on_done(self, cb: Optional[OnDoneFn]) -> None:
@@ -560,12 +565,19 @@ class RunRegistry:
             await _await_owned(asyncio.create_task(self.delete_async(handle.run_id)))
             raise
 
+    def _eviction_candidate(self) -> Optional[str]:
+        """The terminal run that ended longest ago; never a running run.
+
+        Runs a load restored share order 0, so they go first, oldest admitted first.
+        """
+        terminal = [h for h in self._runs.values() if h.status not in ACTIVE_STATUSES]
+        if not terminal:
+            return None
+        return min(terminal, key=lambda h: h._ended_order).run_id
+
     async def _evict_async(self) -> None:
         while len(self._runs) > self._max_runs:
-            rid = next(
-                (rid for rid, h in self._runs.items() if h.status not in ACTIVE_STATUSES),
-                None,
-            )
+            rid = self._eviction_candidate()
             if rid is None:
                 break
             await self.delete_async(rid)
@@ -578,14 +590,11 @@ class RunRegistry:
             self._persist(handle)
 
     def _evict(self) -> None:
-        # Drop oldest TERMINAL runs first; never evict a still-running run.
         while len(self._runs) > self._max_runs:
-            for rid, h in list(self._runs.items()):
-                if h.status not in ACTIVE_STATUSES:
-                    self.delete(rid)
-                    break
-            else:
+            rid = self._eviction_candidate()
+            if rid is None:
                 break  # all running — keep them
+            self.delete(rid)
 
     def record_event(self, run_id: str, event: WorkflowEvent, *, persist: bool = True) -> None:
         h = self._runs.get(run_id)
@@ -665,6 +674,8 @@ class RunRegistry:
         h.status = status
         h.result = json_plain(result)
         h.error = error
+        self._ended_count += 1
+        h._ended_order = self._ended_count
         return h
 
     def _notify_done(self, run_id: str, handle: RunHandle) -> None:
