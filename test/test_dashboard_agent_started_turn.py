@@ -332,7 +332,9 @@ async def test_a_failed_job_turn_is_gone_on_from_in_a_hidden_job_wake_turn(tmp_p
     def _hook(turn) -> None:
         turns.append((turn._agent_started, turn._job_wake))
         if len(turns) == 2:
-            assert turn_ledgers._queue_recovery(turn, 0, "go on", kind=SYNTHETIC_RECOVERY_KIND)
+            assert turn_ledgers._queue_recovery(
+                turn, 0, "go on", kind=SYNTHETIC_RECOVERY_KIND, retries_same_request=False
+            )
 
     with (
         _patch_stats(),
