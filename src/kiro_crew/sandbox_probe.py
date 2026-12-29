@@ -237,8 +237,9 @@ _LINUX_REMEDY_GUIDANCE = {
     REMEDY_WSL_NO_USER_NS: (
         "This is WSL and its kernel rejected the user namespace. WSL 1 has no "
         "user namespace support: switch the distro to WSL 2 by running `wsl "
-        "--set-version <distribution name> 2` in Windows (back up your files "
-        "first, as Microsoft advises). A WSL 2 distro on a custom kernel built "
+        "--set-version <distribution name> 2` in Windows PowerShell, with the "
+        "name `wsl -l -v` lists (back up your files first, as Microsoft "
+        "advises). A WSL 2 distro on a custom kernel built "
         "without CONFIG_USER_NS needs a kernel that has it. "
     ),
     REMEDY_USERNS_DENIED: (

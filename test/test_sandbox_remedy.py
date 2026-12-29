@@ -148,6 +148,8 @@ class TestRemedyForStep:
         guidance = sb._linux_remedy_guidance(remedy)
         assert "WSL 1" in guidance
         assert "wsl --set-version <distribution name> 2" in guidance
+        # The placeholder must be filled in: name the command that lists it.
+        assert "`wsl -l -v`" in guidance
         assert "different kernel" not in guidance
 
     @pytest.mark.parametrize("label", ["fork", "probe pipe", "probe handshake write"])

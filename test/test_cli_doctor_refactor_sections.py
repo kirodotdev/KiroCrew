@@ -376,7 +376,9 @@ def test_the_wsl_switch_command_prints_on_one_line(monkeypatch, capsys) -> None:
 
     cli_doctor._doctor_sandbox_backend(issues)
 
-    assert "wsl --set-version <distribution name> 2" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "wsl --set-version <distribution name> 2" in out
+    assert "wsl -l -v" in out
     assert issues == ["sandbox backend"]
 
 

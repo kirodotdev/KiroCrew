@@ -1357,9 +1357,13 @@ describe('KiroPrerequisiteGate', () => {
       <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
     )
 
-    expect(await screen.findByText(/WSL 1 has no user-namespace support/)).toBeInTheDocument()
+    expect(await screen.findByText(/WSL 1 has no user namespaces/)).toBeInTheDocument()
     const command = screen.getByText('wsl --set-version <distribution name> 2')
     expect(command.tagName).toBe('CODE')
+    // The command is the copy button's own content, not a code span beside it.
+    expect(command.closest('button')).toHaveAccessibleName(/copy/i)
+    // The placeholder must be filled in, so the sentence names the list command.
+    expect(screen.getByText(/wsl -l -v/)).toBeInTheDocument()
     expect(screen.getByTestId('kiro-gate-sandbox-body').textContent).not.toContain('`')
   })
 
