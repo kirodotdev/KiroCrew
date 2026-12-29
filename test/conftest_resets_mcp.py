@@ -275,7 +275,8 @@ def _reset_operator_deny_unlisted_servers():
 
     ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
     writer found withheld by a deny rule with no cached tool list, so the rebuild
-    runs again once the list arrives. One test's server would otherwise make a later
+    runs again once the list arrives, and the tool list each server's exact grants were
+    written from. One test's server would otherwise make a later
     test's session start rebuild a spec it never scheduled.
     """
 
@@ -284,6 +285,8 @@ def _reset_operator_deny_unlisted_servers():
         if module is not None:
             with module._UNLISTED_LOCK:
                 module._UNLISTED.clear()
+                module._WRITTEN_FROM.clear()
+            module._BUILD.lists = None
 
     clear()
     try:
