@@ -1,0 +1,35 @@
+name: Windows Pipe Probe
+
+# Probes, on a real Windows host, the named pipe transport that open point 2 of
+# docs/request-for-change/rfc-codex-bedrock-builder-creds.md plans: an
+# owner-only pipe with a Low mandatory label. It holds no secret and runs only
+# for its own probe branch or by hand.
+
+on:
+  push:
+    branches: [crew/slack/win-pipe-probe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-pipe-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Low-labelled named pipe (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Run the probe
+        run: python -I -B scripts/win_pipe_probe.py
