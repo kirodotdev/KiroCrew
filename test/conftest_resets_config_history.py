@@ -48,4 +48,3 @@ def _forget_config_history_failure(_floor_monkeypatch):
     note = sys.modules.get("kiro_crew.notifications.config_history_note")
     if note is not None:
         _floor_monkeypatch.setattr(note, "_raised", False)
-        _floor_monkeypatch.setattr(note, "_unsaved", False, raising=False)

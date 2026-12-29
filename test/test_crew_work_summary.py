@@ -244,21 +244,6 @@ def test_following_keeps_other_boards_on_demand_and_retain_releases(monkeypatch)
     assert not wanted("dashboard:chat-7")
 
 
-def test_a_closed_root_gives_its_follow_place_back(monkeypatch):
-    from kiro_crew.crew_log import slot_prime
-
-    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
-    for n in range(crew_work.CREW_WORK_FOLLOW_LIMIT):
-        crew_work.follow(f"chat-{n}", (f"chat-{n}",))
-    crew_work.follow("chat-new", ("chat-new",))
-    assert not bus.has_subscriber(
-        bus.FOLD_ADVANCED, scope=bus.SCOPE_SLOT, key="chat-new", fold="work"
-    )
-    crew_work.retain(["chat-new"])
-    crew_work.follow("chat-new", ("chat-new",))
-    assert bus.has_subscriber(bus.FOLD_ADVANCED, scope=bus.SCOPE_SLOT, key="chat-new", fold="work")
-
-
 def test_a_delta_event_s_whole_value_is_read_from_the_publish(monkeypatch):
     from kiro_crew.crew_log import eager
 

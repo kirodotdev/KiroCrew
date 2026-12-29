@@ -9,10 +9,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from app_boot_helpers import Start, silent_backend
 
 import kiro_crew.apps.hooks_integration as hooks_mod
 import kiro_crew.apps.routes as routes_mod
@@ -543,6 +545,37 @@ class TestListAppsSurfacesHookHealth:
 
         states = {row["name"]: row.get("backend_status") for row in json.loads(resp.text)}
         assert states == {"down": {"running": False}, "off": None, "no-server": None, "own": None}
+
+    @pytest.mark.asyncio
+    async def test_a_server_the_gateway_still_starts_is_listed_as_starting_until_that_ends(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manifest = {"backend": {"entryPoint": "server.py"}}
+        rows = [
+            {"name": "up", "enabled": True, "manifest": manifest},
+            {"name": "broken", "enabled": True, "manifest": manifest},
+            {"name": "no-server", "enabled": True, "manifest": {}},
+        ]
+        # The route adds to the rows it is given.
+        monkeypatch.setattr(routes_mod, "list_apps", lambda: [dict(row) for row in rows])
+
+        async def _states() -> dict[str, Any]:
+            resp = await routes_mod.handle_list_apps(make_mocked_request("GET", "/api/apps"))
+            return {row["name"]: row.get("backend_status") for row in json.loads(resp.text)}
+
+        start = Start().begin("up", "broken", "no-server")
+        owed = {"running": False, "starting": True}
+        assert await _states() == {"up": owed, "broken": owed, "no-server": None}
+
+        record = silent_backend(monkeypatch, "up")
+        await start.finish()
+
+        # Spawned, and not answered its first health check: still starting.
+        states = await _states()
+        assert (states["up"]["running"], states["up"]["starting"]) == (True, True)
+        assert states["broken"] == {"running": False}
+        record.healthy = True
+        assert "starting" not in (await _states())["up"]
 
     @pytest.mark.asyncio
     async def test_reported_issues_do_not_leak_the_stored_record(

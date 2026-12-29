@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
     from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
+        _JOB_WAKE_RETRY_KEY,
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
         _REPLAYS_COMPLETION_KEY,
@@ -363,6 +364,17 @@ def _queue_recovery(
         # The next attempt is a replay for its prompt hooks only when one of this
         # prompt's attempts ran them; the stamp rides the requeue chain until then.
         _recovery_meta[PROMPT_HOOKS_RAN_META] = True
+    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, retry_meta
+
+    _recovery_meta.pop(RETRY_META_KEY, None)
+    _recovery_meta.update(
+        retry_meta(
+            slot,
+            _current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
+        )
+    )
     if payload == RecoveryPayload.ORIGINAL and _mirror_echo_owed(turn):
         # The person's own words, replayed because the turn died before its
         # mirror echo point: the replay owes that echo (``_prompt_typed_in_dashboard``).
@@ -447,6 +459,12 @@ def _queue_recovery(
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
                 _entry[_RECOVERED_WAKE_KEY] = turn._wake_cycle
+                break
+    if turn._job_wake:
+        # A job's wake retried is still that wake: its cards and its mark follow it.
+        for _entry in slot._queue:
+            if _entry.get("id") == _recovery_qid:
+                _entry[_JOB_WAKE_RETRY_KEY] = True
                 break
     if turn._turn_provenance_restored:
         # A restored turn retried is still that turn: the `user` stamped above is

@@ -990,7 +990,7 @@ export default function SchedulePage() {
               </div>
               <WeekGrid jobs={jobs} selectedId={selected?.id} onSelect={openDetail} renderTz={renderTz} />
             </>) : jobsView === 'executions' ? (
-              <ExecutionsView selectedJobId={selected?.id} />
+              <ExecutionsView job={selected ?? undefined} onClearJob={() => setSelected(null)} />
             ) : (<>
             {/* The table sits in a Card so the data section reads as one framed
                 block, matching the repo's page-layout pattern (HooksPage). No

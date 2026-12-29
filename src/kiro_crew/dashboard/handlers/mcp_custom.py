@@ -475,7 +475,7 @@ def _build_update_spec(
 def _load_kirocrew_config_strict() -> dict | None:
     """Load ``<data home>/mcp.json`` distinguishing MISSING from BROKEN.
 
-    Returns ``{}`` when the file doesn't exist (a fresh add is fine), the
+    Returns ``{}`` when the file doesn't exist or is empty (a fresh add is fine), the
     parsed object when it's valid, and ``None`` when the file exists but
     is malformed.  A file that exists but cannot be read (held by another
     program, no permission) raises its ``OSError``: it may be valid, so the
@@ -492,7 +492,7 @@ def _load_kirocrew_config_strict() -> dict | None:
     except UnicodeDecodeError:
         return None
     try:
-        data = loads_user_json(text)
+        data = loads_user_json(text, blank_ok=True)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):
@@ -773,6 +773,22 @@ async def api_mcp_custom_get(request: web.Request) -> web.Response:
     return web.json_response({"name": name, "spec": spec, "enabled": enabled})
 
 
+async def _apply_to_broker(request: web.Request) -> None:
+    """Have the running broker take an edited launch before the save answers.
+
+    The page then says that new chats have it. The wait is bounded and a failure only
+    leaves the change to the watch's next poll, so the save itself never fails here.
+    """
+    apply = getattr(request.app.get("state"), "_mcp_declarations_apply", None)
+    if apply is None:
+        return
+    try:
+        if not await apply():
+            logger.info("mcp: the broker takes the edited server at its next poll")
+    except Exception:  # noqa: BLE001 -- the save landed; the next poll applies it
+        logger.warning("mcp: could not apply the edited server now", exc_info=True)
+
+
 async def api_mcp_custom_update(request: web.Request) -> web.Response:
     """PUT /api/mcp/custom/{name} — replace an installed server's spec.
 
@@ -855,6 +871,7 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
         and not mcp_entry_is_muted(existing)
         and _launch_spec(spec) != _launch_spec(existing)
     ):
+        await _apply_to_broker(request)
         _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, [name]))
 
     sel().log_api_access(

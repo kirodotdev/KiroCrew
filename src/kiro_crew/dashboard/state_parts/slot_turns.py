@@ -19,7 +19,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_handed_over_ids``, ``_handoff_generation``, ``_handoff_mark``, ``_has_reader_flag``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
-``_linked_session_busy``, ``_lock``,
+``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
 ``_member_approval_seeded``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
@@ -28,7 +28,8 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
-``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
+``_stop_generation``, ``_stop_state_raw``, ``_stopped_generation``, ``_stopped_on``, ``_stopped_turn_ended``,
+``_subagent_delivery_pending``, ``_swap_in_flight``,
 ``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_task_started_wall``, ``_trust``,
 ``_trust_reads``, ``_trust_scope``, ``_trusted_pattern_deadlines``, ``_trusted_patterns``, ``_turn_admission_reserved``,
 ``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
@@ -298,6 +299,15 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # (``chat_turn.queue_cycle._hand_off_unstarted_turn``). -1: none, since a
     # published ``task`` is generation 1 or later.
     self._unstarted_generation = -1
+    # The ``_turn_generation`` of the turn a person's Stop ended (-1: none), so Resume
+    # all does not continue it (``crew_pause.note_stop``).
+    self._stopped_generation = -1
+    # False while the turn that Stop named still runs on the linked session, whose next
+    # turn does not move ``_turn_generation`` (``crew_pause.stopping``).
+    self._stopped_turn_ended = True
+    # Reads the engine that turn ran on (a weak reference); None when it was not a turn on
+    # the linked session. A forced Stop retires that session and reports no end.
+    self._stopped_on = None
     # Waits for a background-turn permit in flight on this slot
     # (``DashboardState.run_background_turn``); the row's ``background_queued``.
     self._background_waits = 0
@@ -382,6 +392,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # it, by the call they are for. In memory only (``dashboard/deferred_approvals``).
     self._deferred_approvals = {}
     self._late_answers = {}
+    self._card_answers_out = 0  # answers the agent is still to be told
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
     # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
@@ -470,6 +481,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # turns usually run on the channel path, which holds that lease and never
     # sets this slot's task; ``linked_turn_running`` reads it through this.
     self._linked_session_busy = None
+    # The linked session's live engine (``DashboardState.linked_session_provider``).
+    self._linked_session_provider = None
     self._has_reader_flag = False  # True when HTTP SSE stream is draining
     # True while the session manager runs an automatic compaction on this
     # slot's session. Written by the compacting observer wired in
@@ -906,6 +919,7 @@ def enqueue_or_run_prompt(
     gateway_prompt_kind: str = "",
     at_head: bool = False,
     behind_waiting: bool = False,
+    person: bool = False,
 ) -> bool:
     """Queue *prompt* if busy, otherwise start an agent turn.
 
@@ -922,11 +936,12 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The four
+    immediately has no queue entry and no later drain to tell anything to. The five
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; the delivery id
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
+    the mark of a wake-up (``session_deliver.WAKE_META_KEY``), which draws its row as a note;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
     either arm; and a channel server's Slack sender (``slack_sender`` and
     ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
@@ -954,12 +969,16 @@ def enqueue_or_run_prompt(
     holds entries (a held queue, or a held steer a failed turn handed on), so it
     never runs ahead of them. The caller then starts the queue's drain.
 
+    *person* marks a person's own words, which do not wait behind the turn a Resume all
+    owes this session (``crew_pause.holds_send``).
+
     Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
     run synchronously on the asyncio event loop with no ``await`` between them,
     so two concurrent callers targeting the same slot cannot both observe
     ``running == False`` within a single loop iteration.
     """
-    # A conductor mode "Pause all" holds this session: queue, never start.
+    # A conductor mode "Pause all" holds this session, or its Resume still owes it the
+    # stopped turn: queue, never start.
     from kiro_crew import crew_pause
 
     # circular import: chat_utils_injected_rows imports through state.
@@ -973,7 +992,11 @@ def enqueue_or_run_prompt(
     # whether the slot is idle or busy.
     if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
         raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-    if self.running or crew_pause.holds_slot(self) or (behind_waiting and self._queue):
+    if (
+        self.running
+        or crew_pause.holds_send(self, person=person)
+        or (behind_waiting and self._queue)
+    ):
         # circular import: session_control imports this module at module level.
         from kiro_crew.dashboard.chat_delivery import start_queue_persist
         from kiro_crew.dashboard.session_control import containment_meta
@@ -1045,12 +1068,14 @@ def enqueue_or_run_prompt(
         # to the user row it appends (``extra_meta`` is queue-only).
         row_meta: dict[str, Any] = {}
         # Function-local, as this function's other dashboard imports are.
-        from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+        from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY, WAKE_META_KEY
 
         if from_card:
             row_meta[CARD_ORIGIN_META_KEY] = True
         if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
+        if wake := (extra_meta or {}).get(WAKE_META_KEY):
+            row_meta[WAKE_META_KEY] = wake
         # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
         # the turn reads it off the row, as a queued entry's drain puts it there.
         from kiro_crew.slack.sender_label import SENDER_META_KEY

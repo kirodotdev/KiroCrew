@@ -384,7 +384,7 @@ def _load_config_or_refusal(
 ) -> dict[str, Any] | web.Response:
     """Read a user MCP config for a read-modify-write, or the reply refusing it.
 
-    A missing file is an empty document. A file that does not decode, does not
+    A missing or empty file is an empty document. A file that does not decode, does not
     parse, or whose root or ``mcpServers`` is not an object is the user's text,
     not an empty one: a writer that treated it as empty would replace every
     server in it, so it is refused (:func:`_mcp_config_corrupt`) and its bytes
@@ -409,7 +409,7 @@ def _load_config_or_reason(path: Path) -> dict[str, Any] | str:
     caller can still name which refusal applies.
     """
     try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
+        data = loads_user_jsonc(path.read_text(encoding="utf-8"), blank_ok=True)
     except FileNotFoundError:
         return {"mcpServers": {}}
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -519,9 +519,17 @@ async def api_mcp_unreadable_files(request: web.Request) -> web.Response:
     ``GET /api/mcp`` and nothing there says why its servers are missing. This names
     each one with its reason, never its content. An encoding gets the fixed repair
     reason the chat notice gives (``user_json.wide_bom_reason`` or
-    ``user_json.NOT_UTF8_REASON``). The scan reads files, so it runs off the loop.
+    ``user_json.NOT_UTF8_REASON``). ``agent_config_blocked`` is there while the agent
+    config cannot be written because this account may not open Kiro Crew's own record
+    files, so no chat gets a change to the list: the reason with the repair command.
+    The scan reads files, so it runs off the loop.
     """
-    return web.json_response({"files": await asyncio.to_thread(_unreadable_mcp_files)})
+    from kiro_crew.host_import_ledger import blocked_record_files
+
+    body: dict[str, object] = {"files": await asyncio.to_thread(_unreadable_mcp_files)}
+    if why := await asyncio.to_thread(blocked_record_files):
+        body["agent_config_blocked"] = f"{why}, then restart Kiro Crew."
+    return web.json_response(body)
 
 
 #: Error code for a write refused because the file holds JSONC (see below).
@@ -660,7 +668,12 @@ class McpConfigWriteFailed(web.HTTPInternalServerError):
     """
 
     def __init__(self, cause: OSError) -> None:
-        shown = _shown_path(Path(cause.filename)) if cause.filename else "a settings file"
+        # A failed rename carries both names, and a writer's temp file means nothing to
+        # the person: the settings file is the second, or the folder is what refused.
+        named = cause.filename2 or cause.filename
+        if named and cause.filename2 is None and Path(named).suffix == ".tmp":
+            named = Path(named).parent
+        shown = _shown_path(Path(named)) if named else "a settings file"
         self.reason_text = f"could not write {shown}" + (
             f" ({cause.strerror})" if cause.strerror else ""
         )

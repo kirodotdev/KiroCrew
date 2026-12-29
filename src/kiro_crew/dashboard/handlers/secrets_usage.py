@@ -174,7 +174,7 @@ def _scan_mcp_servers(usage: dict[str, list[Place]], stored: frozenset[str]) -> 
     read_specs(mates.files)
     settings = agents_dir.parent / "settings" / "mcp.json"
     if _present(settings, stat.S_ISREG):
-        loaded = loads_mcp_config(settings.read_text(encoding="utf-8"), jsonc=True)
+        loaded = loads_mcp_config(settings.read_text(encoding="utf-8"), jsonc=True, blank_ok=True)
         _add_server_refs(usage, stored, loaded.get("mcpServers"))
 
 

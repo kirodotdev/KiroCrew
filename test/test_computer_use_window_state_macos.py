@@ -145,7 +145,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
     def application(pid):
         yield "app" if pid == _PID else ""
 
-    def handed(element):
+    def handed(element, _also=()):
         # The focused window, the main one and the first 16 listed: an untitled one among them.
         if element == "app" and not staged.busy:
             seen = staged.listed()[: other_space_macos.MAX_AX_WINDOWS]

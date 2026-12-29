@@ -14,6 +14,7 @@ import { i18next } from '../i18n'
 vi.mock('../api/client', () => ({
   api: {
     artifactTeardown: vi.fn(),
+    deploySites: vi.fn(),
   },
 }))
 
@@ -88,6 +89,8 @@ function renderWithClient(ui: ReactElement) {
   )
   return { ...render(ui, { wrapper }), queryClient: qc }
 }
+
+beforeEach(() => { vi.mocked(api.deploySites).mockReset() })
 
 describe('WebAppArtifactCard', () => {
   beforeEach(() => {
@@ -539,6 +542,32 @@ describe('WebAppArtifactCard', () => {
     renderWithClient(<WebAppArtifactCard artifact={artifact} />)
     const frame = (await screen.findByTitle('Live preview: kanban-demo')) as HTMLIFrameElement
     expect(frame.src).toBe(LIVE_URL)
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['frames a site the listing then records', true],
+    ['keeps the link for a site the listing does not name', false],
+  ])('lists the deployments once for an unrecorded host: %s', async (_name, recorded) => {
+    let listed = false
+    vi.mocked(api.deploySites).mockImplementationOnce(async () => {
+      listed = true
+      return { configured: true, sites: [] }
+    })
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => !String(url).includes('/app-preview')
+        ? { profiles: [], default: '' }
+        : listed && recorded
+          ? { available: false, remote_framable: true, remote_url: LIVE_URL }
+          : { available: false, remote_framable: false, remote_unrecorded: true },
+    }) as unknown as Response))
+    renderWithClient(<WebAppArtifactCard artifact={makeArtifact()} />)
+    await waitFor(() => expect(api.deploySites).toHaveBeenCalledTimes(1))
+    if (recorded) expect(await screen.findByTitle('Live preview: kanban-demo')).toBeInTheDocument()
+    else expect(await screen.findByText(/Preview unavailable for this host/)).toBeInTheDocument()
+    expect(api.deploySites).toHaveBeenCalledTimes(1)
     vi.unstubAllGlobals()
   })
 

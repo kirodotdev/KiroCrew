@@ -90,7 +90,7 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
       return true;
     }
     pendingRoute = route;
-    log(`deep link: dashboard not ready, holding route ${JSON.stringify(route)}`);
+    log(`deep link: dashboard not ready, holding route kind=${routeKind(route)}`);
     return false;
   }
 
@@ -213,8 +213,11 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
 // Names the route's first segment, a literal the resolver writes ("chat",
 // "apps", ...), or "bare": never a session id, a query value or a name.
 function applied(route) {
-  const kind = route === "" ? "bare" : route.split("?")[0].split("/")[1];
-  return `deep link: applied route kind=${kind}`;
+  return `deep link: applied route kind=${routeKind(route)}`;
+}
+
+function routeKind(route) {
+  return route === "" ? "bare" : route.split("?")[0].split("/")[1];
 }
 
 /**

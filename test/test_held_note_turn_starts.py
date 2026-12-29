@@ -75,6 +75,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("slack/gateway_runtime/nudge_dashboard_fire.py", "_start_dashboard_wake_turn"): (
         f"a monitor loop wake: {_AUTOMATIC}"
     ),
+    ("channel_host/deliver.py", "_start_loop_turn"): (
+        f"a loop job's wake, the same wake on the schedules' engine: {_AUTOMATIC}"
+    ),
     ("slack/gateway_runtime/result_egress.py", "_deliver_result"): (
         f"a heartbeat result: {_AUTOMATIC}"
     ),

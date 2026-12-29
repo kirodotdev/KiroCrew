@@ -49,6 +49,7 @@ class _Node:
     name: str = ""
     value: str = ""
     secure: bool = False
+    rect: "list[float] | None" = None
     children: list["_Node"] = field(default_factory=list)
 
 
@@ -143,6 +144,7 @@ class _FakeCom:
             ffi.UIA_ControlTypePropertyId: _CT[node.role],
             ffi.UIA_NamePropertyId: node.name,
             ffi.UIA_ValueValuePropertyId: node.value,
+            ffi.UIA_BoundingRectanglePropertyId: node.rect,
         }.get(prop_id)
 
     def secure_read(self, element: Any) -> bool:

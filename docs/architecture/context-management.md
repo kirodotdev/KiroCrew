@@ -392,7 +392,7 @@ it adds:
 | Channel history | `channel_history.context_for` | group-channel turns, except a thread turn that carries `[SLACK THREAD REPLIES]` |
 | `[SLACK THREAD CONTEXT]` | thread parent / metadata | Slack threads. At the wire the form that only names the thread (`turn.thread_ids_block`) is sent as the reply-format rules are (below), in `THREAD_SLOT`: another thread changes its text, so it goes out. The form with the thread's first message, and the one that says it was withheld, go out with every message that carries them |
 | `[SLACK THREAD REPLIES]` | `slack/thread_replies.py`, fenced as untrusted | a Slack thread turn with replies it has not seen |
-| `[PROJECT]` | the slot's project dir (`turn.project_line`) | every turn, `project` group. At the wire the line is sent as the reply-format rules are (below), in `PROJECT_SLOT`: another project changes its text, so it goes out |
+| `[PROJECT]` | the slot's project dir (`turn.project_line`) | every turn, `project` group. At the wire the line is sent as the reply-format rules are (below), in `PROJECT_SLOT`: another project changes its text, so it goes out. For a chat whose project is a fork's own copy, the line also names the folders its copied messages point at (`fork_copy.sources_of`, read from the copy's name), so that note goes out with it |
 | `[BOARD]` | slot board tags, sanitized ids | slot carries tags |
 | `[DASHBOARD]` | `dashboard_agentic.root_session_dashboard_block` → `session_turn_block`, the Bot block keyed by the session's own store key: the page line (and, on a board page, the board lines), no field-write lines (no `kirocrew-panel`) | a dashboard chat that is a ROOT session (`is_root_session`) running the conductor template (conductor mode; not a Bot, `agent_kind != "member"`), not a Bot DM, and whose page has been ADOPTED (a Bot's block rides in its member section instead) |
 | `[RESOURCES]` | `resource_status.probe` | host memory tight/critical (on macOS a kernel memory-pressure level of WARN or worse instead, while it can be read), or the agent slice within `_SLICE_TASKS_TIGHT_RATIO` of its cgroup `pids.max` |
@@ -925,7 +925,8 @@ like the operator's toggles (no `[CONTEXT SCOPE]`, which names a parent's
 choice), and a key that is present but not exactly `true`, or a spec lookup that
 is refused, withholds. The same function drops the two groups in a conversation that
 others read, a group's or a channel guest's (`is_shared_session_key`), on every turn
-whoever starts it. So a group on a Bot gets the Bot's identity and rules, never its
+whoever starts it, and there the memory tools leave the same material out
+([messaging](../system-specs/modules/messaging.md), "Its memory tools"). So a group on a Bot gets the Bot's identity and rules, never its
 saved preferences and projects.
 
 A session opened with `session_create` can leave out the same two groups, one at

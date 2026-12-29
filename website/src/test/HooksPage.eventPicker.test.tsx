@@ -78,8 +78,8 @@ describe('hooks page — lifecycle event picker', () => {
 
     // Radix Select: open, then click — a `change` on the trigger does nothing.
     fireEvent.click(trigger)
-    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(12))
-    // The six the gateway fires, then the six a Kiro Agent session owns. The
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(14))
+    // The eight the gateway fires, then the six a Kiro Agent session owns. The
     // order is asserted whole because the picker's order is the one the hook
     // table sorts rows by.
     //
@@ -91,7 +91,7 @@ describe('hooks page — lifecycle event picker', () => {
         .replace(/not fired yet|never fires|\([^)]*\)/g, '').trim())
     expect(names).toEqual([
       'AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop',
-      'SessionLaneChanged',
+      'SessionLaneChanged', 'ApprovalRequested', 'ApprovalDecided',
       'PreTaskExecution', 'PostTaskExecution', 'FileCreated', 'FileEdited', 'FileDeleted',
       'UserTriggered',
     ])
@@ -347,12 +347,12 @@ describe('hooks page — lifecycle event picker', () => {
     expect(option.getAttribute('aria-label')).toBeNull()
   })
 
-  it('does not mark the six events the gateway fires', async () => {
+  it('does not mark the eight events the gateway fires', async () => {
     renderPage()
     const trigger = await openForm()
     fireEvent.click(trigger)
     await screen.findByRole('option', { name: 'AgentSpawn' })
-    for (const event of ['AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionLaneChanged']) {
+    for (const event of ['AgentSpawn', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionLaneChanged', 'ApprovalRequested', 'ApprovalDecided']) {
       const option = screen.getByRole('option', { name: event })
       expect(option).not.toHaveTextContent('not fired yet')
       expect(option).not.toHaveTextContent('never fires')
@@ -592,6 +592,27 @@ describe('hooks page — lifecycle event picker', () => {
     for (const cell of Array.from(row.querySelectorAll('td'))) {
       expect(cell.className).not.toContain('opacity-50')
     }
+  })
+
+  it('saves a tool-filter event as a glob when the hook was a regex message hook', async () => {
+    hooksPayload = {
+      hooks: [{
+        id: 'h1', name: 'was regex', event: 'UserPromptSubmit', matcher: '^deploy', command: 'true',
+        matcher_mode: 'regex', skills: [],
+        timeout: 30, enabled: true, last_run: 0, last_status: '', run_count: 0,
+      }],
+    }
+    renderPage()
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    fireEvent.click(await screen.findByLabelText('Event'))
+    fireEvent.click(await screen.findByRole('option', { name: 'ApprovalDecided' }))
+    await waitFor(() => expect(screen.getByLabelText('Event')).toHaveTextContent('ApprovalDecided'))
+
+    // The mode control is hidden for a tool filter, so the hidden regex must not be sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(1))
+    expect(updateHook.mock.calls[0][1]).toMatchObject({ event: 'ApprovalDecided', matcher_mode: 'glob' })
   })
 
   it('shows a stored event the picker no longer offers instead of the first option', async () => {

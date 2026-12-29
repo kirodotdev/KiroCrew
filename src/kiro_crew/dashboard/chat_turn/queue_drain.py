@@ -592,6 +592,10 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 #: unsent card. Never persisted: a kinded entry is not durable.
 _RESTORED_RETRY_KEY = "_restored_retry"
 
+#: Process-local key on a synthetic-recovery queue entry that a background job's wake Kiro
+#: Crew started queued for itself: the retry runs with ``_job_wake`` too. Never persisted.
+_JOB_WAKE_RETRY_KEY = "_job_wake_retry"
+
 
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
     """Whether an injector may start the queued head of an idle *slot* now.
@@ -736,7 +740,8 @@ async def _start_next_queued_turn(
     # Imported here: this module's functions run on the composing module's globals.
     from kiro_crew import crew_pause
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    # While that Resume still owes the stopped turn, automatic entries wait behind it.
+    if slot._queue and crew_pause.holds_queue(slot):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -914,7 +919,7 @@ async def _start_next_queued_turn(
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is. So does a close
     # that began during them.
-    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
+    if slot.is_closing or (slot._queue and crew_pause.holds_queue(slot)):
         return False
 
     try:
@@ -1252,12 +1257,17 @@ async def _start_next_queued_turn(
         or is_automation_steer
         or is_gateway_prompt
     )
+    # A requeued steered resource wake is the exception to the same-role rule: its
+    # old row is the steer's `nudge` row and this drain writes the queued wake's
+    # `inject` row, which draws the same wake, so the old row is retired too.
+    _steer_row_role = "nudge" if is_automation_steer or is_resource_wake else "user"
     superseded_steer_row = (
-        _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
+        _requeued_steer_row(slot, consumed, next_msg, _steer_row_role)
         # A cron's unread steer (requeued as a cron card) drains in place of its
         # steer row; typed text that only opens with the cron prefix keeps its own.
         if _drains_as_user
         or is_automation_steer
+        or is_resource_wake
         or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )
@@ -1892,6 +1902,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:
             _run_kwargs["_replays_completion"] = True
+        if len(consumed) == 1 and consumed[0].get(_JOB_WAKE_RETRY_KEY) is True:
+            _run_kwargs["_job_wake"] = True
         if len(consumed) == 1 and isinstance(consumed[0].get(RECOVERY_SENDER_KEY), str):
             _run_kwargs["_recovery_sender"] = consumed[0][RECOVERY_SENDER_KEY]
     # Read only while the entry is still the recovery or the wake: a person's edit
@@ -1924,6 +1936,7 @@ async def _start_next_queued_turn(
     from kiro_crew.shared_crew.turn_gate import (
         independent_turn,
         initiated_by,
+        note_turn_opener,
         queued_initiator,
         queued_work,
     )
@@ -1957,6 +1970,7 @@ async def _start_next_queued_turn(
     lineage = slot._turn_lineage_generation()
     own_retry = _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id)
     slot.task = task
+    note_turn_opener(slot, _run_kwargs)
     if own_retry:
         slot._turn_lineage = (slot._turn_generation, lineage)
     if _run_kwargs.get("_turn_start_background"):

@@ -251,6 +251,22 @@ jobs:
             exit 1
           }
 
+      # The desktop app's own exchange of the installed version with a prepared update
+      # (website/electron/runtime/update/mac-switch.py) uses calls that only macOS has, so
+      # everywhere else its tests skip. Under CI on macOS they run or fail, and the count
+      # below is of the file's real runs of that program. It needs no npm install, and the
+      # Python is the 3.12 of this job, as in the app. Shard 1 only: it is one process.
+      - name: Assert the Mac app's exchange of two versions runs on macOS
+        if: matrix.group == 1
+        working-directory: website/electron
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap test/mac-prepare.test.js | tee mac-prepare.log
+          grep -qE '^# skipped 0$' mac-prepare.log || {
+            echo "::error::a test of the Mac update's exchange program was skipped on macOS"
+            exit 1
+          }
+
       - name: Terminal handler suite (verbose, so a darwin PTY hang names its test)
         # test/macos-collect-ignore.txt keeps these files (test_terminal_handler.py
         # and its topic parts) out of the shards and this step runs them instead:

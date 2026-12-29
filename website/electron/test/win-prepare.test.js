@@ -390,7 +390,7 @@ function lane({ install = true, governed = () => false, refuses = null, onStop =
     onUpdateState: (p) => payloads.push(p),
     isPolicyGoverned: governed,
     log: quiet,
-    winPrepare: {
+    preparer: {
       prepare: (file) => { calls.push(["prepare", file]); return new Promise((resolve) => { finish.push(resolve); }); },
       install: (options) => { calls.push(["switch", options]); if (refuses) throw refuses; return install; },
       sweep: async () => { calls.push("sweep"); },
