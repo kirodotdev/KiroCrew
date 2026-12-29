@@ -6603,6 +6603,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Impossibile caricare lo stato del monitor di questa sessione. Riprova a caricarlo prima di avviare un monitor.",
+      "goal_read_failed": "Impossibile caricare il ciclo obiettivo di questa chat. Ricaricalo prima di impostare un obiettivo.",
+      "loading_state": "Caricamento del ciclo obiettivo di questa chat…",
       "retry_snapshot": "Riprova a caricare",
       "agent_turns": "Turni dell’agente: {{count}}",
       "awaiting_first_probe": "In attesa del primo controllo",

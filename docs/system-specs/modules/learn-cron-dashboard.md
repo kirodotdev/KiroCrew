@@ -10107,6 +10107,28 @@ reconcile into the shared Redux collection. A live frame wins whenever present;
 an in-flight, successful, or failed REST read cannot overwrite or delete it. A
 reduced structured row from the compatibility endpoint is ignored before legacy
 normalization, so it neither conflicts with nor replaces the owner-gated record.
+The gateway answers HTTP before the loop store has loaded, and with no service
+these four reads (`GET /api/autonudge`, `/api/autonudge/slot/{slot}`,
+`/api/monitors`, `/api/monitors/slot/{slot}`) would give the same empty answer an
+install with the service turned off gets. While the service is on but not yet
+loaded they add `"starting": true`; the off answer and `enabled` are unchanged. The
+dashboard takes such an answer as unknown. The reconnect seed
+(`hooks/websocket/automationSeed.ts`) treats that list as incomplete, so it drops
+no record and caches no absence, and from then on reads both lists again every
+2 s (one pending re-read per hook, up to 5 minutes) until both come back complete;
+a failed list read keeps it going. Every complete seed after a reconnect, and the
+seed that sees `starting` first, re-reads the per-slot snapshots, because a loop
+held stopped at load sends no frame. The per-slot read
+(`sessionAutomationSnapshot.ts`) retries a `starting` answer on the same cadence.
+The goal popover withholds its create form (and only that: the header, the
+bounded offer and the watch list stay) until a per-slot read has succeeded and is
+not answering `starting`: it says "loading", and after a failed read it shows a
+read notice with Retry. A background re-read of a proven answer keeps the form
+mounted and disables Start until it lands. When a loop arrives held for review
+(`unverified_row`) in an open editor, each field the owner has not touched takes
+the loaded value and a touched one keeps its edit; a touched goal over a goal the
+load changed is fenced at once, so its save is refused instead of replacing a goal
+the owner never saw.
 
 ### Security Enforcement
 

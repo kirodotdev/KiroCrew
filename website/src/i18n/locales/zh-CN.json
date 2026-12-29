@@ -6383,6 +6383,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "无法加载此会话的监控状态。请重试加载后再启动监控。",
+      "goal_read_failed": "无法加载此聊天的目标循环。请重试加载后再设置目标。",
+      "loading_state": "正在加载此聊天的目标循环…",
       "retry_snapshot": "重试加载",
       "agent_turns": "代理轮次：{{count}}",
       "awaiting_first_probe": "等待首次探测",

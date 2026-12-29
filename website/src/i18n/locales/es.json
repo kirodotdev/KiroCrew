@@ -6603,6 +6603,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "No se pudo cargar el estado del monitor de esta sesión. Vuelve a cargarlo antes de iniciar un monitor.",
+      "goal_read_failed": "No se pudo cargar el bucle de objetivo de este chat. Vuelve a cargarlo antes de fijar un objetivo.",
+      "loading_state": "Cargando el bucle de objetivo de este chat…",
       "retry_snapshot": "Reintentar carga",
       "agent_turns": "Turnos del agente: {{count}}",
       "awaiting_first_probe": "Esperando la primera consulta",

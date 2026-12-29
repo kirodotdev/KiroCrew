@@ -3618,6 +3618,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Couldn't load this session's monitor state. Retry loading before starting a monitor.",
+      "goal_read_failed": "Couldn't load this chat's goal loop. Retry loading before setting a goal.",
+      "loading_state": "Loading this chat's goal loop…",
       "retry_snapshot": "Retry loading",
       "agent_turns": "Agent turns: {{count}}",
       "awaiting_first_probe": "Awaiting first probe",

@@ -6493,6 +6493,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Der Monitorstatus dieser Sitzung konnte nicht geladen werden. Lade ihn erneut, bevor du einen Monitor startest.",
+      "goal_read_failed": "Die Ziel-Schleife dieses Chats konnte nicht geladen werden. Lade sie erneut, bevor du ein Ziel festlegst.",
+      "loading_state": "Ziel-Schleife dieses Chats wird geladen…",
       "retry_snapshot": "Erneut laden",
       "agent_turns": "Agentenaufrufe: {{count}}",
       "awaiting_first_probe": "Warten auf die erste Abfrage",

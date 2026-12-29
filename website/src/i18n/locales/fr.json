@@ -6603,6 +6603,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "Impossible de charger l’état du moniteur de cette session. Réessayez avant de démarrer un moniteur.",
+      "goal_read_failed": "Impossible de charger la boucle d'objectif de ce chat. Recharge-la avant de définir un objectif.",
+      "loading_state": "Chargement de la boucle d'objectif de ce chat…",
       "retry_snapshot": "Réessayer le chargement",
       "agent_turns": "Tours d’agent : {{count}}",
       "awaiting_first_probe": "En attente du premier sondage",
