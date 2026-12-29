@@ -94,7 +94,8 @@ The signature covers `name`, `version`, `signer` and `permissions`, plus each of
 these groups when it is non-empty: `notifications`, `crons`, `contributes`,
 `setup`, `mcpServers`, `backend`, `ui`, `agents`, `skills`, `sops`,
 `dependencies`, `platform`, `publishProvider`, `config_keys`, `credentialMasks`,
-`agentReadOnlyDirs`, `agentHomeMasks`, `ownerCeilings`, `desktop` and `agentTools`. An empty group is left
+`agentReadOnlyDirs`, `agentHomeMasks`, `agentWritableDirs` (also when empty),
+`ownerCeilings`, `desktop` and `agentTools`. An empty group is left
 out of the signed bytes. `displayName`, `description` and `author` are display text
 and are not signed.
 
@@ -2673,6 +2674,38 @@ not changed.
   already inside a Kiro Crew sandbox) refuses to start your agents, and so does a host
   that cannot read your manifest.
 - It only hides. Nothing here makes a path visible that a tier hides.
+- Your agents also start without the ssh-agent socket: no `SSH_AUTH_SOCK`,
+  `SSH_AGENT_PID` or `GPG_AGENT_INFO`, whatever the person's forwarding consent says,
+  and the folder holding the gateway's own agent socket is hidden. An app whose agents
+  push over SSH gives them a deploy key of their own. `.ssh` is an accepted `hide`
+  entry.
+
+### `agentWritableDirs`: The Only Folders Your Own Agents Write
+
+Opt-in. An app whose agents must not write the person's files lists the folders they
+may write, relative to the home folder:
+
+```json
+{
+  "agentWritableDirs": [".cache/uv", ".local/state/my-tool"]
+}
+```
+
+With the key, even an empty list, every agent process of your app's own agents sees the
+home folder, `/tmp` and `/var/tmp` read-only, except:
+
+- the session's working folder (its worktree);
+- its scratch folder, which is its `TMPDIR`;
+- each listed folder, created empty when it is absent.
+
+Without the key nothing changes. The same session rules apply as for `agentHomeMasks`:
+the spawn runs at the `standard` tier when `agent.sandbox` is `off`, and never in a
+shared process. Entries follow the `hide` grammar (at most 32, no absolute path, `.`,
+`..` or empty part). A listed folder that would re-open a Kiro Crew seal, or that sits in
+your app's own installed code, stays read-only. `/dev/shm` and `/run/user/<uid>` stay
+writable, since the sandbox builds its masks there. List the cache and state folders
+your agents' tools write (a build tool's cache, the agent CLI's own state), or they fail
+with "Read-only file system".
 
 ## Owner ceilings
 
@@ -3242,6 +3275,8 @@ before it runs your command, which is the same silent failure:
 - `agentHomeMasks` must be an object with at most `hide` (an array of at most 32 paths
   relative to the home folder) and `awsProfile` (a profile name) (see
   [Agent home masks](#agent-home-masks))
+- `agentWritableDirs` must be an array of at most 32 paths relative to the home folder
+  (see [`agentWritableDirs`](#agentwritabledirs-the-only-folders-your-own-agents-write))
 - `ownerCeilings` must be an array of 1 to 4 ceilings in the grammar of
   [Owner ceilings](#owner-ceilings); any error refuses the manifest
 - Each cron entry must have a `name`, must specify either `every` or `cron_expr`,

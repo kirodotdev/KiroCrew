@@ -49,7 +49,7 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
-from kiro_crew.acp.launch_app_masks import app_aws_env, apply_app_home_masks
+from kiro_crew.acp.launch_app_masks import app_agent_env, apply_app_home_masks
 from kiro_crew.acp.mcp_relay_note import NOTES_ENV
 from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
@@ -1607,7 +1607,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             request,
             extra_hidden_dirs=tuple(dict.fromkeys((*request.extra_hidden_dirs, *session_hidden))),
         )
-    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox)
+    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox, host)
     # Per-process scratch containment. Allocated BEFORE the sandbox is built:
     # the scratch ROOT is masked for every sandboxed process
     # (``sandbox._CREW_HIDDEN_LEAVES``), so this child's own directory is
@@ -1864,7 +1864,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     from kiro_crew.aws_vend import wiring as aws_wiring
 
     await host._to_thread_guarding_sandbox(functools.partial(aws_wiring.apply, host, env))
-    await app_aws_env(host, env, app_masks)
+    await app_agent_env(host, env, app_masks)
     # Memory-aware cap for pytest-xdist's ``-n auto``: xdist sizes auto to the CPU
     # count, ignoring memory, so a full-suite run in an agent turn can spawn
     # cpu_count workers x ~1 GB each and exhaust the host. xdist honors

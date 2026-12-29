@@ -39,6 +39,8 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     # The gateway's own AWS config, which the test floor may point elsewhere.
     monkeypatch.setenv("AWS_CONFIG_FILE", str(home / ".aws" / "config"))
+    # The runner's own ssh-agent socket folder would join the hidden set.
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     return home
 
 
@@ -265,12 +267,13 @@ def test_every_tier_hides_glab_sign_in() -> None:
 @pytest.mark.parametrize("backend", ["namespace", "seatbelt"])
 def test_the_plan_masks_the_hidden_files(home, backend) -> None:
     from kiro_crew import sandbox_argv, sandbox_plan
+    from kiro_crew.sandbox_app_layer import AppLayer
 
     netrc = str(home / ".netrc")
     plan = sandbox_argv._spawn_plan(
         getattr(sandbox_plan, f"BACKEND_{backend.upper()}"),
         "standard",
-        extra_hidden_files=(netrc,),
+        app_layer=AppLayer(hidden_files=(netrc,)),
     )
     assert netrc in plan.sensitive_files
     plain = sandbox_argv._spawn_plan(

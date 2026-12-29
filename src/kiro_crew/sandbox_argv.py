@@ -131,6 +131,8 @@ from kiro_crew.terminal_safe import safe_terminal_line
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
+    from kiro_crew.sandbox_app_layer import AppLayer
+
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
 logger = logging.getLogger("kiro_crew.sandbox")
@@ -293,12 +295,12 @@ def _live_plan_host(
     permission_rule_leaves: tuple[str, ...] | None = None,
     configured_hooks_dirs: tuple[str, ...] | None = None,
     own_app_dirs: tuple[str, ...] = (),
-    hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
-    *hidden_files* are single files this spawn hides (an app's own agents,
-    ``apps.agent_home_masks``); they are masked like a moved store's file.
+    *app_layer* is an app agent's (``sandbox_app_layer``): its files are masked like a
+    moved store's file, and its read-only roots and writable folders join the operator's.
 
     Every fact is read from this module at call time -- the tier tables, the platform
     policy, the relocated data-home spellings, the voice-runtime cache, the pod
@@ -313,6 +315,9 @@ def _live_plan_host(
     *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
+    from kiro_crew.sandbox_app_layer import NO_APP_LAYER  # call-time, as the facade census
+
+    app_layer = NO_APP_LAYER if app_layer is None else app_layer
     home = str(Path.home())
     uid = os.getuid() if namespace else 0
     gid = os.getgid() if namespace else 0
@@ -980,8 +985,10 @@ def _live_plan_host(
         for e in operator_exceptions
         if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
     )
-    operator_paths = (*operator_paths, *app_paths)
-    operator_exceptions = (*operator_exceptions, *app_exceptions)
+    # An app agent's writable folders never re-open its app's code, as the exceptions above.
+    app_writes = tuple(e for e in app_layer.write_dirs or () if not _held(e, app_roots))
+    operator_paths = (*operator_paths, *app_paths, *app_layer.readonly_roots())
+    operator_exceptions = (*operator_exceptions, *app_exceptions, *app_writes)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
     # The same pins for each operator read-only entry, keyed by the canonical spelling
     # the namespace plan accepts it under: a session's bind moves with its directory,
@@ -1078,7 +1085,9 @@ def _live_plan_host(
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
         moved_store_dirs=moved_dirs,
-        moved_store_files=tuple(dict.fromkeys((*moved_files, *hidden_files))),
+        moved_store_files=tuple(
+            dict.fromkeys((*moved_files, *(os.path.abspath(p) for p in app_layer.hidden_files)))
+        ),
         moved_store_exposed=moved_carved,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
@@ -1179,7 +1188,7 @@ def _spawn_plan(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
-    extra_hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1235,7 +1244,7 @@ def _spawn_plan(
         permission_rule_leaves=permission_rule_leaves,
         configured_hooks_dirs=configured_hooks_dirs,
         own_app_dirs=own_app_dirs,
-        hidden_files=tuple(os.path.abspath(path) for path in extra_hidden_files),
+        app_layer=app_layer,
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
@@ -1267,7 +1276,7 @@ def _build_launcher_script(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
-    extra_hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1300,7 +1309,7 @@ def _build_launcher_script(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs,
-        extra_hidden_files=extra_hidden_files,
+        app_layer=app_layer,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1330,7 +1339,7 @@ def _build_seatbelt_profile(
     *,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
-    extra_hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_readonly_windows: tuple[str, ...] = (),
@@ -1356,7 +1365,7 @@ def _build_seatbelt_profile(
             sandbox_level,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
             extra_hidden_dirs=extra_hidden_dirs,
-            extra_hidden_files=extra_hidden_files,
+            app_layer=app_layer,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
             extra_readonly_windows=extra_readonly_windows,
@@ -1375,7 +1384,7 @@ def namespace_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
-    extra_hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1586,7 +1595,7 @@ def namespace_argv(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
-        extra_hidden_files=extra_hidden_files,
+        app_layer=app_layer,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1686,7 +1695,7 @@ def sandbox_exec_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
-    extra_hidden_files: tuple[str, ...] = (),
+    app_layer: AppLayer | None = None,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
@@ -1836,7 +1845,7 @@ def sandbox_exec_argv(
         # refuses above rather than arriving here, and what still arrives is the case where a
         # refusal would be disproportionate: a home the install does not use.
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
-        extra_hidden_files=extra_hidden_files,
+        app_layer=app_layer,
         extra_visible_dirs=extra_visible_dirs,
         extra_private_dirs=extra_private_dirs,
         extra_readonly_windows=extra_readonly_windows,

@@ -41,8 +41,10 @@ _STAND_INS = {
     ".git-credentials": "https://user:gitcred-stand-in@example.invalid",
     ".aws/credentials": "[default]\naws_secret_access_key = aws-stand-in\n",
     ".aws/config": "[profile admin]\ncredential_process = admin-stand-in\n",
+    ".ssh/id_ed25519": "ssh-key-stand-in",
 }
 _SECRETS = (
+    "ssh-key-stand-in",
     "glab-stand-in-token",
     "netrc-stand-in",
     "gitcred-stand-in",
@@ -122,6 +124,7 @@ def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
     # The gateway's own AWS config, which the test floor may point elsewhere.
     monkeypatch.setenv("AWS_CONFIG_FILE", str(home / ".aws" / "config"))
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     sandbox.reset_backend()
     yield home
     sandbox.reset_backend()
@@ -134,7 +137,7 @@ def app_session(monkeypatch):
             "name": "demo",
             "version": "1.0.0",
             "agentHomeMasks": {
-                "hide": [".config/glab-cli", ".netrc", ".git-credentials"],
+                "hide": [".config/glab-cli", ".netrc", ".git-credentials", ".ssh"],
                 "awsProfile": "app-ro",
             },
         }

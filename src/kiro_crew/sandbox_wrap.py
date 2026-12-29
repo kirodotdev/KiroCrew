@@ -692,6 +692,7 @@ def wrap_argv(
     forward_ssh_auth_sock_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_hidden_files: tuple[str, ...] = (),
+    app_write_dirs: tuple[str, ...] | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -721,6 +722,9 @@ def wrap_argv(
         extra_hidden_files: Additional absolute single files to deny, masked the way
             the tier's own files are (an empty file bound over each on Linux, a read
             deny on Seatbelt). An absent file is skipped, as a tier file is.
+        app_write_dirs: An app agent's only writable folders (``agentWritableDirs``):
+            the home folder, ``/tmp`` and ``/var/tmp`` become read-only except these,
+            through the layer ``agent.sandbox_readonly_paths`` uses. ``None``: no change.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
@@ -806,6 +810,10 @@ def wrap_argv(
     # ONE read per wrap_argv call, reused by the first-party carve-out below:
     # the (potentially profile-walking) resolve runs once, and the clamp and
     # the carve-out condition can never disagree about the same host.
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.sandbox_app_layer import NO_APP_LAYER, AppLayer
+
+    app_layer = AppLayer(tuple(extra_hidden_files), app_write_dirs)
     governance_floor = _governance_sandbox_floor()
     mode = _clamp_sandbox_mode_to_floor(mode, governance_floor)
     if sys.platform == "win32":
@@ -1086,7 +1094,7 @@ def wrap_argv(
         # (on Windows that would send every session to the no-backend path).
         if (
             extra_hidden_dirs
-            or extra_hidden_files
+            or app_layer != NO_APP_LAYER
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_readonly_windows
@@ -1103,7 +1111,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
-                    extra_hidden_files=extra_hidden_files,
+                    app_layer=app_layer,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_visible_dirs=extra_visible_dirs,
                     extra_private_dirs=extra_private_dirs,
@@ -1159,7 +1167,7 @@ def wrap_argv(
         with read_once_per_spawn():
             if (
                 extra_hidden_dirs
-                or extra_hidden_files
+                or app_layer != NO_APP_LAYER
                 or extra_visible_dirs
                 or extra_private_dirs
                 or extra_readonly_windows
@@ -1174,7 +1182,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
-                    extra_hidden_files=extra_hidden_files,
+                    app_layer=app_layer,
                     seal_hidden_dirs=seal_hidden_dirs,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1202,7 +1210,7 @@ def wrap_argv(
     if backend == "sandbox-exec":
         if (
             extra_hidden_dirs
-            or extra_hidden_files
+            or app_layer != NO_APP_LAYER
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_private_dirs
@@ -1217,7 +1225,7 @@ def wrap_argv(
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 extra_hidden_dirs=extra_hidden_dirs,
-                extra_hidden_files=extra_hidden_files,
+                app_layer=app_layer,
                 extra_hidden_dir_ids=extra_hidden_dir_ids,
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,

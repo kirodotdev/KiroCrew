@@ -12,6 +12,10 @@ profile of the person's AWS config; naming it also hides ``~/.aws``, and the age
 an AWS config that holds that profile alone (:func:`aws_profile_env`). Kiro Crew creates
 no profile and no role: an app names one the person already has.
 
+``agentWritableDirs`` (opt-in, a list of ``$HOME``-relative folders) makes the home
+folder, ``/tmp`` and ``/var/tmp`` read-only for the app's agents except those folders,
+the session's working folder and its scratch folder (``acp.launch_app_masks``).
+
 The masks apply to every agent process started for a session bound to one of the app's
 own agents (``agent_launch.bind_session_app_agent``), whatever ``agent.sandbox`` says:
 the launch tail raises such a spawn to the ``standard`` tier when the gateway's is
@@ -33,6 +37,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 MANIFEST_KEY = "agentHomeMasks"
+#: Opt-in: the ``$HOME``-relative folders the app's agents may write; all else read-only.
+WRITABLE_KEY = "agentWritableDirs"
 MAX_ENTRIES = 32
 _KEYS = frozenset({"hide", "awsProfile"})
 #: Hiding the data home or the agents folder would stop the agent itself from starting.
@@ -54,14 +60,20 @@ class HomeMasks:
 
     hide: tuple[str, ...] = ()
     aws_profile: str = ""
+    #: ``agentWritableDirs``: ``None`` when the app did not opt in.
+    writable: tuple[str, ...] | None = None
 
     def paths(self) -> tuple[str, ...]:
         """Every ``$HOME``-relative path to hide: ``hide``, plus ``.aws`` for a profile."""
         extra = (".aws",) if self.aws_profile else ()
         return tuple(dict.fromkeys((*self.hide, *extra)))
 
+    def active(self) -> bool:
+        """Whether the app asks anything of its agents' spawns."""
+        return bool(self.paths()) or self.writable is not None
 
-def _entry_error(entry: object) -> str:
+
+def _entry_error(entry: object, *, reserved: bool = True) -> str:
     if not isinstance(entry, str) or not entry or len(entry) > 255:
         return "must be a non-empty path of at most 255 characters"
     if entry.startswith("/") or "\\" in entry or ":" in entry or "\0" in entry:
@@ -69,9 +81,35 @@ def _entry_error(entry: object) -> str:
     parts = entry.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return "must not hold an empty, '.' or '..' part"
-    if parts[0] in _RESERVED_TOPS:
+    if reserved and parts[0] in _RESERVED_TOPS:
         return "must not be or sit beneath the Kiro data folders (.kiro, .kirocrew)"
     return ""
+
+
+def writable_errors(value: object) -> list[str]:
+    """Validation errors for a manifest's ``agentWritableDirs`` value (``None`` is fine).
+
+    Entries are ``$HOME``-relative like ``hide``'s. One under the Kiro data folders is
+    accepted here; the sandbox plan refuses any that would re-open a Kiro Crew seal.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return [f"{WRITABLE_KEY} must be a list of paths"]
+    if len(value) > MAX_ENTRIES:
+        return [f"{WRITABLE_KEY} must list at most {MAX_ENTRIES} paths"]
+    return [
+        f"{WRITABLE_KEY}[{index}] {problem}"
+        for index, entry in enumerate(value)
+        if (problem := _entry_error(entry, reserved=False))
+    ]
+
+
+def valid_writable(value: object) -> list[str] | None:
+    """The valid ``agentWritableDirs`` entries, or ``None`` when the key is off or malformed."""
+    if not isinstance(value, list) or len(value) > MAX_ENTRIES:
+        return None
+    return [entry for entry in value if not _entry_error(entry, reserved=False)]
 
 
 def declaration_errors(value: object) -> list[str]:
@@ -139,7 +177,11 @@ def declared_for_session(session_key: str) -> HomeMasks | None:
     manifest = _registration_manifest(app)
     if manifest is None:
         raise HomeMasksUnreadable(app)
-    return parse(getattr(manifest, "agentHomeMasks", None))
+    masks = parse(getattr(manifest, "agentHomeMasks", None))
+    writable = valid_writable(getattr(manifest, "agentWritableDirs", None))
+    if writable is None:
+        return masks
+    return HomeMasks(masks.hide, masks.aws_profile, tuple(dict.fromkeys(writable)))
 
 
 def session_declares_masks(session_key: str) -> bool:
@@ -153,7 +195,7 @@ def session_declares_masks(session_key: str) -> bool:
         declared = declared_for_session(session_key)
     except HomeMasksUnreadable:
         return True
-    return declared is not None and bool(declared.paths())
+    return declared is not None and declared.active()
 
 
 def _read_aws_config() -> str:
