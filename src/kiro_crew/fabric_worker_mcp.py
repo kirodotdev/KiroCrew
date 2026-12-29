@@ -10,7 +10,9 @@ A conductor mounts only Kiro Crew's own servers, and nothing else in its prompt
 names its worker's. Asked for a Slack post, it says it has no Slack MCP instead
 of dispatching a worker that has one. This block names the worker's servers on
 the turn's own context rail, with one short description each, and says the
-conductor's job is to dispatch.
+conductor's job is to dispatch. A Bot's block also names the servers this gateway
+has that its worker lacks (``worker_mcp.gateway_only_servers``), which a
+``request_capabilities`` card adds.
 
 Rules the block is held to:
 
@@ -28,15 +30,15 @@ Rules the block is held to:
   one capped description per server, never a transport, a tool list or a header.
 * **The servers every worker keeps are left out** (``kirocrew-core`` and
   ``kirocrew-work``, ``worker_mcp_selection.always_kept``); Kiro Crew's other servers
-  are listed, since a conductor names them like any other. An empty list sends no
-  block.
+  are listed, since a conductor names them like any other. With nothing to name
+  there is no block.
 * **A narrowed session is told what it was not given.** A session whose record
   carries a starter's ``mcp_servers`` (``worker_mcp_selection``: a worker, a
   sub-agent run, a workflow or task step) gets the same
   block naming the servers its own spec has that the selection withheld, and how
   to get one; a session with no selection gets nothing from this rule.
 * **Once per context window, and again when the list changes.** The record
-  keeps a fixed-size digest of the rows told (name and description); it
+  keeps a fixed-size digest of the rows told (names and descriptions); it
   counts as told only once a turn settles as landed (:func:`settle`, called
   from ``delivery_records``).
 * **Untrusted, fenced.** A name and a description are configuration text an
@@ -120,8 +122,9 @@ def render(
     how: str = "",
     hidden: int = 0,
     off_set: bool = False,
+    lacks: tuple[str, ...] = (),
 ) -> str:
-    """The block for *servers*, or ``""`` when there are none.
+    """The block for *servers* and, for a Bot, *lacks*; ``""`` when there are neither.
 
     *hidden* counts the names that may not be shown (:func:`worker_servers`);
     *off_set*: a conductor's dispatch backend takes no ``mcp_servers``.
@@ -129,24 +132,22 @@ def render(
     *who* and *how* name the session and how it asks
     (``worker_mcp_selection.starter_words``).
     """
-    if not servers and not hidden:
-        return ""
     nonce = secrets.token_hex(4)
     from kiro_crew.context_assembly import markers as _markers
-
-    # Each row also gets the scrub every untrusted payload ahead of the request
-    # gets: the allowlist keeps brackets out, not a dashed turn fence.
-    lines = [
-        _markers._neutralize_context_payload(f"{name}: {desc}" if desc else name)
-        for name, desc in servers[: _wm.ROW_CAP]
-    ]
-    more = max(0, len(servers) - _wm.ROW_CAP) + hidden
     from kiro_crew.worker_mcp_selection import HOW_TO_GRANT, LOOK_UP
 
-    if more:
-        # A narrowed session may lack ``kirocrew-dashboard``, so only a conductor is
-        # pointed at the lookup.
-        lines.append(f"(and {more} more)" if not_given else f"(and {more} more: {LOOK_UP})")
+    def fenced(rows: list[str], unshown: int = 0) -> str:
+        # Each row also gets the scrub every untrusted payload ahead of the request
+        # gets: the allowlist keeps brackets out, not a dashed turn fence.
+        lines = [_markers._neutralize_context_payload(row) for row in rows[: _wm.ROW_CAP]]
+        if more := max(0, len(rows) - _wm.ROW_CAP) + unshown:
+            # A narrowed session may lack ``kirocrew-dashboard``, so only a conductor is
+            # pointed at the lookup.
+            lines.append(f"(and {more} more)" if not_given else f"(and {more} more: {LOOK_UP})")
+        return (
+            f"<<<BEGIN_WORKER_MCP_{nonce}>>>\n" + "\n".join(lines) + "\n"
+            f"<<<END_WORKER_MCP_{nonce}>>>\n"
+        )
 
     lead = (
         f"These MCP servers were not given to this {who}"
@@ -159,12 +160,13 @@ def render(
         if not_given
         else _BOT_RULES if bot else _OFF_SET_RULES if off_set else _PLAIN_RULES
     )
-    return (
-        f"{_wm.WORKER_MCP_HEADER} {lead}; {_wm._DATA}\n"
-        f"<<<BEGIN_WORKER_MCP_{nonce}>>>\n" + "\n".join(lines) + "\n"
-        f"<<<END_WORKER_MCP_{nonce}>>>\n"
-        f"{rules}\n\n"
-    )
+    parts = []
+    if servers or hidden:
+        rows = [f"{name}: {desc}" if desc else name for name, desc in servers]
+        parts.append(f"{lead}; {_wm._DATA}\n{fenced(rows, hidden)}{rules}")
+    if lacks:
+        parts.append(f"{_wm._LACKS_HEAD}\n{fenced(list(lacks))}{_wm._LACKS_RULES}")
+    return f"{_wm.WORKER_MCP_HEADER} " + "\n".join(parts) + "\n\n" if parts else ""
 
 
 def _dispatch_backend() -> str:
@@ -272,7 +274,7 @@ def turn_block_on(
 
     *rebuilt*: this turn's context window is a new one, so the record of what an
     earlier window was told is dropped and the block is sent again. Otherwise it
-    is sent only when the worker's rows differ from the ones told.
+    is sent only when the rows differ from the ones told.
     """
     if not session_key:
         return ""
@@ -287,6 +289,7 @@ def turn_block_on(
     from kiro_crew.worker_mcp_selection import session_scope, starter_words
 
     bare = False
+    lacks: tuple[str, ...] = ()
     try:
         spec, bot = (None, False) if run else _worker_spec(agent, member, project)
         if spec is not None:
@@ -295,6 +298,7 @@ def turn_block_on(
 
             servers, hidden = worker_servers(spec, offer(spec, *starter_scope(session_key)))
             off_set = not bot and _dispatch_backend() not in SELECTION_BACKENDS
+            lacks = _wm.gateway_only_servers(spec) if bot else ()
         else:
             off_set = False
             servers, hidden = _not_given(session_key, agent, member, project)
@@ -303,22 +307,23 @@ def turn_block_on(
     except Exception:  # noqa: BLE001 - a block is never worth a failed turn, nor shown unread
         _wm.logger.debug("worker MCP servers unreadable for %s", session_key, exc_info=True)
         return ""
-    if spec is None and not servers and not hidden:
+    told_any = bool(servers or hidden or lacks)
+    if spec is None and not told_any:
         return ""
     # A digest, so a record's size does not grow with the worker's inventory.
-    digest = hashlib.sha256(repr((servers, hidden, off_set)).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(repr((servers, hidden, off_set, lacks)).encode("utf-8")).hexdigest()
     with self._worker_mcp_lock:
         told = self._worker_mcp_told.get(key)
-        if told is not None and told[0] == digest and (told[1] or not (servers or hidden)):
+        if told is not None and told[0] == digest and (told[1] or not told_any):
             self._worker_mcp_told.move_to_end(key)
             return ""
         # (rows, False) until a settle says the prompt landed. An empty list
         # sends nothing but is remembered, so a server added later is told.
-        self._worker_mcp_told[key] = (digest, not (servers or hidden))
+        self._worker_mcp_told[key] = (digest, not told_any)
         self._worker_mcp_told.move_to_end(key)
         while len(self._worker_mcp_told) > _wm._TOLD_SESSIONS:
             self._worker_mcp_told.popitem(last=False)
     if spec is not None:
-        return render(servers, bot=bot, hidden=hidden, off_set=off_set)
+        return render(servers, bot=bot, hidden=hidden, off_set=off_set, lacks=lacks)
     who, _starter, how = starter_words(session_key, bare)
     return render(servers, bot=bot, not_given=True, who=who, how=how, hidden=hidden)

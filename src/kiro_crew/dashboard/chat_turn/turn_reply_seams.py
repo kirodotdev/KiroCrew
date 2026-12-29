@@ -976,15 +976,6 @@ def _person_wait_over(turn, *, build: bool = False, frame: bool = False) -> None
             cpu_lane.person_frame_close(turn)
 
 
-async def _item_hears_error(turn) -> bool:
-    """Whether a bound worker's item hears *turn*'s error (``worker_recovery``, on only)."""
-    if not runtime_fabric_on():
-        return False
-    from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
-
-    return await worker_recovery.item_hears_error(turn)
-
-
 def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     """The dead-turn bell, unless the worker recovery carries the turn on.
 

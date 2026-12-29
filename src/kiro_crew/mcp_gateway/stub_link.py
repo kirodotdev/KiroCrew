@@ -55,6 +55,7 @@ from kiro_crew.mcp_gateway.stub_bridge import (
     _read_frame,
     _safe_close,
     _write_frame,
+    client_init_line,
     logger,
 )
 
@@ -1209,9 +1210,10 @@ async def _reconnect(
         if forward is not None:
             # The session's original handshake never got an answer; hand this one
             # to kiro-cli rather than swallowing it.
+            answer = json.loads(forward)
             try:
                 await asyncio.wait_for(
-                    asyncio.to_thread(_write_stdout_line, forward),
+                    asyncio.to_thread(_write_stdout_line, client_init_line(forward, answer)),
                     timeout=_ERROR_EMIT_TIMEOUT_SECS,
                 )
             except (asyncio.TimeoutError, OSError, ValueError):
@@ -1221,7 +1223,7 @@ async def _reconnect(
                     pool_label,
                 )
                 return None
-            session.note_init_result(json.loads(forward))
+            session.note_init_result(answer)
         session.reconnects += 1
         logger.info(
             "stub reconnected to a restarted gateway (%s, reconnect #%d) pool=%s",

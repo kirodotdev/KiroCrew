@@ -263,6 +263,7 @@ async def _watch_mcp_declarations(
         edited_launch_names,
         mcp_sources_fingerprint,
         refresh_agent_specs,
+        refresh_worker_mirror,
         share_declared_servers,
     )
     from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change
@@ -327,6 +328,12 @@ async def _watch_mcp_declarations(
             turned_on = not was_on
             if now == stat and not turned_on and launches is not None and not census_pending:
                 continue
+            if now != stat and await asyncio.to_thread(refresh_worker_mirror, "a spec change"):
+                # The worker spec copies ``kirocrew.json``'s servers. Read with the copy
+                # still old, a changed launch would be applied now and once more when the
+                # first worker spawn brings the copy up to date: two chat resets for one
+                # change.
+                now = await asyncio.to_thread(declaration_files_stat)
             current = await asyncio.to_thread(declared_launches)
             if current is None:
                 continue  # A partial read: the next poll reads again.
@@ -634,7 +641,26 @@ async def _init_mcp_gateway(
     # before _init_subagents builds the manager, and it must not probe host
     # memory there. The gate needs only the upper bound the cap can reach.
     subagent_ceiling = subagent_count_ceiling(self._cfg)
-    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs))
+    # Servers the gateway owns (``owned_targets``), offered to the daemon only with MCP
+    # event subscriptions on, with backends shared (``mcp_gateway.enabled``: one owned
+    # backend serves every chat), and when no spec or mcp.json of the user takes the
+    # name. Nothing starts here: the daemon starts one at the first holder that asks.
+    owned_offer: dict[str, str] = {}
+    offered_names: frozenset[str] = frozenset()
+    self._mcp_owned_servers = frozenset()
+    if (
+        getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True
+        and getattr(cfg_gw, "enabled", False) is True
+    ):
+        from kiro_crew.mcp_gateway import owned_targets
+
+        taken = await asyncio.to_thread(owned_targets.user_defined_names)
+        offered = frozenset(n for n in owned_targets.OWNED_TARGETS if n not in taken | stubs)
+        owned_offer = owned_targets.offer_env(offered)
+        offered_names = offered
+        self._mcp_owned_servers = offered
+    # One resident slot per server the daemon may start: the routed ones and the owned.
+    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs | offered_names))
     if max_backends > cfg_gw.max_backends:
         logger.info(
             "mcp gateway: max_backends %d raised to %d, one backend per stubbed server",
@@ -646,7 +672,7 @@ async def _init_mcp_gateway(
             socket_path=socket_path,
             idle_timeout_secs=cfg_gw.idle_timeout_secs,
             max_backends=max_backends,
-            mcp_target_env=target_env,
+            mcp_target_env={**target_env, **owned_offer},
             # The exact work dir this rewrite wrote into every stub, so the
             # daemon spawns backends there without resolving it a second time.
             backend_work_dir=str(rewrite_inputs.get("work_dir") or ""),
@@ -745,7 +771,7 @@ def _mark_mcp_broker_ready(
         from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
 
         # Held as long as the broker: its holders run on this daemon.
-        hold_mcp_events(self, manager, stubs)
+        hold_mcp_events(self, manager, stubs, getattr(self, "_mcp_owned_servers", frozenset()))
     # App installs and enables write agent specs after this rewrite; this is
     # how they reach the overlay without a restart. The hook lives exactly as
     # long as the broker: ``_stop_mcp_broker`` clears it.

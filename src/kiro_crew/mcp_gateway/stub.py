@@ -354,6 +354,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_json_non_object,
         _NonObjectFrame,
         _read_frame,
+        client_init_line,
     )
     from kiro_crew.mcp_gateway.stub_fallback import (  # noqa: F401
         _EXIT_UNRESOLVED_SECRET,
@@ -910,7 +911,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # What happens to requests across the reconnect that follows:
         #
         # * IN-FLIGHT calls (forwarded to the dead daemon, unanswered) are failed
-        #   HERE with a retryable -32603 before the reconnect starts. They are
+        #   HERE with a -32603 before the reconnect starts. They are
         #   not replayed: the stub cannot know whether the daemon forwarded them
         #   upstream before dying, and replaying could double a side effect. The
         #   one exception is an unanswered ``initialize``, which the replay can
@@ -934,7 +935,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         await _emit_error_frames(
             _to_fail,
             "Gateway restarted; this call was failed so it would not hang. "
-            "Retry it.",
+            "It may have run already: check before you run it again.",
             pool_label=pool_label,
         )
         session.outstanding_ids = (

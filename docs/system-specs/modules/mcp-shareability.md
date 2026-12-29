@@ -666,7 +666,12 @@ review dialog or folder question for such a server.
   (`~/.kiro/crew/mcp.json`, `~/.kiro/settings/mcp.json`;
   `auto_share.mcp_sources_fingerprint`), the watch first rebuilds the agent specs
   (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
-  edit on every platform. When the declared stdio launches change (a server added, removed, or
+  edit on every platform. When a declaration file moved, it also brings
+  `kirocrew-worker.json`, a copy of `kirocrew.json`'s servers, up to date
+  (`auto_share.refresh_worker_mirror`, the worker spawn's own check) before it reads
+  the launches: an app registration writes `kirocrew.json` alone, and a copy left to
+  the first worker spawn would change the declared launches a second time and reset
+  the open chats twice for one change. When the declared stdio launches change (a server added, removed, or
   its command, args or env edited by hand), it re-runs the pass and applies it
   through `_apply_mcp_stub`. A new value of a per-launch env nonce
   (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch

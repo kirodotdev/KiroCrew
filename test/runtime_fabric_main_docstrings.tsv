@@ -50,7 +50,7 @@ src/kiro_crew/dashboard/chat_turn/session_events.py	_foreign_shared_clear
 src/kiro_crew/dashboard/chat_turn/turn_entry.py	_turn_start_priority
 src/kiro_crew/dashboard/chat_turn/turn_reply_seams.py	_notify_turn_died
 src/kiro_crew/dashboard/handlers/ask_question.py	api_agent_ask_wait
-src/kiro_crew/dashboard/handlers/config_all_settings.py	generic_spec
+src/kiro_crew/dashboard/config_all_settings.py	generic_spec
 src/kiro_crew/dashboard/handlers/session_memory_scope.py	_session_child_map
 src/kiro_crew/dashboard/handlers/spawn_resume.py	<module>
 src/kiro_crew/dashboard/handlers/work_ledger_conductor.py	<module>

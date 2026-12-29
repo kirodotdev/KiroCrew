@@ -1343,6 +1343,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/account_identity.py",
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/background_compaction.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
@@ -1365,6 +1366,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.(?:turn_)?running\b": (
         "dashboard/chat_turn/agent_started.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",

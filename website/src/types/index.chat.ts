@@ -1144,6 +1144,9 @@ export interface PendingApproval {
   outlives_turn?: string
   /** Every field of that card's row, for a page that does not hold the row. */
   card?: Record<string, string>
+  /** The session's other open requests, oldest first, when it waits on more than
+   *  one. Only the first request (this one) carries it. */
+  more?: PendingApproval[]
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
@@ -1201,6 +1204,9 @@ export interface CrewWorker {
   /** One line on the task: its latest report or title on the ledger, else its
    *  last reply; "" when it has neither yet. */
   summary?: string
+  /** What it was given to do: its ledger item's title, "" with no item. Never a
+   *  report, which can be about an earlier step. Absent from an older gateway. */
+  task?: string
   /** The session that dispatched it: the root itself or another worker. */
   created_by: string
   /** Its direct dispatcher by the lineage the server walks (the parent edge,

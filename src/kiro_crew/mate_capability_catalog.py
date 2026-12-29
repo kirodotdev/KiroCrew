@@ -111,6 +111,15 @@ def _worker_skills(spec: dict[str, Any], catalog: dict[str, str]) -> set[str]:
     return {skill for skill, uri in catalog.items() if uri in uris or skill in uris}
 
 
+def _row_is_on(row: Any) -> bool:
+    """Whether a ``list_servers`` row is switched on.
+
+    ``disabled`` is the switch the gateway list reads from config; a row's
+    ``status`` is its last probe, which an operator's switch-off does not write.
+    """
+    return not getattr(row, "disabled", False) and getattr(row, "status", "") != "disabled"
+
+
 def gateway_lacks(spec: dict[str, Any], catalog: dict[str, str]) -> dict[str, Any]:
     """The servers and skills this gateway has loaded that *spec* lacks. Blocking."""
     # Only what the worker can call: a server it declares but does not mount is
@@ -130,7 +139,7 @@ def gateway_lacks(spec: dict[str, Any], catalog: dict[str, str]) -> dict[str, An
             continue
         entry: dict[str, Any] = {
             "name": name,
-            "switched_on": getattr(row, "status", "") != "disabled",
+            "switched_on": _row_is_on(row),
         }
         tools = [t for t in getattr(row, "tools", None) or [] if isinstance(t, str)]
         if tools:
@@ -635,9 +644,7 @@ def lookup(
         if not isinstance(name, str) or not name:
             continue
         tools[name] = [t for t in getattr(row, "tools", None) or [] if isinstance(t, str)]
-        # ``disabled`` is the switch the gateway list reads from config; a row's
-        # ``status`` is its last probe, which an operator's switch-off does not write.
-        if not getattr(row, "disabled", False) and getattr(row, "status", "") != "disabled":
+        if _row_is_on(row):
             switched_on.append(name)
 
     def hit(name: str, own: bool) -> str:

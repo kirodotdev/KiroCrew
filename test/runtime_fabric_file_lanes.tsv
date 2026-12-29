@@ -177,7 +177,7 @@ src/kiro_crew/dashboard/crew_api_responses.py	L9
 src/kiro_crew/dashboard/crew_api_schedule_runs.py	L9
 src/kiro_crew/dashboard/handlers/agent_ask_watch.py	L9
 src/kiro_crew/dashboard/handlers/ask_question.py	L9
-src/kiro_crew/dashboard/handlers/core_config_schema.py	L1
+src/kiro_crew/dashboard/core_config_schema.py	L1
 src/kiro_crew/dashboard/handlers/crew_log.py	L8b
 src/kiro_crew/dashboard/handlers/gateway_footprint.py	L5a
 src/kiro_crew/dashboard/handlers/session_control.py	L8b

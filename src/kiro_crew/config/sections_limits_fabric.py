@@ -9,7 +9,7 @@ HELP: dict[str, str] = {
         "cgroup MemoryHigh for EACH agent runtime scope, as a percent of that "
         "scope's own MemoryMax. A runtime that grows past it reclaims its own "
         "page cache and is throttled alone, before the shared slice ceiling slows"
-        " every runtime. Unset or out of range (1-100) uses the default (90); 0 "
+        " every runtime. Unset or out of range (1-100) uses the default (99); 0 "
         "emits no MemoryHigh at all. Linux only. With the runtime_fabric feature "
         "preview on where this gateway's chats share engines, a Kiro Agent engine"
         " gets no automatic MemoryHigh (a stored value is kept) and the slice has none."

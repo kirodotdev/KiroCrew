@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_kind_effort import apply_turn_kind_effort
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _prompt_hooks_ran
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _person_wait_over
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _crew_fires_agent_spawn, _fire
 
 
@@ -321,6 +322,10 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
 
 async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     """Pass the dispatch gates from the session's first turn up to the stream's start."""
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
+    _person_wait_over(turn, build=True)
+    turn_timing.note_runtime(turn.client)
     # Every gate below reads synchronously; the stored conductor mode pause is read
     # (off the loop, once per data home) before any of them, so a turn right
     # after a restart is still held by a crew paused before it.

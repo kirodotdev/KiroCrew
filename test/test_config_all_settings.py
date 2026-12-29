@@ -14,8 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY, served
-from kiro_crew.dashboard.handlers import config_all_settings as all_settings
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
+from kiro_crew.dashboard import config_all_settings as all_settings
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
 
 _BY_PATH = {e.path: e for e in SCHEMA_REGISTRY}
 

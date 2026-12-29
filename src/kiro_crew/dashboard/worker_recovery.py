@@ -236,6 +236,13 @@ async def read_bound(turn: Any) -> None:
         turn.worker_bound, turn.bound_unread = False, True
 
 
+def _runner() -> Any:
+    """The chat runner. It binds its owners' names at runtime, so a type checker sees none."""
+    from kiro_crew.dashboard import chat_runner  # circular import: the runner imports this module
+
+    return chat_runner
+
+
 async def item_hears_error(turn: Any) -> bool:
     """Whether *turn*'s error note goes out though a person stopped the turn meanwhile.
 
@@ -354,9 +361,8 @@ def _session_key(slot: Any) -> str:
 
 def session_stops(state: Any, slot: Any) -> int:
     """The session manager's Stop count for *slot*'s session: every surface moves it."""
-    from kiro_crew.dashboard.chat_runner import _session_stop_generation_for
-
-    return _session_stop_generation_for(getattr(state, "sessions", None), _session_key(slot))
+    sessions = getattr(state, "sessions", None)
+    return _runner()._session_stop_generation_for(sessions, _session_key(slot))
 
 
 #: The report on an open item whose conductor's session is gone from this gateway.
@@ -530,9 +536,7 @@ class _Recovery:
         if not self.noticed_sign_out:
             # One bell for the whole sign-out, on the first worker it stopped.
             self.noticed_sign_out = True
-            from kiro_crew.dashboard.chat_runner import _ring_turn_died
-
-            _ring_turn_died(turn, note)  # type: ignore[arg-type]
+            _runner()._ring_turn_died(turn, note)
         self._ensure_running()
 
     def _left_sign_in_wait(self, name: str) -> None:
@@ -903,11 +907,9 @@ class _Recovery:
                 return False
         notes(slot).trace_misses = misses = notes(slot).trace_misses + 1
         if misses >= max_tries():
-            from kiro_crew.dashboard.chat_runner import _ring_turn_died
-
             if (slot := self.state._slots.get(name)) is not None:  # not closed meanwhile
                 bell = SimpleNamespace(state=self.state, slot=slot, session_key=_session_key(slot))
-                _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
+                _runner()._ring_turn_died(bell, "chat_stopped_error")
         elif reason == "signed_out":
             self.signed_out.add(name)
             self._ensure_running()
@@ -997,8 +999,6 @@ class _Recovery:
         """Switched off, or a Stop ended it: the bell, and a ``blocked`` report for each death. A live death is
         new by construction; a restart's replay is new only when a turn opened after the
         item's off report (``_opened_since``), so two restarts over one death file one."""
-        from kiro_crew.dashboard.chat_runner import _ring_turn_died
-
         if (reason == "stopped" or reason.startswith(REFUSED)) and (
             rows := _dead_rows(turn.slot)
         ):  # saved before the tell
@@ -1009,7 +1009,7 @@ class _Recovery:
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
         if not rung:
-            _ring_turn_died(turn, note)  # type: ignore[arg-type]
+            _runner()._ring_turn_died(turn, note)
         # found: (conductor_key, item_id, item). A person's Stop is told even with the
         # conductor gone: the gone text says to dispatch it again, which the Stop forbids.
         if reason != "stopped" and not _conductor_live(self.state, found[0]):
@@ -1088,13 +1088,9 @@ class _Recovery:
                 owes = getattr(turn, "start_owes", None)
                 filed = await record_setup_failure(self.state, turn.session_key, detail, owes)
                 if not filed:  # no item took the report: main's dead-turn bell
-                    from kiro_crew.dashboard.chat_runner import _ring_turn_died
-
-                    _ring_turn_died(turn, "chat_stopped_error")  # type: ignore[arg-type]
+                    _runner()._ring_turn_died(turn, "chat_stopped_error")
             elif note:
-                from kiro_crew.dashboard.chat_runner import _ring_turn_died
-
-                _ring_turn_died(turn, note)  # type: ignore[arg-type]
+                _runner()._ring_turn_died(turn, note)
             return
         if not auto_resume_on() or reason == "stopped" or reason.startswith(REFUSED):
             # the bell rings, and the item is told

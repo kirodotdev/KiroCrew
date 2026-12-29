@@ -436,11 +436,12 @@ def sandbox_refusal_hint(state: object, error_message: object) -> str:
     if state != "failed" or error_message != _SANDBOX_REFUSAL:
         return ""
     return (
-        " This is Kiro's organization sandbox rule, not a fault in the named server:"
-        " from Kiro CLI 3.7, Kiro refuses to start every Kiro Crew tool server when"
-        " your organization requires Kiro's sandbox, or when Kiro could not read your"
-        " organization's rules, and that sandbox is not running. Turning the named"
-        " server off will not help; check with your organization's admin."
+        " This is not a fault in the named server, and turning it off will not help."
+        " Kiro starts no Kiro Crew tool server when it cannot read your account's rules,"
+        " or when your organization requires Kiro's sandbox and that sandbox is not"
+        " running. If you signed in with an API key, check the key first: a wrong"
+        " key gives this error (Settings → Kiro account). If the key is right,"
+        " check with your organization's admin."
     )
 
 

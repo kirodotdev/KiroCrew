@@ -287,7 +287,7 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     from runtime_fabric_main_parent import main_value
 
     from kiro_crew.config import schema
-    from kiro_crew.dashboard.handlers import config_all_settings as all_settings
+    from kiro_crew.dashboard import config_all_settings as all_settings
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     paths = [e.path for e in schema.served_entries(schema.SCHEMA_REGISTRY)]
@@ -309,7 +309,7 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
 
 def test_on_the_settings_schema_serves_the_fabrics_keys(monkeypatch):
     from kiro_crew.config import schema
-    from kiro_crew.dashboard.handlers import config_all_settings as all_settings
+    from kiro_crew.dashboard import config_all_settings as all_settings
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     paths = {e.path for e in schema.served_entries(schema.SCHEMA_REGISTRY)}
@@ -354,7 +354,7 @@ def test_the_served_help_is_mains_off_and_the_fabrics_on(fabric, tmp_path):
 
 @pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
 def test_a_patch_of_a_fabric_key_is_refused_off_as_an_unknown_key(fabric, monkeypatch):
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     specs = [_editable_config_spec(path) for path in _FABRIC_PATHS]

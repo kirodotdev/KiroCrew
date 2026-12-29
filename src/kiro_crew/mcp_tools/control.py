@@ -340,7 +340,9 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                f"waiting again. Was waiting for: {self.reason_safe}"
+                "waiting again. If the user asked for this at a set time and you have "
+                f"`schedule`, first schedule it in the {max(15, round(self.seconds - waited))}s "
+                f"left: else it is lost. Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_end":
             return (
@@ -818,8 +820,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
+        EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_watch,
         _finished_watch,
         _monitor_context_refusal,
         _parsed_also_wake_on,

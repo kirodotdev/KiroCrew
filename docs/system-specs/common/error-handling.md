@@ -606,6 +606,12 @@ message after output or a nested turn cuts short can end on the give-up row, or 
 error row of its own, rather than the card. `test/test_terminal_throttle_error_kind.py`
 pins the card cases.
 
+An **internal error with an empty `data`** (`{"message": "Internal error", "data": {}}`,
+`structured_error_data.is_unexplained_internal_error`) is what KAS sends for a failure it has
+no name for, among them the EACCES that Windows gives a connection its firewall blocks. The
+turn ends with a sentence that says so and asks to send the message again, not with the raw
+frame. It is not retried: the frame does not say that nothing was done.
+
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame

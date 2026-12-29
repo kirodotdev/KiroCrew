@@ -854,8 +854,8 @@ SITES = {
     # marks them injected under its prefixes (``chat_runner._segment_user_span``).
     "dashboard/chat_turn/prompt_assembly.py": [
         "_checklist_resync -> todo_recovery_prompt",
-        "_turn_build_prompt -> build_interrupted_turn_preamble",
     ],
+    "dashboard/cut_turn.py": ["cut_turn_preamble -> build_interrupted_turn_preamble"],
     # Steers, text only; and the in-band refusal card, a transcript row only.
     "dashboard/chat_turn/deny_chokepoints.py": [
         "_steer_policy_notice -> build_refusal_steer_notice",

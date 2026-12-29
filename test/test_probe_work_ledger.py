@@ -931,6 +931,20 @@ def test_a_changed_status_after_blocked_wakes(then):
     assert [b for b in _waking(item) if f"status={then}" in b], then
 
 
+def test_the_same_wait_after_the_person_answered_the_approval_wakes():
+    """The first card was answered, so this wait is another one."""
+    from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT
+
+    _open_ledger()
+    item = _create()
+    wait = {"status": "blocked", "reason": "approval"}
+    work_ledger.apply_worker_report(CONDUCTOR, item, summary="waits for a card", **wait)
+    assert len(_waking(item)) == 1
+    work_ledger.apply_person_steer(CONDUCTOR, item, APPROVAL_ANSWERED_TEXT)
+    work_ledger.apply_worker_report(CONDUCTOR, item, summary="waits again", **wait)
+    assert len(_waking(item)) == 1, "a wait after the answer is news"
+
+
 def test_the_same_wait_after_the_conductors_decision_does_not_wake():
     """The owner's case it_bc232b0e: blocked, a decide, the same blocked again."""
     _open_ledger()

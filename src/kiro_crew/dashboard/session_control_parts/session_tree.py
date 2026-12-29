@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -235,10 +236,7 @@ async def fork_session(
         if not await state.read_folders(_exists):
             raise SessionControlError("folder not found", code="folder_not_found")
         # A mate's home takes sessions only from that mate, as in `create_session`.
-        from kiro_crew.dashboard.mate_folders import (
-            MateHomeLockedError,
-            refuse_foreign_home_filing,
-        )
+        from kiro_crew.dashboard.mate_folders import MateHomeLockedError, refuse_foreign_home_filing
 
         try:
             await refuse_foreign_home_filing(state, slot_history_key(caller_slot), folder_id)
@@ -507,6 +505,7 @@ async def fork_session(
     if not isinstance(result, ForkResult):
         raise _fork_refusal(result)
     child = result.slot
+    yolo_lineage.opened(child)
     if posture.get("profile_seeded"):
         # Seeded now that its record is bound, as a created worker is, so the audit
         # names what it was born with; its first turn on the kit still holds it to

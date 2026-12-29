@@ -23,7 +23,7 @@ from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import hazards, socketsec
+from kiro_crew.mcp_gateway import hazards, owned_targets, socketsec
 from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
 from kiro_crew.mcp_gateway.backend import (
     INTERNAL_STUB_PREFIXES,
@@ -59,6 +59,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _peer_admitted,
     _record_session_mount,
     _resolve_register_identity,
+    _sent_by_owner,
     _StubConn,
 )
 from kiro_crew.mcp_gateway.daemon.launch import TargetResolver, bound_to_owner_port
@@ -75,6 +76,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
@@ -584,6 +586,22 @@ async def _handle_connection(
         logger.warning("rejected Register: reserved stub_uuid prefix %r", stub_uuid)
         facade._audit_reserved_stub_prefix_denied(stub_uuid)
         return
+
+    if pool_key.server_name in owned_targets.offered_names():
+        # A server the gateway owns (``owned_targets``): only the gateway's own events
+        # holder registers it, with the module's constants. A chat's process that names
+        # it is refused with no fallback, so it never reaches the owned backend.
+        owned_refusal = owned_targets.owned_register_refusal(
+            register,
+            pool_key,
+            holder=register.get(RESOURCE_HOLDER_FIELD) is True,
+            from_owner=await _sent_by_owner(writer),
+        )
+        if owned_refusal:
+            logger.warning("rejected Register for %r: %s", pool_key.server_name, owned_refusal)
+            facade._audit_peer_denied(f"stub {stub_uuid}: {owned_refusal}")
+            await _write_json_line(writer, {"type": "rejected", "reason": owned_refusal})
+            return
 
     if virtual is not None and runtime_fabric_on():
         from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only

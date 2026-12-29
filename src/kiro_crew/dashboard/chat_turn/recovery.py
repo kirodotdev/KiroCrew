@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import acp_error_is_throttle, acp_error_needs_sign_in
 from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
 
@@ -645,6 +646,15 @@ def _current_turn_carries_image_ref(message: str) -> bool:
     except Exception:  # pragma: no cover - same fallback as the builder's scan
         scan = text
     return any(_MASKED not in match.group(1) for match in _PATH_RE.finditer(scan))
+
+
+async def _item_hears_error(turn) -> bool:
+    """Whether a bound worker's item hears *turn*'s error (``worker_recovery``, on only)."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+    return await worker_recovery.item_hears_error(turn)
 
 
 def _session_stop_generation_for(sessions: Any, session_key: str) -> int:

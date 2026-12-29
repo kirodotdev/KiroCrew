@@ -179,6 +179,9 @@ class Backend:
     # name-only target mapping may serve with another. Empty for a backend no
     # spawn made (a test double).
     launch_hash: str = ""
+    # The command and args :func:`spawn_backend` ran, so a forced stop can name a
+    # ``wsl.exe`` launch. Empty for a backend no spawn made (a test double).
+    launch_argv: tuple[str, ...] = field(default=(), repr=False)
     # What the ``mcp_servers`` scope judges a call served by this process on
     # (``mcp_server_policy.shared_server``), read once before it was spawned. Set by
     # gatewayd's spawn; None for a backend no spawn made.
@@ -987,6 +990,7 @@ async def spawn_backend(
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
         launch_hash=_hashing.hash_command(command, list(args)),
+        launch_argv=(command, *args),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
@@ -1420,6 +1424,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_heartbeat_id,
         _kill_exited_group,
         _wait_root_exit,
+        _warn_wsl_survivor,
+        _wsl_distribution,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401

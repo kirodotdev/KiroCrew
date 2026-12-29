@@ -59,7 +59,11 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_context import _restore_skills_context_after_compaction
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _drop_wire_tail, _flush_text_stream
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _drop_wire_tail,
+        _flush_text_stream,
+        _person_wait_over,
+    )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
         _prepare_spec_hooks,
         _surface_agent_welcome,
@@ -829,6 +833,7 @@ async def _disarming_first_event_notice(
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:
     """Cancel a pending first-event notice; nothing when none is pending."""
+    _person_wait_over(turn, build=True, frame=True)
     wait = turn._first_event_wait
     if wait is not None:
         turn._first_event_wait = None

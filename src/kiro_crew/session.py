@@ -1041,6 +1041,9 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # The chat a sub-agent's session key was started from, "" when unknown, wired by the
+        # dashboard: the one told about a tree on an engine only the sub-agent holds.
+        self.memory_guard_chat: Callable[[str], str] | None = None
         # Awaited by a guard pass at critical memory on a host where it can read no tool
         # tree, wired by the dashboard: stops one background job and answers whether one is
         # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).

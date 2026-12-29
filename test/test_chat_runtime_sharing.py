@@ -512,7 +512,7 @@ class TestPerHarnessSwitches:
         assert _chat_runtime_sharing_harnesses("x") == defaults
 
     def test_only_table_harnesses_are_writable_from_the_dashboard(self):
-        from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         prefix = "agent.chat_runtime_sharing_harnesses."
         writable = {k[len(prefix) :] for k in _EDITABLE_CONFIG if k.startswith(prefix)}

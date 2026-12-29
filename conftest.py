@@ -244,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -407,7 +408,6 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_node_compile_prewarm,
     _join_test_loop_executor,
     _lift_truststore_injection,
-    _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
     _no_leaked_telemetry_exporter,
@@ -511,6 +511,7 @@ from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
     _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard

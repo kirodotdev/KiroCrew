@@ -515,6 +515,7 @@
   "apps": {
     "backend": {
       "server_down": "Server läuft nicht",
+      "server_starting": "Server startet…",
       "server_down_retry": "Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
       "restart_exhausted_title": "{{app}} kann nicht neu gestartet werden",
       "restart_exhausted_message_one": "{{app}} konnte {{count}}-mal in Folge nicht neu starten und versucht es weiterhin alle paar Minuten. Um es sofort erneut zu versuchen, deaktiviere {{app}} und aktiviere es wieder.",
@@ -1249,6 +1250,13 @@
       "owned_by": "Einige {{productName}}-Dateien in {{home}} gehören {{owner}}, deshalb kann {{productName}} sie nicht lesen.",
       "unusable": "Einige {{productName}}-Dateien in {{home}} kann dieses Konto nicht nutzen, deshalb kann {{productName}} sie nicht lesen."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Datenträger voll: Neue Nachrichten werden nicht gespeichert",
+      "title_quota": "Speicherkontingent erreicht: Neue Nachrichten werden nicht gespeichert",
+      "title_read_only": "Datenordner ist schreibgeschützt: Neue Nachrichten werden nicht gespeichert",
+      "message_free_space": "Gib Speicherplatz auf dem Datenträger mit dem {{productName}}-Datenordner frei. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird.",
+      "message_read_only": "Mach den Datenträger mit dem {{productName}}-Datenordner wieder beschreibbar. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird."
+    },
     "mateWorkers": {
       "approvals_label": "Tool-Freigaben aus den Sitzungen dieses Bot: {{n}}",
       "trust": "Dieser Sitzung vertrauen",
@@ -1788,7 +1796,7 @@
       "yolo_approves_everything": "YOLO genehmigt ohne Karte, auch die meisten Sperrregeln, die du eingeschaltet hast.",
       "normal_line": "Fragt vor Änderungen.",
       "reads_line": "Durchsucht auch Erinnerungen und frühere Chats.",
-      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt, wenn unsicher.",
+      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt oder lehnt ab, wenn unsicher.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
       "yolo_line": "Genehmigt alles außer festen Grenzen und YOLO-Stopp-Regeln.",
       "how_approvals_work_link": "Modusdetails ansehen",
@@ -3830,6 +3838,7 @@
       "agent_restart_required_detail": "{{name}} ist auf dem Gateway-Host installiert. Drücke „Erneut prüfen“, damit es übernommen wird. Steht diese Zeile danach noch da, starte {{productName}} auf diesem Host neu.",
       "agent_unverified_detail": "{{productName}} konnte nicht bestätigen, dass {{name}} installiert ist. Drücke „Erneut prüfen“, um die Installation zu überprüfen, bevor du diesen Agenten verwendest. Die Einrichtung bleibt geöffnet, bis der gewählte Agent bereit ist. Du kannst den Agenten hier wechseln oder später unter Einstellungen > Agent-Harness.",
       "agent_ready_to_use": "{{name}} ist installiert und einsatzbereit.",
+      "agent_version_unreadable_detail": "{{name}} ist installiert, aber {{productName}} kann die Version hier nicht lesen. {{productName}} funktioniert nur mit Version {{version}}. Bei einer anderen wird die erste Nachricht abgelehnt.",
       "sandbox_blocked_agent_detail": "{{productName}} führt {{name}} in einer Sandbox aus, die deine Anmeldedaten außerhalb seiner Reichweite hält. Dieser Host kann diese Sandbox gerade nicht bereitstellen, daher bleibt {{name}} nicht verfügbar, bis er es kann.",
       "sandbox_windows_agent_detail": "{{productName}} führt {{name}} in einer Sandbox aus, die deine Anmeldedaten außerhalb seiner Reichweite hält. Unter nativem Windows kann {{productName}} diese Sandbox für {{name}} nicht aufbauen, daher läuft {{name}} hier nicht. Wähle hier einen Agenten, der unter Windows läuft, oder führe {{productName}} unter WSL, Linux oder macOS aus, um {{name}} zu nutzen.",
       "workload_pod_no_sandbox": "Dieser Host kann keine Sandbox aufbauen, etwa in einem Kubernetes-Restricted-Pod. Damit der Container die einzige Grenze ist, setze dies und starte {{productName}} neu.",
@@ -4322,7 +4331,13 @@
         "cron_deny_refused_body": "Regel {{rule}} hat abgelehnt: {{command}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_refused_body_about": "Regel {{rule}} hat abgelehnt: {{command}}. Zu dieser Regel: {{about}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_allow_once_action": "Einmal erlauben und neu ausführen",
-        "cron_deny_review_action": "Im Job prüfen"
+        "cron_deny_review_action": "Im Job prüfen",
+        "wake_waits_title": "Ein geschlossener Chat hat ein wartendes Wecken",
+        "wake_waits_named_title": "Wartendes Wecken in „{{chat}}“",
+        "wake_waits_body": "„{{text}}“ war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_waits_event_body": "Es war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_chat_deleted_title": "Wecken eines gelöschten Chats",
+        "wake_chat_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Chat ist gelöscht, deshalb kann es nicht kommen."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -5034,7 +5049,8 @@
       "run": "Ausführen",
       "run_anyway": "Trotzdem ausführen",
       "title": "Im Terminal ausführen",
-      "title_copy": "Ins Terminal kopieren"
+      "title_copy": "Ins Terminal kopieren",
+      "written_for_linux_or_macos": "Dieser Block ist für Linux oder macOS geschrieben. Ein Windows-Terminal führt ihn möglicherweise anders aus."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Beginne mit einem vorgefertigten Zeitplan — du prüfst und speicherst, bevor etwas läuft.",
@@ -5838,7 +5854,8 @@
       "update_available": "Update verfügbar",
       "update_ready": "Update bereit",
       "update_when_i_restart": "Beim Neustart aktualisieren",
-      "installing": "Update wird installiert…"
+      "installing": "Update wird installiert…",
+      "did_not_install": "Update wurde nicht installiert"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc zum Abbrechen, Mikrofon klicken zum Beenden",
@@ -7194,7 +7211,7 @@
       "addition_from_registry": "Er wird aus der MCP-Registry ({{id}}) nur für {{name}} installiert.",
       "addition_from_source": "Er wird aus {{source}} ({{id}}) nur für {{name}} installiert.",
       "addition_from_card": "Er wird auf dieser Karte nur für {{name}} eingerichtet.",
-      "addition_runs_unasked": "Läuft, ohne dich zu fragen: {{tools}}.",
+      "addition_runs_unasked": "Läuft, ohne dich zu fragen: {{tools}}. Für andere Tools gelten deine bisherigen Freigabe-Einstellungen.",
       "addition_no_new_grants": "Fügt keine neue Freigabe hinzu, ein Tool ohne Nachfrage auszuführen; deine bisherigen Freigabe-Einstellungen gelten weiter.",
       "addition_runs_all_unasked": "Jedes Tool läuft, ohne dich zu fragen.",
       "addition_skill": "Gib dem Worker von {{name}} die Fähigkeit {{skill}}.",
@@ -8266,6 +8283,8 @@
         "reason_goal_loop": "In ihr läuft eine Zielschleife. Schließen stoppt die Schleife.",
         "reason_monitor": "In ihr achtet ein Monitor auf Änderungen. Schließen stoppt den Monitor.",
         "reason_work": "In ihr läuft noch Arbeit. Schließen stoppt diese Arbeit.",
+        "reason_background_tasks_one": "In ihr läuft {{count}} Hintergrundaufgabe. Schließen stoppt sie.",
+        "reason_background_tasks_other": "In ihr laufen {{count}} Hintergrundaufgaben. Schließen stoppt sie.",
         "reason_setting": "In ihr läuft nichts. Du wirst gefragt, weil „{{setting}}“ in den Einstellungen aktiviert ist.",
         "actions": "Die Unterhaltung und der Entwurf in deinem Eingabefeld bleiben erhalten, und du kannst die Sitzung später wieder öffnen.",
         "confirm": "Sitzung schließen",
@@ -8517,7 +8536,7 @@
       "close": "Schließen",
       "confirm_uninstall": "Deinstallation bestätigen",
       "copy_command": "Befehl kopieren",
-      "cron_yes": "Cron: ja",
+      "cron_yes": "Nach Zeitplan laufen",
       "desktop_app_hint": "Aktivieren geht von hier aus, aber das eigene Fenster der App braucht die {{productName}}-Desktop-App.",
       "details": "Details",
       "disable": "Deaktivieren",
@@ -8564,7 +8583,7 @@
       "memory_value": "Gedächtnis: {{value}}",
       "memory_yes": "Gedächtnis: ja",
       "min_product_version": "Min. {{productName}}: v{{version}}",
-      "network_yes": "Netzwerk: ja",
+      "network_yes": "Das Netzwerk nutzen",
       "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, bleiben aus deiner Seitenleiste und Sitzungsliste heraus; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",
       "next": "Weiter",
       "once_launched_the_app_will_automatically_connect": "Nach dem Start verbindet sich die App automatisch mit dieser {{productName}}-Instanz und erscheint unter „Apps“.",
@@ -8593,7 +8612,7 @@
       "screenshots": "Screenshots",
       "self_managed": "Selbstverwaltet",
       "starting_install": "Installation wird gestartet…",
-      "storage_yes": "Speicher: ja",
+      "storage_yes": "Eigene Daten speichern",
       "sync": "Synchronisieren",
       "sync_app_from_its_source_directory": "App aus ihrem Quellverzeichnis synchronisieren",
       "trust_repository_and_update": "Repository vertrauen und aktualisieren",
@@ -10008,7 +10027,8 @@
         "tool_call_blocked": "Werkzeugaufruf blockiert",
         "tool_stopped_responding": "Werkzeug antwortet nicht mehr",
         "turn_interrupted": "Durchlauf unterbrochen",
-        "turn_stalled": "Durchlauf blockiert"
+        "turn_stalled": "Durchlauf blockiert",
+        "wake_up": "Geplantes Wecken"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Ändere deine Farbpalette in den Anzeigeeinstellungen",
@@ -11400,7 +11420,7 @@
         "stopped_session_close": "Gestoppt, als die Sitzung des Chats endete",
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
-        "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_trust_expired": "Gestoppt, weil der YOLO-Modus, der sie erlaubt hat, beendet ist",
         "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
         "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",
@@ -18670,9 +18690,9 @@
           "turn_all_off": "Alle ausschalten",
           "turn_all_on": "Alle einschalten",
           "all_off_title": "Alle unumkehrbaren Cloud-Befehle ausschalten?",
-          "all_off_body": "Diese {{number}} Befehle laufen dann in jedem Chat ohne Karte, auch im Normal- und Vertrauensmodus. Du kannst Zeilen hier einzeln oder mit Alle einschalten auf einmal wieder einschalten.",
+          "all_off_body": "Für die Befehle in diesen {{number}} Zeilen gelten dann deine Freigabe-Einstellungen, wie für jeden anderen Befehl. Du kannst Zeilen hier einzeln oder mit Alle einschalten auf einmal wieder einschalten.",
           "cancel": "Abbrechen",
-          "all_off_notice": "Alle ausgeschaltet: Diese Befehle laufen ohne Karte. Schalte unten eine Zeile wieder ein oder nutze Alle einschalten.",
+          "all_off_notice": "Alle ausgeschaltet: Für einen Befehl gelten deine Freigabe-Einstellungen wie für jeden anderen, bis du unten seine Zeile wieder einschaltest oder Alle einschalten nutzt.",
           "switch_label": "Erst fragen",
           "allows_title": "Von dir erlaubt",
           "allow_exact": "Genau dieser Befehl",
@@ -21751,6 +21771,7 @@
       "staged_one": "{{count}} Änderung noch nicht angewendet",
       "staged_other": "{{count}} Änderungen noch nicht angewendet",
       "saved_not_in_chats": "Gespeichert. Neue Chats haben ihn. Ein offener Chat braucht dafür vielleicht einen Neustart.",
+      "change_restarts_chats": "Wenn du einen Server hinzufügst, entfernst, ein- oder ausschaltest, können deine offenen Chats neu starten. Ein Chat, der gerade antwortet, startet nach seiner Antwort neu, aber seine laufenden Aufrufe an geteilte Server können fehlschlagen.",
       "later": "Später",
       "restart_hint": "Selbst eine Konfigurationsdatei geändert? Starte offene Chats neu, um sie zu nutzen.",
       "remove_title": "{{name}} entfernen?",
@@ -22153,6 +22174,8 @@
       "open_session": "Sitzung öffnen",
       "new_chat_with": "Neuer Chat mit {{name}}",
       "session_closed": "Sitzung geschlossen.",
+      "session_closed_tasks_stopped_one": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgabe gestoppt.",
+      "session_closed_tasks_stopped_other": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgaben gestoppt.",
       "undo_close": "Rückgängig"
     },
     "channelOrigin": {
@@ -23675,6 +23698,7 @@
       "state_failed": "{{productName}} ist nicht erreichbar",
       "allow_mic": "Erlaube das Mikrofon in den Einstellungen",
       "busy": "Arbeitet noch an der letzten Anfrage",
+      "start_helper": "Einen Helfer starten: {{task}}?",
       "not_taken": "Warte, bis dieser Chat frei ist, und sende dann noch einmal.",
       "not_taken_editor": "Beende die Bearbeitung der wartenden Nachricht im Chat und sende dann noch einmal.",
       "not_taken_stopping": "Warte einen Moment und sende dann noch einmal.",

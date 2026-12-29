@@ -294,7 +294,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
-    _session_stop_generation_for,
+    _item_hears_error,
     _should_suppress_requeue,
 )
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
@@ -377,8 +377,7 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
-from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
-from kiro_crew.dashboard.chat_turn.turn_admission import _turn_admit
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding, _turn_admit  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_channel_pin import (
     _channels_judging_turn,
     _refuse_channel_turn,
@@ -412,13 +411,7 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     register_turn_observer,
     unanswered_turn_opener,
 )
-from kiro_crew.dashboard.chat_turn.turn_reply_seams import (  # noqa: F401
-    _flush_thinking_stream,
-    _item_hears_error,
-    _notify_turn_died,
-    _person_wait_over,
-    _ring_turn_died,
-)
+from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
 from kiro_crew.dashboard.chat_turn.turn_settle import _turn_settle_answer
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
     _PROJECT_HOOK_ROWS,
@@ -507,6 +500,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    TURN_OPENING_INJECT_KINDS,
     DashboardState,
     _ChatSlot,
     _ConsumedMergeCard,
@@ -749,12 +743,17 @@ _MAX_TURN_FULL_CONTENT_CHARS = 2 * _MAX_RECONSTRUCT_BYTES
 # Model-authored output is the boundary: a group's text/reasoning is streamed
 # BEFORE its tool_use blocks, so neither of these events ever falls between two
 # members of one group, while a revised retry necessarily follows fresh model
-# output. Deliberately NOT included is ``EVENT_TOOL_RESULT`` — the denied call's
-# own result can arrive as one, which would end the group the user just refused.
+# output. A steer the backend reports READ is the same boundary: it enters at the
+# next inference, after the whole group settled, so it counts only once no call is
+# open (a sub-agent reads steers too, while the group still runs). The model can
+# answer it with a tool call and no text first, so without it the call a person
+# corrected by typing over the card is refused with no card. Deliberately NOT included is
+# ``EVENT_TOOL_RESULT`` — the denied call's own result can arrive as one, which
+# would end the group the user just refused.
 #
 # Clearing only ever restores the interactive prompt; it never auto-approves. A
 # denial still denies, and only its blast radius changes.
-_BATCH_REJECT_CLEARED_BY = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK})
+_BATCH_REJECT_CLEARED_BY = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_STEER_CONSUMED})
 
 
 #: Refusal grounds already reported for a conversation in this process, so the
@@ -1396,7 +1395,6 @@ async def _run_chat(
         message = turn.message
         if _recorded:
             turn_timing.mark("prompt_built")
-        _person_wait_over(turn, build=True)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
@@ -1474,7 +1472,6 @@ async def _run_chat(
             # stream opening ends the outer turn's preparation as well.
             turn_timing.mark_hidden(_timing_hidden, "stream_open")
         if _timed:
-            turn_timing.note_runtime(client)
             # The stream's own wait: stream open to its first event of any kind,
             # stored beside ``ttft_ms``, whose clock starts before admission.
             turn._first_event = _FirstVisibleClock(time.monotonic())
@@ -1494,7 +1491,6 @@ async def _run_chat(
                 turn_timing.mark("first_event")
                 turn_timing.tool_event(event)
             turn._first_event.mark("event")
-            _person_wait_over(turn, frame=True)
             if is_visible_output(event):
                 # Thinking excluded: the first text or tool call ends the wait
                 # the person sees (``first_visible_ms`` beside ``ttft_ms``).
@@ -1589,13 +1585,18 @@ async def _run_chat(
             if event.kind != EVENT_THINKING_CHUNK:
                 _flush_thinking_stream(turn)
 
-            # The model produced new output, so the tool group the user denied is
-            # over: end the batch-rejection suppression instead of letting it run
+            # The model produced new output or read a steer, so the tool group the user
+            # denied is over: end the batch-rejection suppression instead of letting it run
             # to the end of the turn and swallow a revised call the user never
             # saw. See _BATCH_REJECT_CLEARED_BY.
-            if event.kind in _BATCH_REJECT_CLEARED_BY:
+            group_over = event.kind in _BATCH_REJECT_CLEARED_BY
+            if event.kind == EVENT_STEER_CONSUMED:
+                # Not while a call is open: a sub-agent of the group can be who read it. Nor
+                # when it names no session: it may be another chat's on the same engine.
+                group_over = not (turn._pending_tools or event.runtime_global)
+            if group_over:
                 turn._tool_group = object()
-            if event.kind in _BATCH_REJECT_CLEARED_BY and getattr(slot, "_batch_rejected", False):
+            if group_over and getattr(slot, "_batch_rejected", False):
                 slot._batch_rejected = False
                 slot._batch_rejected_cause = ""
                 logger.info(
@@ -1849,7 +1850,6 @@ async def _run_chat(
         if _agent_started:
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)
-        _person_wait_over(turn, build=True, frame=True)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
