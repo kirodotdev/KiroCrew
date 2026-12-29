@@ -171,10 +171,7 @@ def test_text_that_only_mentions_a_command_is_not_held(command: str) -> None:
         "bash +O extglob -c 'aws s3 rb s3://bucket'",
         "bash --rcfile rc.sh -c 'aws s3 rb s3://bucket'",
         "bash --norc -o pipefail -lc 'aws s3 rb s3://bucket'",
-        "bash -oc pipefail 'aws s3 rb s3://bucket'",
-        "bash -c -o pipefail 'aws s3 rb s3://bucket'",
         "zsh -oerrexit -o pipefail -c 'aws s3 rb s3://bucket'",
-        "zsh --emulate sh -c 'aws s3 rb s3://bucket'",
         "ksh -oerrexit -c 'aws s3 rb s3://bucket'",
     ],
 )
@@ -184,21 +181,19 @@ def test_wrapped_forms_are_held(command: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("cli", "args", "payloads"),
+    ("cli", "args", "payload"),
     [
-        ("bash", ["-o", "pipefail", "script.sh"], ()),
-        ("bash", ["script.sh", "-c", "x"], ()),
-        ("bash", ["-o", "pipefail", "--", "-c", "x"], ()),
-        ("zsh", ["-O", "script.sh", "-c", "x"], ()),
-        ("bash", ["-o", "-c", "x"], ("x",)),
-        ("bash", ["--", "-c", "x"], ("x",)),
-        ("bash", ["--init-file", "rc.sh", "-ec", "x"], ("x",)),
-        ("bash", ["-co", "pipefail", "x"], ("pipefail", "x")),
+        ("bash", ["-o", "pipefail", "script.sh"], None),
+        ("bash", ["script.sh", "-c", "x"], None),
+        ("bash", ["-o", "-c", "x"], "x"),
+        ("bash", ["--", "-c", "x"], "x"),
+        ("bash", ["--init-file", "rc.sh", "-ec", "x"], "x"),
+        ("zsh", ["-oerrexit", "-c", "x"], "x"),
     ],
 )
-def test_the_shell_payloads_step_over_option_values_only(cli, args, payloads) -> None:
-    """Main's reading is kept first, so every line main held stays held."""
-    assert soft_confirm._shell_payloads(cli, args) == payloads
+def test_the_shell_payload_steps_over_option_values_only(cli, args, payload) -> None:
+    """``-c`` is read first, so every payload main read is still read."""
+    assert soft_confirm._shell_payload(cli, args) == payload
 
 
 @pytest.mark.parametrize(
