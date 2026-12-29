@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "サーバー停止中",
+      "server_starting": "サーバー起動中…",
       "server_down_retry": "今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。",
       "restart_exhausted_title": "{{app}} の再起動が繰り返し失敗しています",
       "restart_exhausted_message_other": "{{app}} は {{count}} 回連続で再起動に失敗し、数分ごとに再試行を続けます。今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。"
