@@ -328,7 +328,9 @@ async def test_an_unrecognised_log_level_falls_back_to_warning(
     monkeypatch.setattr(
         stub.logging, "basicConfig", lambda **kwargs: levels.append(kwargs["level"])
     )
-    monkeypatch.setenv("KIROCREW_MCP_LOG", "verbose")
+    # A name no library registers: logging's level names are process-wide, and
+    # importing pip registers VERBOSE for every later test on the same worker.
+    monkeypatch.setenv("KIROCREW_MCP_LOG", "no-such-level")
     run.handshake_error = stub.FallbackRequestedError("x")
     assert await run() == "exec"
     assert levels == ["WARNING"]
