@@ -10,7 +10,12 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from test_dashboard_chat import TestRunChatTransientRetry as _Suite
+from dashboard_chat_helpers import (
+    drain_background,
+    run_chat_client,
+    run_chat_state,
+    wire_run_chat_sessions,
+)
 
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
@@ -30,7 +35,7 @@ async def test_the_turn_records_whether_it_takes_a_completion_steer(
     from kiro_crew.dashboard.chat import _run_chat
 
     seen: list[bool] = []
-    state = _Suite._make_state(tmp_path, monkeypatch)
+    state = run_chat_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
 
@@ -39,11 +44,11 @@ async def test_the_turn_records_whether_it_takes_a_completion_steer(
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
 
-    _Suite._wire_sessions(state, _Suite._client(_stream))
+    wire_run_chat_sessions(state, run_chat_client(_stream))
     kwargs = {"_turn_actor": actor} if actor else {}
 
     await asyncio.wait_for(_run_chat(state, slot, message, **kwargs), timeout=30)
-    await _Suite._drain_bg(state)
+    await drain_background(state)
 
     assert seen == [takes]
     assert slot._turn_takes_completion_steer is False
@@ -66,7 +71,7 @@ async def test_a_turn_that_took_the_final_result_by_steer_counts_for_the_synthes
     """The steered final note counts as the turn's own, but only on a successful reply."""
     from kiro_crew.dashboard.chat import _run_chat
 
-    state = _Suite._make_state(tmp_path, monkeypatch)
+    state = run_chat_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
 
@@ -77,7 +82,7 @@ async def test_a_turn_that_took_the_final_result_by_steer_counts_for_the_synthes
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=reply)
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason)
 
-    _Suite._wire_sessions(state, _Suite._client(_stream))
+    wire_run_chat_sessions(state, run_chat_client(_stream))
 
     await asyncio.wait_for(
         _run_chat(
@@ -85,7 +90,7 @@ async def test_a_turn_that_took_the_final_result_by_steer_counts_for_the_synthes
         ),
         timeout=30,
     )
-    await _Suite._drain_bg(state)
+    await drain_background(state)
 
     assert slot._synthesis_final_turn_ran is ran
 
@@ -108,7 +113,7 @@ async def test_only_text_after_the_final_steer_answers_it(
     from kiro_crew.agent_sdk.backends_turns import wrap_user_message
     from kiro_crew.dashboard.chat import _run_chat
 
-    state = _Suite._make_state(tmp_path, monkeypatch)
+    state = run_chat_state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
 
@@ -124,7 +129,7 @@ async def test_only_text_after_the_final_steer_answers_it(
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=after)
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
 
-    _Suite._wire_sessions(state, _Suite._client(_stream))
+    wire_run_chat_sessions(state, run_chat_client(_stream))
 
     from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
 
@@ -136,6 +141,6 @@ async def test_only_text_after_the_final_steer_answers_it(
         _run_chat(state, slot, opening, _turn_actor="subagent"),
         timeout=30,
     )
-    await _Suite._drain_bg(state)
+    await drain_background(state)
 
     assert slot._synthesis_final_turn_ran is ran
