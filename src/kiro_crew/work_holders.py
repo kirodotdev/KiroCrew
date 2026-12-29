@@ -45,6 +45,8 @@ CALLBACK = "callback"
 REFUSAL_WRITE = "refusal_write"
 UPDATE_BUILD = "update_build"
 TASK_RUNNER = "task_runner"
+#: A command a chat left running after its turn; it ends with the engine that runs it.
+BACKGROUND_JOB = "background_job"
 
 #: How many holders a payload or a sentence lists before ``+N more``.
 LIST_CAP = 5
@@ -233,7 +235,9 @@ def describe(entries: object, more: object = 0) -> str:
         name = clean_name(entry.get("name"))
         count = entry.get("count")
         text = f"{name} {label}" if name else label
-        if not name and isinstance(count, int) and not isinstance(count, bool) and count > 1:
+        # A named turn's count is its provider and its task; a chat's jobs are that many jobs.
+        counted = not name or entry["kind"] == BACKGROUND_JOB
+        if counted and isinstance(count, int) and not isinstance(count, bool) and count > 1:
             text += f" x{count}"
         age = _age(entry.get("since_secs"))
         parts.append(f"{text} ({age})" if age else text)

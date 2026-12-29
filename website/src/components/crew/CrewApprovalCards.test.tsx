@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewWorkerApprove: vi.fn()
 vi.mock('../../api/client', () => ({ api }))
 
 import { ApiError } from '../../api/apiError'
-import CrewApprovalCards, { crewApprovalRequests } from './CrewApprovalCards'
+import CrewApprovalCards, { crewApprovalRequests, inputIsTheTool } from './CrewApprovalCards'
 
 /** A worker slot row waiting on a tool approval, as the live slot frame carries it. */
 const waiting = (key: string, extra: Record<string, unknown> = {}) => ({
@@ -43,7 +43,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
   afterEach(() => vi.clearAllMocks())
 
   it('shows one card per waiting worker request: worker, task, exact tool, three choices', async () => {
-    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', summary: 'Fix the build', group: 'approval' }] })
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: 'Fix the build', group: 'approval' }] })
     await renderCards([{ key: 'root', crew_mode_root: true }, waiting('w1'), { key: 'plain', pending_approval: true }])
     const card = screen.getByTestId('crew-approval-card')
     expect(within(card).getByRole('heading')).toHaveTextContent('Worker w1 needs approval')
@@ -156,7 +156,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
   it("keeps each card's task line from the last read when a re-read fails, and says the read failed", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'root', crew_mode_root: true }, waiting('w1')] } } as never)
-    api.crewWorkers.mockResolvedValueOnce({ root: 'root', workers: [{ key: 'w1', summary: 'Fix the build', group: 'approval' }] })
+    api.crewWorkers.mockResolvedValueOnce({ root: 'root', workers: [{ key: 'w1', task: 'Fix the build', group: 'approval' }] })
     await act(async () => {
       render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
     })
@@ -287,6 +287,47 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(pre.textContent).toBe(long)
   })
 
+  it.each([false, true])('gives each request of one worker its own card, and a new one leaves the first in place (compact=%s)', async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    const store = await renderCards([row], compact)
+    const [first] = screen.getAllByTestId('crew-approval-card')
+    const info = row.pending_approval_info
+    const second = { ...info, request_id: 'rid-2', request_mid: 'mid-2', tool_input: 'aws s3 rb s3://logs' }
+    act(() => { store.dispatch(updateSlot({ key: 'w1', pending_approval: true, pending_approval_info: { ...info, more: [second] } } as never)) })
+    const cards = screen.getAllByTestId('crew-approval-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]).toBe(first)
+    expect(within(cards[1]).getByRole('region', { name: 'The exact tool input', hidden: true })).toHaveTextContent('aws s3 rb s3://logs')
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    fireEvent.click(within(cards[1]).getByRole('button', { name: 'Reject' }))
+    await settle()
+    expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'reject', 'rid-2', 'mid-2', '')
+  })
+
+  it('prints a command once, and no report or repeated title above it', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: 'Worker w1', summary: 'The describe call waits on a card', group: 'approval' }] })
+    const row = waiting('w1')
+    const input = JSON.stringify({ command: 'aws ec2 terminate-instances' }, null, 2)
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, tool: 'aws ec2 terminate-instances', tool_input: input } }])
+    await settle()
+    const text = screen.getByTestId('crew-approval-card').textContent ?? ''
+    expect(text.split('aws ec2 terminate-instances')).toHaveLength(2)
+    expect(text.split('Worker w1')).toHaveLength(2)
+    expect(text).toContain('list files')
+    expect(text).not.toContain('describe call')
+  })
+
+  it.each([
+    ['rm -rf build', '{"command": "rm -rf build"}', true],
+    ['rm -rf build', 'rm -rf build', true],
+    ['rm -rf build', '{"command": "rm -rf build", "cwd": "/srv"}', false],
+    ['Delete the build', '{"command": "rm -rf build"}', false],
+    ['', '', false],
+  ])('inputIsTheTool(%j, %j) is %s', (tool, input, same) => {
+    expect(inputIsTheTool(tool, input)).toBe(same)
+  })
+
   it('keeps a first-use AWS card on the full form in the compact stack, its text beside Approve', async () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const aws = waiting('aws')
@@ -350,7 +391,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
 
   it.each([false, true])('draws hidden characters in the tool name, purpose, task and input as their code (compact %s)', async compact => {
     const rlo = String.fromCodePoint(0x202e)
-    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', summary: `Fix${rlo} the build`, group: 'approval' }] })
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: `Fix${rlo} the build`, group: 'approval' }] })
     const slot = waiting('w1')
     const info = { ...slot.pending_approval_info, tool: `Shell${rlo}`, tool_input: `echo hi #${rlo} x`, tool_purpose: `list${rlo} files` }
     await renderCards([{ key: 'root', crew_mode_root: true }, { ...slot, pending_approval_info: info }], compact)

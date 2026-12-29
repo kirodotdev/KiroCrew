@@ -266,6 +266,7 @@ class _FakeCF:
         self.CFURLGetString = _FakeFn(self.heap.payload)
         self.CFBooleanGetValue = _FakeFn(lambda ref: bool(heap.payload(ref)))
         self.CFDataGetTypeID = _FakeFn(lambda: _TID_DATA)
+        self.CFDataCreate = _FakeFn(self._data_from)
         self.CFDataCreateMutable = _FakeFn(self._data_create)
         self.CFDataGetLength = _FakeFn(self._data_length)
         self.CFDataGetBytePtr = _FakeFn(self._data_bytes)
@@ -387,6 +388,11 @@ class _FakeCF:
         return True
 
     # ── data ──
+
+    def _data_from(self, alloc, raw, length):
+        handle = self.heap.new(0, raw)
+        self._data_buffers[handle] = bytes(raw[: _num(length)])
+        return handle
 
     def _data_create(self, alloc, capacity):
         handle = self.heap.new(0, b"")

@@ -673,7 +673,7 @@ def test_the_never_defer_row_is_the_same_for_both_values(value, setting):
 
 def test_no_settings_row_change_card_or_schema_names_agent_subagents():
     from kiro_crew.change_card_catalog_kinds import _SETTING_ORDER
-    from kiro_crew.dashboard.handlers import config_all_settings, core_config_schema
+    from kiro_crew.dashboard import config_all_settings, core_config_schema
 
     assert "agent.subagents" not in config_all_settings._OWNING_PAGES
     assert "agent.subagents" not in core_config_schema._EDITABLE_CONFIG

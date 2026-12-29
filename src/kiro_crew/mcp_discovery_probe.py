@@ -1047,7 +1047,7 @@ async def probe_server(
                     command, program=wrapped_argv[0], **spawn_kwargs
                 )
             else:
-                proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
+                proc = await create_subprocess_limited(*command, **spawn_kwargs)
             _RUNNING_CHECKS[proc.pid] = server.name
             if _CHECKS_CLOSED:
                 _stop_running_checks()

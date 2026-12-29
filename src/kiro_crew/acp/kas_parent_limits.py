@@ -42,6 +42,7 @@ from kiro_crew.acp.kas_permissions import (
     _entry_shell_allowlist,
 )
 from kiro_crew.acp.kas_spec_grants import CREW_SHELL_READONLY_KEY, _entry_shell_readonly
+from kiro_crew.config.sections_agent_capacity import SUBAGENT_MAX_DEPTH_MAX
 from kiro_crew.platform.spec_denied_grant import SpecParentLimits, denies_only
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,9 @@ _GATE_KEYS = (
 _UNREAD_KEY = "_unreadDenies"
 #: The spec keys a parent's denies are projected from.
 _LIMIT_SPEC_KEYS = ("toolsSettings", "permissions", "tools", "allowedTools")
-#: How many levels above a run are read; the spawn gate's own depth cap is lower.
-_MAX_LEVELS = 8
+#: How many levels above a run are read: one past the highest spawn depth cap an
+#: owner may set, so the walk from the deepest admitted run reaches its root chat.
+_MAX_LEVELS = SUBAGENT_MAX_DEPTH_MAX + 1
 #: How many run keys keep their noted parents; an evicted one reads its record.
 _MAX_NOTED = 4096
 #: How many distinct sessions one run key keeps as its parents. A new one past it
@@ -187,6 +189,12 @@ def holding_agents(run_key: str) -> list[tuple[str, str]]:
         level = list(dict.fromkeys(above))
         if not level:
             break
+    else:
+        # Sessions still above after every level: their limits were never read.
+        raise ParentLimitsUnreadable(
+            "this sub-agent sits deeper than the sessions above it can be read, so "
+            "their agents' limits are unknown and the sub-agent was not started"
+        )
     return found
 
 

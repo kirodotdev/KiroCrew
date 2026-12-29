@@ -290,7 +290,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [pendingApproval, approvalId, approvalKey, askId, clearResolvedLine])
   const approvalToolInput = (approvalMeta?.tool_input as string) || ''
   const approvalIsReadOnly = !!(approvalMeta?.is_read_only)
-  const approvalFullCommand = (approvalMeta?.full_command as string) || ''
+  // `shown_command` is the same text on a card whose exact command cannot be granted.
+  const approvalFullCommand = (approvalMeta?.full_command as string) || (approvalMeta?.shown_command as string) || ''
   const approvalReadingId = typeof approvalMeta?.reading_id === 'string' ? approvalMeta.reading_id : ''
   const approvalBaseCommand = (approvalMeta?.base_command as string) || ''
   const approvalIsShell = approvalMeta?.is_shell === '1'

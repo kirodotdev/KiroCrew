@@ -187,6 +187,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=frozenset({"PUT", "DELETE"}),
     ),
     OwnerRule("webhooks.switch", Reason.SECURITY, ("/api/webhooks/switch",)),
+    # A connection's token starts turns with no sign-in; the calls that change one answer it.
+    OwnerRule("webhooks.connections", Reason.SECURITY, ("/api/webhooks/tokens/**",)),
     OwnerRule(
         "config.access",
         Reason.SECURITY,
