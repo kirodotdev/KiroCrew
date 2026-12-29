@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 from pathlib import Path
 
@@ -292,3 +293,47 @@ class TestConflictToken:
         token = a.get("x").content_token
         b = ArtifactStore(root=tmp_path / "artifacts")
         assert b.get("x").content_token == token
+
+
+def test_an_agent_update_keeps_the_page_save_it_replaces(store: ArtifactStore) -> None:
+    store.create(name="x", content="v1", kind="markdown")
+    store.update("x", content="draft")  # a page Save: no version
+    store.update("x", content="my own line")
+    store.update("x", content="agent", actor="agent", snapshot=True)
+    art = store.update("x", content="agent again", actor="agent", snapshot=True)
+    kept = [store.get("x", version=v).content for v in store.list_versions("x")]
+    assert kept == ["v1", "my own line", "agent", "agent again"]
+    made = [(e["type"], e["by"]) for e in art.events]
+    assert made[1:] == [("edited", "user"), ("iterated", "agent"), ("iterated", "agent")]
+
+
+@pytest.mark.parametrize(
+    ("outside", "expected"),
+    [("outside", ["v1", "my own line", "outside"]), (None, ["v1", "my own line"])],
+)
+def test_an_agent_rename_keeps_the_page_save_of_a_linked_file(
+    tmp_path: Path, outside: str | None, expected: list[str]
+) -> None:
+    store = ArtifactStore(root=tmp_path / "artifacts")
+    src = tmp_path / "doc.md"
+    src.write_text("v1", encoding="utf-8")
+    store.create(name="x", content="v1", kind="markdown", source_path=str(src))
+    store.update("x", content="my own line")
+    if outside is not None:
+        src.write_text(outside, encoding="utf-8")
+    store.update("x", name="renamed", actor="agent", snapshot=True)
+    assert [store.get("x", version=v).content for v in store.list_versions("x")] == expected
+    assert store.get("x").content == expected[-1]
+
+
+def test_a_waiting_save_in_the_earlier_form_is_kept_as_given(store: ArtifactStore) -> None:
+    store.create(name="x", content="v1", kind="markdown")
+    store.update("x", content="my own line\n")
+    path = store.root / "x" / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["source_mirror_pending"] = "1:1"
+    meta.pop("source_mirror_pending_as_given", None)
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    (store.root / "x" / "current.html").write_bytes(f"my own line{os.linesep}".encode())
+    store.update("x", content="agent", actor="agent", snapshot=True)
+    assert (store.root / "x" / "versions" / "v2.html").read_bytes() == b"my own line\n"

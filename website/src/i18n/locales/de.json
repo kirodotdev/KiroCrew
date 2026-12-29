@@ -1657,7 +1657,7 @@
       "resolve_failed_title": "Dein Import ist gespeichert, aber Beide behalten oder Meine ersetzen wurde nicht ausgeführt. Versuche es unten erneut.",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Deine bestehende {{productName}}-Einrichtung bleibt unberührt.",
       "came_over": "Übernommen",
-      "not_new": "Nicht neu",
+      "not_new": "In {{productName}} schon bekannt",
       "not_brought_over": "Nicht übernommen",
       "skills_came_over_one": "{{n}} Skill wurde übernommen.",
       "skills_came_over_other": "{{n}} Skills wurden übernommen.",
