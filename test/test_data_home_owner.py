@@ -104,7 +104,7 @@ def test_a_read_only_disk_is_said_and_no_owner_is_blamed(tmp_path, monkeypatch):
     assert access.to_json()["read_only_disk"] is True
     assert access.explain() == (
         f"The disk that holds {home} is read-only, so Kiro Crew can't save anything. "
-        "Make the disk writable again, then restart Kiro Crew."
+        "Make the disk writable again."
     )
     # Another account's files stay that, on any disk.
     real = os.geteuid()

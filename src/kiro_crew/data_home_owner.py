@@ -90,7 +90,7 @@ class DataHomeAccess:
         if self.read_only_disk:
             return (
                 f"The disk that holds {self.home} is read-only, so Kiro Crew can't save "
-                "anything. Make the disk writable again, then restart Kiro Crew."
+                "anything. Make the disk writable again."
             )
         whose = f"belong to {self.owner}" if self.owner else "can't be used by this account"
         return (

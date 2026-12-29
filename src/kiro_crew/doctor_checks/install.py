@@ -126,7 +126,7 @@ def _doctor_data_home_owner(issues: list[str]) -> None:
     if access.read_only_disk:
         print("  owner:       ❌ the disk is read-only, so Kiro Crew can't save anything:")
         print(f"               {access.home}")
-        print("               Make the disk writable again, then restart Kiro Crew.")
+        print("               Make the disk writable again.")
         issues.append(f"the disk that holds {access.home} is read-only")
         return
     whose = f"belong to {access.owner}" if access.owner else "can't be used by this account"

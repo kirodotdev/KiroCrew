@@ -1215,7 +1215,7 @@
       "check_failed": "{{productName}} のファイルの所有者を確認できませんでした。",
       "help_link": "ファイルを戻す方法",
       "owned_by": "{{home}} にある一部の {{productName}} ファイルは {{owner}} の所有なので、{{productName}} は読み取れません。",
-      "read_only_disk": "{{home}} があるディスクは読み取り専用なので、{{productName}} は何も保存できません。ディスクを書き込み可能に戻してから、{{productName}} を再起動してください。",
+      "read_only_disk": "{{home}} があるディスクは読み取り専用なので、{{productName}} は何も保存できません。ディスクを書き込み可能に戻してください。",
       "unusable": "{{home}} にある一部の {{productName}} ファイルはこのアカウントでは使えないため、{{productName}} は読み取れません。"
     },
     "dataHomeNotSavingNotice": {

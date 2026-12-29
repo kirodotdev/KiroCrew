@@ -1281,7 +1281,7 @@
       "check_failed": "No se pudo comprobar a quién pertenecen los archivos de {{productName}}.",
       "help_link": "Cómo devolver los archivos",
       "owned_by": "Algunos archivos de {{productName}} en {{home}} pertenecen a {{owner}}, así que {{productName}} no puede leerlos.",
-      "read_only_disk": "El disco que contiene {{home}} es de solo lectura, así que {{productName}} no puede guardar nada. Haz que se pueda volver a escribir en el disco y luego reinicia {{productName}}.",
+      "read_only_disk": "El disco que contiene {{home}} es de solo lectura, así que {{productName}} no puede guardar nada. Haz que se pueda volver a escribir en el disco.",
       "unusable": "Algunos archivos de {{productName}} en {{home}} no los puede usar esta cuenta, así que {{productName}} no puede leerlos."
     },
     "dataHomeNotSavingNotice": {

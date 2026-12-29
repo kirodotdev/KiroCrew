@@ -1281,7 +1281,7 @@
       "check_failed": "Impossible de vérifier à qui appartiennent les fichiers de {{productName}}.",
       "help_link": "Comment rendre les fichiers",
       "owned_by": "Certains fichiers de {{productName}} dans {{home}} appartiennent à {{owner}}, donc {{productName}} ne peut pas les lire.",
-      "read_only_disk": "Le disque qui contient {{home}} est en lecture seule, donc {{productName}} ne peut rien enregistrer. Rends le disque à nouveau accessible en écriture, puis redémarre {{productName}}.",
+      "read_only_disk": "Le disque qui contient {{home}} est en lecture seule, donc {{productName}} ne peut rien enregistrer. Rends le disque à nouveau accessible en écriture.",
       "unusable": "Certains fichiers de {{productName}} dans {{home}} ne sont pas utilisables par ce compte, donc {{productName}} ne peut pas les lire."
     },
     "dataHomeNotSavingNotice": {

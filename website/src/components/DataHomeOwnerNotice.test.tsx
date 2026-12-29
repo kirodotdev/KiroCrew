@@ -46,7 +46,7 @@ describe('DataHomeOwnerStatusNotice', () => {
     vi.mocked(api.status).mockResolvedValue({ data_home_access: { ...data_home_access, read_only_disk: true } })
     renderWithProviders(<DataHomeOwnerStatusNotice />)
     const notice = await screen.findByTestId('settings-data-home-owner')
-    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything. Make the disk writable again, then restart Kiro Crew.")
+    expect(notice).toHaveTextContent("The disk that holds /srv/crew-data is read-only, so Kiro Crew can't save anything. Make the disk writable again.")
     expect(notice).not.toHaveTextContent('root')
     expect(screen.queryByTestId('data-home-owner-help-link')).toBeNull()
   })

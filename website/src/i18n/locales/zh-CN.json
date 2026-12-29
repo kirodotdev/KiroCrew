@@ -1215,7 +1215,7 @@
       "check_failed": "无法检查 {{productName}} 文件归谁所有。",
       "help_link": "如何把文件还给你的账户",
       "owned_by": "{{home}} 里部分 {{productName}} 文件属于 {{owner}}，所以 {{productName}} 无法读取它们。",
-      "read_only_disk": "{{home}} 所在的磁盘是只读的，所以 {{productName}} 无法保存任何内容。请先让磁盘恢复可写，然后重启 {{productName}}。",
+      "read_only_disk": "{{home}} 所在的磁盘是只读的，所以 {{productName}} 无法保存任何内容。请让磁盘恢复可写。",
       "unusable": "{{home}} 里部分 {{productName}} 文件无法被当前账户使用，所以 {{productName}} 无法读取它们。"
     },
     "dataHomeNotSavingNotice": {

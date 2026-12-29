@@ -1281,7 +1281,7 @@
       "check_failed": "Não foi possível verificar a quem pertencem os arquivos do {{productName}}.",
       "help_link": "Como devolver os arquivos",
       "owned_by": "Alguns arquivos do {{productName}} em {{home}} pertencem a {{owner}}, por isso o {{productName}} não consegue lê-los.",
-      "read_only_disk": "O disco que contém {{home}} é somente leitura, por isso o {{productName}} não consegue salvar nada. Torne o disco gravável de novo e depois reinicie o {{productName}}.",
+      "read_only_disk": "O disco que contém {{home}} é somente leitura, por isso o {{productName}} não consegue salvar nada. Torne o disco gravável de novo.",
       "unusable": "Alguns arquivos do {{productName}} em {{home}} não podem ser usados por esta conta, por isso o {{productName}} não consegue lê-los."
     },
     "dataHomeNotSavingNotice": {

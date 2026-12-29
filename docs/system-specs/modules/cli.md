@@ -2110,7 +2110,9 @@ both halves:
   troubleshooting section "Kiro Crew files belong to another account".
   When the unusable entries are this account's own and the file system is mounted
   read-only, `read_only_disk` is true and every text says that instead (the disk is
-  read-only, make it writable, restart), with no word about owners or root.
+  read-only, make it writable), with no word about owners or root. The check runs per
+  request, so no text asks for a restart: one would lose the messages that
+  `data_home_not_saving` says are only in memory.
   `DataHomeAccess.explain()` says it in plain words: which folder and owner,
   that Kiro Crew was probably started as root once, to stop running it as root,
   and the docs link. The gateway logs that sentence once after it reports ready,
