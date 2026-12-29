@@ -25,7 +25,8 @@ from acp_runtime_helpers import _make_runtime, _start_reader, _stop_reader
 from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import runtime_liveness, tool_commands
+from kiro_crew.acp import runtime as rt_mod
+from kiro_crew.acp import tool_commands
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
     KIROCREW_SPAWNED_ENV,
@@ -197,7 +198,7 @@ async def _recorded(rt, proc, instance: str, cmd: int) -> asyncio.Task:
 def _quick(monkeypatch):
     monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
     # The registry writes after the exit stay off the host's pid files.
-    monkeypatch.setattr(runtime_liveness, "_untrack_root_by_identity", MagicMock(return_value=True))
+    monkeypatch.setattr(rt_mod, "_untrack_root_by_identity", MagicMock(return_value=True))
 
 
 @pytest.mark.asyncio
