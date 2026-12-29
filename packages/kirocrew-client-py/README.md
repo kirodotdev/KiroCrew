@@ -306,7 +306,26 @@ the status.
 | `401 invalid_token` | The access token expired | Refresh, then call again. If refresh fails with `invalid_grant`, forget the tokens and ask for a new grant |
 | `403 grant_paused` | The owner paused the grant | Tell the user; `api.get_grant` still answers |
 | `403 insufficient_scope` | The grant lacks the scope this call needs | Ask for a new grant with that scope |
+| `403 trusted_front_refused` | The gateway's [trusted-front port](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#trusted-front) did not accept the credential; it may have expired | Get a new credential and call once more. If the answer is the same, stop |
 | `404 model_not_found` | `model` is not a Bot of this grant | Use an `id` from `api.list_bots` |
+
+On the trusted-front port, a call that changes something needs an `Origin` header
+with an address the port allows; with no `Origin`, the port checks `Referer`. To
+send one:
+
+```python
+with httpx.Client(headers={"Origin": "https://crew.example.com"}, timeout=60) as http:
+    crew = Crew(base_url, token=token, http_client=http)
+    bots = api.list_bots(crew).data
+```
+
+`Crew` does not close an HTTP client you pass in, so the `with` block does. `token`
+is sent only as `Authorization: Bearer`. If the port's verifier reads the credential
+from another header, leave `token` out and set that header next to `Origin`.
+
+For a long turn on that port, call `api.create_response` with `background: True` and
+read the result with `api.get_response`. `stream_response` always streams, and the
+gateway refuses `background: true` on a stream.
 
 ## More
 

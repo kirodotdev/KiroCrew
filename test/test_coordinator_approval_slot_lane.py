@@ -108,6 +108,21 @@ def test_projection_carries_the_first_use_aws_mark_from_either_registry() -> Non
         loop.close()
     assert info["origin"] == "native"
     assert info["aws_first_use"] == "1"
+    assert "mode_set_aside" not in info
+
+
+def test_projection_names_the_rule_that_kept_the_mode_off_a_call() -> None:
+    # The conductor's card reads only this projection, never the worker's row.
+    slot = _ChatSlot("worker")
+    meta = json.dumps({"request_id": "r1", "mode_set_aside": "wake_shared_crew"})
+    row = slot.append("permission", "Shell", meta)
+    loop = asyncio.new_event_loop()
+    try:
+        slot.register_approval("r1", loop.create_future(), row)
+        info = slot.to_dict()["pending_approval_info"]
+    finally:
+        loop.close()
+    assert info["mode_set_aside"] == "wake_shared_crew"
 
 
 def test_projection_carries_an_override_cards_fields_from_either_registry() -> None:

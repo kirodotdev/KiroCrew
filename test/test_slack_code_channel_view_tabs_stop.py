@@ -245,9 +245,14 @@ def test_the_workers_tab_shares_the_channel_buttons_dedupe_under_its_own_scope()
 async def test_a_worker_that_is_not_running_is_said_so_and_not_stopped(
     env: Any, stop_world: Any
 ) -> None:
+    from kiro_crew import crew_pause
+
+    stop_world.slots["chat-w2"]._turn_generation = 3
     assert await worker_stop._handle(env.orch, _stop_payload(value="it_00000002")) == "idle"
     assert stop_world.stopped == []
     assert env.slack.ephemerals[-1] == (CH, OWNER, "*Idle one* isn't running.")
+    # Resume all does not continue the turn a pause had stopped before the press.
+    assert crew_pause.stop_pressed(stop_world.slots["chat-w2"])
 
 
 @pytest.mark.asyncio

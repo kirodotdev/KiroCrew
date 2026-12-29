@@ -409,7 +409,7 @@ stale window.
   it would never turn off, so the cue lives on the active OPTION. The one state with no option
   to highlight is an empty scope (`rowCount === 0`), and there the field carries the ring
   instead — a keyboard user is never left with no cue.
-- Opening a session — an attention or recent row on the root, or a row of the sessions view —
+- Opening a session — New Session, an attention or recent row on the root, or a row of the sessions view —
   leaves the caret in that session's composer once the bar has closed, the outcome a sidebar
   click has. The bar says so itself (`focusComposerForOpenedSession` /
   `focusComposerForResumedSession` in `composerFocus.ts`) rather than leaning on the composer's

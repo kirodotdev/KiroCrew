@@ -53,7 +53,6 @@ from kiro_crew.security.deny_scope import applies_under_yolo
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
     is_read_only_bash,
-    unsafe_bash_reason,
 )
 from kiro_crew.shared_crew.decisions import open_slot_approval
 from kiro_crew.tool_row_prefix import tool_row
@@ -253,9 +252,14 @@ async def _on_permission_prompt(
     _defer_key = deferred_approvals.deferral_key(
         slot, turn, event, getattr(getattr(turn, "_deny_override", None), "key", "")
     )
+    # The model speaks in this turn, so it read what the turn opened with.
+    deferred_approvals.note_heard(slot, turn.message)
     if deferred_approvals.is_waiting(slot, _defer_key):
         # The same call again while its card is open: that card answers both.
         await _decline_for_now(turn, event)
+        return _Flow.CONTINUE
+    if _warning := deferred_approvals.take_warning(slot, _defer_key):
+        await _decline_for_now(turn, event, _warning)
         return _Flow.CONTINUE
     # Interactive approval — send to frontend, wait for decision
     #
@@ -528,6 +532,9 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
+    if _set_aside := getattr(turn, "_mode_set_aside", ""):
+        # The chat's Trust or YOLO is on and a job wake's hold kept it off this call.
+        perm_meta["mode_set_aside"] = _set_aside
     if (turn._no_auto_approve or _override_offer is not None) and (
         grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):
@@ -918,6 +925,7 @@ async def _on_permission_prompt(
     # would hold the turn as long again.
     _deferred = False
     _foreground = 0.0
+    _creates: list[str] = []
     # Whether turning YOLO on would have answered this prompt, for the timeout
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
@@ -1003,6 +1011,19 @@ async def _on_permission_prompt(
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
 
+            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
+            # hook cannot hold up or answer the card. The card's close fires
+            # ``ApprovalDecided`` after it, on whichever path decides the card. A
+            # turn a messaging channel started fires neither.
+            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
+                from kiro_crew.hook_approval_events import schedule_approval_requested
+
+                _open_card.hook_requested = schedule_approval_requested(
+                    state, event, session_key=session_key
+                )
+                _open_card.hook_event = event
+                _open_card.hook_session_key = session_key
+
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.
             from kiro_crew.dashboard.state import row_mid
@@ -1036,6 +1057,7 @@ async def _on_permission_prompt(
             turn._card_waited = (str(event.request_id), fut)
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
+                    _creates = deferred_approvals.look_for_new_files(event, client)
                     if not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(
@@ -1180,6 +1202,7 @@ async def _on_permission_prompt(
             session_kinds=tuple(_shared),
             settle_by_session=_answer_by_session,
             hold_loops_after=_approval_window - _foreground,
+            creates=_creates,
         )
         return _Flow.CONTINUE
     if (
@@ -1317,6 +1340,7 @@ async def _on_permission_prompt(
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
         else:
             # BEFORE approve_tool, not after: the approval response
@@ -1407,16 +1431,6 @@ async def _on_permission_prompt(
             # the note is steered must not lose the approval's record.
             await _steer_pre_tool_hook_notes(turn)
     else:
-        # Explain WHY when the command tripped the read-only safety
-        # gate, so the pill reads "Cancelled due to unsafe shell
-        # pattern …" instead of the bare adapter default.
-        # unsafe_bash_reason() embeds fragments of the LLM-supplied
-        # command (base name / pipe target), so redact it — and the
-        # title — before it reaches the dashboard or SEL metadata.
-        _safety_reason = unsafe_bash_reason(cmd) if cmd else ""
-        if _safety_reason:
-            _safety_reason, _ = redact_exfiltration_urls(_safety_reason)
-            _safety_reason, _ = redact_credentials(_safety_reason)
         _safe_reject_title, _ = redact_exfiltration_urls(event.title)
         _safe_reject_title, _ = redact_credentials(_safe_reject_title)
         # Audit FIRST, before the rejection goes on the wire (see
@@ -1432,13 +1446,13 @@ async def _on_permission_prompt(
             outcome="rejected_once" if outcome == "rejected_once" else "rejected",
             request_id=event.request_id,
             # A host decline is nobody's answer: the row names the host's cause
-            # (an expired prompt as the headless funnel's does), not the person's
-            # no or the read-only allowlist, which only says why a card was shown.
+            # (an expired prompt as the headless funnel's does). None names the
+            # read-only allowlist, which only says why a card was shown.
             metadata={
                 "reason": (
                     "approval_expired"
                     if _host_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
-                    else _host_deny_cause or _safety_reason or "interactive"
+                    else _host_deny_cause or ("stopped" if _host_stopped else "interactive")
                 )
             },
         )
@@ -1508,15 +1522,14 @@ async def _on_permission_prompt(
             reason=_sent_reason or _host_reason,
         )
         if _host_deny_cause:
-            # The host declined (timeout, no budget, Slack delivery): name that,
-            # not the read-only allowlist, which only says why a card was shown.
+            # The host declined (timeout, no budget, Slack delivery): name that.
             _reject_label = tool_row(
                 "refused", f"{_safe_reject_title} (declined: {_host_deny_reason})"
             )
-        elif _safety_reason:
-            _reject_label = tool_row(
-                "refused", f"{_safe_reject_title} (cancelled — {_safety_reason})"
-            )
+        elif _host_stopped:
+            # Whoever reads this chat, its Bot included, must not take a Stop for a rule. The
+            # chat's own and one of a sub-agent in it both come here.
+            _reject_label = tool_row("refused", f"{_safe_reject_title} (stopped before an answer)")
         elif outcome == "rejected_once":
             _reject_label = tool_row("refused", f"{_safe_reject_title} (rejected — this call only)")
         else:

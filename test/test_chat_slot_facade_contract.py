@@ -96,6 +96,7 @@ _TO_DICT_KEYS = (
     "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
+    "interrupted_below_wakes",
     "stop_state",
     "wait_state",
     "created",

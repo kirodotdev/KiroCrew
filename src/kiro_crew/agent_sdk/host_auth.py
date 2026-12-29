@@ -437,6 +437,11 @@ _KIRO_SIGNED_OUT = (
 _KAS_CARD = "Settings → Kiro account"
 _KAS_REMEDY = f"Sign in from {_KAS_CARD}, then send your message again."
 _KAS_SIGNED_OUT = f"Not signed in to Kiro. Sign in from {_KAS_CARD}, then send your message again."
+#: A sign-in that could not be renewed now and was not refused: no sign-in needed.
+KAS_SIGN_IN_NOT_RENEWED = (
+    "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
+    "minute. If it keeps happening, check your network."
+)
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"
@@ -692,7 +697,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.63.0, driven live with no provider configured, answers
+        # goose 1.64.0, driven live with no provider configured, answers
         # ``session/new`` with -32603 and ``Failed to resolve provider and model:
         # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
         # ``Failed to resolve provider:``). No session opens, so no retry can help

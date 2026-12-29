@@ -245,6 +245,22 @@ def _resolve_one_shot_at(
     return at_ts, None
 
 
+def _slack_channel_of(state: DashboardState, session_key: str) -> str:
+    """The channel of the Slack thread *session_key* names, by its live session, else ``""``.
+
+    An engine that starts Crew's MCP servers itself hands them the session key alone, so
+    the ``cron_add`` they forward can name no channel, and only this process knows it.
+    """
+    from kiro_crew.messaging.link import legacy_key
+
+    if legacy_key(session_key) is None:
+        return ""
+    provider = state.sessions.get_provider(session_key)
+    owning_channel = getattr(provider, "_owning_channel_id", None)
+    channel = owning_channel() if callable(owning_channel) else ""
+    return channel if isinstance(channel, str) else ""
+
+
 async def api_cron_tools(request: web.Request) -> web.Response:
     """Run cron tools with ordinary authenticated session routing."""
     if request.get("internal_auth") is not True:
@@ -378,6 +394,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
         bot_thread = ""
     caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
+    caller_channel = _slack_channel_of(state, actual) if name == "cron_add" else ""
     loop = asyncio.get_running_loop()
     # An unreadable store loads as an EMPTY list, which the tools would answer as
     # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
@@ -416,6 +433,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             CallerContext(
                 session_key=actual,
                 session_type=actual.partition(":")[0],
+                channel_id=caller_channel,
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,

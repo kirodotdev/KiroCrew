@@ -2401,6 +2401,16 @@ YOLO gave it. The `agent.approval_mode` fallback and
    alone or on a chat channel (`cause: approval_timeout`). A Stop or reap while
    a dashboard-only prompt is open raises through the callback, so the gate's
    own host-attributed cancel records it. A bare `bool` is a person's answer.
+   A person's `False` ends the run `stopped` with `start_rejected`, never `failed`:
+   the completion event, `spawn_status`, `spawn_list` and `spawn_sub_agents` say
+   that the person rejected the start (`START_REJECTED_NOTE`), and `/api/spawn`
+   carries `start_rejected: true`. The dashboard's row reads "Rejected" with no
+   error notice (`SubagentActivity.startRejected`), and so do the launch card, the
+   progress bar's count and the completion card; "Stopped" is only a run cut off
+   after it began. The completion card reads it
+   from `startRejected` in its meta (true on a lone run, a count on a wave's final
+   digest, where those runs stay in `stopped`). A host's `False`, an unreachable prompt and a
+   callback that raised keep `error` (`spawn rejected...`) and stay `failed`.
    `HostSpawnDecision` is defined in the leaf module
    `kiro_crew.subagent_host_decision` (re-exported by `kiro_crew.subagent`), so
    the channel seam returns one without importing `kiro_crew.subagent`.
@@ -2592,7 +2602,11 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters not shown])`.
+`spawn_run(<preview> … [+N characters not shown])`. The dashboard card of a cut task opens
+the whole redacted text, up to `WHOLE_TEXT_CHARS`, as any card opens its input
+(`spawn_preview.whole_text_of`, set around the ask and read by
+`slack/gateway_runtime/turn_approvals.py`); a chat app's card keeps the one line. A task the
+screen hid opens nothing.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 
@@ -2682,8 +2696,10 @@ another value the run waits each card out. With no answer by then:
   may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
   card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
   it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
-  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
-  drops its yes.
+  for the session on another card, is not kept: it answers the call made again itself. A yes to
+  a call that creates a file, when one was made there while the card was open, is told with
+  that, as in a chat (`deferred_approvals.files_made_since`): by the next prompt alone, and the
+  yes waits for it. A call approved by any other route closes its card and drops its yes.
 - The call made again after a late approval is the turn its first ask was counted as
   (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
   asks for a command and then for its folder), so a run at its `max_turns` still
@@ -3745,6 +3761,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | Outcome | Record shape | UI/consumer meaning |
 |---|---|---|
 | `stopped` | `user_stopped=True`, `error` **unset** | neutral: user killed it; partial result preserved; NOT a success, NOT a failure |
+| `stopped` (`start_rejected=True`) | the row above, set by `subagent_ending.mark_start_rejected` | a person rejected the start card: it never ran, and the parent is told not to start it or another for the same work unless the person asks |
 | `failed` | `error` set | failure (tombstoned, counted in Stats) |
 | `completed` | neither | success |
 
@@ -3995,7 +4012,7 @@ A run blocked in its own `spawn_sub_agents` wave is not flagged either while a c
 
 `subagent_tool` is fired on **`EVENT_TOOL_CALL`** (not only `EVENT_PERMISSION_REQUEST`) — kiro-auto-allowed tools surface only as informational `tool_call` updates, so this is the sole progress signal a simple/read-only task emits. Payload carries `{tool, tool_kind, turns, tool_count}`; `info.tool_count` increments per observed tool call. The `subagent_snapshot` reconnect payload (`dashboard/ws.py`, built by `build_subagent_snapshot()`) also carries `tool_count`, `stalled`, and — only while stalled — `idle_secs`, recomputed at replay time from `last_activity` (clamped at 0, omitted entirely for a healthy agent) so a reloading client recovers progress/stall state including the span that justifies the stall badge (a transition-only WS signal always needs a matching snapshot field).
 
-**A refined call title renames its card row.** On a backend whose capability record says `refines_tool_call_titles` (`ACP_BACKENDS_TOOL_TITLE_REFINEMENT`: claude), `_run_inner_impl` also fires `subagent_tool` on **`EVENT_TOOL_CALL_UPDATE`**, through `subagent_manager/card_tool_titles.py`: claude-agent-acp names a call first by its tool's generic title ("Terminal", "Read File") and sends the real title in a later `tool_call_update` ([claude-code-provider](claude-code-provider.md), *A Crew-spawned subagent's card*). The frame is `{tool, turns, tool_count, tool_call_id, is_update: true}`, its title and id redacted, and it moves no count. `CardToolTitles` sends one only for a call the card lists and only with a new, non-empty title; it remembers at most `MAX_LISTED_CALLS` calls, by title digest. `info.last_tool` and the card's `lastTool` take the title only while the call is the newest. The card renames the entry the id names wherever it sits, since parallel children's calls interleave, and lists one naming no entry it holds by the timeline rules below. Above the scale coalescer's threshold a refinement never overwrites a buffered call: one of the same call renames it and goes out as the call, without `is_update`; a refinement never merges with a frame of another call, so the buffered entry is sent first; and a call frame drops a buffered `is_update` of the same call. kiro-cli is not a member. The run's audit record and its PostToolUse hook match keep the call's first title (`_pending_tools`). Pinned by `test_claude_subagent_card_tool_titles.py`.
+**A refined call title renames its card row.** On a backend whose capability record says `refines_tool_call_titles` (`ACP_BACKENDS_TOOL_TITLE_REFINEMENT`: claude and pi), `_run_inner_impl` also fires `subagent_tool` on **`EVENT_TOOL_CALL_UPDATE`**, through `subagent_manager/card_tool_titles.py`: claude-agent-acp names a call first by its tool's generic title ("Terminal", "Read File") and sends the real title in a later `tool_call_update` ([claude-code-provider](claude-code-provider.md), *A Crew-spawned subagent's card*). The frame is `{tool, turns, tool_count, tool_call_id, is_update: true}`, its title and id redacted, and it moves no count. `CardToolTitles` sends one only for a call the card lists and only with a new, non-empty title; it remembers at most `MAX_LISTED_CALLS` calls, by title digest. `info.last_tool` and the card's `lastTool` take the title only while the call is the newest. The card renames the entry the id names wherever it sits, since parallel children's calls interleave, and lists one naming no entry it holds by the timeline rules below. Above the scale coalescer's threshold a refinement never overwrites a buffered call: one of the same call renames it and goes out as the call, without `is_update`; a refinement never merges with a frame of another call, so the buffered entry is sent first; and a call frame drops a buffered `is_update` of the same call. kiro-cli is not a member. The run's audit record and its PostToolUse hook match keep the call's first title (`_pending_tools`). Pinned by `test_claude_subagent_card_tool_titles.py`.
 
 **A finished call's input and result reach its card row.** On a call's terminal `EVENT_TOOL_RESULT` (`tool_final`, or a status in `TERMINAL_TOOL_STATUSES`: the test the run's PostToolUse hooks use), `_run_inner_impl` fires `subagent_tool_result` through `subagent_manager/card_tool_results.py`: `{tool_call_id, input?, output?, status, duration_ms}`. The id is redacted as the `subagent_tool` frames redact it, so the card finds its row. `input` is the call's latest non-empty input (claude sends `rawInput: {}` on the call and the real input in a `tool_call_update`) and `output` the terminal result's, else the latest progress result's; each is redacted whole, then cut to 2,000 and 4,000 characters (`INPUT_CHARS`, `OUTPUT_CHARS`), a cut one ending in `…`, and an empty one is left out. `status` is the terminal status verbatim (`failed`, `cancelled`, `refused`, ...), `completed` when only `tool_final` says the call ended. `duration_ms` runs on the monotonic clock from the call's `tool_call` for an auto-allowed call and from its approval for a gated one. A progress result sends nothing, and neither does a native KAS child's finished call (`acp.kas_child_finished`), which is not an `EVENT_TOOL_RESULT`. The same row, with the call's title (`tool`, cut as the input is), is kept in `SubagentInfo.tool_calls` (the newest 50, `KEPT_CALLS`) and, while the run's memory mode is `persistent` at that write, appended off the loop as one JSON line to `tool_calls.jsonl` in the run's folder. Every 50th such write of the run (`SubagentInfo.tool_call_appends`, counted on the run so it holds across turns) rewrites the file to the kept rows instead, through `_replace_in_run_folder`, so a held run's file stays under 100 lines. A failed write is logged at debug, the write never creates the folder, and the file goes with the folder. `GET /api/spawn/{id}` returns them as `tool_calls`: the kept rows of a run the manager holds, else the file's newest 50 (a bounded tail read that skips a line that is not a JSON object; a record on a path `is_sensitive_path` flags is not read, as the run's `result.txt` is not), each title, input and result redacted for the reader as `thinking` is, off the loop: a held run's rows in one `asyncio.to_thread` hop, a run on disk's read and redaction together in one. Neither the reconnect snapshot (`build_subagent_snapshot`) nor the MCP `spawn_status` answer carries them. The card attaches the frame to the newest row its id names (`sseSubagentToolResult`, on a copy of the run under another `subagent:` key too) and drops one naming no row, never creating a card. Pinned by `test_subagent_card_tool_results.py`.
 
@@ -6424,7 +6441,11 @@ line alone. A run that was stopped cleanly (`stopped` true, `error` unset)
 returns its retained output under a `[STOPPED · ...]` header in the completion
 event's words (`subagent_ending.STOPPED_BEFORE_COMPLETING`, or
 `STOPPED_AS_IT_FINISHED` when `answer_finished` is true), and `spawn_list` lists it
-as `[stopped]` (`[stopped as it finished its answer]`) rather than `[done]`. A stop
+as `[stopped]` (`[stopped as it finished its answer]`) rather than `[done]`. A run
+whose start card a person rejected (`start_rejected`) carries `START_REJECTED_NOTE`
+there instead, and `spawn_list` lists it as `[stopped: the person rejected its start]` with
+that note on the next line. The `spawn_sub_agents` audit row counts stopped children apart
+(`stopped`), and a call with one is `partial`, not `completed`. A stop
 that fell short (its kill failed) carries that text in `error`, so it reads as
 `[ENDED WITH ERROR · ...]` above and `spawn_list` lists it as `[done]` with its error.
 

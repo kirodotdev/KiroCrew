@@ -21,7 +21,7 @@ import { useSortableTable } from '../hooks/useSortableTable'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useArmedDelete } from '../hooks/useArmedDelete'
 import SortableHeader from '../components/SortableHeader'
-import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS } from './hookEventWireValues'
+import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS, TOOL_MATCHER_EVENTS } from './hookEventWireValues'
 import HookLaneMatcherHelp, { laneSelector } from './HookLaneMatcherHelp'
 import { twMerge } from 'tailwind-merge'
 import HooksPhoneList, { HooksPhoneSort, PhoneFact, PHONE_CHIP, PHONE_CONTROL } from './HooksPhoneList'
@@ -106,6 +106,8 @@ const EVENT_STYLE: Record<string, string> = {
   FileDeleted: 'bg-warn-subtle text-warn-text border-warn/30',
   UserTriggered: 'bg-accent/15 text-accent border-accent/30',
   SessionLaneChanged: 'bg-accent/15 text-accent border-accent/30',
+  ApprovalRequested: 'bg-warn-subtle text-warn-text border-warn/30',
+  ApprovalDecided: 'bg-warn-subtle text-warn-text border-warn/30',
 }
 
 const EVENT_BADGE: Record<string, 'ok' | 'err' | 'warn' | 'aim'> = {
@@ -115,6 +117,7 @@ const EVENT_BADGE: Record<string, 'ok' | 'err' | 'warn' | 'aim'> = {
   FileCreated: 'ok', FileEdited: 'ok', FileDeleted: 'warn',
   UserTriggered: 'ok',
   SessionLaneChanged: 'ok',
+  ApprovalRequested: 'warn', ApprovalDecided: 'warn',
 }
 
 const EVENT_ORDER = Object.fromEntries(EVENTS.map((e, i) => [e, i]))
@@ -265,7 +268,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
     ? (folderTyped ? i18nT('pages.hooksPage.scope_folder_chats', { folder: folderTyped }) : i18nT('pages.hooksPage.scope_all_chats'))
     : bots.some(b => b.id === id) ? botScopeLabel(id, bots) : i18nT('pages.hooksPage.scope_bot_deleted_option'))
   const eitherLabel = scopeBot && folderTyped ? scopeLabel({ scope_bot: scopeBot, scope_folder: folderTyped }, bots) : ''
-  const isToolHook = event === 'PreToolUse' || event === 'PostToolUse'
+  const isToolHook = TOOL_MATCHER_EVENTS.includes(event)
   // A lane matcher keys on a tag id inside `added:<id>;`, so a glob copied from the
   // generic `*deploy*` hint matches nothing, or matches leaving the lane as well.
   const isLaneGlob = event === 'SessionLaneChanged' && matcherMode === 'glob'
@@ -485,7 +488,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
         <div className="flex gap-2 items-center">
           {/* The matcher is dropped HERE, for a trigger whose payload cannot be
               filtered, so the value survives a round trip through the picker. */}
-          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
+          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: isToolHook ? 'glob' : matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
           <Btn onClick={onCancel} className="h-9 px-4 text-sm font-semibold rounded-lg">{i18nT('pages.hooksPage.cancel')}</Btn>
         </div>
       </div>
@@ -542,13 +545,21 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     queryFn: () => provider.fetchUnsentProviderHooks?.() ?? Promise.resolve([]),
     enabled: provider.capabilities.hooks && !!provider.fetchUnsentProviderHooks,
   })
+  // A failed read is reported by the two above: all three read the same endpoint, so
+  // Retry and Rescan read all three again.
+  const { data: rejectedDir, refetch: refetchRejectedDir } = useQuery({
+    queryKey: ['provider-hooks-rejected-dir', provider.id],
+    queryFn: () => provider.fetchRejectedHooksDir?.() ?? Promise.resolve(null),
+    enabled: provider.capabilities.hooks && !!provider.fetchRejectedHooksDir,
+  })
+  const refetchProviderCard = () => Promise.all([refetchProviderHooks(), refetchUnsentHooks(), refetchRejectedDir()])
   // The refetch is awaited so the "rescanned" line appears with the list it describes.
   // Claimed synchronously on press: `isPending` only flips on the next render,
   // so two quick presses could both read it as false.
   const rescanClaim = useRef(false)
   const rescanMut = useMutation({
     mutationFn: () => provider.rescanProviderHooks!(),
-    onSuccess: async () => { await Promise.all([refetchProviderHooks(), refetchUnsentHooks()]) },
+    onSuccess: refetchProviderCard,
     onSettled: () => { rescanClaim.current = false },
   })
   // Failure notices and the rescan result line close for this page view only: each is
@@ -1195,6 +1206,17 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           )}
           {rescanMut.data === false && open('rescan', rescanMut.submittedAt) && <ErrorNotice variant="inline" message={i18nT('pages.hooksPage.rescan_not_applied')} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-not-applied" />}
           {rescanMut.error && open('rescan', rescanMut.submittedAt) && <ErrorNotice title={i18nT('pages.hooksPage.rescan_failed')} message={rescanMut.error.message} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-failed" />}
+          {rejectedDir && (
+            <ErrorNotice
+              title={i18nT('pages.hooksPage.hooks_folder_not_used', { path: rejectedDir.path })}
+              message={rejectedDir.code === 'parent_segment'
+                ? i18nT('pages.hooksPage.hooks_folder_parent_segment', { folder: rejectedDir.readFrom })
+                : i18nT('pages.hooksPage.hooks_folder_other_reason', { folder: rejectedDir.readFrom, reason: rejectedDir.reason })}
+              askAgent={handoffSafe}
+              className="mb-3"
+              testId="hooks-folder-not-used"
+            />
+          )}
           {/* The unsent-hooks read is its own request. When only it fails, the
               sent hooks below still render, so its notice sits above them rather
               than replacing the table; an empty list would read as "everything
@@ -1209,7 +1231,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('unsent', unsentHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load_unsent'), 'partial')}
-              <HiddenWhileWaiting message={unsentNotice}><Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
+              <HiddenWhileWaiting message={unsentNotice}><Btn onClick={() => { void refetchProviderCard() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           )}
           {providerHookErr ? (
@@ -1225,7 +1247,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('provider', providerHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection }), 'partial')}
-              <HiddenWhileWaiting message={providerNotice}><Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
+              <HiddenWhileWaiting message={providerNotice}><Btn onClick={() => { void refetchProviderCard() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
             // On a phone the read-only table's 700px of columns become one stacked block

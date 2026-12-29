@@ -485,7 +485,9 @@ names no place to sign in. `_RE_SESSION_EXPIRED` carries that exact sentence, so
 the turn takes the session-expiry arm: the harness's signed-out message (the Kiro
 sign-in card and, on a terminal, `kirocrew kas login` for KAS; `kiro-cli login`
 for the Kiro CLI harness), terminal, tagged `sign_in_needed` (and `auth_required`
-where the card is the fix), with the request id after the message. Bare
+where the card is the fix), with the request id after the message. On an engine that
+runs on Crew's sign-in, a prompt's answer is first checked against that sign-in, and
+only a refused renewal keeps these tags (kas-auth.md, the callback). Bare
 "access denied" text and a name such as `AccessDeniedError` in prose match
 nothing.
 

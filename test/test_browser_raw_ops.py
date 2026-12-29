@@ -9,11 +9,13 @@ cap, the acting class, and the worker's half of ``cdp``.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild, require_node
 from test_browser_harness_ops import FakeBrowser
 
 from kiro_crew import browser_host_trust
@@ -104,16 +106,62 @@ def test_an_approved_js_checks_the_page_in_the_script_itself(fake: RawBrowser) -
     ok = run(ops.run_op("js", {"expression": "fine"}, ctx))
     assert ok == {"ok": True, "result": "1"}
     assert seen == [
-        'if(location.host!=="shop.example:8443"&&location.host!=="shop.example.:8443")'
-        'throw"kc-page-moved";fine'
+        'if((this||window).location.host!=="shop.example:8443"'
+        '&&(this||window).location.host!=="shop.example.:8443")throw"kc-page-moved";fine'
     ]
     strict = run(raw_ops._js_on_host(ctx, "'use strict';x=1", "a.example"))
-    assert strict == 1 and seen[-1].startswith('"use strict";if(location.host!=="a.example"')
+    assert strict == 1 and seen[-1].startswith(
+        '"use strict";if((this||window).location.host!=="a.example"'
+    )
     moved = run(ops.run_op("js", {"expression": "moved"}, ctx))
     assert moved["code"] == browser_host_trust.SCOPE_CHANGED_CODE
     # A script's own error reads as if the check were not there.
     with pytest.raises(HelperError, match="failed: no x; expression: bad$"):
         run(raw_ops.js(ctx, {"expression": "bad"}))
+
+
+@pytest.fixture(scope="module")
+def node() -> Iterator[NodeVmChild]:
+    require_node()
+    child = NodeVmChild()
+    yield child
+    child.close()
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "const location = 'Berlin'; return location + ' ok'",
+        "var location = 'Berlin'; return location + ' ok'",
+        "let globalThis = 'Berlin'; return globalThis + ' ok'",
+        "'use strict'; const location = 'Berlin'; return location + ' ok'",
+    ],
+)
+@pytest.mark.parametrize("on_host", [True, False])
+def test_a_scripts_own_location_does_not_hide_the_pages(
+    fake: RawBrowser, node: NodeVmChild, script: str, on_host: bool
+) -> None:
+    """Harness runs a script with a top-level ``return`` inside a function of its own."""
+    page = "a.example" if on_host else "b.example"
+
+    def harness_js(expression: str, target_id: Any) -> Any:
+        said = node.run(
+            f"var window = this, location = {{host: {page!r}}};"
+            f"try {{ console.log(JSON.stringify([(function(){{{expression}}})()])) }}"
+            "catch (e) { console.log(JSON.stringify(String(e))) }"
+        )
+        if isinstance(said, str):
+            raise HelperError(f"JavaScript evaluation failed: {said}; expression: {expression}")
+        return said[0]
+
+    fake.helpers["raw_js"] = harness_js
+    ctx = fake.ctx()
+    ctx.approved_host = "a.example"
+    out = run(ops.run_op("js", {"expression": script}, ctx))
+    if on_host:
+        assert out == {"ok": True, "result": "Berlin ok"}
+    else:
+        assert out["code"] == browser_host_trust.SCOPE_CHANGED_CODE
 
 
 def test_js_runs_on_another_tab_of_the_caller_only(fake: RawBrowser, audits: list) -> None:
