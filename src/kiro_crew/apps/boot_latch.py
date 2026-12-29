@@ -104,9 +104,7 @@ def mark_entries_left(
 ) -> None:
     """Latch every app whose entries a session could still start, then let the heal claim
     the others. Reached only once the agent config is written."""
-    from kiro_crew.apps.bridges import _mcp_json_path
-    from kiro_crew.apps.bridges_mcp import _LEGACY_SHARED_MCP_PATH
-    from kiro_crew.apps.bridges_mcp_config import loads_mcp_config
+    from kiro_crew.apps.bridges import _LEGACY_SHARED_MCP_PATH, _mcp_json_path, loads_mcp_config
 
     # Read back from both files: a removal that failed quietly shows only there.
     servers: list[str] = []
