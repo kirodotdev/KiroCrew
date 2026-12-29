@@ -207,6 +207,7 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
         runtime_ports.derive_port(cfg, name),
         checkout,
         skip_model_download=runtime.embeddings_disabled(env_data),
+        for_exec=True,
     )
     # Only the pod's gateway (the unit's main process) is lent the host's sign-in;
     # a `pod exec` command is another process the host refuses, so it keeps the

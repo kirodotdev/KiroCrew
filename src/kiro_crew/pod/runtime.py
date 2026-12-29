@@ -1459,6 +1459,23 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     return data
 
 
+#: Name endings :func:`build_pod_env` scrubs from the inherited environment (outside
+#: ``AWS_*`` and :data:`_POD_ENV_SCRUB_PASS_THROUGH`): a secret the pod's gateway has no
+#: use for, such as ``OPENAI_API_KEY`` or ``DB_PASSWORD``, must not ride into a pod.
+_POD_ENV_SCRUB_SUFFIXES: tuple[str, ...] = ("_TOKEN", "_API_KEY", "_SECRET", "_PASSWORD", "_PAT")
+
+#: Keys that match :data:`_POD_ENV_SCRUB_SUFFIXES` but a pod needs. ``KIRO_API_KEY``
+#: is the pod agent's model credential (``auth.provider`` reads it; the credential
+#: roster scrub below keeps it for the same reason).
+_POD_ENV_SCRUB_PASS_THROUGH: frozenset[str] = frozenset({"KIRO_API_KEY"})
+
+#: Keys :func:`build_pod_env` also keeps for a ``pod exec`` command (never the pod's
+#: gateway): the eval arms' own sign-in keys (``eval.arms`` ``env_keys``, here
+#: ``ClaudeCodeArm``'s ``ANTHROPIC_API_KEY``), which ``kirocrew pod exec NAME eval``
+#: reads from the shell the operator ran it in.
+_POD_EXEC_SCRUB_PASS_THROUGH: frozenset[str] = frozenset({"ANTHROPIC_API_KEY"})
+
+
 def build_pod_env(
     cfg: PodConfig,
     home_dir: Path,
@@ -1467,25 +1484,26 @@ def build_pod_env(
     *,
     skip_model_download: bool = False,
     host_home: str = "",
+    for_exec: bool = False,
 ) -> dict[str, str]:
     """Construct the isolated gateway environment for a pod.
 
     Scrubs messaging-identity creds so the pod can't inherit and re-use the live
     plane's Slack / WeCom / Telegram / Teams / Feishu identity via the systemd
     --user manager env: ``SLACK_*``, ``WECOM_*`` (WECOM_BOT_ID / WECOM_SECRET),
-    ``MICROSOFT_APP_*``, ``FEISHU_*`` and non-AWS ``*_TOKEN`` (covers
-    ``TELEGRAM_BOT_TOKEN``). Teams and Feishu each need their own prefix because
-    none of ``MICROSOFT_APP_ID`` / ``MICROSOFT_APP_PASSWORD`` /
-    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` / ``FEISHU_APP_SECRET`` ends
-    in ``_TOKEN``, so the generic suffix rule that catches every other channel's
-    bot credential passes the Azure Bot secret and the Feishu app secret straight
-    through. The loader's complete credential roster is then scrubbed except for
+    ``MICROSOFT_APP_*``, ``FEISHU_*`` and every non-AWS name ending in
+    ``_TOKEN``, ``_API_KEY``, ``_SECRET``, ``_PASSWORD`` or ``_PAT`` (covers
+    ``TELEGRAM_BOT_TOKEN``, ``OPENAI_API_KEY``, ``AZURE_DEVOPS_EXT_PAT``), except
+    the keys in ``_POD_ENV_SCRUB_PASS_THROUGH`` that a pod needs (and, with
+    *for_exec*, the eval keys in ``_POD_EXEC_SCRUB_PASS_THROUGH``). Teams and Feishu
+    each keep their own prefix because ``MICROSOFT_APP_ID`` /
+    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` match no suffix. The loader's complete credential roster is then scrubbed except for
     ``KIRO_API_KEY`` (the pod agent's model credential) and ``KIROCREW_OWNER_ID``
     (dashboard ownership, not a channel or source-provider identity). Provider CLI
     config roots are redirected beneath the pod home so ``gh``, ``glab`` and ``az``
     cannot reuse the operator's persisted login sessions through the deliberately
     inherited real ``HOME``. ``AWS_*`` is kept on purpose (pods run agent turns),
-    and the generic ``_TOKEN`` scrub deliberately excludes ``AWS_`` so
+    and the generic suffix scrub deliberately excludes ``AWS_`` so
     ``AWS_SESSION_TOKEN`` survives intact. Config-level channel enables are
     additionally forced off by ``sanitized_seed_config`` (defense-in-depth).
 
@@ -1593,9 +1611,14 @@ def build_pod_env(
         or k.startswith("MICROSOFT_APP_")
         or k.startswith("FEISHU_")
         or k.startswith("JIRA_TOKEN_")
-        or (k.endswith("_TOKEN") and not k.startswith("AWS_"))
+        or (
+            k.endswith(_POD_ENV_SCRUB_SUFFIXES)
+            and not k.startswith("AWS_")
+            and k not in _POD_ENV_SCRUB_PASS_THROUGH
+        )
     ]:
-        env.pop(key, None)
+        if not (for_exec and key in _POD_EXEC_SCRUB_PASS_THROUGH):
+            env.pop(key, None)
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, CRED_OWNER_ID, CREDENTIAL_KEYS
 
     for key in set(CREDENTIAL_KEYS) - {CRED_KIRO_API_KEY, CRED_OWNER_ID}:
