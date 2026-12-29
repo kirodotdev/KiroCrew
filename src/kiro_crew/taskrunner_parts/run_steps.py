@@ -374,8 +374,6 @@ async def _execute_single_task(
             stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
-        if success and run.branch_name:
-            task.ignored_output = await git_coord.left_ignored_file(run, task)
     except asyncio.CancelledError:
         # The SYNCHRONOUS write on both exceptional arms, deliberately: an
         # ``await`` here can be interrupted before the terminal write is

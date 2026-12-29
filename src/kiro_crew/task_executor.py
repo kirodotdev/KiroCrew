@@ -1640,6 +1640,12 @@ async def self_review(
     try:
         diff = ""
         if run.branch_name:
+            if not await git_coord.on_run_branch(run):
+                task.error = (
+                    f"{_REVIEW_UNVERIFIED}: it left the run's git branch, so its commits are "
+                    f"not in the result. Look in {run.worktree_path}"
+                )
+                return False
             try:
                 diff = await git_coord.get_step_diff(run, task)
             except Exception:

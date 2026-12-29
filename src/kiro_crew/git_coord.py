@@ -7,7 +7,6 @@ import ctypes
 import hashlib
 import logging
 import os
-import posixpath
 import re
 import stat
 import uuid
@@ -190,34 +189,46 @@ def _commit_lock(run: Project) -> asyncio.Lock:
 
 
 async def mark_step_start(run: Project, step: Task) -> None:
-    """Record in ``step.start_sha`` where the run's branch is before *step* begins."""
-    step.start_sha = ""
+    """Record where the run's branch (``start_sha``) and files (``start_tree``) are."""
+    step.start_sha = step.start_tree = ""
     if not run.branch_name or not _git_runs_in_own_worktree(run):
         return
+    step.start_tree = await snapshot(run)
     try:
         step.start_sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     except Exception:
         logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
 
 
+async def on_run_branch(run: Project) -> bool:
+    """False when a commit in the run's own worktree would not land on the run's branch.
+
+    True when git cannot tell: a step in such a worktree has no diff, so it fails there.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return True
+    try:
+        # Empty for a detached HEAD.
+        branch = (await _git(run.work_dir, "branch", "--show-current")).strip()
+    except Exception:
+        logger.debug("could not read the branch of %s", run.work_dir, exc_info=True)
+        return True
+    return branch == run.branch_name
+
+
 async def step_changed_nothing(run: Project, step: Task) -> bool:
     """True when *step* provably left the run's branch and worktree as it found them.
 
-    False when that cannot be told (no recorded start, a lost worktree, a failing git),
-    and when the step left another branch or a detached ``HEAD`` checked out: the next
-    step's commit would miss the run's branch.
+    False when that cannot be told (no recorded start, a lost worktree, a failing git).
     """
     if not step.start_sha or step.commit_sha or not _git_runs_in_own_worktree(run):
         return False
     try:
         head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
-        ref = (await _git(run.work_dir, "symbolic-ref", "HEAD")).strip()
     except Exception:
         logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
         return False
-    if head != step.start_sha or ref != f"refs/heads/{run.branch_name}":
-        return False
-    return not await _worktree_has_changes(run)
+    return head == step.start_sha and not await _worktree_has_changes(run)
 
 
 async def snapshot(run: Project) -> str:
@@ -237,25 +248,19 @@ async def snapshot(run: Project) -> str:
 
 
 async def adds_nothing(run: Project, step: Task, before: str) -> bool:
-    """True unless a re-run of *step* that began at the snapshot *before* left other files.
+    """True when a re-run of *step* that began at the snapshot *before* has to be reviewed.
 
-    Files are compared, not commits: whoever committed them, and whether a commit went
-    through, does not count. Files back at the start of the step's first attempt count as
-    nothing too, and so does a state that cannot be read. False outside the run's own
-    worktree, where a step has no diff, so its first review already fails closed.
+    That is when it left no other files than it found, or those the first attempt began
+    with, when *before* or its own snapshot is unknown, and when it left the run's branch.
+    Files are compared, not commits: who committed them, and whether a commit went through,
+    does not count. False outside the run's own worktree, where a step has no diff, so its
+    first review already fails closed.
     """
     if not _git_runs_in_own_worktree(run):
         return False
-    now = await snapshot(run)
-    if not now or not before or now == before:
+    if not before or await snapshot(run) in ("", before, step.start_tree):
         return True
-    if not step.start_sha:
-        return False
-    try:
-        return now == (await _git(run.work_dir, "rev-parse", f"{step.start_sha}^{{tree}}")).strip()
-    except Exception:
-        logger.debug("could not read %s", step.start_sha, exc_info=True)
-        return True
+    return not await on_run_branch(run)
 
 
 async def commit_step(run: Project, step: Task) -> str:
@@ -576,82 +581,30 @@ async def get_step_diff(run: Project, step: Task | None = None) -> str:
         return ""
 
 
-async def _ignored(run: Project, *paths: str) -> list[str]:
-    """What git ignores in the run's own worktree, within *paths* when given.
-
-    A folder is one path that ends with a slash.
-    """
-    # --untracked-files=normal: a status.showUntrackedFiles=no config hides them all.
-    status = await _git(
-        run.work_dir,
-        "--literal-pathspecs",
-        "status",
-        "--porcelain",
-        "-z",
-        "--ignored",
-        "--untracked-files=normal",
-        "--",
-        *paths,
-        errors="replace",
-        partial=True,
-    )
-    return [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
-
-
 async def ignored_paths(run: Project, limit: int = 20) -> list[str]:
-    """What git ignores in the run's own worktree, a folder as one path, at most *limit*.
+    """The first *limit* paths git ignores in the run's own worktree, for a prompt.
 
-    All of it was made during the run: a new worktree holds tracked files only.
+    A folder is one path. All of it was made during the run: a new worktree holds tracked
+    files only.
     """
     if not _git_runs_in_own_worktree(run):
         return []
     try:
-        return (await _ignored(run))[:limit]
+        # --untracked-files=normal: a status.showUntrackedFiles=no config hides them all.
+        status = await _git(
+            run.work_dir,
+            "status",
+            "--porcelain",
+            "-z",
+            "--ignored",
+            "--untracked-files=normal",
+            errors="replace",
+            partial=True,
+        )
     except Exception:
         logger.debug("could not list ignored files of %s", run.work_dir, exc_info=True)
         return []
-
-
-# A word of a step's text that can be a path: whatever quotes or brackets leave of it.
-_PATH_WORD_RE = re.compile(r"""[^\s`'"<>|*?()\[\]{},;]+""")
-
-
-def _named_paths(run: Project, step: Task) -> set[str]:
-    """The paths in the run's worktree that the text of *step* spells out.
-
-    Only a word with a slash or a dot inside counts: "build" is a word, "build/" a path.
-    A path in the user's checkout, which a plan names, is the same path in the worktree.
-    """
-    named = set()
-    for word in _PATH_WORD_RE.findall(f"{step.title}\n{step.description}"):
-        word = word.replace("\\", "/").rstrip(".:!")
-        for root in (run.repo_root, run.work_dir):
-            root = root.replace("\\", "/")
-            if root and word.startswith(f"{root}/"):
-                word = f"./{word[len(root) + 1:]}"
-        if "/" in word or "." in word:
-            path = posixpath.normpath(word)
-            if path != "." and not path.startswith(("/", "../")) and path != "..":
-                named.add(path)
-    return named
-
-
-async def left_ignored_file(run: Project, step: Task) -> bool:
-    """True when the worktree holds a path that *step*'s text names and git ignores.
-
-    No commit takes it. Also True when git cannot tell: keeping the worktree costs a
-    folder, removing it could delete the step's work.
-    """
-    named = _named_paths(run, step)
-    if not named or not _git_runs_in_own_worktree(run):
-        return False
-    try:
-        ignored = await _ignored(run, *sorted(named))
-    except Exception:
-        logger.warning("could not list ignored files of %s", run.work_dir, exc_info=True)
-        return True
-    # A named folder that only holds something ignored, such as a cache, does not count.
-    return any(f"{path}/".startswith(f"{hit.rstrip('/')}/") for path in named for hit in ignored)
+    return [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")][:limit]
 
 
 async def _worktree_has_changes(run: Project) -> bool:
@@ -679,22 +632,31 @@ async def _worktree_has_changes(run: Project) -> bool:
 
 
 def keeps_worktree(run: Project) -> bool:
-    """True when the run's worktree holds a passed step's work that no commit holds.
+    """True when the run's worktree holds a passed step's work that no commit took.
 
     :func:`finalize` keeps such a worktree, and the completion notice
     (``task_reporter.format_completion_summary``) names it as the folder.
     """
     return bool(run.worktree_path) and any(
-        task.status is TaskStatus.PASSED and (task.uncommitted_work or task.ignored_output)
-        for task in run.tasks
+        task.status is TaskStatus.PASSED and task.uncommitted_work for task in run.tasks
     )
 
 
 async def finalize(run: Project) -> str:
-    """Clean up worktree if used, unless :func:`keeps_worktree`. Return branch name."""
+    """Clean up worktree if used. Return branch name.
+
+    Kept: one that :func:`keeps_worktree` names, and one a step moved off the run's
+    branch, since what was committed there is on no branch.
+    """
     if keeps_worktree(run):
         logger.warning(
             "run %s: keeping its worktree %s, which holds a passed step's uncommitted work",
+            run.task_id,
+            run.worktree_path,
+        )
+    elif run.worktree_path and not await on_run_branch(run):
+        logger.warning(
+            "run %s: keeping its worktree %s, which a step moved off the run's branch",
             run.task_id,
             run.worktree_path,
         )

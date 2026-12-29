@@ -40,10 +40,12 @@ def no_diff_review_prompt(task: Task, ignored: Sequence[str] = ()) -> str:
     *ignored*: what git ignores in the run's worktree, which goes away with it.
     """
     lost = (
-        "Git ignores these paths, so they are deleted when the run ends:\n"
+        "4. Git ignores these paths, so they are not in the result and are deleted when the\n"
+        "run ends:\n"
         + "".join(f"- {path}\n" for path in ignored)
-        + "A file the task asks for that is only there is missing from the result: that is\n"
-        "an issue. Caches and build output the task does not ask for are not.\n\n"
+        + "Did the task ask for a file that is only there? Then the user never gets it, so\n"
+        "answer false and name the file, also when its content is right. Caches and build\n"
+        "output that the task did not ask for do not count.\n"
         if ignored
         else ""
     )
@@ -54,11 +56,11 @@ def no_diff_review_prompt(task: Task, ignored: Sequence[str] = ()) -> str:
         "There is no diff of this step. Look at the files yourself. Do not run the\n"
         "step's own commands again. A step that only runs a command, or that acts\n"
         "outside this folder, can leave no file here: that alone is not an issue.\n\n"
-        f"{lost}"
         "Check:\n"
         "1. Did it modify the correct files, if the task asks for a file change?\n"
         "2. Any obvious bugs or typos?\n"
-        "3. Anything missing from the task description?\n\n"
+        "3. Anything missing from the task description?\n"
+        f"{lost}\n"
         'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
     )
 

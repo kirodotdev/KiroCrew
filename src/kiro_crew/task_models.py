@@ -97,15 +97,14 @@ class Task:
     # cleared by the run's next commit (git_coord.commit_step). A passed step
     # that carries it keeps the run's worktree (git_coord.keeps_worktree).
     uncommitted_work: bool = False
-    # The worktree holds a path the step's text names and git ignores, so no commit takes
-    # it (git_coord.left_ignored_file). A passed step that carries it keeps the worktree.
-    ignored_output: bool = False
     # The commit this step's latest attempt made (git_coord.commit_step), "" when it
     # made none. In memory only: the review and revert that read it follow the commit.
     commit_sha: str = ""
     # The run branch's HEAD when this step began (git_coord.mark_step_start), "" when
     # unknown. In memory only: what the step changed is measured from it.
     start_sha: str = ""
+    # The files at that point, uncommitted ones included (git_coord.snapshot). In memory only.
+    start_tree: str = ""
     # That commit also took a passed step's files that no commit had taken yet
     # (``uncommitted_work``), so git_coord.revert_step leaves it. In memory only.
     commit_carries_passed_work: bool = False
