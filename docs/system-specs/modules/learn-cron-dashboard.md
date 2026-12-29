@@ -2700,7 +2700,12 @@ timed-out approval, under the head
 `and N more` when it names fewer calls than it counts. Each named call gets an
 equal share of the 500-character line. A title too long for its share keeps its
 start and its end and gives way before its rule does, down to 40 characters of
-title, so a long chained command cannot push the rule past the cap.
+title, so a long chained command cannot push the rule past the cap. When one of
+these calls asked and nobody approved it (`_GateTally.asked_in_vain`), the
+`Blocked:` line over the result ends with "This job's Approval field on the
+Schedule page sets which calls ask." It says where the setting is, not that a
+change there lets the call run, so it also stands while Trust is off and over a
+call held for a person in every mode. `last_error` does not carry it.
 
 The refused-hook arm covers a run in which another call ran, for example an
 agent whose spec has a PreToolUse hook on file reads, under a profile that
