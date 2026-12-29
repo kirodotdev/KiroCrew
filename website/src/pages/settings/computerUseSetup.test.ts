@@ -13,6 +13,7 @@ import {
   SETUP_POLL_MAX_MS,
   SETUP_POLL_MS,
   SETUP_STATES,
+  ASK_LABEL,
   STEP_ACTION_LABEL,
   canAskForGrant,
   checkFailedKey,
@@ -86,13 +87,13 @@ describe('computerUseSetup', () => {
       if (got.need === 'grant') {
         expect(actions).not.toContain('close')
         expect(actions).toContain('open_settings')
-        expect(got.line).toBe(step === 'accessibility' ? 'grant_answer' : null)
+        expect(got.line).toBe('grant_answer')
       } else {
         expect(actions).toEqual(['close'])
         expect(got.line).toBe('restart_cost')
       }
-      // The ask is for Accessibility only, and only where it is offered.
-      if (actions.includes('ask')) expect([step, ask]).toEqual(['accessibility', true])
+      // The ask is only where it is offered, never on the restart step.
+      if (actions.includes('ask')) expect([step === 'restart', ask]).toEqual([false, true])
       expect(new Set(actions).size).toBe(actions.length)
     })
 
@@ -100,7 +101,7 @@ describe('computerUseSetup', () => {
     // action the table offers has a label, no two share one, and only Run check is
     // labelled as the check.
     it('labels each action once, and only Run check as the check', () => {
-      const labels = Object.entries(STEP_ACTION_LABEL)
+      const labels = [...Object.entries(STEP_ACTION_LABEL), ...Object.entries(ASK_LABEL)]
       expect(labels.length).toBeGreaterThan(0)
       // Each label is a catalog string, not empty and not the bare key.
       for (const [, key] of labels) {
@@ -112,7 +113,7 @@ describe('computerUseSetup', () => {
       expect(labels.filter(([, key]) => key === K('verify_action')).map(([action]) => action)).toEqual(['run_check'])
       for (const [step, responsible, ask] of EVERY) {
         const got = permissionStep(step, responsible, ask)
-        for (const action of [got.primary, got.secondary]) if (action !== null) expect(Object.keys(STEP_ACTION_LABEL)).toContain(action)
+        for (const action of [got.primary, got.secondary]) if (action !== null && action !== 'ask') expect(Object.keys(STEP_ACTION_LABEL)).toContain(action)
       }
     })
 
@@ -121,14 +122,14 @@ describe('computerUseSetup', () => {
       // A named holder, the ask offered: the ask first, the pane beside it, and why that app.
       ['accessibility', TERMINAL, true, 'grant', K('permission_title_accessibility_named'), { name: 'Terminal' }, 'grant_answer', K('holder_hint'), 'ask', 'open_settings'],
       ['accessibility', TERMINAL, false, 'grant', K('permission_title_accessibility_named'), { name: 'Terminal' }, 'grant_answer', K('holder_hint'), 'open_settings', 'run_check'],
-      ['screen_recording', TERMINAL, true, 'grant', K('permission_title_screen_recording_named'), { name: 'Terminal' }, null, K('holder_hint'), 'open_settings', 'run_check'],
+      ['screen_recording', TERMINAL, true, 'grant', K('permission_title_screen_recording_named'), { name: 'Terminal' }, 'grant_answer', K('holder_hint'), 'ask', 'open_settings'],
       ['accessibility', { kind: 'program', name: 'sshd-keygen-wrapper' }, false, 'grant', K('permission_title_accessibility_named'), { name: 'sshd-keygen-wrapper' }, 'grant_answer', K('holder_hint'), 'open_settings', 'run_check'],
       // The desktop app is Kiro Crew's own: no hint.
       ['accessibility', { kind: 'this_app', name: 'Kiro Crew' }, true, 'grant', K('permission_title_accessibility_named'), { name: 'Kiro Crew' }, 'grant_answer', null, 'ask', 'open_settings'],
-      ['screen_recording', { kind: 'this_app', name: 'Kiro Crew' }, false, 'grant', K('permission_title_screen_recording_named'), { name: 'Kiro Crew' }, null, null, 'open_settings', 'run_check'],
+      ['screen_recording', { kind: 'this_app', name: 'Kiro Crew' }, false, 'grant', K('permission_title_screen_recording_named'), { name: 'Kiro Crew' }, 'grant_answer', null, 'open_settings', 'run_check'],
       // No holder named: where that app shows, and no ask.
       ['accessibility', { kind: 'unknown', name: '' }, true, 'grant', K('permission_title_accessibility'), undefined, 'grant_answer', K('holder_hint_unknown'), 'open_settings', 'run_check'],
-      ['screen_recording', undefined, false, 'grant', K('permission_title_screen_recording'), undefined, null, K('holder_hint_unknown'), 'open_settings', 'run_check'],
+      ['screen_recording', undefined, false, 'grant', K('permission_title_screen_recording'), undefined, 'grant_answer', K('holder_hint_unknown'), 'open_settings', 'run_check'],
       ['accessibility', { kind: 'admin', name: 'Terminal' }, false, 'grant', K('permission_title_accessibility'), undefined, 'grant_answer', K('holder_hint_unknown'), 'open_settings', 'run_check'],
       // The restart step: quit and reopen the holder, or the app that started Kiro Crew.
       ['restart', TERMINAL, true, 'reopen', K('permission_title_restart_named'), { name: 'Terminal' }, 'restart_cost', null, 'close', null],

@@ -1754,21 +1754,30 @@ it keeps; the time lives in cron instead of the inbox store.
   ([injected-messages](../common/injected-messages.md#chat-wake-up)).
 
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
-(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether
-that turn itself followed the chat's mode (`setter_follows`, and the running turn has the
-call open, `agent_sdk/open_calls.py`, as #59436 does). At each fire `grant_follows` reads it
-back from the job, and the event is signed with no more than that (`signed_event`).
+(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and what
+that turn may pass on (`setter_follows`, and the running turn has the
+call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
+`LISTED` when it was a listed sender's own turn (Whose message, above;
+`deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
+is signed, for a schedule and for a resource subscription: text of someone else that entered
+the turn meanwhile leaves the row with no right (`wake_rights.NO_GRANT`). At each fire `grant_follows` reads it
+back from the job, and the event is signed with no more than that (`signed_event`). An older
+build reads `LISTED` as a no, in the job and in the event.
 
 | When the event comes | Its turn |
 |---|---|
 | signed for this conversation, the answer yes, and its whole text the setter's own (`own`, no `payload`): a schedule's text, or a resource wake's URI and instruction fixed at subscribe time | as any other background turn of the chat, by `deny_override.turn_opens_in_chat_mode`, in the mode the chat has then (`runs_in_chat_mode`) |
+| the same, with the answer `LISTED` | as a listed sender's live message ([decision](../../decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)): ordinary calls take the chat's Trust, a live YOLO and the saved patterns as they are then, and no override card, confirm-only ask or Approve for me is answered (`runs_as_listed`); untrusted under the `--approval yolo` launch grant. It may pass the same right to a wake-up it sets |
 | signed, but the answer no, or text a server or sender wrote (`own` not set, or a `payload`) | untrusted |
 | not signed, changed, or from another conversation | untrusted, and only when the policy permits `@crew-inbox` |
+
+The right is lost, so the wake-up asks, when other text was steered into the setter's turn, and
+when the setter's turn was a retry or came from the chat's queue: neither entry carries the mark.
 
 **Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
 (its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is
 the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.runs_in_chat_mode`);
-any other runs untrusted. In this change only schedules send.
+one signed `LISTED` runs as above, and any other runs untrusted.
 
 **One turn for what waited.** A chat's reader hands rows over through
 `channel_host/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
@@ -1787,7 +1796,7 @@ that was busy through many changes of one resource gets one wake, the newest.
 | stale | a resource wake (signed type `kiro.event.match`, subscription from its signed id `evt_rsub_..._<n>`) whose subscription the session does not hold, or holds paused, is acknowledged with no turn; asked on the tab that takes it, and again right before the turn starts (`dashboard/resource_wake_held.py`, which the chat's queue asks too). Until the subscription service has loaded a readable store, the wake waits |
 | `coalesce` | of the waiting events with one key and one trust class whose text is the setter's own (`own`), only the newest is kept; one with a server's words is never replaced |
 | batch | one turn takes the rest, oldest first: at most 20 events and 32 KiB (UTF-8) of the text the model reads |
-| trust | a turn holds one trust class (`runs_in_chat_mode`, above); trusted turns go first |
+| trust | a turn holds one trust class (the chat's own, a listed sender's, untrusted; above); untrusted turns go last |
 | jobs | a schedule's event (`kiro.schedule.due`, or a `job:` subject) is always its own turn, and no later event joins a turn before it |
 | refusals | a refusal that holds one kind of row (the outside-inbox policy, Trust or YOLO) lets a turn of another kind start |
 

@@ -966,6 +966,23 @@ fact on the Memory page). History prose, episodes, the other identity facts and
 the memory provider's free-text items rest on the prompt alone.
 Pinned by `test_consolidation_person_facts.py`.
 
+**What the person asked for, and for how long.** `PERSON_FACTS_RULE` carries two more
+rules, for both prompts. A preference is what the user asked for: how the assistant
+answered (its language, length, format or tone) and the language of the chat are not
+one. Before, a pass stored "the assistant replies in German" as
+`pref.response_language`, and later chats answered an English writer in German. A
+preference about the reply language is written as a sentence ("The user wants replies
+in <language>"), because the per-turn language line follows that and may pass over a
+bare name ([config](config.md), `_auto_language_rule`). And an instruction or a
+permission the user gave for one chat, one task or the work of the next while is never
+a fact, a preference, a project rule or a lesson; a summary or an episode that tells the
+work also says that it held only there. Before, "for the next hour, retry with --force"
+became a lasting `pref.*` fact that other chats followed. An instruction or a
+prohibition with no such limit is kept, and one for every chat until a date is kept with
+its date.
+Both rest on the prompt alone: no code reads the meaning of a fact, and stored rows
+are not changed.
+
 Per-consolidation extraction caps (`vector_memory_constants.py`, also
 interpolated into the LLM prompt so the model is told the same numbers):
 `_MAX_SEMANTIC_PER_CONSOLIDATION = 20`, `_MAX_EPISODIC_PER_CONSOLIDATION = 10`,
@@ -10302,7 +10319,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one for each of the two per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per visit to the slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn

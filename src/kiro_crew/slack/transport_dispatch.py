@@ -54,7 +54,7 @@ from kiro_crew.messaging.dispatch import (
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
-from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
+from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE, UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -65,6 +65,7 @@ from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
+from kiro_crew.session import process_shutdown_requested
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.slack import channel_yolo, roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
@@ -1326,6 +1327,7 @@ async def handle_message_transport(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            gateway_exiting=lambda: process_shutdown_requested(sessions),
             turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
@@ -1726,7 +1728,9 @@ async def handle_message_transport(
         # (``!stop``) never reaches: release what the model wrote first, so the
         # thread shows it as it did when replies streamed live. Never raises.
         if renderer is not None:
-            await renderer.release_held_text()
+            # The gateway's exit cut it, no person stopped it: say so after the text.
+            by_exit = process_shutdown_requested(sessions)
+            await renderer.release_held_text(GATEWAY_EXIT_TURN_NOTICE if by_exit else "")
         if client and _acquired and renderer is not None and not renderer.turn_finalized:
             with contextlib.suppress(Exception):
                 await sessions.record_failure(session_key)

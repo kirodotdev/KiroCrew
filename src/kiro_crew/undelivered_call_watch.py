@@ -26,6 +26,9 @@ What it trusts, and why that is enough:
   list every tool the session has, so for OpenCode the output's head must be it.
 * The record is keyed by the turn's own session key and lands only on an open item
   that session is bound to, so a session can at most flag its own item.
+
+A worker that a person stopped or closed is the other one that reports nothing, and its
+conductor is told the same way (:func:`tell_person_ended`).
 """
 
 from __future__ import annotations
@@ -35,20 +38,25 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Awaitable
 from typing import Any
 
+from kiro_crew import worker_ended
 from kiro_crew.agent_sdk.kas_tool_names import kas_mcp_tool_id
 from kiro_crew.agent_sdk.unresolved_tool_answers import (
     UnresolvedToolAnswer,
     unresolved_tool_answer,
 )
+from kiro_crew.session_ledger_layout import ledger_key
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "WORK_SERVER",
     "UndeliveredCallWatch",
+    "person_stops",
     "record_undelivered_call",
+    "tell_person_ended",
     "undelivered_work_tool",
 ]
 
@@ -183,6 +191,79 @@ async def record_undelivered_call(worker_session_key: str, tool: str) -> dict[st
                 noted["conductor_slot_key"], noted["item_id"]
             )
     return noted
+
+
+#: The tellings in flight: the loop keeps only a weak reference to a task.
+_telling: "set[asyncio.Task[None]]" = set()
+
+
+async def person_stops(slot: Any, stop: "Awaitable[dict[str, Any]]") -> dict[str, Any]:
+    """Await *stop*, a person's Stop of *slot*'s turn, and tell its conductor if it took.
+
+    Noted before *stop* runs, so a turn that starts while it waits ends the note.
+    """
+    turn = getattr(slot, "task", None)
+    ended = worker_ended.note(slot.key, worker_ended.STOPPED) if slot.running else None
+    if ended is None:
+        return await stop
+    took = False
+    try:
+        answer = await stop
+        took = answer.get("ok") is True and not answer.get("compacting")
+        took = took and answer.get("info") != "no active turn"
+    finally:
+        if took:
+            tell_person_ended(slot.key, ended, turn)
+        else:
+            worker_ended.forget(slot.key, ended)
+    return answer
+
+
+def tell_person_ended(
+    worker_key: str, ended: worker_ended.Ended, turn: "asyncio.Task[Any] | None" = None
+) -> None:
+    """Tell *worker_key*'s conductor that a person stopped or closed it. Returns at once.
+
+    Such a worker sends no report either. *turn* is the stopped turn: the watch passes
+    over a worker still running, so it is pulled forward when that turn has ended.
+    """
+    task = asyncio.create_task(_tell_person_ended(worker_key, ended, turn))
+    _telling.add(task)
+    task.add_done_callback(_telling.discard)
+
+
+async def _tell_person_ended(
+    worker_key: str, ended: worker_ended.Ended, turn: "asyncio.Task[Any] | None"
+) -> None:
+    from kiro_crew import conductor_wake
+    from kiro_crew.dashboard import crew_work
+
+    try:
+        bound = await asyncio.to_thread(_open_binding, worker_key)
+        if bound is None:
+            worker_ended.forget(worker_key, ended)
+            return
+        ended.item_id = bound[1]
+        if turn is not None and not turn.done():
+            await asyncio.wait({turn})
+        if worker_ended.current(worker_key) is not ended:
+            return  # It runs again.
+        crew_work.worker_loop_moved(worker_key)
+        conductor_wake.wake_for_undelivered_report(*bound)
+    except Exception:  # noqa: BLE001 - the Stop or close itself is done
+        logger.debug("a person's stop was not told to the conductor", exc_info=True)
+
+
+def _open_binding(worker_key: str) -> tuple[str, str] | None:
+    """``(conductor, item id)`` of the open item *worker_key* works on. BLOCKING."""
+    from kiro_crew import work_ledger
+
+    key = ledger_key(worker_key)
+    binding = work_ledger.read_binding(key)
+    item = work_ledger.read_work_item(*binding) if binding is not None else None
+    if item is None or item.is_terminal or item.worker_session_key != key:
+        return None
+    return binding
 
 
 def _answer_of(provider: object) -> UnresolvedToolAnswer | None:

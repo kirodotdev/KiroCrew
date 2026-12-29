@@ -469,7 +469,8 @@ A cleanup nobody is waiting on goes through `source.discard_source`: a failed la
 a confirmed rollback (`RealLaunchEngine.discard_source`, called by `launch_job._teardown`),
 and the dashboard's and an app's delete. An archive S3 refuses to delete is logged as a
 warning and kept as one sentence on the launch record (`LaunchJob.source_left`), which
-Remote Crew shows until the owner closes it. It is not retried by tag once the stack is
+Remote Crew shows until the owner closes it. A crew launched from a terminal has no
+launch record, so its sentence goes to the notification bell. It is not retried by tag once the stack is
 gone.
 
 The upload leaves out what a host never reads (`source._DEV_ONLY_PREFIXES`): the tests,
@@ -1827,7 +1828,7 @@ in its data home's `.env` (Settings > Kiro account), with no device code. Decisi
   HKDF-SHA256 with both public keys in its `info`, AES-256-GCM); and
   `printf '%s\n' <payload> | kirocrew kas login --api-key-sealed` on the host deletes the
   private key, opens the payload and saves the key as `POST /api/kas-login/api-key` does
-  (`.env` at 0600, `agent.kas_bundle`, `agent.acp_backend=kas`,
+  (`.env` at 0600, `agent.acp_backend=kas`,
   `agent.kas_api_key_sign_in`). AWS keeps a public key, a payload nothing it holds can
   open, and two fixed lines. A payload replayed later finds no private key. A host whose
   `kirocrew` predates the flags answers argparse's exit 2, and the step says the host is

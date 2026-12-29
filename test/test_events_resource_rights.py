@@ -34,7 +34,7 @@ def _row(grant: str) -> dict[str, Any]:
     }
 
 
-def _grant(*, follows: bool, instruction: str = "look again") -> str:
+def _grant(*, follows: wake_rights.Follows, instruction: str = "look again") -> str:
     said = sink._said("files", "rs1", "file:///a", instruction)
     return wake_rights.sign_grant(CHAT.inbox, "rs1", said, follows=follows)
 
@@ -105,12 +105,14 @@ async def test_the_chat_inbox_sends_only_to_a_conversation_and_waits_for_the_wak
         inbox.send(address=CHAT.inbox, event={})
 
 
-def _turn(*, key: str = "x", follows: bool = True) -> tuple[Any, Any, bool]:
+def _turn(
+    *, key: str = "x", follows: wake_rights.Follows = True
+) -> tuple[Any, Any, wake_rights.Follows]:
     """A running turn of the tab *key*: its slot, its task and the setter's right."""
     from types import SimpleNamespace
 
     task = SimpleNamespace(done=lambda: False)
-    return SimpleNamespace(key=key, task=task), task, follows
+    return SimpleNamespace(key=key, task=task, follows=follows), task, follows
 
 
 def _state() -> Any:
@@ -136,6 +138,7 @@ def _saved(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
     async def conversation(*_a: Any) -> Conversation:
         return CHAT
 
+    monkeypatch.setattr(wake_rights, "setter_follows", lambda slot: slot.follows)
     monkeypatch.setattr(automation, "_conversation", conversation)
     monkeypatch.setattr(open_calls, "take_open_call", take)
     monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 1)  # one look unless a test waits
@@ -368,3 +371,59 @@ async def test_a_call_while_two_tabs_of_the_session_run_is_refused(
     found = sink.calling_turn(alone, "dashboard:x")
     assert found is not None and found[0].key == "x" and found[2] is True
     assert sink.calling_turn(SimpleNamespace(_slots={}), "dashboard:x") is None
+
+
+@pytest.mark.asyncio
+async def test_a_listed_senders_subscribe_signs_that_right_and_no_more(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    """A listed channel sender's turn passes on what it takes itself, not the chat's mode."""
+    instruction = "the one the turn asked for"
+    sign, _refused = await sink.bind_for_call(
+        _state(),
+        _turn(follows=wake_rights.LISTED),
+        "dashboard:x",
+        "files",
+        "file:///a",
+        instruction,
+    )
+    assert sign is not None
+    _to, grant = await sign("rs1")
+    said = sink._said("files", "rs1", "file:///a", instruction)
+    assert wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said) == wake_rights.LISTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("follows", [True, wake_rights.LISTED])
+@pytest.mark.parametrize("during_the_signature", [True, False])
+async def test_text_that_enters_the_turn_before_the_commit_ends_the_right(
+    _saved: list[tuple[str, dict]],
+    monkeypatch: pytest.MonkeyPatch,
+    follows: wake_rights.Follows,
+    during_the_signature: bool,
+) -> None:
+    """The turn goes on, and the subscription is kept with no right."""
+    turn = _turn(follows=follows)
+    sign, _refused = await sink.bind_for_call(
+        _state(), turn, "dashboard:x", "files", "file:///a", "the one the turn asked for"
+    )
+    assert sign is not None
+    real = wake_rights.sign_grant
+
+    def steered(*args: Any, **kwargs: Any) -> str:
+        turn[0].follows = False
+        return real(*args, **kwargs)
+
+    if during_the_signature:
+        monkeypatch.setattr(wake_rights, "sign_grant", steered)
+    else:
+        turn[0].follows = False
+    assert await sign("rs1") == (CHAT.inbox, "")
+
+
+def test_a_listed_senders_uri_only_wake_is_a_listed_one() -> None:
+    uri_only = _event(_row(_grant(follows=wake_rights.LISTED)), server_text=False)
+    assert wake_rights.runs_as_listed(CHAT.inbox, uri_only) is True
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, uri_only) is False
+    servers = _event(_row(_grant(follows=wake_rights.LISTED)), server_text=True)
+    assert wake_rights.runs_as_listed(CHAT.inbox, servers) is False
