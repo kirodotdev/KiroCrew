@@ -8373,7 +8373,7 @@
     },
     "toolUseConfirm": {
       "title": "Confirmer l’usage des outils par {{name}}",
-      "claude_body": "{{name}} peut lire des fichiers et utiliser tous les outils MCP que tes réglages Claude autorisent déjà, sans te demander. Les règles de refus de {{productName}} ne peuvent pas bloquer ces outils MCP.",
+      "claude_body": "{{name}} peut lire des fichiers et utiliser les outils connectés (MCP) que tes réglages Claude autorisent déjà, sans te demander. {{productName}} ne vérifie pas ces appels au préalable.",
       "unverified_body": "{{productName}} ne peut pas confirmer que {{name}} te demande avant d’exécuter un outil. N’importe lequel de ses outils peut s’exécuter sans demander.",
       "applies_to_default": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique aux chats et aux Bots qui utilisent le harness par défaut.",
       "applies_to_bot": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique à {{bot}}.",
@@ -13158,7 +13158,7 @@
         "card_supports_n_of_m": "{{name}} prend en charge {{available}} fonctions sur {{total}}",
         "card_unmeasured_no_driven_capture": "Pas encore disponible avec cet agent, car personne ne l’a essayé sur une vraie session. Tu n’as rien à faire.",
         "claude_code": "Claude Code",
-        "claude_uses_its_own_permissions": "Claude Code demande via {{productName}} avant d’exécuter une commande, de modifier un fichier ou d’ouvrir une page web. Il peut lire des fichiers et utiliser tous les outils MCP que tes propres réglages Claude autorisent, sans demander. Les règles de refus et le journal d’audit de {{productName}} ne voient pas ces appels. Dans le mode Auto propre à Claude, c’est Claude qui décide de ce qui s’exécute.",
+        "claude_uses_its_own_permissions": "Claude Code a besoin d’une approbation avant d’exécuter des commandes, de modifier des fichiers ou d’ouvrir des pages web. Il lit des fichiers et utilise d’autres outils que tes réglages Claude autorisent, sans demander. {{productName}} ne vérifie pas ces appels et ne les journalise pas. En mode Auto, Claude décide davantage par lui-même.",
         "could_not_load_the_agent_backend": "Impossible de charger le backend de l’agent.",
         "could_not_save_the_agent_backend": "Impossible d’enregistrer le backend de l’agent.",
         "default_harness": "Recommandé. Les nouvelles installations démarrent avec cet agent.",

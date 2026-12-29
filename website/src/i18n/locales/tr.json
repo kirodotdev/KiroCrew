@@ -8199,7 +8199,7 @@
     },
     "toolUseConfirm": {
       "title": "{{name}} araç kullanımını onaylayın",
-      "claude_body": "{{name}} size sormadan dosyaları okuyabilir ve Claude ayarlarınızın zaten izin verdiği tüm MCP araçlarını kullanabilir. {{productName}} reddetme kuralları bu MCP araçlarını engelleyemez.",
+      "claude_body": "{{name}}, size sormadan dosyaları okuyabilir ve Claude ayarlarınızın zaten izin verdiği bağlı araçları (MCP) kullanabilir. {{productName}} bu çağrıları önceden denetlemez.",
       "unverified_body": "{{productName}}, {{name}} için bir aracı çalıştırmadan önce size sorduğunu doğrulayamıyor. Araçlarından herhangi biri sormadan çalışabilir.",
       "applies_to_default": "Kabul ederek {{name}} için bu araçları {{productName}} içinde onay istemi olmadan çalıştırma izni verirsiniz. Bu, varsayılan altyapıyı kullanan sohbetler ve Bot'lar için geçerlidir.",
       "applies_to_bot": "Kabul ederek {{name}} için bu araçları {{productName}} içinde onay istemi olmadan çalıştırma izni verirsiniz. Bu, {{bot}} için geçerlidir.",
@@ -13639,7 +13639,7 @@
         "card_unmeasured_no_driven_capture": "Bu ajanla henüz kullanılamıyor, çünkü kimse onu gerçek bir oturumda denemedi. Yapmanız gereken bir şey yok.",
         "claude_code": "Claude Code",
         "claude_code_description": "Claude Code bu bilgisayarda çalışır. Kiro hesabınızı değil, Claude girişinizi kullanır.",
-        "claude_uses_its_own_permissions": "Claude Code bir komut çalıştırmadan, bir dosyayı değiştirmeden veya bir web sayfası açmadan önce {{productName}} üzerinden sorar. Sormadan dosyaları okuyabilir ve kendi Claude ayarlarınızın izin verdiği tüm MCP araçlarını kullanabilir. {{productName}} reddetme kuralları ve denetim günlüğü bu çağrıları görmez. Claude'un kendi Auto modunda neyin çalışacağına Claude karar verir.",
+        "claude_uses_its_own_permissions": "Claude Code komut çalıştırmadan, dosya değiştirmeden veya web sayfası açmadan önce onay gerektirir. Dosyaları okur ve Claude ayarlarınızın izin verdiği diğer araçları sormadan kullanır. {{productName}} bunları denetlemez ve günlüğe kaydetmez. Auto modunda Claude daha fazlasına kendisi karar verir.",
         "codex": "OpenAI Codex",
         "codex_description": "Codex, Kiro hesabınızı değil, OpenAI girişinizi veya kendi model sağlayıcısını kullanır.",
         "copilot": "GitHub Copilot CLI",

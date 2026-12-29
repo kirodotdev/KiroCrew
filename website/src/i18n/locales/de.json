@@ -8219,7 +8219,7 @@
     },
     "toolUseConfirm": {
       "title": "Tool-Nutzung von {{name}} bestätigen",
-      "claude_body": "{{name}} kann Dateien lesen und alle MCP-Tools nutzen, die deine Claude-Einstellungen bereits erlauben, ohne dich zu fragen. Die Ablehnungsregeln von {{productName}} können diese MCP-Tools nicht blockieren.",
+      "claude_body": "{{name}} kann Dateien lesen und verbundene Tools (MCP) nutzen, die deine Claude-Einstellungen bereits erlauben, ohne dich zu fragen. {{productName}} prüft diese Aufrufe nicht vorher.",
       "unverified_body": "{{productName}} kann nicht bestätigen, dass {{name}} dich fragt, bevor es ein Tool ausführt. Jedes seiner Tools kann ohne Rückfrage laufen.",
       "applies_to_default": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für Chats und Bots, die den Standard-Harness nutzen.",
       "applies_to_bot": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für {{bot}}.",
@@ -12824,7 +12824,7 @@
         "card_supports_n_of_m": "{{name}} unterstützt {{available}} von {{total}} Funktionen",
         "card_unmeasured_no_driven_capture": "Mit diesem Agenten noch nicht verfügbar, weil es noch niemand in einer echten Sitzung ausprobiert hat. Du musst nichts tun.",
         "claude_code": "Claude Code",
-        "claude_uses_its_own_permissions": "Claude Code fragt über {{productName}} nach, bevor es einen Befehl ausführt, eine Datei ändert oder eine Webseite öffnet. Es kann Dateien lesen und alle MCP-Tools nutzen, die deine eigenen Claude-Einstellungen erlauben, ohne zu fragen. Die Ablehnungsregeln und das Audit-Log von {{productName}} sehen diese Aufrufe nicht. In Claudes eigenem Auto-Modus entscheidet Claude, was läuft.",
+        "claude_uses_its_own_permissions": "Claude Code braucht eine Freigabe, bevor es Befehle ausführt, Dateien ändert oder Webseiten öffnet. Es liest Dateien und nutzt andere Tools, die deine Claude-Einstellungen erlauben, ohne zu fragen. {{productName}} prüft und protokolliert das nicht. Im Auto-Modus entscheidet Claude mehr selbst.",
         "could_not_load_the_agent_backend": "Das Agent-Backend konnte nicht geladen werden.",
         "could_not_save_the_agent_backend": "Das Agent-Backend konnte nicht gespeichert werden.",
         "default_harness": "Empfohlen. Neue Installationen starten mit diesem Agenten.",

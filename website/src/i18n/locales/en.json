@@ -3471,7 +3471,7 @@
     },
     "toolUseConfirm": {
       "title": "Confirm {{name}} tool use",
-      "claude_body": "{{name}} can read files, and use any MCP tools your Claude settings already allow, without asking you. {{productName}}'s deny rules can't block those MCP tools.",
+      "claude_body": "{{name}} can read files, and use connected tools (MCP) that your Claude settings already allow, without asking you. {{productName}} doesn't check those calls first.",
       "unverified_body": "{{productName}} can't confirm that {{name}} asks you before it runs a tool. Any of its tools may run without asking.",
       "applies_to_default": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to chats and bots that use the default harness.",
       "applies_to_bot": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to {{bot}}.",
@@ -5505,7 +5505,7 @@
         "card_supports_n_of_m": "{{name}} supports {{available}} of {{total}} features",
         "card_unmeasured_no_driven_capture": "Not available with this agent yet, because nobody has tried it on a real session. There is nothing for you to do.",
         "claude_code": "Claude Code",
-        "claude_uses_its_own_permissions": "Claude Code asks through {{productName}} before commands, file changes and web pages. It reads files, and uses MCP tools your Claude settings allow, without asking. {{productName}}'s deny rules and audit log don't see those calls. In Auto mode, Claude decides.",
+        "claude_uses_its_own_permissions": "Claude Code needs approval before it runs commands, changes files or opens web pages. It reads files, and uses other tools your Claude settings allow, without asking. {{productName}} doesn't check or log those. In Auto mode, Claude decides more itself.",
         "could_not_load_the_agent_backend": "Could not load the agent backend.",
         "could_not_save_the_agent_backend": "Could not save the agent backend.",
         "default_harness": "Recommended. New installs start on this agent.",

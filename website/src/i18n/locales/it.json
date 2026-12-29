@@ -8373,7 +8373,7 @@
     },
     "toolUseConfirm": {
       "title": "Conferma l’uso degli strumenti di {{name}}",
-      "claude_body": "{{name}} può leggere file e usare qualsiasi strumento MCP già consentito dalle tue impostazioni di Claude, senza chiederti nulla. Le regole di rifiuto di {{productName}} non possono bloccare quegli strumenti MCP.",
+      "claude_body": "{{name}} può leggere file e usare strumenti collegati (MCP) già consentiti dalle tue impostazioni di Claude, senza chiedertelo. {{productName}} non controlla prima quelle chiamate.",
       "unverified_body": "{{productName}} non può confermare che {{name}} ti chieda prima di eseguire uno strumento. Qualsiasi suo strumento può essere eseguito senza chiedere.",
       "applies_to_default": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per le chat e i Bot che usano l’harness predefinito.",
       "applies_to_bot": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per {{bot}}.",
@@ -13158,7 +13158,7 @@
         "card_supports_n_of_m": "{{name}} supporta {{available}} funzioni su {{total}}",
         "card_unmeasured_no_driven_capture": "Non ancora disponibile con questo agente, perché nessuno l’ha provato in una sessione reale. Non devi fare nulla.",
         "claude_code": "Claude Code",
-        "claude_uses_its_own_permissions": "Claude Code chiede tramite {{productName}} prima di eseguire un comando, modificare un file o aprire una pagina web. Può leggere file e usare qualsiasi strumento MCP consentito dalle tue impostazioni di Claude, senza chiedere. Le regole di rifiuto e il registro di audit di {{productName}} non vedono quelle chiamate. Nella modalità Auto propria di Claude, è Claude a decidere cosa eseguire.",
+        "claude_uses_its_own_permissions": "Claude Code ha bisogno di un'approvazione prima di eseguire comandi, modificare file o aprire pagine web. Legge file e usa altri strumenti consentiti dalle tue impostazioni di Claude, senza chiedere. {{productName}} non li controlla e non li registra. In modalità Auto, Claude decide di più da solo.",
         "could_not_load_the_agent_backend": "Non è stato possibile caricare il backend dell’agente.",
         "could_not_save_the_agent_backend": "Impossibile salvare il backend dell’agente.",
         "default_harness": "Consigliato. Le nuove installazioni partono con questo agente.",

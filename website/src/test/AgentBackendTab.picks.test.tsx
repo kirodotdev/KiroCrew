@@ -84,7 +84,7 @@ describe('Default harness', () => {
     openDefaultMenu()
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Code/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' })
-    expect(dialog).toHaveTextContent('Claude Code can read files, and use any MCP tools your Claude settings already allow, without asking you.')
+    expect(dialog).toHaveTextContent('Claude Code can read files, and use connected tools (MCP) that your Claude settings already allow, without asking you.')
     expect(dialog).toHaveTextContent('This applies to chats and bots that use the default harness.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
