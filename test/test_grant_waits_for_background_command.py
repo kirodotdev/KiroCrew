@@ -129,6 +129,21 @@ async def test_the_turn_that_reports_the_command_is_not_cut():
     w.runtime.load_session.assert_awaited_once()
 
 
+async def test_the_prompt_that_goes_on_from_a_failed_report_is_not_cut():
+    w = _world()
+    _job()
+    owed.owe(w.provider)
+    _job(bt.STATUS_COMPLETED)
+    _reported()
+    bt.STORE.note_wake_prompt(_SID, True)
+    await w.provider.apply_pending_mcp_reinjection()
+    w.runtime.load_session.assert_not_awaited()
+
+    bt.STORE.note_wake_prompt(_SID, False)
+    await w.provider.apply_pending_mcp_reinjection()
+    w.runtime.load_session.assert_awaited_once()
+
+
 async def test_a_settings_change_is_applied_at_once_and_pays_the_grant():
     w = _world()
     _job()

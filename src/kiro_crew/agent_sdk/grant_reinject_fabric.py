@@ -48,7 +48,8 @@ def held(provider: Any) -> bool:
     """Whether closing *provider*'s session now would lose a background command's work.
 
     One runs, or one has ended and the turn that reports it to the model is still to come
-    or is running in the engine.
+    or is running in the engine, or that turn failed and the prompt that goes on from it
+    is under way.
     """
     if runs_command(provider):
         return True
@@ -57,7 +58,7 @@ def held(provider: Any) -> bool:
         return False
     store = background_tasks.STORE
     record = store._records.get(session_id)
-    return store.wake_may_follow(session_id) or (record is not None and record.wake_running)
+    return store.wake_may_follow(session_id) or (record is not None and record.unattended())
 
 
 def settle(self: AcpSessionProvider) -> None:
