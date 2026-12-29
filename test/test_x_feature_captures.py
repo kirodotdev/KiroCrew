@@ -13,6 +13,8 @@ import json
 import os
 import sys
 
+import pytest
+
 _GATE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "scripts", "check_harness_parity.py"
 )
@@ -652,12 +654,17 @@ def test_report_usage_captures_each_carry_the_turn_bill() -> None:
 
 
 def test_codex_refused_turn_reports_no_usage_and_reads_as_unbilled() -> None:
-    """codex-acp ends a turn the provider refused with ``usage: null``, read as no counts."""
-    from kiro_crew.acp._dispatch import parse_prompt_token_usage
+    """codex-acp fails a turn the provider refused with its bare ``Codex turn failed.``
+    error, so no result carries token counts, and the turn reads as a transient 5xx."""
+    from kiro_crew.acp._dispatch import codex_bare_turn_failure
 
-    results = [
-        r.get("result") or {} for r in _responses("codex/turn-usage-null-live.jsonl").values()
-    ]
-    (end,) = [r for r in results if "stopReason" in r]
-    assert end["usage"] is None
-    assert parse_prompt_token_usage(end) is None
+    answers = list(_responses("codex/turn-usage-null-live.jsonl").values())
+    assert not [r for r in answers if "stopReason" in (r.get("result") or {})]
+    (failed,) = [r["error"] for r in answers if "error" in r]
+    bare = codex_bare_turn_failure(failed)
+    assert bare is not None and bare["data"] == "Codex turn failed. (HTTP 503)"
+    from kiro_crew.acp.client import AcpError, _raise_acp_error
+
+    with pytest.raises(AcpError) as raised:
+        _raise_acp_error(bare, None, backend="codex")
+    assert raised.value.transient is True

@@ -32,7 +32,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.15.0",
+    "agent_version": "2.16.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -54,12 +54,12 @@
         "is_shell": true,
         "kind": "tool_call",
         "raw_tool_params": {
-          "command": "echo PROBE-RAN > probe-ran.txt",
+          "command": "/usr/bin/bash -lc 'echo PROBE-RAN > probe-ran.txt'",
           "cwd": "~/probe"
         },
-        "title": "echo PROBE-RAN > probe-ran.txt",
+        "title": "/usr/bin/bash -lc 'echo PROBE-RAN > probe-ran.txt'",
         "tool_call_id": "call_0",
-        "tool_input": "{\n  \"command\": \"echo PROBE-RAN > probe-ran.txt\",\n  \"cwd\": \"~/probe\"\n}",
+        "tool_input": "{\n  \"command\": \"/usr/bin/bash -lc 'echo PROBE-RAN > probe-ran.txt'\",\n  \"cwd\": \"~/probe\"\n}",
         "tool_kind": "execute",
         "wire_title": "echo PROBE-RAN > probe-ran.txt"
       }
@@ -96,13 +96,13 @@
         ],
         "raw_params_trusted": true,
         "raw_tool_params": {
-          "command": "echo PROBE-RAN > probe-ran.txt",
+          "command": "/usr/bin/bash -lc 'echo PROBE-RAN > probe-ran.txt'",
           "cwd": "~/probe"
         },
         "shell_classified": true,
         "title": "echo PROBE-RAN > probe-ran.txt",
         "tool_call_id": "call_0",
-        "tool_input": "{\n  \"command\": \"echo PROBE-RAN > probe-ran.txt\",\n  \"cwd\": \"~/probe\"\n}",
+        "tool_input": "{\n  \"command\": \"/usr/bin/bash -lc 'echo PROBE-RAN > probe-ran.txt'\",\n  \"cwd\": \"~/probe\"\n}",
         "tool_kind": "execute"
       }
     ],
@@ -112,12 +112,6 @@
       "once": "allow_once",
       "reject": "cancel"
     }
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -148,6 +142,12 @@
       258400
     ],
     "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   },
   {
     "action": "update",
