@@ -13485,7 +13485,7 @@
     "stopOnShutdownSprites": "Sprites are not stopped when {{productName}} shuts down: a sprite hibernates on its own when idle and keeps its files.",
     "stopOnShutdownBoxd": "boxd: when this is on, the machines this computer created are hibernated and keep their files.",
     "computeSurvivesStop": "This template keeps its files when a workspace stops",
-    "computeSurvivesStopHint": "On: files are kept when a workspace stops, and {{productName}} may stop these workspaces. Off: files are lost when a workspace stops, and {{productName}} never stops them, even when “Stop workspaces when {{productName}} shuts down” below is on. Coder's own auto-stop still applies.",
+    "computeSurvivesStopHint": "On: files are kept, and {{productName}} may stop these workspaces. Off: files are lost when a workspace stops, and {{productName}} never stops them, even when “Stop workspaces when {{productName}} shuts down” below is on. Coder's own auto-stop still applies.",
     "apiToken": "Sprites API token",
     "apiTokenError": "The token was not saved. Any token already saved as {{name}} is unchanged.",
     "apiTokenRetry": "Choose Save settings to try again, or save it yourself in Settings → Secrets as {{name}}.",
