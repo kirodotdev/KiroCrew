@@ -136,6 +136,7 @@ async def reload_slot_session(
     notice: str,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    refuse_if: Callable[[str], bool] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -163,6 +164,8 @@ async def reload_slot_session(
       returned as-is.
     * ``busy(session_key)`` -- the fast-path busy probe, refusing with
       ``turn_in_flight``.
+    * ``refuse_if(session_key)`` -- optional: busy-ness the reset cannot see, read
+      in its pop's lock hold; true declines that reset. Passed on only when set.
 
     Refused with 409 while a turn is in flight (killing an in-flight ACP
     process orphans the streaming prompt: resume refusals, empty responses)
@@ -261,6 +264,7 @@ async def reload_slot_session(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        declines = {} if refuse_if is None else {"refuse_if": lambda: refuse_if(session_key)}
 
         async def _reset() -> bool:
             # SessionManager.reset pops the session before its shutdown can
@@ -273,7 +277,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, **declines
+                )
             except Exception:
                 if (
                     prior_provider is not None
@@ -695,8 +701,9 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
     """Judge a project directory the way a person's pick is judged.
 
     Returns ``(resolved, is_dir, sensitive)``, or ``None`` when the text cannot
-    name a path. Blocking: call it off the loop. Shared by the project route and
-    a create that carries its project (``slot_create``), so both refuse alike.
+    name a path or its lookup fails. Blocking: call it off the loop. Shared by the
+    project route and a create that carries its project (``slot_create``), so both
+    refuse alike.
     """
     # A NUL byte, or a lone surrogate the filesystem encoding cannot carry,
     # makes expanduser/realpath raise ValueError; refuse it lexically first.
@@ -705,7 +712,12 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
             return None
     except UnicodeEncodeError:
         return None
-    resolved = os.path.realpath(os.path.expanduser(raw))
+    try:
+        resolved = os.path.realpath(os.path.expanduser(raw))
+    except OSError:
+        # Such as a relative path once the gateway's own start folder is deleted.
+        logger.warning("A project folder could not be looked up", exc_info=True)
+        return None
     is_dir = os.path.isdir(resolved)
     # *resolved* is canonical, so the canonical gate judges it: it answers
     # inline off the loop, where a resolver stall cannot read as a match.

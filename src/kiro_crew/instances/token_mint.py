@@ -40,7 +40,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.program_resolution import path_via, resolution_record
-from kiro_crew.security import redact
+from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
@@ -125,6 +125,19 @@ _OUTPUT_SCAN_CHARS = _OUTPUT_TAIL_CHARS * 8
 _CLIPPED_RUN_MIN = 16
 _CLIPPED_RUN_RE = re.compile(r"^[A-Za-z0-9_\-.=+/%%:?&]{%d,}" % _CLIPPED_RUN_MIN)
 _CLIPPED_MARKER = "<clipped>"
+
+# How much of each pipe of a one-shot ssh run is kept: this many bytes from the
+# start and this many from the end. The far side's output is unbounded, and the
+# middle is read and dropped, so a remote that prints 100 MB costs this much
+# memory, not 100 MB. ``kirocrew token`` prints its URL last, inside the end.
+_KEPT_PIPE_BYTES = 256 * 1024
+# The line :meth:`_HeadAndTail.joined` puts where the middle was dropped.
+_MIDDLE_DROPPED = "<output middle dropped>"
+_LINE_ENDS = b"\r\n"
+# What ends a word: a cut drops only the word it splits, so a label such as
+# ``Bearer`` stays beside its value, as the stdout scan window keeps it.
+_WORD_ENDS = b" \t\r\n\x0b\x0c"
+_PIPE_CHUNK_BYTES = 64 * 1024
 
 # How long to wait for the remote `kirocrew token` to return before giving up.
 # Canonical default lives in instances.constants (user-tunable via
@@ -718,6 +731,101 @@ async def spawn_one_shot_ssh(
     )
 
 
+class _HeadAndTail:
+    """One pipe's first and last ``_KEPT_PIPE_BYTES``; the middle is dropped."""
+
+    def __init__(self) -> None:
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = False
+        # Whether each cut fell inside a word: the byte after the head, and the
+        # last byte dropped before the tail, are not whitespace.
+        self.head_split: bool | None = None
+        self.tail_split = False
+
+    def keep(self, chunk: bytes) -> None:
+        room = _KEPT_PIPE_BYTES - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk and self.head_split is None:
+            self.head_split = chunk[0] not in _WORD_ENDS
+        self.tail += chunk
+        over = len(self.tail) - _KEPT_PIPE_BYTES
+        if over > 0:
+            self.tail_split = self.tail[over - 1] not in _WORD_ENDS
+            del self.tail[:over]
+            self.dropped = True
+
+    def whole_head(self) -> bytearray:
+        """The head without the word its cut split."""
+        if self.head_split:
+            return self.head[: max(self.head.rfind(bytes([c])) for c in _WORD_ENDS) + 1]
+        return self.head
+
+    def stdout_tail(self) -> str:
+        """The text the stdout tail is shown from: never bytes before a gap."""
+        data = self.tail if self.dropped else self.head + self.tail
+        return data.decode("utf-8", "replace")
+
+    def token(self) -> str:
+        """The ``kirocrew token`` value: a left cut leaves only whole values."""
+        token = parse_token_from_stdout(self.stdout_tail())
+        if self.dropped and not token:
+            # The head's right cut can truncate a token value; the tail ends at EOF.
+            return parse_token_from_stdout(self.whole_head().decode("utf-8", "replace"))
+        return token
+
+    def joined(self) -> bytes:
+        """Head and tail, split words dropped, for substring checks; never shown."""
+        if not self.dropped:
+            return bytes(self.head + self.tail)
+        head, tail = self.whole_head(), self.tail
+        if self.tail_split:
+            starts = [i for i in (tail.find(bytes([c])) for c in _WORD_ENDS) if i >= 0]
+            tail = tail[min(starts) + 1 :] if starts else bytearray()
+        # The marker goes on a line of its own, so no line-based reader (the
+        # token parser, the benign-noise filter) reads it as part of another.
+        sep = b"\n" if head and head[-1] not in _LINE_ENDS else b""
+        return bytes(head) + sep + _MIDDLE_DROPPED.encode() + b"\n" + bytes(tail)
+
+
+async def communicate_capped(proc: asyncio.subprocess.Process) -> tuple[_HeadAndTail, _HeadAndTail]:
+    """``proc.communicate()`` for a one-shot ssh run, keeping a bounded part of each pipe.
+
+    Both pipes are drained at once, as ``communicate`` drains them, so a child
+    that fills one while the other is read cannot deadlock. Each keeps its first
+    and last ``_KEPT_PIPE_BYTES`` (:class:`_HeadAndTail`). A cancel (the caller's
+    ``wait_for`` timing out) stops the reads, so the caller's reap is the only
+    reader left on the pipes.
+    """
+    streams = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    kept = (_HeadAndTail(), _HeadAndTail())
+    if not any(isinstance(s, asyncio.StreamReader) for s in streams):
+        # No pipe reader to bound (a stand-in process): its own communicate.
+        for pipe, data in zip(kept, await proc.communicate()):
+            if data:
+                pipe.keep(data)
+        return kept
+
+    async def drain(stream: Any, pipe: _HeadAndTail) -> None:
+        if not isinstance(stream, asyncio.StreamReader):
+            return
+        while chunk := await stream.read(_PIPE_CHUNK_BYTES):
+            pipe.keep(chunk)
+
+    tasks = [asyncio.ensure_future(drain(s, k)) for s, k in zip(streams, kept)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    await proc.wait()
+    return kept
+
+
 def popen_one_shot_ssh(
     argv: list[str],
     env: dict[str, str],
@@ -985,6 +1093,29 @@ def with_proxy_output(cause: str, refused_plugin: str, output: str) -> str:
     return f"{cause}: {output}"
 
 
+async def _redacted_stderr(
+    pipe: _HeadAndTail, *, keep_end: bool, limit: int = _OUTPUT_SCAN_CHARS
+) -> str:
+    """ssh's stderr, without its benign advisory lines, redacted and then cut to
+    its last (*keep_end*) or first *limit* characters.
+
+    Redacting before the cut keeps a secret's label and context in view. A
+    stderr whose middle was dropped shows only the safe prefix of its head plus
+    a note. The missing bytes could identify a secret on either side of the
+    gap, so neither the pending suffix nor the tail is shown. The text is at most ``_KEPT_PIPE_BYTES``
+    per side, and the scan runs off the event loop: the redactors cost ~1s per MB
+    and ``re`` holds the GIL.
+    """
+    data = pipe.whole_head() if pipe.dropped else pipe.head + pipe.tail
+    text = _strip_benign_ssh_noise(data.decode("utf-8", "replace"))
+    redact_text = StreamRedactor().feed if pipe.dropped else redact
+    safe = await asyncio.to_thread(redact_text, text) if text else ""
+    kept = safe[-limit:] if keep_end else safe[:limit]
+    if pipe.dropped:
+        return (kept + "\n<rest of stderr omitted>").lstrip("\n")
+    return kept
+
+
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     """Return a token-stripped, credential-redacted tail of *stdout*.
 
@@ -1091,7 +1222,7 @@ async def mint_remote_token(
         raise TokenMintError(f"failed to spawn ssh for {ssh_host}: {e}") from e
 
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        stdout_b, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError as e:
         await kill_and_reap(proc)
         raise TokenMintError(
@@ -1106,15 +1237,12 @@ async def mint_remote_token(
         await kill_and_reap(proc)
         raise
 
-    stdout = stdout_b.decode("utf-8", "replace")
-    stderr = stderr_b.decode("utf-8", "replace").strip()
     # stderr is proxy-controlled (WSSH banner etc.); redact credentials/exfil URLs
     # before surfacing it in an exception that may reach logs/status. The token
     # only ever appears on stdout, never stderr. ssh's benign advisory lines
     # (known-hosts, post-quantum KEX) go first, as on the tunnel's exit path, so
     # they cannot stand in for the real reason.
-    shown_stderr = _strip_benign_ssh_noise(stderr)
-    safe_stderr = redact(shown_stderr) if shown_stderr else ""
+    safe_stderr = await _redacted_stderr(stderr_b, keep_end=True)
 
     if proc.returncode != 0:
         # stderr may carry the "binary not found" diagnostic — safe to log; it
@@ -1125,19 +1253,22 @@ async def mint_remote_token(
         # branch, so the "only ever built on a failure path" invariant that
         # _redacted_output_tail documents is enforced by control flow rather than
         # merely asserted — the success path never touches stdout holding a token.
-        detail = _with_stdout_tail(safe_stderr or "<no stderr>", _redacted_output_tail(stdout))
+        detail = _with_stdout_tail(
+            safe_stderr or "<no stderr>", _redacted_output_tail(stdout_b.stdout_tail())
+        )
         # 255 is ssh's OWN failure status. A remote command that is not found
         # exits 127 with the same "command not found" wording from the REMOTE
         # shell, which is not a ProxyCommand problem and must not be named one.
         # The same gate keeps a remote shell's "Permission denied" (126, a
         # launcher it cannot execute) from reading as a refused sign-in.
+        stderr = stderr_b.joined().decode("utf-8", "replace")
         low = stderr.lower()
         # ssh's own refusal names the methods it tried, "Permission denied
         # (publickey)", and an expired certificate ends in the same line. A bare
         # "Permission denied", or one followed by "(os error 13)", is a ProxyCommand
         # that could not run, and a stray "publickey" or "certificate has expired"
         # can come from a verbose log or a proxy's TLS, none of which a new key fixes.
-        if proc.returncode == 255 and is_ssh_auth_refusal(shown_stderr.lower()):
+        if proc.returncode == 255 and is_ssh_auth_refusal(_strip_benign_ssh_noise(stderr).lower()):
             raise SshAuthRefusedError(
                 f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}"
             )
@@ -1154,10 +1285,10 @@ async def mint_remote_token(
             detail = with_proxy_output(cause, refused, detail)
         raise TokenMintError(f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}")
 
-    token = parse_token_from_stdout(stdout)
+    token = stdout_b.token()
     if not token:
         detail = _with_stdout_tail(
-            f"stderr: {safe_stderr or '<none>'}", _redacted_output_tail(stdout)
+            f"stderr: {safe_stderr or '<none>'}", _redacted_output_tail(stdout_b.stdout_tail())
         )
         raise TokenMintError(f"could not parse a token from {ssh_host} output ({detail})")
     return token
@@ -1214,16 +1345,15 @@ async def run_remote_kirocrew(
     except OSError as e:
         return -1, f"failed to spawn ssh: {e}"
     try:
-        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        out_b, err_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return -1, f"timed out after {timeout_secs}s"
-    err = _strip_benign_ssh_noise(err_b.decode("utf-8", "replace"))
     # Proxy-controlled stderr (e.g. a WSSH banner) can carry credential-looking
-    # text or exfil URLs; redact before returning since callers surface this tail.
-    safe_err = redact(err) if err else ""
+    # text or exfil URLs; redact before returning since callers surface this head.
+    safe_err = await _redacted_stderr(err_b, keep_end=False, limit=300)
     rc = proc.returncode if proc.returncode is not None else -1
     if stdout_tail and rc != 0:
-        safe_out = _redacted_output_tail(out_b.decode("utf-8", "replace"))
-        return rc, _with_stdout_tail(safe_err[:300], safe_out)
-    return rc, safe_err[:300]
+        safe_out = _redacted_output_tail(out_b.stdout_tail())
+        return rc, _with_stdout_tail(safe_err, safe_out)
+    return rc, safe_err

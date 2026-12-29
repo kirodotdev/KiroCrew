@@ -886,6 +886,7 @@ def _temp_candidates(monkeypatch: pytest.MonkeyPatch, platform: list[str]) -> No
 
     monkeypatch.setattr(tempfile, "_candidate_tempdir_list", _candidates)
     monkeypatch.setattr(program, "_TEMP_PLATFORM_DIRS", tuple(platform))
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", tuple(platform))
 
 
 @pytest.mark.parametrize("case", ["TMPDIR inside an entry", "inside an exception"])
@@ -910,6 +911,8 @@ def test_the_stage_is_kept_out_of_the_operator_layer_when_another_place_is_usabl
     temp.mkdir(parents=True)
     monkeypatch.setenv("TMPDIR", str(temp))
     monkeypatch.setenv("TEMP", str(layout.safe))
+    # The same two in place of the system temp directories the stage is made in first.
+    monkeypatch.setattr(program, "_STAGE_PARENT_DIRS", (str(temp), str(layout.safe)))
     libc = _libc(_KernelLayerLibc, kernel)
     _run, message = _run_child(
         tmp_path,

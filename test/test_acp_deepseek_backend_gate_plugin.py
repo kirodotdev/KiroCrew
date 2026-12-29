@@ -9,10 +9,9 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 
-import pytest
+from node_vm_child import require_node
 
 # A Cordis 4.2 plugin context as the gate plugin meets it on dsh 0.3: the root
 # context only under ``Context.root``, a ``root`` property read refused, and the
@@ -47,7 +46,6 @@ for (let i = 0; i < cases.length; i += 2) {
 """
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this host")
 def test_on_dsh_0_3_the_plugin_reads_the_root_registry(tmp_path) -> None:
     """dsh 0.3 composes a root tool registry, on Cordis 4.2, which refuses ``ctx.root``.
 
@@ -66,7 +64,7 @@ def test_on_dsh_0_3_the_plugin_reads_the_root_registry(tmp_path) -> None:
     run = subprocess.run(
         [
             # Absolute: ``cwd`` below moves the child.
-            os.path.abspath(str(shutil.which("node"))),
+            os.path.abspath(require_node()),
             "--input-type=module",
             "-e",
             _DSH_0_3_PLUGIN_RIG,

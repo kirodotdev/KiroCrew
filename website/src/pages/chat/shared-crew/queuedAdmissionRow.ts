@@ -1,28 +1,34 @@
 import type { ChatMessage } from '../../../types'
-import { isTurnEnd } from '../groupDisplayItems'
 
-/** The user row that owns the turn waiting in admission. A parked send's row names
- *  its work (`sharedCrewWork`), and the drain admits that work as the turn, so that
- *  row wins. Otherwise the turn was queued at send time: the newest row that was not
- *  parked behind another turn (`queuedEntryId`), unless that row's turn has already
- *  ended. Then the waiting turn is the follow-ups parked before that turn end, merged
- *  under a new work id, and the drain anchors a merged turn on the last of their rows;
- *  a send parked after the turn end is not part of it. */
-const cache = new WeakMap<readonly ChatMessage[], { workId: string; found: number }>()
+/** The user row that owns the turn waiting in admission. A turn the drain built from
+ *  parked sends names them (`queueIds`, each a row's `queuedEntryId`), and the drain
+ *  anchors it on the last of their rows, so that row wins. Next, a parked send's row
+ *  that names the waiting work (`sharedCrewWork`). Otherwise the turn was queued at
+ *  send time: the newest row that was not parked behind another turn. A gateway that
+ *  sends no `queueIds` cannot tell a merged drain from that case, so it gets no row. */
+const cache = new WeakMap<readonly ChatMessage[], { key: string; found: number }>()
 
-export function queuedAdmissionRow(messages: readonly ChatMessage[], admissionQueued: boolean, workId = ''): number {
+export function queuedAdmissionRow(
+  messages: readonly ChatMessage[],
+  admissionQueued: boolean,
+  workId = '',
+  queueIds?: readonly string[],
+): number {
   if (!admissionQueued) return -1
+  const key = `${workId}\n${queueIds ? queueIds.join('\n') : '\0'}`
   const cached = cache.get(messages)
-  if (cached !== undefined && cached.workId === workId) return cached.found
-  let found = -1
-  if (workId) found = messages.findLastIndex(m => m.role === 'user' && m.meta?.sharedCrewWork === workId)
-  if (found < 0) {
-    const sent = messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId)
-    const end = sent < 0 ? -1 : messages.findIndex((m, k) => k > sent && isTurnEnd(m))
-    const drained = end < 0 ? -1 : messages.findLastIndex((m, k) => k > sent && k < end && m.role === 'user' && !!m.meta?.queuedEntryId)
-    found = drained >= 0 ? drained : sent
+  if (cached !== undefined && cached.key === key) return cached.found
+  let named = -1
+  if (queueIds?.length) {
+    const ids = new Set(queueIds)
+    named = messages.findLastIndex(m => {
+      const id = m.meta?.queuedEntryId
+      return m.role === 'user' && typeof id === 'string' && ids.has(id)
+    })
   }
-  cache.set(messages, { workId, found })
+  if (named < 0 && workId) named = messages.findLastIndex(m => m.role === 'user' && m.meta?.sharedCrewWork === workId)
+  const found = named >= 0 || !queueIds ? named : messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId)
+  cache.set(messages, { key, found })
   return found
 }
 
@@ -38,8 +44,9 @@ export function queuedLabelRow(
   admissionQueued: boolean,
   workId: string,
   prev: QueuedLabelAnchor | null,
+  queueIds?: readonly string[],
 ): { row: number; anchor: QueuedLabelAnchor | null } {
-  const live = queuedAdmissionRow(messages, admissionQueued, workId)
+  const live = queuedAdmissionRow(messages, admissionQueued, workId, queueIds)
   if (live >= 0) return { row: live, anchor: { slot, ts: messages[live].ts || '', workId } }
   if (!prev || prev.slot !== slot || !prev.ts) return { row: -1, anchor: null }
   const row = messages.findLastIndex(m => m.role === 'user' && m.ts === prev.ts)

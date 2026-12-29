@@ -47,7 +47,7 @@ describe('SessionEnvironmentChip', () => {
   it('renders nothing when no profile is configured', async () => {
     const get = mockEnv(envResponse(null, []))
     chip()
-    await waitFor(() => expect(get).toHaveBeenCalledWith('chat-1'))
+    await waitFor(() => expect(get).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal)))
     expect(screen.queryByTestId('composer-environment-chip')).toBeNull()
   })
 
@@ -316,7 +316,7 @@ describe('SessionEnvironmentChip', () => {
     wrap(<SessionEnvironmentChip slot="chat-1" />)
     await u.hover(await screen.findByTestId('composer-environment-chip'))
     const card = await screen.findByTestId('environment-health-card')
-    expect(health).toHaveBeenCalledWith('chat-1')
+    expect(health).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal))
     // The environment read mounts the chip; hover opens the card, which starts
     // its own health query. Wait for that response before reading the metrics.
     await waitFor(() => expect(card).toHaveTextContent('Running'), { timeout: 5000 })
@@ -515,7 +515,7 @@ describe('SessionEnvironmentChip', () => {
     expect(alert).toHaveTextContent(/Couldn't switch to This machine, so this chat still runs on Coder MicroVM\./)
     await u.hover(chipEl())
     await screen.findByTestId('environment-health-card')
-    await waitFor(() => expect(health).toHaveBeenCalledWith('chat-1'))
+    await waitFor(() => expect(health).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal)))
   })
 })
 
@@ -668,7 +668,7 @@ describe('useEnvironmentStartLabel turn-start reads', () => {
     await settled(page)
     await show(page, 'chat-3', true)
     await settled(page)
-    expect(get.mock.calls).toEqual([['chat-2'], ['chat-3']])
+    expect(get.mock.calls.map(([slot]) => slot)).toEqual(['chat-2', 'chat-3'])
   })
 
   it('lets a turn that starts while the last read is still in flight share it', async () => {

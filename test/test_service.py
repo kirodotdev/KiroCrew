@@ -403,9 +403,9 @@ class TestLinuxUnitRendering:
         from kiro_crew.service import linux as svc_linux
 
         monkeypatch.setenv("USER", "tester")
-        with patch("kiro_crew.service.common.shutil.which", return_value=None), patch.object(
-            sys, "argv", ["/some/path/kirocrew"]
-        ):
+        with patch("kiro_crew.service.common.shutil.which", return_value=None), patch(
+            "kiro_crew.service.common._running_install_bin", return_value=None
+        ), patch.object(sys, "argv", ["/some/path/kirocrew"]):
             unit = svc_linux.render_unit()
         # argv[0] is realpathed; just check the unit references *something*
         # that ends in the (quoted) kirocrew executable followed by gateway.

@@ -93,6 +93,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
+        # A wake's event leaves out a model or version name the redactor would change: it
+        # compares the two and gives the name as it was, or none.
+        "dashboard/turn_end_event.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -735,6 +738,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
@@ -879,6 +885,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
+        "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start
         "dashboard/chat_api/slot_note.py",
         "dashboard/chat_api/slot_settings.py",
         # Owners composed into dashboard/session_control.py, their redactor calls
@@ -1034,6 +1041,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:
@@ -1095,6 +1105,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A refresh type the redactor would rewrite is refused at save: the redactor is
         # the test, and the refusal names the type by its redacted spelling only.
         "artifact_store/dashboard_refresh.py",
+        # A summary field's model text is scrubbed before it is written to the Bot's
+        # crew log as a dashboard record; the module opens no other output path.
+        "dashboard/page_summaries.py",
+        # A summary name the redactor would rewrite is refused at save, named by its
+        # redacted spelling only; the module opens no output path.
+        "artifact_store/dashboard_summaries.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",

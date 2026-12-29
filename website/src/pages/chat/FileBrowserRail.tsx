@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Files, Diff, Search, X, RefreshCw, FileText, Folder, Eye, EyeOff } from 'lucide-react'
 import { api } from '../../api/client'
-import { asFrontRead } from '../../api/readGate'
+import { frontUntilRead } from '../../api/readGate'
 import { SHOW_HIDDEN_FILES_KEY } from '../../api/client/files'
 import { fileGrep, type FileGrepHit } from '../../api/fileGrep'
 import ChatDropOverlay, { useChatFileDrop } from '../../components/ChatDropOverlay'
@@ -129,10 +129,7 @@ export function useTreeQuery(projectDir: string | null | undefined, active = tru
   return useQuery({
     queryKey: ['project-tree', projectDir ?? ''],
     // Fronted until a tree is drawn, as the tree's own query does (`PierreWorkspaceTreeImpl`).
-    queryFn: ({ client, queryKey }) => {
-      const read = () => api.projectTree(projectDir ?? '')
-      return client.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
-    },
+    queryFn: ctx => frontUntilRead(ctx, () => api.projectTree(projectDir ?? '')),
     // Off while hidden, or a window focus would re-walk the project for a tab
     // nobody is looking at: any one enabled observer of the key refetches it.
     enabled: !!projectDir && active,

@@ -1,4 +1,4 @@
-// #25962: opening a chat unmounts Customize, so the Services search text must
+// #25962: opening a chat unmounts Customize, so the search text must
 // still be in the box when Connections mounts again in the same browser tab.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -14,15 +14,9 @@ vi.mock('../api/client', () => ({
     connectionsStatus: vi.fn(async () => ({ schema_version: 1, connections: [] })),
     connectionsPremint: vi.fn(async () => ({ ok: true, preminting: [] })),
     connectionsMintState: vi.fn(async () => ({ state: 'idle' })),
+    connectionsAppManifests: vi.fn(async () => ({ schema_version: 1, apps: {} })),
+    connectionsOAuthClients: vi.fn(async () => ({ clients: [] })),
   },
-}))
-
-// The OAuth app part a card opens is its own unit (OAuthAppPanel.test.tsx).
-vi.mock('../pages/connections/OAuthAppPanel', async () => ({
-  OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
-  OAuthClientWrittenContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slugs: string[]) => void>(() => {}),
-  OAuthDraftValuesContext: (await vi.importActual<typeof import('react')>('react')).createContext({ get: () => undefined, set: () => {} }),
-  OAuthAppPanel: ({ settingSlug }: { settingSlug: string }) => <div data-testid={`oauth-app-${settingSlug}`} />,
 }))
 
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
@@ -44,13 +38,13 @@ function mount() {
   )
 }
 
-const searchBox = () => screen.getByRole('textbox', { name: 'Search services' })
+const searchBox = () => screen.getByRole('textbox', { name: 'Search connections' })
 
 beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('Connections — Services search survives leaving the page (#25962)', () => {
+describe('Connections — the search survives leaving the page (#25962)', () => {
   it('keeps the typed search across an unmount and remount', () => {
     const first = mount()
     fireEvent.change(searchBox(), { target: { value: 'slack' } })

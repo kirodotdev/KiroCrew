@@ -9,7 +9,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_changed_script_alert``,
+Instance fields written: ``_active_session_keys``, ``_app_starter``, ``_changed_script_alert``,
 ``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
 ``_timeout_alert``.
 
@@ -262,6 +262,16 @@ def run_teardown(self: CronService, job_id: str) -> str:
 def set_refresh_callback(self: CronService, cb: Any) -> None:
     """Set the dashboard refresh callback."""
     self._push_refresh = cb
+
+
+def set_app_starter(self: CronService, cb: Any) -> None:
+    """Set ``cb(app)``, what a run of an app's job awaits first: None when there is nothing to.
+
+    The awaitable answers True once *app* is up, or was turned off, however long that takes,
+    and False when the gateway stops before that. The gateway starts an app when it is first
+    needed, and a job is one who needs it.
+    """
+    self._app_starter = cb
 
 
 def set_changed_script_alert(self: CronService, cb: Any) -> None:

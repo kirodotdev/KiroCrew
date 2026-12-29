@@ -12,6 +12,7 @@ import { Popover, PopoverAnchor, PopoverContent } from '../../../components/ui/p
 import { useOwnerOnlyAction } from '../../../hooks/sharedCrew/useOwnerOnlyAction'
 import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
 import { i18nT } from '../../../i18n/t'
+import { reportForError, type ErrorReport } from '../../../utils/errorReport'
 
 const REFUSAL_LINE = {
   start_now_limit: 'sharedCrew.start_now_limit',
@@ -47,15 +48,16 @@ export function StartNowButton({
   const costId = useId()
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
-  const [error, setError] = useState('')
-  const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : error
+  // Kept untranslated, so the line follows a language change while it is shown.
+  const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
+  const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : failed ? i18nT('sharedCrew.start_now_failed') : ''
   const overlayOpen = feedbackOverlay && !!feedback
   useEffect(() => {
     if (!overlayOpen) return
     // The popover follows the button, but once the list scrolls the row it names may be out of view.
     const close = () => {
       setRefusal(null)
-      setError('')
+      setFailed(null)
     }
     window.addEventListener('scroll', close, { capture: true, passive: true })
     return () => window.removeEventListener('scroll', close, { capture: true })
@@ -63,7 +65,7 @@ export function StartNowButton({
   if (!allowed || !workId) return null
   const clear = () => {
     setRefusal(null)
-    setError('')
+    setFailed(null)
   }
   const refocus = () => buttonRef.current?.focus({ preventScroll: true })
   const start = async () => {
@@ -76,7 +78,7 @@ export function StartNowButton({
       void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.work(slotKey) })
       void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.capacity })
     } catch (e) {
-      setError(e instanceof Error ? e.message : i18nT('sharedCrew.start_now_failed'))
+      setFailed({ report: reportForError(e) })
     } finally {
       setBusy(false)
     }
@@ -85,6 +87,7 @@ export function StartNowButton({
   const notice = feedback && (
     <ErrorNotice
       message={feedback}
+      report={refusal ? undefined : failed?.report}
       variant="inline"
       askAgent
       onDismiss={feedbackOverlay ? () => { clear(); refocus() } : undefined}
@@ -124,7 +127,7 @@ export function StartNowButton({
             align="start"
             side="bottom"
             collisionPadding={8}
-            className="w-64 max-w-[calc(100vw-2rem)]"
+            className="w-80 max-w-[calc(100vw-2rem)]"
             data-testid="start-now-feedback"
             onOpenAutoFocus={e => e.preventDefault()}
             onCloseAutoFocus={e => e.preventDefault()}

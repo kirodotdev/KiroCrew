@@ -1096,7 +1096,14 @@ class TestTerminalWsIntegration:
                 # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing mock pid moved verbatim; the process double is never signalled
                 self.pid = 4321
                 self._alive = True
-                self._reads = iter((b"PS> ", b""))
+                # A PowerShell argv carries the ready marker its -Command writes after
+                # the profile; the fake writes it after the prompt, as PowerShell does.
+                token = next((a for a in argv if "KiroCrewReady;" in a), "")
+                marker = b""
+                if token:
+                    word = token.split("KiroCrewReady;", 1)[1].split("'", 1)[0]
+                    marker = b"\x1b]697;KiroCrewReady;" + word.encode() + b"\x07"
+                self._reads = iter((b"PS> " + marker, b""))
 
             def read(self, size=4096):
                 return next(self._reads)  # prompt, then EOF
@@ -1134,7 +1141,7 @@ class TestTerminalWsIntegration:
                 assert replayed.type == web.WSMsgType.TEXT
                 assert json.loads(replayed.data) == {"type": "replayed"}
                 assert prompt.type == web.WSMsgType.BINARY
-                assert prompt.data == b"PS> "
+                assert prompt.data.startswith(b"PS> ")
                 assert ready.type == web.WSMsgType.TEXT
                 frame = json.loads(ready.data)
                 assert frame["type"] == "ready"

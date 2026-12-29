@@ -28,8 +28,8 @@ from kiro_crew.computer_use.app_identity import (
 from kiro_crew.computer_use.types import AppRef, PolicyConfig
 
 _PROMPT_REFUSAL = (
-    "'{app}' is a blocked target for computer use (it asks the operator to grant a "
-    "permission or sign in as an administrator)."
+    "'{app}' is a blocked target for computer use (it matches the built-in list of "
+    "system sign-in and permission prompt programs)."
 )
 
 
