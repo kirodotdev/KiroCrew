@@ -1016,7 +1016,7 @@
         "lines_other": "{{count}} satır",
         "loading": "yükleniyor…",
         "no_source_captured_for_this_run": "Bu çalıştırma için kaynak kaydedilmedi.",
-        "rerun_failed": "Yeniden çalıştırma başlamadı (kod {{status}}). Tekrar denemek için Düzenlemelerle yeniden çalıştır'a basın.",
+        "rerun_failed": "Yeniden çalıştırma başarısız: {{status}}",
         "rerun_with_edits": "Düzenlemelerle yeniden çalıştır",
         "rerunning": "Yeniden çalıştırılıyor…",
         "started_run": "Çalıştırma başlatıldı",
@@ -1248,7 +1248,7 @@
       "files_could_not_be_read": "Dosyalar okunamadı",
       "found_count_one": "{{count}} bulundu",
       "found_count_other": "{{count}} bulundu",
-      "found_setup_but_could_not_read_it": "{{productName}}, {{sources}} kaynağındaki dosyaları okuyamadı. Yeniden dene'ye basın veya ajana nedenini sorun.",
+      "found_setup_but_could_not_read_it": "{{productName}}, {{sources}} kaynağındaki dosyaları okuyamadı. Yeniden dene'ye basın.",
       "found_setup_kirocrew_could_not_read": "Bulunan ancak {{productName}} tarafından okunamayan kurulum",
       "import_agent_setup": "Ajan kurulumunu içe aktar",
       "import_all_your_supported_work_or_handpick_what": "Desteklenen tüm çalışmalarınızı içe aktarın veya taşınacakları tek tek seçin.",
@@ -5048,7 +5048,7 @@
       "adding_2": "Ekleniyor…",
       "already_in_library": "Zaten Kitaplık'ta",
       "artifact_status_failed": "Bu dosyanın yapıt olup olmadığı denetlenemedi.",
-      "binary_file_cannot_be_added": "Yapıtlara yalnızca metin dosyaları eklenebilir.",
+      "binary_file_cannot_be_added": "Bu dosya metin değil. Yapıtlara eklenemez.",
       "cancel": "İptal",
       "cancel_discard_unsaved_edits": "İptal — kaydedilmemiş düzenlemeleri at",
       "cannot_read_file": "Dosya okunamıyor",
@@ -5368,7 +5368,7 @@
     "modelEffortDropdown": {
       "default_for_agent": "<agent/> ajanına sabitlendi",
       "filter_models": "Modelleri filtrele",
-      "harness_models_failed": "{{harness}} modelleri yüklenemedi. Görmek için Yeniden dene'ye basın veya “auto” seçeneğini koruyun.",
+      "harness_models_failed": "{{harness}} modelleri yüklenemedi. Görmek için Yeniden dene'ye basın.",
       "manage_in_settings": "Ayarlar bölümünde yönet",
       "manage_visible_models": "Görünen modelleri yönet",
       "model_list": "Model listesi",
@@ -6995,6 +6995,7 @@
       "search": "Ara",
       "search_everywhere": "Her Yerde Ara",
       "show_or_focus_the_kiro_crew_window": "{{productName}} penceresini göster veya odakla",
+      "split_view_read_failed": "Bölünmüş Görünüm ayarı okunamadığı için Bölünmüş Görünüm kısayolu burada listelenmiyor.",
       "terminal_focus_only": "Yalnızca odaklanmış bir terminalde",
       "unset": "Ayarlanmadı",
       "use_ctrl_not_option_for_chat_1_9": "1–9 arası sohbetler için ⌃ Ctrl kullanın (⌥ Option değil)",
@@ -13310,6 +13311,10 @@
       "keep_sign_in_how": "Düğmeyle {{productName}} oturum açma ayarını açın ve etkin olduğundan emin olun.",
       "run_on_kiro_agent_how": "Ayarlar → {{tab}} bölümünde Kiro Agent seçeneğini belirleyin.",
       "google_client_how": "“{{type}}” türünü seçin, her adresi “{{field}}” altına ekleyin ve “{{option}}” kutusunu işaretleyin."
+    },
+    "connectPage": {
+      "no_handler": "{{productName}} uygulamasının bu sürümü bu bağlantıyı açamıyor. {{productName}} uygulamasını güncelleyin, ardından bağlantıyı yeniden açın.",
+      "link_used": "Bu bağlantı kurma bağlantısı zaten kullanılmış veya eksik. Bağlantıyı, onu gönderen uygulamadan yeniden açın."
     },
     "contextBreakdown": {
       "axis_turn_n": "Tur {{n}}",
@@ -21771,6 +21776,7 @@
         "woke": "Son mesaj: {{when}}",
         "last_check_failed": "Son kontrol başarısız oldu",
         "paused_needs_access": "Oturum açmanız veya izin vermeniz gerekiyor",
+        "paused_program_missing": "İhtiyaç duyduğu bir program eksik veya çalıştırılamıyor",
         "paused_target_gone": "Sohbeti, Bot'u veya ajanı artık yok",
         "paused_by_hand": "Elle duraklatıldı",
         "paused_after_failures": "Hatalardan sonra duraklatıldı",

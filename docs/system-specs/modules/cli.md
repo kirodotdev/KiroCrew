@@ -584,6 +584,12 @@ permission -- `unreadable_entry` -- or a component tree a sandboxed run cannot s
 `masked_by_sandbox`) with its reason, so an incomplete archive says so in its own record
 instead of only in the console output of whoever ran the command.
 
+The `📋 Snapshot info:` lines a restore prints count `Workspace files`, `Skills`,
+`Plan memory files` and `Named memory stores` from the extracted bundle, never from
+its manifest's `contents`, so a hand-built or edited bundle shows what it holds. The
+export writes those manifest counts with the same rule
+(`snapshot_archive._count_bundle_trees`), so a bundle it wrote prints the same numbers.
+
 `masked_by_sandbox` is recorded when the snapshot runs inside Kiro Crew's own sandbox
 (`sandbox_launch_mark.launched_in_sandbox()`: a command cron, which always runs in the
 `cc` tier, or an agent's shell) and a selected tree is, or sits under, an entry of
@@ -3197,7 +3203,9 @@ Without `--expect-pid` the command is unchanged:
 3. `_is_kirocrew_process(pid)` verifies it's a Kiro Crew process from its arguments:
    `platform_compat.process_argv(pid)` on Linux (`/proc/<pid>/cmdline` split on its
    NULs) and macOS (`KERN_PROCARGS2`, same user or root only), and on Windows the
-   `Win32_Process.CommandLine` string from `process_command_line(pid)`, split by the
+   command-line string from `process_command_line(pid)` (`NtQueryInformationProcess`
+   through `windows_command_line`, then `Win32_Process.CommandLine` when that read
+   fails: WMI answers `""` for a standard user's own processes in an SSH logon), split by the
    Microsoft C runtime's argv rules (`port_resolution._windows_argv`). The Windows venv
    `kirocrew.exe` re-execs `python.exe`, so the match is on the arguments
    (`-m kiro_crew gateway` / `\Scripts\kirocrew.exe gateway`), not the image name.
@@ -3645,8 +3653,10 @@ Without `--when-idle`, `restart` behaves as below.
        empty one (a zombie) is a failed read.
      - macOS: the `KERN_PROCARGS2` vector (`darwin_process_argv`), in process, with
        no external tool; the kernel answers it for the same user or for root.
-     - Windows: the `Win32_Process.CommandLine` string from the system PowerShell
-       (`process_command_line`, 10-second timeout), split with `shlex` in non-POSIX
+     - Windows: the command-line string from `process_command_line`: first
+       `NtQueryInformationProcess` in process (`windows_command_line`), then the
+       `Win32_Process.CommandLine` string from the system PowerShell (10-second
+       timeout) when that read fails, split with `shlex` in non-POSIX
        mode, the way `kirocrew stop` splits a listener's command line. The pid
        usually comes from the run record, because the lock hides the stamp. A
        read that answers `""` logs `process command line unread: pid=<pid>

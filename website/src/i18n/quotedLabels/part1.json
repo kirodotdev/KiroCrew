@@ -4,13 +4,6 @@
     "label": "components.workspaceTree.folder_listing_retry"
   },
   {
-    "message": "apps.workflows.workflowSourcePanel.rerun_failed",
-    "label": "apps.workflows.workflowSourcePanel.rerun_with_edits",
-    "exempt": [
-      "hi"
-    ]
-  },
-  {
     "message": "components.agentImportFlow.found_setup_but_could_not_read_it",
     "label": "components.agentImportFlow.try_again",
     "exempt": [
