@@ -9467,7 +9467,9 @@ command would ask again. The base choice is stored for each program, so it goes 
 every program is refused: `git status && ./build.sh` still offers it. The question reads no
 program file, since nobody has answered the card yet. A command without the exact choice
 reaches the page as `shown_command`, never as `full_command`, which a client may read as the
-offer. A channel card keeps its choices and says that the agent will ask again.
+offer. Where the environment refuses every name grant (`name_grant.environment_refuses`, for
+example a login that exports a shell function), the card offers neither of them, nor
+read-only commands. A channel card keeps its choices and says that the agent will ask again.
 
 Trust patterns are stored per-slot as session-scoped fnmatch globs
 (`slot._trusted_patterns`). For shell tools, both halves of the decision use the
