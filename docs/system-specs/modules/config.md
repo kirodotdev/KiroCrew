@@ -2579,7 +2579,9 @@ is silent too on a field holding its own schema default (`_is_own_default`,
 which never equates a bool with a number): that value behaves exactly as an
 absent key, and the default-config writer serializes every field, so a config
 Kiro Crew has just created carries `agent.provider: "acp"` and the
-loader would otherwise warn about its own write on the first launch. For
+loader would otherwise warn about its own write on the first launch. A saved
+`agent.kas_bundle` is not announced either (`_IGNORED_AND_SELF_WRITTEN`): it changes
+nothing, and earlier builds wrote it themselves with an API key. For
 each populated field, `validation` warns once per process for each distinct
 `repr(value)`. It stores only a SHA-256 digest of that representation in the
 warning registry, so configured credentials do not stay there as raw text. A

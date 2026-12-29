@@ -130,7 +130,7 @@ before its next turn.
 
 **Signing in with a Kiro API key.** To set a key up, the machine owner can press
 **Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
-`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`KIRO_API_KEY` to the data home's `.env` and turns on
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
 again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
 has no key field: its **Use this key** button turns the same settings on for that
