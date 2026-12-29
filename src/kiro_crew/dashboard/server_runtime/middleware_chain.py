@@ -154,7 +154,7 @@ def _install_dashboard_middlewares(
 
     The order is a security contract: route latency outermost, then the relay-path
     header rule, the client-sent relay-header strip just inside it, the entry gate,
-    the deny-audit
+    the trusted-front layer (only when that port is configured), the deny-audit
     boundary outer to every barrier that can refuse, the app web origin router, the
     host canonicalization, the ``Host`` barrier, the header policy, CSRF, token
     auth, the redaction audience, the SEL request audit and the per-slot ownership
@@ -163,6 +163,8 @@ def _install_dashboard_middlewares(
     their gates after it. The barriers are built by the entrypoint from the shared
     factories; the layers only this chain uses are built here.
     """
+
+    from kiro_crew.invalid_name import InvalidNameError
 
     # No-cache: prevents Chrome from caching stale assets
     @web.middleware  # type: ignore[misc]
@@ -183,14 +185,27 @@ def _install_dashboard_middlewares(
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
     # frontend translates, instead of a generic 500. And it answers a method a
-    # routed Crew API path does not serve with that API's own 405.
+    # routed Crew API path does not serve with that API's own 405. And it answers a
+    # name that cannot be one (a NUL, a separator, ``..``) with a 400: the code that
+    # builds the path refuses it with ``InvalidNameError``, and a NUL is refused here,
+    # because the file calls it reaches raise a plain ValueError for it. The free-form
+    # ``path`` of an app's own pages is left to its handler.
     @web.middleware  # type: ignore[misc]
     async def spa_fallback(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
         try:
+            if request.path.startswith("/api/") and any(
+                "\x00" in value for key, value in request.match_info.items() if key != "path"
+            ):
+                raise InvalidNameError("a name in the address holds a NUL byte")
             return await handler(request)  # type: ignore[operator]
+        except InvalidNameError as exc:
+            logger.info("invalid name in the address: %r", request.path)
+            return web.json_response(
+                {"error": "not a valid name in the address", "code": exc.code}, status=400
+            )
         except web.HTTPNotFound:
             from kiro_crew.dashboard.headless import HEADLESS_KEY
 
@@ -280,6 +295,7 @@ def _install_dashboard_middlewares(
     from kiro_crew.dashboard.crew_api_contract_refusals import contract_refusals_middleware
     from kiro_crew.dashboard.entry_gate import entry_gate_middleware
     from kiro_crew.dashboard.headless import HEADLESS_KEY, api_only_middleware
+    from kiro_crew.dashboard.origin import TRUSTED_FRONT_APP_KEY
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
     from kiro_crew.dashboard.shared_turn import (
         shared_turn_arrival_middleware,
@@ -288,6 +304,18 @@ def _install_dashboard_middlewares(
 
     # Read now, after the boot's adoption pass, not at import (see the helper).
     strict_internal_paths = _strict_internal_api_paths()
+    # The trusted-front layer (dashboard/trusted_front.py) exists only when the start
+    # put that port's gate holder on the app. With the feature off its module is not
+    # imported and the chain is the one below without it
+    # (no-new-work-on-gateway-boot-path).
+    trusted_front_ref = app.get(TRUSTED_FRONT_APP_KEY)
+    trusted_front_layers: list[Any] = []
+    if trusted_front_ref is not None:
+        from kiro_crew.dashboard.trusted_front import trusted_front_middleware
+
+        trusted_front_layers.append(
+            trusted_front_middleware(strict_internal_paths=strict_internal_paths)
+        )
     # Explicit middleware ordering — self-documenting and immune to future insertions
     app.middlewares[:] = [
         # Outermost: privacy-safe per-route latency. Times the FULL
@@ -331,11 +359,16 @@ def _install_dashboard_middlewares(
         # origin routers and every barrier inside them, so each sees the request as
         # forwarded and none serves another origin on this port.
         entry_gate_middleware,
+        # The trusted-front port, at the entry gate's position for the same reason: a
+        # request that arrived on it is marked, given a peer that is no address and
+        # narrowed before the deny-audit boundary, the web origin routers and every
+        # barrier inside them read it.
+        *trusted_front_layers,
         # Outer to every barrier that can refuse, so a pre-audit 403 is recorded
         # by POSITION rather than by each deny site remembering to. Inner to the
         # latency middleware, the card turn mark, the shared-user arrival record, the
-        # error shape of the two chat POSTs, the two relay-header layers and the entry
-        # gate only, which keeps the
+        # error shape of the two chat POSTs, the two relay-header layers, the entry
+        # gate and the trusted-front layer only, which keeps the
         # latency layer's "times the FULL in-gateway handling" contract intact.
         deny_audit_middleware,
         # Inner to the deny-audit boundary and outer to the host canonicalization
@@ -370,6 +403,7 @@ def _install_dashboard_middlewares(
             tailnet_trust=tailnet_trust,
             tailnet_direct=tailnet_direct,
             ssm_gate=ssm_gate,
+            trusted_front=trusted_front_ref,
         ),
         # Right after token auth, whose claims it reads: a request the owner does not
         # alone read runs its handler with every credential pass in full, whatever the

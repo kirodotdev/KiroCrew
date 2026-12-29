@@ -11,13 +11,13 @@ const path = require("path");
 
 const { createPortHolders } = require("../runtime/gateway/port-holders");
 
-function holders(execFile) {
+function holders(execFile, platform = "linux") {
   return createPortHolders({
     fs: {},
     os,
     path,
     execFile,
-    processObj: { platform: "linux", getuid: () => 1000 },
+    processObj: { platform, getuid: () => 1000 },
     dirname: "/virtual",
     isWindows: false,
     log: () => {},
@@ -42,9 +42,9 @@ test("lsofListenPids rejects when lsof is killed at its timeout", async () => {
   await assert.rejects(lsofListenPids(5476));
 });
 
-// The mint's proof is put about our own process first: lsof answers for one pid
-// several times faster than for all of them, and that pid alone settles it.
-function mintProof(answers) {
+// On macOS the mint's proof is put about our own process first: lsof answers for
+// one pid several times faster than for all of them, and that pid alone settles it.
+function mintProof(answers, platform = "darwin") {
   const asked = [];
   const { mintPortPids } = holders((_file, args, _options, callback) => {
     const scoped = args.includes("-p");
@@ -52,7 +52,7 @@ function mintProof(answers) {
     const answer = scoped ? answers.own : answers.all;
     if (answer instanceof Error) callback(answer, "", "");
     else callback(null, answer, "");
-  });
+  }, platform);
   return { asked, proof: () => mintPortPids(5476, 1234) };
 }
 
@@ -76,6 +76,15 @@ test("mintPortPids could not establish the listener when lsof cannot run", async
   assert.strictEqual(await mintProof({ own: missing, all: "1234\n" }).proof(), null);
   assert.strictEqual(await mintProof({ own: "", all: missing }).proof(), null);
   assert.strictEqual(await mintProof({ own: "", all: "" }).proof(), null);
+});
+
+// `lsof -p` gets no answer on Linux when the open-file limit is unbounded, and
+// its timeout leaves a child of lsof running.
+test("mintPortPids never asks the one-process question on Linux", async () => {
+  const timedOut = Object.assign(new Error("Command failed"), { code: null, killed: true, signal: "SIGTERM" });
+  const { asked, proof } = mintProof({ own: timedOut, all: "1234\n" }, "linux");
+  assert.deepStrictEqual(await proof(), [1234]);
+  assert.deepStrictEqual(asked, ["-nP -iTCP:5476 -sTCP:LISTEN -t"]);
 });
 
 // Recovery cannot ask a missing lsof who holds the port, so a real bind

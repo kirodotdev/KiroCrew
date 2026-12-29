@@ -117,8 +117,8 @@ async def _steer_repeat_loop_notice(client: Any, notice: str, slot: Any = None) 
     :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
     it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
     a recovery continuation. Crew writes the text, so it goes as automation.
-    A notice that names the call (the repeat-loop warning) passes *slot*: that turn
-    stops being a Bot's own check-in before it goes. Lessons and pinned memory are
+    A notice that names the call (the repeat-loop warning, the shell parse hint)
+    passes *slot*: that turn stops being a Bot's own check-in before it goes. Lessons and pinned memory are
     content the turn's own prompt carried, so they pass none.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):

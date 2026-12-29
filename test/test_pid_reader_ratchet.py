@@ -180,6 +180,7 @@ _BASELINE: dict[str, tuple[int, int]] = {
     "acp/runtime_tree_kill.py": (4, 0),
     "acp/session_provider.py": (3, 0),
     "acp/session_provider_context.py": (1, 0),
+    "acp/tool_commands.py": (0, 1),
     "connections/mint.py": (2, 1),
     "connections/mint_kas.py": (0, 4),
     "dashboard/chat_turn/mcp_session.py": (2, 0),

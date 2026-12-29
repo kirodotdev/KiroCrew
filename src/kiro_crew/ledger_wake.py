@@ -36,7 +36,8 @@ from typing import Any
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
-from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.worker_ended import ASK_FIRST
 
 logger = logging.getLogger(__name__)
 
@@ -538,13 +539,14 @@ def previous_report(events: list[Any], index: int) -> Any:
     are things the conductor already knows, so a worker saying the same wait on
     either side of one has still said nothing new. A ``bind`` ends the search: it
     starts a new worker's run (a bind needs a released item), and that worker's first
-    wait is news even when the worker before it said the same.
+    wait is news even when the worker before it said the same. So does a person's answer
+    to the approval the worker waited on: a wait after it is a new one.
     """
     for prior in reversed(events[:index]):
         kind = (getattr(prior, "kind", "") or "").strip()
         if kind in WORKER_EVENT_KINDS:
             return prior
-        if kind == "bind":
+        if kind == "bind" or getattr(prior, "text", "") == APPROVAL_ANSWERED_TEXT:
             return None
     return None
 
@@ -1016,6 +1018,7 @@ def stall_brief(
     status: str | None,
     closed: bool = False,
     background_launch_secs: float | None = None,
+    ended_by_person: str = "",
 ) -> str:
     """Text for a SILENCE wake, marked as such.
 
@@ -1032,17 +1035,19 @@ def stall_brief(
     running: the harness reports no end. Text only; it never decides whether this
     wake fires.
 
+    *ended_by_person* is ``stopped_by=person`` or ``closed_by=person``
+    (:mod:`kiro_crew.worker_ended`): the silence is that person's choice, so the wake
+    tells the conductor to ask before it sends the work again.
+
     Structural only, for the reason :func:`wake_brief` gives. The launch's own
     description is left out for the same reason: it is the command the worker ran.
     """
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
-    if closed:
-        return f"{text} worker=closed"
-    text = f"{text} worker=idle"
-    if background_launch_secs is not None and math.isfinite(background_launch_secs):
+    text = f"{text} worker={'closed' if closed else 'idle'}"
+    if not closed and background_launch_secs is not None and math.isfinite(background_launch_secs):
         minutes = max(0, int(background_launch_secs // 60))
         text = f"{text} background_launched={minutes}m_ago"
-    return text
+    return f"{text} {ended_by_person} {ASK_FIRST}" if ended_by_person else text
 
 
 def deliverable_brief(

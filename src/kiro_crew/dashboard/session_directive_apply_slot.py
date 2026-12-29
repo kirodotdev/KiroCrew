@@ -43,6 +43,18 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.sandbox import voice_runtime_workspace_conflict
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
+    def _jobs_refusal() -> str:
+        """Why the project cannot change now: the next message's restart would stop a job."""
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        jobs = provider_running_jobs(state.sessions.get_provider(effective_session_key(slot)))
+        if not jobs:
+            return ""
+        return (
+            f"Error: {jobs} background job(s) run in this chat, and changing the project would "
+            "stop them. Nothing changed. Wait for them to end or stop them, then try again."
+        )
+
     clear = bool(args.get("clear"))
     # Kept as given, like the project route: a folder name can end in a space.
     project = str(args.get("project") or "")
@@ -50,6 +62,8 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
+        if old_project and (jobs_refusal := _jobs_refusal()):
+            return jobs_refusal
         try:
             await state.sessions.aprepare_cwd_clear()
         except Exception:
@@ -123,6 +137,8 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     overlap = await asyncio.to_thread(voice_runtime_workspace_conflict, rp, backend=spawn_backend)
     if overlap is not None:
         return f"Error: {overlap}"
+    if rp != old_project and (jobs_refusal := _jobs_refusal()):
+        return jobs_refusal
     slot.project = rp
     if rp != old_project:
         slot._dirty = True

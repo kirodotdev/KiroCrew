@@ -7,6 +7,7 @@ sender was cut off, and nothing runs it later.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -28,10 +29,13 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     CRON_NOTIFICATION_KIND,
 )
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.dashboard.slot_queue_repository import MAX_DURABLE_QUEUE_BYTES
 from kiro_crew.dashboard.slot_registry import SlotRegistry
 from kiro_crew.dashboard.state import _load_notifications, _rewrite_notifications
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT
 from kiro_crew.notifications.bus import _MAX_BODY_LEN, payload_from_legacy
+from kiro_crew.portable_events import worker
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -426,6 +430,127 @@ async def test_the_inbox_leaves_a_message_alone_until_the_close_has_rung(desk, l
     assert await inbox._dispatch(slot.key) is True
     assert waiting(inbox, slot) == 0
     assert len(desk.agent.prompts) == 1
+    assert _bell(desk.state) == ["build-8 failed"]
+
+
+async def test_every_message_the_inbox_keeps_for_a_closed_chat_rings_once(desk, life):
+    """Only one waits in the chat's own queue; the inbox tells the others itself."""
+    texts = ["build-8 failed", "build-9 failed", "build-10 failed"]
+    slot, _, inbox = await busy_chat(desk, life, *texts)
+
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    await async_wait_until(lambda: not waiting(inbox, slot))
+
+    assert _bell(desk.state) == _bell_on_disk() == texts
+    await _restarted(desk, life, slot)
+    assert _bell(desk.state) == texts
+    assert len(desk.agent.prompts) == 1
+
+
+async def test_the_inbox_keeps_a_closed_chats_message_until_the_bell_is_written(
+    desk, life, monkeypatch
+):
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    assert await inbox._dispatch(slot.key) is True
+    bell = desk.state._notification_coordinator
+    write = bell._rewrite_all
+    monkeypatch.setattr(bell, "_rewrite_all", lambda _rows: False)
+
+    assert await inbox._dispatch(slot.key) is False
+    assert waiting(inbox, slot) == 1
+    monkeypatch.setattr(bell, "_rewrite_all", write)
+    assert await inbox._dispatch(slot.key) is True
+
+    assert waiting(inbox, slot) == 0
+    assert _bell(desk.state) == _bell_on_disk() == ["build-8 failed", "build-9 failed"]
+
+
+async def test_the_inbox_rings_nothing_for_a_deleted_chat(desk, life):
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    desk.state.conversation_log._path(slot_history_key(slot)).unlink()
+    assert await inbox._dispatch(slot.key) is True
+    assert await inbox._dispatch(slot.key) is True
+
+    assert waiting(inbox, slot) == 0
+    assert _bell(desk.state) == ["build-8 failed"]
+
+
+def _raise_unreadable(*_args, **_kwargs):
+    raise PermissionError("the file is held")
+
+
+@pytest.mark.parametrize(
+    ("fault", "rows"),
+    [
+        ("unreadable once", "first line only"),
+        ("unreadable once", "rows too"),
+        ("blank first line", ""),
+        ("damaged first line", ""),
+    ],
+)
+async def test_the_inbox_keeps_a_message_while_the_chats_file_does_not_say_closed(
+    desk, life, monkeypatch, fault, rows
+):
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    assert await inbox._dispatch(slot.key) is True
+    log = desk.state.conversation_log
+    path = log._path(slot_history_key(slot))
+    port = inbox._store.for_account(webhook_inbox.ACCOUNT_PREFIX + slot.key)
+    with monkeypatch.context() as patch:
+        if fault == "unreadable once":
+            unreadable = ({}, METADATA_LINE_TRANSIENT)
+            patch.setattr(log, "_read_metadata_state", lambda _key: unreadable)
+            if rows == "rows too":
+                patch.setattr(log, "read_newest_first", _raise_unreadable)
+        else:
+            first = b"\n" if fault == "blank first line" else b"{broken\n"
+            path.write_bytes(first + path.read_bytes().split(b"\n", 1)[1])
+        for _ in range(worker.MAX_TRIES + 1):
+            await inbox._dispatch(slot.key)
+
+    assert _bell(desk.state) == ["build-8 failed"]
+    [box] = port.backlog()["inboxes"]
+    if fault == "unreadable once":
+        # No failed delivery is counted, so it is told as soon as the file can be read.
+        assert (box["waiting"], box["parked"]) == (1, 0)
+        assert await inbox._dispatch(slot.key) is True
+        assert _bell(desk.state) == ["build-8 failed", "build-9 failed"]
+    else:
+        assert (box["waiting"], box["parked"]) == (0, 1)
+
+
+async def test_a_message_the_chat_already_took_does_not_ring_after_its_close(
+    desk, life, monkeypatch
+):
+    """Its inbox entry outlived the turn: the acknowledgement was lost before a restart."""
+    slot, _, inbox = await busy_chat(desk, life, "build-8 failed", "build-9 failed")
+    await _stop_looking(inbox, slot)
+    await chat_handlers.close_slot(desk.state, slot, slot.key)
+    assert await inbox._dispatch(slot.key) is True
+    ids = []
+
+    async def look(_slot_key, message):
+        ids.append(message.event["id"])
+        return worker.NotNow("only looked at")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox, "_receive", look)
+        await inbox._dispatch(slot.key)
+    [left] = ids
+    log = desk.state.conversation_log
+    with open(log._path(slot_history_key(slot)), "a", encoding="utf-8") as f:
+        row = {"role": "inject", "content": "build-9 failed", "meta": {DELIVERY_ID_META_KEY: left}}
+        f.write(json.dumps(row) + "\n")
+
+    assert await inbox._dispatch(slot.key) is True
+
+    assert waiting(inbox, slot) == 0
     assert _bell(desk.state) == ["build-8 failed"]
 
 

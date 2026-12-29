@@ -105,6 +105,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew import agent_scratch_users, platform_compat
+from kiro_crew.agent_scratch_errors import (  # noqa: F401 - callers read both here
+    ScratchBoundaryError,
+    SharedScratchJoinError,
+)
 from kiro_crew.agent_scratch_tool_caches import rebuilt_output
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import (
@@ -269,40 +273,6 @@ _CAN_CAP_LOGS = (
 )
 
 
-class ScratchBoundaryError(Exception):
-    """A scratch path is a link, so writing through it would leave the boundary.
-
-    Deliberately NOT an ``OSError``. Every write site here carries an ``except
-    OSError`` branch meaning "the write did not happen, and the grace-window
-    rule covers an unowned dir", and a planted link is not a failed write, so
-    it must not read as one.
-
-    The same event has two right answers, which is why the two raise sites are
-    handled differently:
-
-    * from :func:`allocate_scratch` no child exists yet, and scratch is hygiene
-      rather than a spawn prerequisite -- the spawners catch this beside
-      ``OSError`` and spawn with inherited temp.
-    * from :func:`record_owner` a child is already LIVE and is aiming an
-      unsandboxed gateway write at a path of its own choosing -- the spawners'
-      live-process guard reaps it, which stops the attempt instead of declining
-      one write of it.
-    """
-
-
-class SharedScratchJoinError(ScratchBoundaryError):
-    """A live process could not JOIN the owner marker of a tree it INHERITED.
-
-    Raised by the spawners at their :func:`adopt_owner` site only -- never for
-    the process's own directory -- so a caller that inherits on behalf of a
-    slot (``session_background.get_bg_session``) can tell "the inherited tree
-    is unjoinable" apart from "this process's own marker was tampered with":
-    the first is grounds to abandon the inherit and spawn again on a fresh
-    tree, the second says nothing about the inherited tree, which still holds
-    the sessions' staged work and must be kept for the next attempt.
-    """
-
-
 def scratch_root() -> Path:
     """The managed root: ``KIROCREW_SCRATCH_ROOT`` if set and safe, else
     ``<data home>/scratch``.
@@ -335,6 +305,26 @@ def scratch_root() -> Path:
     # pin is computed (see ``config.paths._resolve_scratch_root_override``); here we only
     # fall back to the guarded default root.
     return config_dir() / _SUBDIR
+
+
+def _refuse_unless_root_answers(root: Path) -> None:
+    """Refuse an allocation whose data home or *root* does not answer within the
+    sensitive-path resolver's bound, rather than hold its spawn on a hung share.
+
+    A hung data home raises :class:`~kiro_crew.sandbox_seals.SandboxCeilingUnsealable`, not
+    an ``OSError``: the spawn reads the data home again right after, so running without
+    scratch would only move the hang there. A hung *root* alone raises
+    :class:`TimeoutError`, so the allocation fails like a failed write and its spawn runs
+    with the inherited temp folder."""
+    # Call-time imports: the sandbox and security modules load after this one.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_paths_answer
+    from kiro_crew.sandbox_seals import SandboxCeilingUnsealable
+
+    refuse_unless_paths_answer([str(config_dir())])
+    try:
+        refuse_unless_paths_answer([str(root)])
+    except SandboxCeilingUnsealable as exc:
+        raise TimeoutError(str(exc)) from exc
 
 
 def _refuse_linked(path: Path, what: str) -> None:
@@ -535,7 +525,9 @@ def allocate_scratch(label: str) -> Path:
     and the failure propagates, degrading the spawn to inherited temp.
     :func:`record_owner` later replaces the provisional pid with the child's.
 
-    Raises :class:`ScratchBoundaryError` when the managed root is a link.
+    Raises :class:`ScratchBoundaryError` when the managed root is a link, and
+    :class:`~kiro_crew.sandbox_seals.SandboxCeilingUnsealable` when the data home does
+    not answer (:func:`_refuse_unless_root_answers`).
     """
     root = scratch_root()
     # Decide whether THIS root is a relocated override from ``root`` ALONE -- a single read of
@@ -548,6 +540,7 @@ def allocate_scratch(label: str) -> Path:
     # the pin's later state: any non-default root -- which only a relocated override produces --
     # always gets the owner/lock/writer checks, failing safe even if the pin changes again.
     is_relocated_root = root != config_dir() / _SUBDIR
+    _refuse_unless_root_answers(root)
     # Twice around the mkdir, which is both the step a pre-planted link
     # subverts and the moment one could win the race with the first check:
     # ``mkdir(parents=True, exist_ok=True)`` SUCCEEDS on a link to a directory,

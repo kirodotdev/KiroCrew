@@ -63,7 +63,7 @@ def _default_cli_socket_path() -> Path:
     if xdg:
         return Path(xdg) / _DEFAULT_SOCKET_SUBDIR / _DEFAULT_SOCKET_NAME
     home = os.environ.get("KIROCREW_HOME")
-    base = Path(home) if home else facade._config_dir()
+    base = Path(home).expanduser() if home else facade._config_dir()
     return base / "mcp-gateway" / _DEFAULT_SOCKET_NAME
 
 

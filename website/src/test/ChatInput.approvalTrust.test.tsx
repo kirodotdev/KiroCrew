@@ -172,6 +172,23 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedTrusted all tools until this chat ends')
   })
 
+  it('a command only its base grant covers is shown whole and offers no exact row', async () => {
+    // `./build.sh` refuses the exact grant every time; `git` still takes its own.
+    const state = stateWithApproval()
+    const meta = state.chat!.messages[1].meta!
+    delete meta.full_command
+    delete meta.trust_command_grantable
+    Object.assign(meta, { tool_input: '{"command":"git status && ./build.sh"}', shown_command: 'git status && ./build.sh', base_command: 'git,./build.sh', trust_base_grantable: '1' })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('git status && ./build.sh')
+    openTrust()
+    const rows = screen.getAllByRole('menuitem').map(rowLabel)
+    expect(rows).not.toContain('This exact command')
+    const base = rows.find(row => row?.startsWith('Any git'))
+    clickTrustRow(base!)
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledWith('slot-1', 'trust_base', expect.objectContaining({ request_id: 'ap-123', pattern: 'git *,./build.sh *' })))
+  })
+
   it('choosing a lifetime disarms the all-tools row', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()

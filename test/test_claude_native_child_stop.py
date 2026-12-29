@@ -705,7 +705,7 @@ async def test_the_turn_goes_on_and_puts_the_next_request_to_the_person(
     assert [c.args[0] for c in client.reject_tool.await_args_list] == ["req-1"]
     assert [c.args[0] for c in client.approve_tool.await_args_list] == ["req-2"]
     rows = [m["content"] for m in slot.messages if m.get("role") == "tool"]
-    assert any("touch made.txt (rejected — this call only)" in row for row in rows)
+    assert any("touch made.txt (stopped before an answer)" in row for row in rows)
     assert not any("touch other.txt (rejected" in row for row in rows)
     assert slot._approval_stopped == set() and slot._approval_futures == {}
     resolved = [

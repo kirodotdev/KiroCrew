@@ -331,6 +331,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        # The second attempt of a ``json_schema`` turn only asks for a call of a tool the
+        # re-run is not given. Deferred: that module's imports read this one.
+        from kiro_crew.dashboard import crew_api_structured_output as structured
+
+        _row_injected = (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        if _row_injected and msgs[u_idx].get("content") == structured.NUDGE:
+            return web.json_response(
+                {
+                    "error": "a reply to an automated message cannot be regenerated",
+                    "code": "automated_turn_reply",
+                },
+                status=400,
+            )
+
         # A reply the agent started answers no prompt, so re-running the prompt
         # before it would retire that reply, and any reply between them, for a
         # variant of only the newest one.
@@ -348,6 +362,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return refusal
 
         user_msg = msgs[u_idx].get("content", "")
+        if _row_injected and isinstance(user_msg, str):
+            user_msg = structured.without_instruction(user_msg)
         if not user_msg:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
@@ -721,8 +737,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
     # ``validation`` <-> ``artifacts`` cycle resolves only once something else
     # has pulled those in), so hoisting these two to module scope makes
     # ``import kiro_crew.dashboard.chat_regenerate`` fail on its own. Same reason
-    # ``session_control`` and ``handlers/core_config_models`` reach it this way.
+    # ``session_control`` and ``dashboard/core_config_models`` reach it this way.
     from kiro_crew.dashboard.chat_handlers import (
+        _background_jobs_response,
         _reauthorize_after_await,
         _subagents_attached_response,
     )
@@ -901,6 +918,14 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         )
         if attached is not None:
             return attached
+        # A background job of this conversation ends with it too. Only a turn starts one,
+        # and none runs here.
+        if state.sessions is not None:
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         # The probes awaited store reads: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):

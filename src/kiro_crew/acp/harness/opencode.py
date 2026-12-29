@@ -166,18 +166,20 @@ _OPENCODE_NPM_PACKAGE = "opencode-ai"
 OPENCODE_TESTED_RELEASE = f"{_OPENCODE_TESTED_MAJOR}.x"
 
 
-def opencode_wrong_major_version(opencode_bin: str) -> str:
+def opencode_wrong_major_version(opencode_bin: str) -> str | None:
     """The release an npm install *opencode_bin* runs when its major is not the tested one.
 
-    ``""`` when it is the tested major or its release cannot be read. Read from
-    ``opencode-ai``'s own ``package.json``, never by running the binary: the install
-    row is polled by the dashboard. A build with no manifest (the opencode.ai/install
-    script's binary) answers ``""``, and the launch's version gate still decides.
-    Blocking (small file reads).
+    ``""`` when it is the tested major, ``None`` when its release cannot be read. Read
+    from ``opencode-ai``'s own ``package.json``, never by running the binary: the
+    install row is polled by the dashboard. A build with no manifest (the
+    opencode.ai/install script's binary) answers ``None``, and the launch's version
+    gate still decides. Blocking (small file reads).
     """
     version = launch_mod._node_adapter_manifest_version([opencode_bin], _OPENCODE_NPM_PACKAGE)
-    major = _parse_opencode_major(version) if version else None
-    return version if major is not None and major != _OPENCODE_TESTED_MAJOR else ""
+    major = _parse_opencode_major(version)
+    if major is None:
+        return None
+    return version if major != _OPENCODE_TESTED_MAJOR else ""
 
 
 #: Deliberately NO cache on this answer. The binary resolution next door caches per
