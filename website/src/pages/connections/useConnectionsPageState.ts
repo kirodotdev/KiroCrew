@@ -186,8 +186,10 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
    *  turns into the failure or not-saved line. A Connect clicked here before that
    *  first read lands here too; its local wait owns the verdict, so the slug is just
    *  dropped. `null` until that first read succeeds: a failed read also counts as
-   *  fetched, and its empty data must not stand in for the feed's answer. */
-  const [reloadWaits, setReloadWaits] = useState<BySlug<true> | null>(null)
+   *  fetched, and its empty data must not stand in for the feed's answer. A local
+   *  wait handed to the feed after a refused read keeps its attempt here, so Cancel
+   *  still disposes that mint and takes away only the entry its Connect added. */
+  const [reloadWaits, setReloadWaits] = useState<BySlug<true | PendingConnect> | null>(null)
   /** The terminal mint rows (`slug:token:state`) a feed re-read was already asked for. */
   const rereadMintsRef = useRef(new Set<string>())
   useEffect(() => {
@@ -296,7 +298,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
       return before !== undefined && statusRead > before
     })
     if (!handedOff.length) return
-    setReloadWaits(current => ({ ...current, ...Object.fromEntries(handedOff.map(slug => [slug, true as const])) }))
+    setReloadWaits(current => ({ ...current, ...Object.fromEntries(handedOff.map(slug => [slug, locallyWaiting[slug]])) }))
     setLocallyWaiting(current => without(current, handedOff))
   }, [locallyWaiting, refusedMintReads, staleAfterRead, statusRead])
 
@@ -611,6 +613,11 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     probeRound,
     probeAll,
     locallyWaiting,
+    /** The attempt of a local wait handed to the status feed, until the feed ends it. */
+    handedOffAttempt: (slug: string) => {
+      const kept = reloadWaits?.[slug]
+      return typeof kept === 'object' ? kept : undefined
+    },
     oauthByServer,
     mintByServer,
     setLocallyWaiting,

@@ -219,7 +219,10 @@ It hands the wait to the status feed instead: once a status read that started
 after the refusal returns, the provider moves from the tab's local waits to the
 status-fed ones, so the status feed ends the wait when the sign-in ends. A 403
 hands over that provider; a stale 401 hands over every local wait. There is no
-cancel and no timer.
+cancel and no timer. The handed-over wait keeps its attempt (whether its Connect
+added the entry, and the row token) until the status feed ends it, so a Cancel
+pressed meanwhile still disposes that sign-in and takes away only the entry its
+Connect added.
 
 The MCP Servers row's sign-in (`McpRowSignIn`) polls the same GET. It ends its
 poll on the gate's refusal, while it waits for the link and while the link is
