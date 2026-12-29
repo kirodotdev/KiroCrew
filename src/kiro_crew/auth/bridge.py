@@ -60,16 +60,16 @@ def _usable(token: KasToken) -> bool:
 def vault_holds_identity(*, warn: bool = True) -> bool:
     """True when Crew's own vault is the sign-in: it stores an entry, usable or not.
 
-    The spawn-time question the KAS relay asks before choosing its auth owner
-    (:mod:`kiro_crew.acp.kas_host_auth`), also reported by ``kirocrew doctor``
-    and asked by the dashboard's usage poll. Answered by the shared sign-in
-    resolver's vault half (:func:`kiro_crew.lts_sign_in.vault_selection`), so it picks
-    the source the LTS checks pick: a vault entry means the vault and only
-    the vault; an empty vault means kiro-cli (``False``). A lapsed entry, or a vault
-    that cannot be read, is still ``True`` (fail closed): the spawn is Crew-owned
-    and its first token callback reports "not signed in", never a silent switch to
-    kiro-cli's account. Remove the Crew sign-in (``kirocrew kas logout``) to use
-    kiro-cli's. A workload-identity host (:mod:`kiro_crew.workload_identity`) is
+    Reported by ``kirocrew doctor`` and asked by the engine sign-in answer and the
+    dashboard's usage poll. Answered by the shared sign-in resolver's vault half
+    (:func:`kiro_crew.lts_sign_in.vault_selection`), so it picks the source the LTS
+    checks pick: a vault entry means the vault and only the vault; an empty vault
+    is ``False``. Neither answer hands a KAS spawn to kiro-cli's sign-in: the engine
+    is Crew-owned either way, and with an empty vault its first token callback
+    reports "sign in" (only ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``
+    makes that spawn sign in by itself). A lapsed entry, or a vault that cannot be
+    read, is still ``True`` (fail closed): its first token callback reports "not
+    signed in". A workload-identity host (:mod:`kiro_crew.workload_identity`) is
     ``True`` without a read. A plain store read -- no refresh, no network -- that
     never raises.
     Blocking file IO -- call off the loop.
@@ -500,7 +500,7 @@ def describe_vault_identity() -> str | None:
     renew = "refresh token present" if token.refresh_token else "no refresh token"
     lapse = token.client_secret_expires_at
     lapsed_on = ""
-    if isinstance(lapse, int) and lapse <= now.timestamp():
+    if isinstance(lapse, int) and token.registration_lapsed():
         # SSO-OIDC refuses a refresh past this date with a bare invalid_client.
         lapsed_on = datetime.fromtimestamp(lapse, timezone.utc).date().isoformat()
         renew += f", client registration expired on {lapsed_on}"
