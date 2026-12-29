@@ -342,6 +342,19 @@ async def memory_ready_for_drain(state: Any) -> bool:
     return True
 
 
+async def continues_first(state: Any, slot: Any) -> bool:
+    """Whether the turn a pause stopped on *slot* is continued before its queue runs.
+
+    A pause that lands while that turn's retry waits for the old session's teardown
+    revokes the retry as any Stop does, so the retry is dropped here: left at the head,
+    the drain would drop it and start what queued behind it instead of the stopped turn.
+    """
+    from kiro_crew.dashboard import chat_runner
+
+    await chat_runner._drop_revoked_replays(state, slot)
+    return not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot)
+
+
 async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False) -> str:
     """Start *slot*'s next queued turn under its lock, as an idle drain does.
 
@@ -477,8 +490,8 @@ async def _hand_back(
     if state.get_slot(key) is not slot:
         return "closed"
     try:
+        continue_first = stopped and await continues_first(state, slot)
         restored = _queue_is_restored(slot)
-        continue_first = stopped and not restored and crew_pause.only_automatic_queued(slot)
         if slot.queue_depth and (stopped or not restored) and not continue_first:
             # What the person queued while paused runs first; it carries the thread on.
             # A member the pause stopped sends its first restored card too.

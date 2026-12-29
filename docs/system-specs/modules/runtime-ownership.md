@@ -664,7 +664,9 @@ went down on its own SIGTERM ran its own cleanup, so the record is only dropped.
 The tree is read at a `tool_call` frame, at a `tool_call_update` that carries a
 `status`, and at short follow-ups after each, so a command spawned and orphaned
 inside one gap is still missed. Linux only, as the vouch is. Pinned by
-`test_acp_runtime_tool_commands.py` (#61186).
+`test_acp_runtime_tool_commands.py` (#61186). The chat's automatic retry is queued
+before this wait, and a Stop pressed during it cancels the retry
+([error-handling](../common/error-handling.md)).
 
 ## Reconciliation: the kernel against the registry
 
