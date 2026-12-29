@@ -11,7 +11,9 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import KiroPrerequisiteGate from '../components/KiroPrerequisiteGate'
 import { ThemeProvider } from '../hooks/useTheme'
 import { recallActivePane, rememberActivePane } from '../lib/activePaneMemory'
+import { applyShortList } from '../store/dashboard/shortList'
 import { setActiveId } from '../store/instancesSlice'
+import type { ChatSlot } from '../types'
 import { createTestStore, renderWithProviders } from './helpers'
 
 vi.mock('../api/client', async () => ({
@@ -81,6 +83,46 @@ describe('KiroPrerequisiteGate way to Settings', () => {
     expect(screen.getByTestId('app-at')).toBeVisible()
     expect(screen.getByTestId('chapter')).toHaveTextContent('false')
     expect(screen.queryByTestId('setup-settings-exit')).toBeNull()
+  })
+
+  describe('before setup is decided', () => {
+    let answer!: (value: ReturnType<typeof status>) => void
+    const homeInUse = () => {
+      const store = createTestStore()
+      store.dispatch(applyShortList({ rows: [{ key: 'old', messages: 2, running: false } as ChatSlot], partial: false }))
+      return store
+    }
+    beforeEach(() => {
+      vi.mocked(api.kiroPrerequisite).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    })
+
+    it('a home in use keeps its chat on screen with no chapter over it, and opens the one it owes after', async () => {
+      render(homeInUse())
+      await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled(), WAIT)
+      await act(async () => { await vi.mocked(api.kasBundleStatus).mock.results[0].value })
+      expect(screen.getByTestId('app-at')).toBeVisible()
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).toBeVisible()
+    })
+
+    it('a home in use opens it without an answer once the gate stops waiting', async () => {
+      vi.useFakeTimers()
+      onTestFinished(() => { vi.useRealTimers() })
+      render(homeInUse())
+      await act(() => vi.advanceTimersByTimeAsync(3_900))
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+      await act(() => vi.advanceTimersByTimeAsync(200))
+      expect(screen.getByTestId('chapter')).toHaveTextContent('true')
+    })
+
+    it('a new home opens its chapter at once, behind the hidden app', async () => {
+      render()
+      await waitFor(() => expect(screen.getByTestId('app-at')).not.toBeVisible(), WAIT)
+      expect(screen.getByTestId('chapter')).toHaveTextContent('true')
+    })
   })
 
   it('mounts the app at Settings only, though the router applies a navigation in a transition', async () => {
