@@ -275,11 +275,25 @@ async def restore_memory_mode(info: SubagentInfo) -> None:
         info._state_drain_active = False
 
 
+async def _chain_chat_asks(state: Any, root: str) -> bool:
+    """Whether *root*, the session a chain of sub-agents started from, is a person's open
+    chat whose own mode asks (``slot_approval_seed.open_chat_policy``)."""
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.dashboard.deny_override import live_dashboard_state, slot_takes_chat_mode
+    from kiro_crew.dashboard.slot_approval_seed import open_chat_policy
+
+    if await open_chat_policy(state, root) != "":
+        return False
+    slot = live_dashboard_state(state)._slots.get(dashboard_slot_key(root))
+    return slot is not None and slot_takes_chat_mode(slot)
+
+
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:
     """The approval policy the child's tool calls inherit, and the session its prompts are
     asked under: the parent session's policy, else ``auto`` from the spawn's own
     ``approval_mode``, yolo, the global config (only with no live parent, and not where the
-    parent is an open chat whose own mode asks: ``slot_approval_seed.open_chat_policy``) or
+    parent, or the chat a chain of runs started from, is open and asks by its own mode:
+    :func:`_chain_chat_asks`) or
     ``auto_approve_subagent_tools``, each fallback audited. A continuation from another
     session keeps the parent's ``auto`` only when the session that started the
     conversation has it too. Otherwise its prompts are asked under that founder when the
@@ -355,7 +369,8 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
         # If parent session still exists but returned no policy, deny by
         # default — the session is alive and intentionally non-auto. So is an open
         # chat that has no session yet (after a restart, or before its first turn) and
-        # whose own mode asks.
+        # whose own mode asks. A sub-agent on a shared runtime has no session of its own,
+        # so its sub-agents go by the chat the chain started from.
         denied = ""
         if not info.parent_session_key:
             _parent_gone = True  # no_parent
@@ -367,7 +382,12 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
                 self._manager, "spawn_dashboard_state", None
             )
             chat = await open_chat_policy(state, info.parent_session_key)
-            if chat == "auto" and founder_lineage is None:
+            if info.parent_session_key.startswith("subagent:"):
+                # Asked under the chat, as its direct sub-agent is: the card shows there,
+                # and a Trust that expires is read again for each call.
+                if await _chain_chat_asks(state, info.root_session_key):
+                    chat, ask_key = "", info.root_session_key
+            elif chat == "auto" and founder_lineage is None:
                 # As under a live session: the founder's own mode has to allow it too.
                 chat = await open_chat_policy(state, founder)
                 ask_key = founder if chat == "" else ask_key
