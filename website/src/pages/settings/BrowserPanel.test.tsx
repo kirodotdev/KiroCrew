@@ -317,6 +317,32 @@ describe('BrowserPanel - main card', () => {
     expect(notice.textContent).toContain('chrome refused the connection')
   })
 
+  it('an install drops the failed Connect that asked for it', async () => {
+    const missing = {
+      browser: { kind: 'kiro_chromium' as const, headless: false },
+      chromium: { downloaded: false, version: null },
+    }
+    const detail = 'not downloaded yet: click Install in Settings > Browser'
+    mocked.getBrowserStatus.mockResolvedValue(status({ connection: 'disconnected', browser: null }))
+    mocked.testBrowser.mockImplementation(async () => {
+      mocked.getBrowserStatus.mockResolvedValue(status({ ...missing, connection: 'error', detail }))
+      return { ok: false, connection: 'error', detail }
+    })
+    const ready = status({ ...missing, chromium: { downloaded: true, version: '1' }, connection: 'disconnected' })
+    mocked.installBrowserHarness.mockImplementation(async () => {
+      mocked.getBrowserStatus.mockResolvedValue(ready)
+      return ready
+    })
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    fireEvent.click(within(card).getByTestId('browser-primary-action'))
+    await waitFor(() => expect(within(card).getByTestId('browser-primary-action').textContent).toContain('Install'))
+    fireEvent.click(within(card).getByTestId('browser-primary-action'))
+    await waitFor(() => expect(within(card).getByTestId('browser-primary-action').textContent).toContain('Connect'))
+    await waitFor(() => expect(screen.queryByTestId('browser-test-result')).toBeNull())
+    expect(screen.queryByText(new RegExp('click Install'))).toBeNull()
+  })
+
   it('the explanation is an info tip on the title, not a line on the card', async () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')

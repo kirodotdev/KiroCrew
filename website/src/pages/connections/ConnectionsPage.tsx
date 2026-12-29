@@ -415,7 +415,10 @@ function Connections({ page, handOffAllowed }: { page: ReturnType<typeof useConn
               onFix: view => { if (view.fix === 'retry') fix(panelEntry, view); else toCard(() => fix(panelEntry, view)) },
               onReconnect: view => toCard(() => reconnect(panelEntry, view)),
               onDisconnect: targets => { void disconnect(panelEntry, targets) },
-              onTest: view => { void actions.test(view.model.provider) },
+              // A saved token is the gateway's own, so its own check answers, as for Retry.
+              onTest: ({ model: { provider, server, status } }) => {
+                void (server && status?.authKind === 'token' ? actions.retry(provider, server) : actions.test(provider))
+              },
               onPresence: actions.setPresence,
               onChangeKeys: panelKeys && (() => panelKeys()),
               productKeysOf: view => googleKeys.own.some(client => client.slug === view.model.provider.slug)
