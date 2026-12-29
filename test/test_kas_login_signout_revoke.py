@@ -96,10 +96,10 @@ class _Service:
 
 
 @pytest.fixture(autouse=True)
-def _direct_connection(monkeypatch):
+def _direct_connection(_floor_monkeypatch):
     """No proxy of the test host may stand between these tests and the local server."""
     for module in (service_mod, portal, device, refresh):
-        monkeypatch.setattr(module, "resolve_proxy", lambda url: None)
+        _floor_monkeypatch.setattr(module, "resolve_proxy", lambda url: None)
 
 
 @pytest_asyncio.fixture
@@ -304,6 +304,18 @@ async def test_a_code_sign_in_is_never_revoked(
     finally:
         await service.close()
     assert store.resolve() is None
+    assert social.bodies == []
+
+
+@pytest.mark.parametrize("extra", [None, [], "browser_sign_in", {_MARK: "yes"}], ids=str)
+@pytest.mark.asyncio
+async def test_an_odd_stored_extra_never_breaks_the_sign_out(tmp_path, social, extra):
+    store = TokenStore(tmp_path)
+    token = _token()
+    token.extra = extra
+    store.save(token)
+    assert store.load("social").extra == extra
+    await _sign_out(store)
     assert social.bodies == []
 
 

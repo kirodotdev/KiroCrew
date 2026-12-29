@@ -1855,6 +1855,7 @@ class KasLoginService:
                 if (
                     social is not None
                     and social.refresh_token
+                    and isinstance(social.extra, dict)
                     and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
                 ):
                     task = asyncio.create_task(self._revoke_social(social.refresh_token))
