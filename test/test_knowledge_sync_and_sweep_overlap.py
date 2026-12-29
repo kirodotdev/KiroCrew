@@ -56,7 +56,9 @@ def _setup(store, tmp_path):
     watcher._maybe_reembed_stale = AsyncMock()  # type: ignore[method-assign]
     watcher._maybe_dedup_sweep = AsyncMock()  # type: ignore[method-assign]
     doc = tmp_path / "notes.md"
-    doc.write_text("# Notes\nthe harbour numbers\n", encoding="utf-8")
+    # Bytes, so Windows adds no carriage return: the add stores a hash of the text and the sweep
+    # hashes the bytes, and a file where the two differ is read once more.
+    doc.write_bytes(b"# Notes\nthe harbour numbers\n")
     sid = store.add_source("notes.md", "local_file", str(doc))
     return extractor, pipeline, watcher, str(doc), sid
 
