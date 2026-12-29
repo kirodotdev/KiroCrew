@@ -959,7 +959,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
-  Talk over a reply to stop it. It takes what you say when you start with its
+  Talk over a reply to stop it. Your first sentence after you start listening needs no name, and
+  neither does your next one after it finishes reading a reply. Each must begin within 8 seconds, and the
+  one after it needs the name again. In those seconds it also takes what you say to somebody else. If you use the decision
+  model below, that model decides instead. A reply you stopped does not count.
+  At any other time, it takes what you say when you start with its
   name ("Kiro, open my mail" or "Hey Kiro, open my mail"). Only that name is taken
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?". Its name later in
   a sentence, as in "Tell Kiro Crew to open Mail", does not count as talking to it. A request whose transcript has a stray word before the name, such as a "you" the recognizer writes after a long silence, does not start with its name either, so it is not sent: it is held for one press of **Send**, which shows the words it holds, unless the decision model below takes it. It also takes what you start to say within 8 seconds
@@ -969,7 +973,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
   Settings > Developer > Feature Previews. If you say something else to it while the
   decision model is still judging earlier words, the earlier words are held for
-  **Send** instead of going after what you said since. Without that switch, only the speech
+  **Send** instead of going after what you said since. Without that switch, or when the model gives no answer, only the speech
   above is taken. The panel finds the end of what you said from the pause alone
   and does not run AI Cleanup on it, so before that choice what it hears goes
   only to the speech recognizer. Speech it ignores, also speech that repeats what it
@@ -1135,6 +1139,22 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   left mouse button. Right clicks and drags are not held back like that. Reading the
   screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
   Crew stops the run, and the menu bar's Stop stays until it has.
+- **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
+  write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
+  card, and tells you its name, its time and the app it works in. Only your own request in the
+  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
+  click and keystroke asks you first, so somebody must be there; a step that nobody
+  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
+  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
+  going, while the Mac is locked and while Kiro Crew is closed. Open the panel once after you
+  start Kiro Crew, or the routine is skipped; you may hide it again, and it comes up when the
+  routine starts and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
+  with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
   waits for your answer, a small microphone while it listens, and how a run ended that you did
   not look at yet, a small check for done or a small triangle for not done. Each badge has its own

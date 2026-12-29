@@ -377,7 +377,8 @@ def _sanitize_imported_crons(
        name resolves against whatever the target already has there. Both become an
        ambush if they start running on their own. Disabling keeps the restore — the
        jobs, their schedules and their history are all still there — while making
-       the first run an explicit human action. A message-only job is not paused:
+       the first run an explicit human action. A routine that works in apps
+       (``works_in_apps``) is paused too and loses that mark. Any other message-only job is not paused:
        it prompts an agent, it does not execute anything on the host. Its ``env``
        is removed, because those variables would be set on the agent's own
        process (``cron_fire._cron_extra_env``); it runs with this install's
@@ -575,8 +576,11 @@ def _sanitize_cron_text(
                 _log_cron_denial("settings_import", reason)
                 continue
 
-        # Rule 3: anything that EXECUTES arrives paused, awaiting a human.
-        if (command or script) and not job.get("user_paused", False):
+        # Rule 3: anything that EXECUTES arrives paused, awaiting a human. So does a routine
+        # that works in apps, as an ordinary job: the person's yes was given to that install.
+        in_apps = job.pop("works_in_apps", None)
+        changed = changed or in_apps is not None
+        if (command or script or in_apps) and not job.get("user_paused", False):
             job["user_paused"] = True
             job["user_pause_requested"] = True
             job["enabled"] = False
@@ -586,7 +590,7 @@ def _sanitize_cron_text(
             _log_cron_denial(
                 "settings_import",
                 refusal
-                or "Error: an imported job that runs a command or script is "
+                or "Error: an imported job that runs a command or script, or works in apps, is "
                 "restored paused until it is enabled by hand",
             )
         # A message-only job stays live because it only prompts an agent; its env

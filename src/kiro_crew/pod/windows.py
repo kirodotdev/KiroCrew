@@ -143,7 +143,9 @@ MANUAL_RETIREMENT_POINTER = (
     "delete: follow 'Retiring a legacy Windows pod' in src/kiro_crew/pod/README.md."
 )
 
-#: Margin used by the producer's handoff-marker refresh.
+#: How far past SUCCESSOR_ADOPT_TIMEOUT_SECS a handoff marker still counts as fresh:
+#: a supervisor waiting for or serving a successor keeps its marker younger than
+#: that, so the liveness readers stop believing an older one.
 _HANDOFF_FRESHNESS_MARGIN_SECS = 5.0
 
 #: Windows ``ERROR_SHARING_VIOLATION``: another process has the file open.
@@ -384,9 +386,19 @@ def _begin_handoff(cfg: PodConfig, name: str) -> bool:
 
 
 def _end_handoff(cfg: PodConfig, name: str) -> None:
-    """Retract the marker once the outcome is recorded, either way."""
-    with contextlib.suppress(OSError):
-        handoff_marker_path(cfg, name).unlink(missing_ok=True)
+    """Retract the marker once no successor is awaited, either way.
+
+    The liveness readers count a fresh marker as a restart. One that another program
+    holds open without delete sharing cannot be deleted, so its time is set to the
+    epoch instead, which no reader counts; ``stop`` deletes it later, as it deletes
+    any marker left behind.
+    """
+    marker = handoff_marker_path(cfg, name)
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.utime(marker, (0, 0))
 
 
 def pid_record_path(cfg: PodConfig, name: str) -> Path:
@@ -1354,13 +1366,15 @@ def supervise_gateway(
             return EXIT_REFUSED_UNRECOVERABLE
         finally:
             try:
+                # Before the drain: no successor is awaited past this point, and
+                # the liveness readers count a present marker as a restart.
+                _end_handoff(cfg, name)
                 # This also covers an assignment failure: the original Popen
                 # handle owns the still-suspended child, without a PID fallback.
                 if proc is not None and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
                 job.terminate_and_wait(timeout=STOP_TIMEOUT_SECS)
-                _end_handoff(cfg, name)
                 clear_supervised_pid(cfg, name)
                 if record["state"] == "ready":
                     runs.drained(cfg, name, record)
@@ -1373,15 +1387,38 @@ def supervise_gateway(
 
 
 # Probes
-def is_active(cfg: PodConfig, name: str) -> bool:
-    """Whether this pod has a live gateway process.
+def _handoff_in_progress(cfg: PodConfig, name: str) -> bool:
+    """Whether pod *name*'s supervisor is waiting for, or serving, a restart successor.
 
-    Answered from the supervised pid record, not from ``schtasks /Query``: the
-    query's ``Status`` column is localized, so keying on it would report every
-    pod down on a non-English Windows — and that is the fail-OPEN direction,
-    where teardown deletes a live pod's HOME.
+    :func:`supervise_gateway` publishes the handoff marker when a gateway exits and
+    retracts it when it stops doing either. Until it adopts the successor the pid
+    record names the gateway that exited, so the pid alone reads a restarting pod
+    as stopped. The marker counts while it is younger than the adoption window
+    plus its margin and the `ready` run's supervisor, which wrote it, is still that
+    process: a marker left by a supervisor that died, or one older than that, does
+    not. Only the marker's age is read, never its body, which a rewrite truncates
+    before it writes. ``main_pid`` does not read it: no process is proven to hold
+    the port yet.
     """
-    return supervised_pid(cfg, name) is not None
+    try:
+        age = time.time() - handoff_marker_path(cfg, name).stat().st_mtime
+        record = runs.read(cfg, name)
+    except (OSError, ValueError):
+        return False
+    if age >= SUCCESSOR_ADOPT_TIMEOUT_SECS + _HANDOFF_FRESHNESS_MARGIN_SECS:
+        return False
+    return record is not None and record["state"] == "ready" and _still_alive(*record["publisher"])
+
+
+def is_active(cfg: PodConfig, name: str) -> bool:
+    """Whether this pod has a live gateway process, or is between two in a restart.
+
+    Answered from the supervised pid record and the handoff marker, not from
+    ``schtasks /Query``: the query's ``Status`` column is localized, so keying on
+    it would report every pod down on a non-English Windows — and that is the
+    fail-OPEN direction, where teardown deletes a live pod's HOME.
+    """
+    return supervised_pid(cfg, name) is not None or _handoff_in_progress(cfg, name)
 
 
 def unsupervised_reason(cfg: PodConfig, name: str) -> str | None:
@@ -1451,10 +1488,11 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """``(state, restarts)`` shaped like the systemd backend's return.
 
     Task Scheduler neither restarts a crashed pod nor exposes a restart counter,
-    so the pair is derived from two facts the wrapper records: the supervised
-    pid, and the exit code of the last boot.
+    so the pair is derived from facts the wrapper records: the supervised pid,
+    the handoff marker, and the exit code of the last boot.
 
-    * a live pid, or a boot whose producer is still alive -> ``("active", 0)``
+    * a live pid, a boot whose producer is still alive, or a restart whose
+      supervisor awaits its successor -> ``("active", 0)``
     * no pid and a NON-ZERO recorded result -> ``("failed", 1)``
     * anything else -> ``("inactive", 0)``
 
@@ -1464,7 +1502,7 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """
     # Boot first: the producer records the gateway pid BEFORE it publishes
     # `ready`, so a read that misses `preparing` then finds the pid.
-    if _boot_in_progress(cfg, name) or supervised_pid(cfg, name) is not None:
+    if _boot_in_progress(cfg, name) or is_active(cfg, name):
         return "active", 0
     rc = last_result(cfg, name)
     if rc is not None and rc != 0:
@@ -1473,7 +1511,8 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
 
 
 def active_names(cfg: PodConfig) -> set[str]:
-    """Names of pods with a live gateway process or a boot still in progress.
+    """Names of pods with a live gateway process, a restart in progress or a boot
+    still in progress.
 
     Enumerates this plane's pid and run records instead of listing tasks. A full
     ``schtasks /Query /FO CSV`` dump would have to be filtered on a localized
@@ -1493,7 +1532,7 @@ def active_names(cfg: PodConfig) -> set[str]:
     return {
         name
         for name in candidates
-        if name and (_boot_in_progress(cfg, name) or supervised_pid(cfg, name) is not None)
+        if name and (_boot_in_progress(cfg, name) or is_active(cfg, name))
     }
 
 

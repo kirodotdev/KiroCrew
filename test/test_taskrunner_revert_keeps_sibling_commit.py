@@ -244,3 +244,54 @@ async def test_a_revert_after_a_hook_refused_commit_still_lands(tmp_path: Path) 
     assert (wt / "c.txt").read_text() == "step 3, refused by the hook"
     assert (wt / "seed.txt").read_text() == "a sibling's edit, not staged"
     await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling_edits", ["a.txt", "b.txt"])
+async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_edits: str
+) -> None:
+    run = await _repo_run(tmp_path)
+    wt = Path(run.work_dir)
+    one = Step(index=1, title="write a", description="d")
+    run.tasks = [one]
+    hints: list[str] = []
+
+    async def fake_execute_task(_run, task, *_a, **_k) -> bool:
+        hints.append(task.resume_hint)
+        if len(hints) == 1:
+            (wt / "a.txt").write_text("a")
+        return True
+
+    async def fake_self_review(_run, task, *_a, **_k) -> bool:
+        await _commit(run, 2, sibling_edits, "step 2")  # on top of the step under review
+        task.error = "review: a.txt is wrong"
+        return False
+
+    monkeypatch.setattr(task_executor, "execute_task", fake_execute_task)
+    monkeypatch.setattr(task_executor, "self_review", fake_self_review)
+
+    await task_executor.execute_single_task(
+        run,
+        one,
+        "hist",
+        None,
+        None,
+        "agent",
+        AsyncMock(),
+        None,
+        None,
+        False,
+        None,
+        wt,
+        lambda *a: None,
+        AsyncMock(),
+    )
+
+    assert hints[0] == "" and len(hints) == 2
+    if sibling_edits == "a.txt":  # the revert conflicts, so the first try is still there
+        assert "a.txt is wrong" in hints[1] and "was undone" in hints[1]
+    else:
+        assert hints[1] == ""
+    await git_coord.finalize(run)

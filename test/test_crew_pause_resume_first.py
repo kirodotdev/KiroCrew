@@ -24,9 +24,12 @@ from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
     SUBAGENT_COMPLETION_KIND,
+    SYNTHETIC_RECOVERY_KIND,
     TEXT_INJECTED_META_KEY,
+    effective_session_key,
 )
 from kiro_crew.dashboard.handlers import crew_pause as handler
+from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 from kiro_crew.testing.wait import async_wait_until
 
 ROOT, KEY = "chat-root", "chat-w1"
@@ -109,6 +112,14 @@ async def _resume(desk: Any) -> dict[str, Any]:
     return json.loads((await handler.api_crew_resume(req)).text)
 
 
+async def _press_continue(desk: Any) -> int:
+    """The member's own Continue; the status it answered."""
+    app = web.Application()
+    app["state"] = desk.state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": KEY})
+    return (await chat_handlers.api_chat_slot_continue(req)).status
+
+
 async def _resuming(desk: Any) -> asyncio.Task[dict[str, Any]]:
     """Resume all, stopped at the point where the record is gone and the turn still ends."""
     task = asyncio.ensure_future(_resume(desk))
@@ -170,6 +181,86 @@ async def test_the_ending_turns_own_tail_does_not_start_it_first(desk, queue):
     desk.ending.set()
     await resume
     assert await _settle(desk) == ["continued", "auto"]
+
+
+def _queue_revoked_retry(desk: Any) -> None:
+    """The stopped turn's own retry, queued before the pause's Stop moved the Stop count."""
+    qid = desk.slot.queue_insert(0, "retry", kind=SYNTHETIC_RECOVERY_KIND)
+    replays_of(desk.slot).arm(
+        ReplayFamily.ENGINE_RETRY,
+        entry_id=qid,
+        session_key=effective_session_key(desk.slot),
+        stop_gen=desk.slot._stop_generation,
+        session_stop_gen=0,
+    )
+    desk.slot._stopping = True
+    desk.slot._stopping = False
+
+
+@pytest.mark.parametrize("ending", [False, True], ids=["ended", "ending"])
+@pytest.mark.parametrize("queue", [None, *_QUEUED])
+@pytest.mark.asyncio
+async def test_the_stopped_turn_goes_on_when_the_pause_revoked_its_retry(desk, queue, ending):
+    _pause(desk, ending=ending)
+    if queue:
+        queue(desk)
+    _queue_revoked_retry(desk)
+    if ending:
+        resume = await _resuming(desk)
+        desk.ending.set()
+        await resume
+    else:
+        await _resume(desk)
+    assert await _settle(desk) == ["continued", *(["auto"] if queue else [])]
+    assert crew_pause.record(ROOT) is None and not desk.slot._queue
+
+
+@pytest.mark.parametrize("queue", _QUEUED)
+@pytest.mark.asyncio
+async def test_a_members_own_continue_stands_in_for_the_retry_the_pause_revoked(
+    tmp_path, monkeypatch, queue
+):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    queue(desk)
+    _queue_revoked_retry(desk)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.parametrize("retry", [True, False], ids=["revoked-retry", "no-retry"])
+@pytest.mark.parametrize("queue", _QUEUED)
+@pytest.mark.asyncio
+async def test_a_members_own_continue_after_a_refused_one_still_runs_first(
+    tmp_path, monkeypatch, queue, retry
+):
+    """The refused press already dropped the retry, so only what queued itself is left."""
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    queue(desk)
+    if retry:
+        _queue_revoked_retry(desk)
+    real = chat_handlers.continue_slot_turn
+    refusal = chat_handlers.SlotContinueRefusal("children run", "slot_subagents_running")
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", AsyncMock(side_effect=refusal))
+    assert await _press_continue(desk) == 409
+    assert await _settle(desk) == [] and KEY in crew_pause.record(ROOT)["stopped"]
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", real)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_words_replace_the_retry_the_pause_revoked(desk):
+    _pause(desk)
+    desk.slot.queue_append("typed", directive_user_origin=True)
+    _queue_revoked_retry(desk)
+    await _resume(desk)
+    assert await _settle(desk) == ["typed"]
+    assert [m["content"] for m in desk.slot.messages if m.get("role") == "notice"] == [
+        "ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."
+    ]
 
 
 @pytest.mark.asyncio

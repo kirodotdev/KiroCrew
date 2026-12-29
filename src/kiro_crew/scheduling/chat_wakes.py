@@ -56,6 +56,8 @@ STORE_DIRNAME = "scheduling-store"
 _KEY_PREFIX = "wakes:"
 #: A chat with no transcript this long after its wake-up was due is a deleted one.
 _GONE_SECS = 86400
+#: A due time from 3000-01-01 UTC on is none: Windows converts no time after that year.
+_DUE_MAX = 32_503_680_000
 #: The longest file name, in bytes, that the usual file systems take.
 _FILE_NAME_MAX = 255
 #: How long before the run's deadline a fire stops waiting, so it ends on its own terms.
@@ -200,10 +202,13 @@ def occurrence(job: CronJob, now: float) -> int:
 
 
 def due_of(event: dict[str, Any], now: float) -> float:
-    """When *event* was due, or *now* when it does not say."""
+    """When *event* was due, or *now* when it does not say a time a clock can show: an
+    outside sender writes what it likes."""
     data = event.get("data")
     due = data.get("due") if isinstance(data, dict) else None
-    return float(due) if isinstance(due, (int, float)) and not isinstance(due, bool) else now
+    if isinstance(due, bool) or not isinstance(due, (int, float)) or not 0 <= due < _DUE_MAX:
+        return now
+    return float(due)
 
 
 def _holds(box: dict[str, Any]) -> bool:
@@ -232,6 +237,9 @@ class Reader(Protocol):
     def reading(self, chat: Conversation | str) -> bool:
         """Whether a reader of *chat*'s inbox runs now."""
 
+    def bot_is_deleted(self, chat: Conversation) -> bool:
+        """Whether *chat* is a deleted Bot's own chat, which nothing wakes again. Blocking."""
+
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         """What marks a new event for *chat*'s reader."""
 
@@ -257,6 +265,9 @@ class NoReader:
         return None
 
     def reading(self, chat: Conversation | str) -> bool:
+        return False
+
+    def bot_is_deleted(self, chat: Conversation) -> bool:
         return False
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
@@ -650,11 +661,15 @@ class ChatWakes:
                 self.reader.watch(chat, address)
 
     async def _forget(self, chat: Conversation, state: Any, late: float) -> None:
-        """Remove the repeating schedules of *chat* when it is gone for good."""
-        if self.cron is None or await asyncio.to_thread(_is_trashed, chat):
+        """Remove the repeating schedules of *chat* when it is gone for good. A transcript in
+        Trash may come back, but not to a deleted Bot."""
+        if self.cron is None:
             return
-        if not await asyncio.to_thread(_is_gone, state, chat, late):
-            return
+        if not await asyncio.to_thread(self.reader.bot_is_deleted, chat):
+            if await asyncio.to_thread(_is_trashed, chat):
+                return
+            if not await asyncio.to_thread(_is_gone, state, chat, late):
+                return
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 
         removed: list[str] = []

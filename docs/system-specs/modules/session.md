@@ -2409,8 +2409,22 @@ the account the newest caller read.
   itself. A Bot's worker session (`members.is_crewmate_worker_session`) gets the
   same delivery: nobody reads its transcript, and its Bot learns of it only
   through the worker's own reports, so a refusal it never sees is a lost watch.
-  The notice and the delivery cover every arm, revision or stop that did not
-  land, whether it was refused, returned an `Error:` or raised. A stop that did
+  The notice and the delivery cover every arm, revision, stop or project change
+  (`set_project`: a running background job, a bad path, a failed save) that did not
+  land, whether it was refused, returned an `Error:` or raised. In every other
+  session the agent gets one line at the start of its next prompt
+  (`refused_request.tell`, in the gateway's own notices), because a `notice` row is never
+  replayed to the model and its tool said only "requested". That line, and what a Bot
+  reads of a failed project change, is fixed host text chosen by the kind of failure. It
+  repeats no path, name or error text, which a repository or another person can have
+  written; the notice row does. It also never says that the person knows, because a
+  Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
+  so. It is no other sender's words: a scheduled job's
+  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
+  request of that kind that lands, or any project change, drops a line still waiting. A
+  turn with no slot (a messaging channel) gets neither, and cannot switch projects.
+  `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
+  user-origin gate show on their tool row alone. A stop that did
   land is delivered too, in those two kinds of session only, as
   `Automation loop stop applied: <outcome>`
   (`session_directive_apply.STOP_OUTCOME_NOTICE_PREFIX`), because the stop tool
@@ -4099,7 +4113,7 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
    `turn_owner`, which the release ending a recorded holding clears in the same
    step, so a permit the releasing turn hands to the parked compaction is the
    compaction's from that release on and a Stop in the hand-off is declined.
-1. Record the Stop: `stop_requests[key] += 1` (per folded key, on
+1. Record the Stop: `stop_requests[key] += 1` (per canonical key, on
    `SessionLifecycleState`). This runs BEFORE anything is awaited so the
    dashboard runner's end-of-turn gates -- which may run the moment the
    provider's cancel lands -- already see it; `stop_turn()` sets
@@ -4149,7 +4163,13 @@ Lifetime: the record is keyed by session key rather than stored on the
 the session would vanish with the very turn it stopped). It is popped on the
 teardown paths that end the key's conversation for good -- `remove()`,
 `remove_if_unclaimed()`, `destroy()`, and the identity-sweep retirement --
-beside the sibling per-key dicts. `cancel_current()` does NOT record a stop: it
+beside the sibling per-key dicts. A Stop on a key with no live session is
+recorded only while a replay gap is open on it or when the key already has a
+count; the dashboard gives it one before a retry's teardown
+(`keep_stops_recordable(key)`), because that retry runs in another task and so
+cannot hold a gap. The count is kept, read and dropped under the canonical key, so a
+Slack thread has one count whether its live session is under the bare thread ts, under
+`slack:<ts>` or gone. `cancel_current()` does NOT record a stop: it
 is the host's own best-effort abort (queue drain, injection retry, run
 teardown), not a person pressing Stop, and must not suppress a continuation
 the way a Stop does.
@@ -4416,8 +4436,13 @@ Resume belongs to the turn right above it. The Resume keeps the limits of the cu
 (`rows_to_continue`), and its prompt names that request (next section), because the newest
 one the session holds is the wake-up's. `is_turn_interrupted` itself is unchanged: its
 other readers ask about the newest turn. The bulk Resume's age limit reads the cut turn,
-not the wake-up after it. The restored tail of an unopened chat keeps the
-delivery ids for this.
+not the wake-up after it. When the newest wake-up finished and the reply that offers
+choices came after the cut turn, the row says `interrupted_below_wakes` too:
+`interrupted` is then about the older turn, for Resume only, and those choices stay open
+(`_offered` of the inbox route, `offeredReplyOptions` in the dashboard). A wake-up that
+wrote no reply does not reopen the choices of the cut turn: the field is false, and the
+send gate refuses them (`offered_above_cut`, which `live_choice` reads too). The
+restored tail of an unopened chat keeps the delivery ids for this.
 
 ### Interrupted-turn context restore
 

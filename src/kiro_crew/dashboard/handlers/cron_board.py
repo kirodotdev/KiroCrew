@@ -281,6 +281,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "target_id": _r(j.target_id) or None,
                 # "" not null: the stored default, and a value PATCH accepts.
                 "approval_mode": _r(j.approval_mode or ""),
+                # A routine that works in apps: it is on Normal or on Trust, never on Reads.
+                "works_in_apps": j.works_in_apps is True,
                 # The chat session that owns this job. Ownership decides chat-side
                 # reachability: cron_list only shows a session its own jobs, so a job
                 # whose key is empty (None here) is invisible to every chat session

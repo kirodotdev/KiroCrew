@@ -159,7 +159,9 @@ graph LR
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
    called from a session running a Dashboard card's turn, and `remote_credential_caller`
-   on the same routes from a remote credential's, also after it has ended; the matching
+   on the same routes from a remote credential's, also after it has ended, and
+   `app_turn_delegation_refused` from a local grant's session
+   (`crew_api_app_turn.grant_of_request`); the matching
    `card_turn_arrival_middleware`, just inside route latency, records whether that
    session ran a card turn as the request arrived.
 7. `_workflow_ready` (`_register_workflow_lifecycle`) answers 503 on `/api/workflows`

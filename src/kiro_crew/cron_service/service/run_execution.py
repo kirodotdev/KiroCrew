@@ -477,7 +477,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # retried on every timer pass, would otherwise fill the shared,
             # capped index.
             quiet = terminal.quiet_run and (
-                status == "success" or (status == "failure" and terminal.run_never_started)
+                status in ("success", "skipped")
+                or (status == "failure" and terminal.run_never_started)
             )
             # The row's cause is this run's own. A stopped run with no
             # outcome carries the previous run's last_error (close_run),
@@ -764,7 +765,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.refusal_cannot_clear = False
     job.quiet_run = False
     job.idle_run = False
-    job.run_skipped = False
+    job.run_skipped, job.run_row = False, ""
     job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a

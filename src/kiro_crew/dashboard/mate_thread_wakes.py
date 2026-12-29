@@ -784,6 +784,7 @@ def hold_after_stop(state: Any, slot: Any) -> None:
         from kiro_crew.dashboard import crew_api_owner_bot_wake
 
         _stop_holds(state).add(slot.key)
+        slot._person_stops = getattr(slot, "_person_stops", 0) + 1
         crew_api_owner_bot_wake.note_stop(state, slot)
 
 

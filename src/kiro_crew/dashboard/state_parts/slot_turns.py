@@ -60,6 +60,7 @@ from collections.abc import Coroutine, Iterator
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
@@ -759,7 +760,9 @@ def has_pending_context_seat(self: _ChatSlot) -> bool:
     return seats + 1 <= _MAX_PENDING_CONTEXT
 
 
-def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
+def append_pending_context(
+    self: _ChatSlot, entry: dict[str, Any], *, own_note: bool = False
+) -> bool:
     """Append one built context entry, pruning expired ones and refusing overflow.
 
     Returns whether the entry was seated. Shared by /context, /note and the
@@ -771,6 +774,9 @@ def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
     Every caller must branch on the return: seating is the only thing that makes
     the entry reachable by the drain, so ignoring a ``False`` acknowledges content
     the turn will never see.
+
+    *own_note*: the caller is Kiro Crew and wrote the text itself, with no person there. The
+    caller says so; the entry's ``source`` is any sender's to choose.
     """
     now = time.time()
     # A held note's maxAge can elapse while its turn runs, so an entry can
@@ -785,6 +791,10 @@ def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
     if not self.has_pending_context_seat():
         return False
     self._pending_context.append(entry)
+    # Text for the chat: what a routine lent it is over. The routine's own request is queued
+    # before it lends anything.
+    if not own_note:
+        run_mode.take_back(self.key)
     return True
 
 
@@ -1125,6 +1135,10 @@ def queue_append(
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
+    if directive_user_origin or directive_owner_origin or directive_teammate_origin:
+        # A person's words, from the composer or a channel: what a routine lent the chat ends
+        # as they are queued, not when their turn comes.
+        run_mode.take_back(self.key)
     return self._queue_repository.queue_append(
         self,
         content,

@@ -80,6 +80,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
     should_queue_refusal_recovery,
 )
+from kiro_crew.hook_event_governance import PolicyRefusal
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -1309,7 +1310,14 @@ async def _fire(
                 # the policy is the cause, so the notice names the rule and keeps its
                 # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
                 who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
-                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
+                # Who refused rides on the marker, for the cron tab's Fork offer.
+                injected.append(
+                    PolicyRefusal(
+                        f"BLOCKED:{who}:{r.failure_detail}",
+                        bind=getattr(r, "governance_bind", ""),
+                        layer=getattr(r, "governance_layer", ""),
+                    )
+                )
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,
