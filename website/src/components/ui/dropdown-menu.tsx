@@ -363,8 +363,8 @@ DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName
  */
 const DropdownMenuRadioItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.RadioItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem> & { offline?: boolean; tile?: boolean; segment?: boolean }
->(({ className, offline, tile, segment, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem> & { offline?: boolean; tile?: boolean; segment?: boolean; filled?: boolean }
+>(({ className, offline, tile, segment, filled, ...props }, ref) => (
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
@@ -372,6 +372,8 @@ const DropdownMenuRadioItem = React.forwardRef<
       'focus:bg-bg-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
       tile && 'justify-center px-0 py-0 data-[state=checked]:bg-accent-subtle data-[state=checked]:text-accent',
       segment && 'gap-1 px-2 py-1 text-[12px] whitespace-nowrap data-[state=checked]:bg-accent-subtle data-[state=checked]:font-medium data-[state=checked]:text-accent',
+      // The checked row as SimpleSelect draws it, for a menu beside such selects.
+      filled && 'data-[state=checked]:bg-accent-subtle data-[state=checked]:font-semibold data-[state=checked]:text-accent',
       className,
       offline && 'text-muted opacity-40'
     )}

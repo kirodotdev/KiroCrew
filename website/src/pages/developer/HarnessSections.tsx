@@ -88,7 +88,7 @@ export function DefaultHarnessSection({ options, value, onChange, busy, triggerR
             <DropdownMenuRadioItem
               key={o.id}
               value={o.id}
-              className="data-[state=checked]:bg-accent-subtle data-[state=checked]:font-semibold data-[state=checked]:text-accent"
+              filled
             >
               <span aria-hidden="true" className="shrink-0">{o.icon}</span>
               <span className="min-w-0 flex-1">
@@ -102,10 +102,9 @@ export function DefaultHarnessSection({ options, value, onChange, busy, triggerR
         <DropdownMenuSeparator />
         <DropdownMenuItem
           data-testid="default-harness-setup-action"
-          className="text-[12px] text-muted focus:text-text"
           onSelect={() => { leaving.current = true }}
         >
-          {i18nT('pages.developer.agentBackendTab.setup_action')}
+          <span className="text-[12px] text-muted">{i18nT('pages.developer.agentBackendTab.setup_action')}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -119,7 +118,7 @@ export function DefaultHarnessSection({ options, value, onChange, busy, triggerR
             <Trans
               i18nKey="pages.developer.agentBackendTab.default_scope"
               components={[
-                // eslint-disable-next-line jsx-a11y/anchor-has-content -- <Trans> puts the translated words inside
+                // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label -- <Trans> puts the translated words inside
                 <a
                   key="setup"
                   href={`#${SETUP_TITLE_ID}`}

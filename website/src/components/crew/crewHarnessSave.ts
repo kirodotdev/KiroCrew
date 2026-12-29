@@ -6,16 +6,13 @@ import { api } from '../../api/client'
  *  and lower-cased, so a stored case variant of a served id is kept. */
 export const modelKey = (m: string) => m.trim().toLowerCase()
 
-/** The description `/api/models` gives a configured default it adds itself (`cli_models.py` reads it too). */
-const ADDED_DEFAULT = 'Configured default'
-
 /**
  * The models a harness's own list names, as `modelKey`s. `null` for a cold catalog (no
  * session has advertised yet): it holds `auto` and the default model the server adds
- * itself, so it is not proof a pin is gone.
+ * itself (`cli_models.py` tells it by the same description), so it is not proof a pin is gone.
  */
 export function servedModels(rows: { model_name: string; description?: string }[]): Set<string> | null {
-  if (!rows.some((m) => m.model_name && m.model_name !== 'auto' && m.description !== ADDED_DEFAULT)) return null
+  if (!rows.some((m) => m.model_name && m.model_name !== 'auto' && m.description !== 'Configured default')) return null
   return new Set(rows.map((m) => m.model_name).filter(Boolean).map(modelKey))
 }
 
