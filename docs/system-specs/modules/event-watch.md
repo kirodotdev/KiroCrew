@@ -94,6 +94,7 @@ failure that stopped it was saved (`checked_at`).
 | Code | Meaning | Pauses after |
 |---|---|---|
 | `auth` | A sign-in, a permission, a policy or a rule refused it | 3 |
+| `setup` | A program the source runs (`gh`, `glab`) is not installed, or cannot run | 3 |
 | `target_unavailable` | The chat, Bot or agent is gone | 3 |
 | `not_found`, `invalid` | The settings do not fit what is there | 6 |
 | `rate_limited`, `unavailable` | It passes by itself | never |
@@ -120,7 +121,11 @@ starts again from what is there.
   it was closed then. Otherwise it is recorded as quiet and is news once its version changes. Each list is read back to where the last poll ended, at
   most 4 pages; when more is left, one item says so. A run that is started again keeps its
   place, so two pages of runs are read each time: one older than the 200 latest failed runs
-  is not seen to fail again. For one GitHub request, failed checks are its check runs and its
+  is not seen to fail again. GitHub keeps comments in three lists: on the code
+  (`comment:`), the conversation (`conversation:`, the issue comments whose address is a pull
+  request) and the reviews' own text (`review:`, per pull request only, so a watch on the
+  whole repository does not see it; a review without text is news through its comments on
+  the code, and one without a time is a draft that is not sent). For one GitHub request, failed checks are its check runs and its
   commit statuses. The first poll reads one page of each
   list and up to 400 open requests, the most recently updated ones. With more open it says
   so (`PollResult.partial`), and the row and **Test** show it.

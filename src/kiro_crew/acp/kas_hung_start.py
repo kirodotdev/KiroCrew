@@ -23,7 +23,9 @@ from kiro_crew.agent_sdk.start_patience import PATIENT
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
 
-HUNG_AFTER_SECS = 3.0
+#: Between the slowest answer on a line that works and the ten seconds after which the engine
+#: gives up. The answer takes nine round trips and more: 6.1 s where one takes 0.56 s.
+HUNG_AFTER_SECS = 7.0
 _T = TypeVar("_T")
 
 

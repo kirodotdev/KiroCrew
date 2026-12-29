@@ -328,6 +328,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
+  'split-view': 'pages.chatPage.enter_split_view',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
   'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',

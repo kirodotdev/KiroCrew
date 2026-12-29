@@ -75,6 +75,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.change_card_owner_action import ANSWERED_BY, is_outcome_unknown
+from kiro_crew.dashboard.card_store_room import StoreRoom
 from kiro_crew.dashboard.change_cards_records import (
     _INTERRUPTED_MESSAGE,
     _MAC_FIELD,
@@ -108,6 +109,7 @@ from kiro_crew.dashboard.change_cards_records import (
     STORE_MAC_PURPOSE,
     CardError,
     _jsonable,
+    _proposal,
     canonical,
     derived_fields,
     rebuild_record,
@@ -135,18 +137,6 @@ def _read_store(path: Path) -> str:
     if path.stat().st_size > STORE_FILE_MAX:
         raise OSError("change cards store exceeds its size limit")
     return path.read_text(encoding="utf-8")
-
-
-def _proposal(kind: str, params: dict[str, Any]) -> Any:
-    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce`` and
-    an ``owner.action`` card's ``request_id`` are minted afresh for every proposal, so they
-    never tell two of them apart. An owner action's arguments are an app's own values, so
-    they compare as JSON, where ``true`` is not ``1``."""
-    if kind == catalog.KIND_MEMORY_SEND:
-        return {k: v for k, v in params.items() if k != "nonce"}
-    if kind == catalog.KIND_OWNER_ACTION:
-        return canonical({k: v for k, v in params.items() if k != "request_id"})
-    return params
 
 
 class CardStore:
@@ -180,6 +170,7 @@ class CardStore:
         self._seq = 0
         self._written_seq = 0
         self._write_lock = asyncio.Lock()
+        self.room = StoreRoom()
 
     # ── persistence ──
 
@@ -353,7 +344,7 @@ class CardStore:
     async def _write(self, path: Path, payload: str, seq: int) -> None:
         """Save *payload* and note it holds change *seq*. Run to its end under the write lock:
         its thread goes on when the caller is cancelled."""
-        await asyncio.to_thread(_write_locked, path, payload)
+        await self.room.write(_write_locked, path, payload, seq)
         self._written_seq = max(self._written_seq, seq)
 
     # ── reads ──
@@ -763,9 +754,10 @@ class CardStore:
             )
             repeat.card_id = same["id"]
             raise repeat
-        if len(self._cards) >= MAX_STORED_CARDS and not any(
-            self._evictable(r) for r in self._cards.values()
-        ):
+        oldest = None
+        if len(self._cards) >= MAX_STORED_CARDS:
+            oldest = next((r for r in self._cards.values() if self._evictable(r)), None)
+        if len(self._cards) >= MAX_STORED_CARDS and oldest is None:
             raise CardError(429, "too_many_cards", "too many cards are still open or running")
         now = self._clock()
         rec: dict[str, Any] = {
@@ -792,6 +784,8 @@ class CardStore:
             "finished_at": None,
         }
         self._apply_preview(rec, preview, before, context)
+        if not self.room.fits(rec, self._seq + 1, oldest):
+            raise CardError(429, "too_many_cards", "the change cards are full now; try again")
         if kind == catalog.KIND_OWNER_ACTION:
             # An older card that asked this and was refused offers Retry. It closes in this
             # same step, so no press can come between and act on both.

@@ -56,9 +56,10 @@ async def replace_targets(
     """Send ``replace-targets`` for *servers*; the daemon's reply iff it swapped them.
 
     *new_env* is the whole new target map; only the entries of *servers* are sent.
-    On success the manager's spec takes *new_env*, so a respawn uses it, and the
-    reply names the sessions whose stubs registered for *servers*
-    (:func:`chats_to_reset` reads it).
+    On success the manager's spec takes *new_env*, so a respawn uses it, and keeps every
+    entry of its map that names no target (the owned-server offer,
+    ``owned_targets.OFFER_ENV``); the reply names the sessions whose stubs registered for
+    *servers* (:func:`chats_to_reset` reads it).
     """
     stems = {target_stem(s) for s in servers}
     targets = {k: v for k, v in new_env.items() if target_env_stem(k) in stems}
@@ -72,7 +73,10 @@ async def replace_targets(
             (reply or {}).get("reason") or (reply or {}).get("type") or "no answer",
         )
         return None
-    manager._spec = dataclasses.replace(manager._spec, mcp_target_env=dict(new_env))
+    kept = {
+        k: v for k, v in (manager._spec.mcp_target_env or {}).items() if target_env_stem(k) is None
+    }
+    manager._spec = dataclasses.replace(manager._spec, mcp_target_env={**kept, **new_env})
     return reply
 
 

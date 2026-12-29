@@ -33,6 +33,15 @@ _SERVING = {
 }
 
 
+#: Read at import, before a fixture shortens it.
+_HUNG_AFTER_SECS = importlib.import_module("kiro_crew.acp.kas_hung_start").HUNG_AFTER_SECS
+
+
+def test_a_slow_line_answers_before_the_limit_and_the_engine_gives_up_after_it():
+    """6.1 s is the answer measured where a round trip takes 0.56 s; the engine waits 10 s."""
+    assert 6.1 < _HUNG_AFTER_SECS < 10
+
+
 def _hung_start() -> ModuleType:
     """Imported here, so that on a tree without it each test fails on its own."""
     return importlib.import_module("kiro_crew.acp.kas_hung_start")

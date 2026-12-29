@@ -3176,12 +3176,18 @@ consent flow:
 - **The start-up line.** `metrics/notice.py` prints one stderr line (and logs it
   at INFO) on a gateway, `kirocrew run` or `kirocrew chat` start while recording
   is on, once per notice version: it names Kiro telemetry where the build ships
-  that destination and says how to turn usage data off. It is a disclosure, not a
+  that destination and says how to turn usage data off. While a truthy
+  `KIROCREW_TELEMETRY` pins recording on, it names `DO_NOT_TRACK=1` alone, because
+  `kirocrew telemetry disable` cannot stop recording there. It is a disclosure, not a
   gate: nothing waits for it, and a failed print or stamp write changes nothing
   but whether it prints again. A gateway's stderr is queued, so the stamp waits
   until the line is written.
 - **`kirocrew telemetry enable|disable`** write `telemetry.enabled` and
-  `telemetry.beacon_enabled` only; they record no acknowledgement.
+  `telemetry.beacon_enabled` only; they record no acknowledgement. With recording
+  pinned on by `KIROCREW_TELEMETRY` (a shell, a service unit or an installed build
+  can set it), `disable` still writes both, then says on stderr that recording stays on, which
+  variable keeps it on, whether metrics are still sent, and that `DO_NOT_TRACK=1`
+  stops it. It never prints "Nothing will be recorded or sent" there.
 - The detail sections are single-sourced in `components/PrivacyDisclosure.tsx`
   (`PrivacyDisclosureSections`, `PrivacyCommandList`) and consumed by Settings >
   Privacy.
