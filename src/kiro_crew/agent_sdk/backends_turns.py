@@ -792,12 +792,16 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # ``tool-calls/renderer.js`` ``toolCall`` 134, ``refinement`` 160,
 # ``partialRefinement`` 178). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl`` and
-# ``read-image.jsonl``. kiro-cli stays out: its first ``tool_call`` already names
-# the call, and the ``tool_call_update`` that ends a failed call titles it with the
-# bare tool name (``write``, ``use_aws``, ``knowledge`` in the
+# ``read-image.jsonl``. pi is a member from pi-acp 0.0.36: its ``tool_call`` names a
+# ``bash`` call ``bash``, and the ``pending`` ``tool_call_update`` after it carries the
+# command as the ``title`` (``test/fixtures/acp_frames/pi/permission-request-live.jsonl``,
+# ``steering-live.jsonl``, ``zero-tools-refused-live.jsonl``); no pi capture has an
+# update whose title is worse than the call's first one. kiro-cli stays out: its first
+# ``tool_call`` already names the call, and the ``tool_call_update`` that ends a failed
+# call titles it with the bare tool name (``write``, ``use_aws``, ``knowledge`` in the
 # ``acp_frames/kiro/`` captures), which would replace the better title on the card.
 # So does every harness no capture shows refining a generic first title.
-ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_PI})
 
 # Backends whose ``tool_call`` can be the call's whole report, so a ``tool_call`` that
 # already carries a terminal status is read as the call's result too, by ``AcpClient``
