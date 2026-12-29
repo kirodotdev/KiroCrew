@@ -469,7 +469,8 @@ A cleanup nobody is waiting on goes through `source.discard_source`: a failed la
 a confirmed rollback (`RealLaunchEngine.discard_source`, called by `launch_job._teardown`),
 and the dashboard's and an app's delete. An archive S3 refuses to delete is logged as a
 warning and kept as one sentence on the launch record (`LaunchJob.source_left`), which
-Remote Crew shows until the owner closes it. It is not retried by tag once the stack is
+Remote Crew shows until the owner closes it. A crew launched from a terminal has no
+launch record, so its sentence goes to the notification bell. It is not retried by tag once the stack is
 gone.
 
 The upload leaves out what a host never reads (`source._DEV_ONLY_PREFIXES`): the tests,
