@@ -4449,7 +4449,9 @@
         "wake_waits_body": "“{{text}}” estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
         "wake_waits_event_body": "Estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
         "wake_chat_deleted_title": "Ativação de uma conversa excluída",
-        "wake_chat_deleted_body": "“{{text}}” estava prevista para {{due}}. A conversa foi excluída, então ela não pode chegar."
+        "wake_chat_deleted_body": "“{{text}}” estava prevista para {{due}}. A conversa foi excluída, então ela não pode chegar.",
+        "wake_bot_deleted_title": "Ativação de um Bot excluído",
+        "wake_bot_deleted_body": "“{{text}}” estava prevista para {{due}}. O Bot foi excluído, então ela não pode chegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",

@@ -4293,7 +4293,9 @@
         "wake_waits_body": "“{{text}}”本应在 {{due}} 触发。打开该会话后就会触发。",
         "wake_waits_event_body": "它本应在 {{due}} 触发。打开该会话后就会触发。",
         "wake_chat_deleted_title": "已删除会话的唤醒",
-        "wake_chat_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属会话已删除，因此无法触发。"
+        "wake_chat_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属会话已删除，因此无法触发。",
+        "wake_bot_deleted_title": "已删除 Bot 的唤醒",
+        "wake_bot_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属 Bot 已删除，因此无法触发。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

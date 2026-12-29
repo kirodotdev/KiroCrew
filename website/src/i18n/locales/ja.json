@@ -4293,7 +4293,9 @@
         "wake_waits_body": "「{{text}}」の予定時刻は {{due}} でした。チャットを開くと届きます。",
         "wake_waits_event_body": "予定時刻は {{due}} でした。チャットを開くと届きます。",
         "wake_chat_deleted_title": "削除済みチャットの再開",
-        "wake_chat_deleted_body": "「{{text}}」の予定時刻は {{due}} でした。チャットが削除されているため届きません。"
+        "wake_chat_deleted_body": "「{{text}}」の予定時刻は {{due}} でした。チャットが削除されているため届きません。",
+        "wake_bot_deleted_title": "削除済み Bot の再開",
+        "wake_bot_deleted_body": "「{{text}}」の予定時刻は {{due}} でした。Bot が削除されているため届きません。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

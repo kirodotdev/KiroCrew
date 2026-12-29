@@ -135,6 +135,15 @@ class WakeReceiver:
     def reading(self, chat: Conversation | str) -> bool:
         return chat in self._tasks
 
+    def bot_is_deleted(self, chat: Conversation) -> bool:
+        """Whether *chat* is a Bot's own chat and that Bot was deleted: the chat takes no turn
+        any more and cannot be opened. Any doubt is a no. Blocking."""
+        from kiro_crew.channel_host.bot_inbox import bot_is_gone
+        from kiro_crew.members import slug_from_dm_slot_key
+
+        slug = slug_from_dm_slot_key(chat.tab)
+        return slug is not None and bot_is_gone(slug)
+
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         """What marks a new event for *chat*'s reader (``wake_batch.Owner``)."""
         return self._news.get(chat)
@@ -297,6 +306,11 @@ class WakeReceiver:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
             message = replace(message, delivery_id=str(message.event["id"]))
+        own = str(message.event["id"]) if signed is not None else None
+        if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
+            return await self._drop_for_deleted_bot(
+                chat, message, crew, self._wakes.settle_id(address, store_id, own)
+            )
         # An outside sender's event is shown by the inbox's own formatter, whole.
         line = (
             wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
@@ -335,13 +349,15 @@ class WakeReceiver:
                 chat,
             ),
         )
-        own = str(message.event["id"]) if signed is not None else None
         settle = self._wakes.settle_id(address, store_id, own)
         if left is None:
             self._wakes._taken(chat, settle, job_event=own)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
+        if await asyncio.to_thread(self.bot_is_deleted, chat):
+            # Deleted while the closed tab was looked for.
+            return await self._drop_for_deleted_bot(chat, message, crew, settle)
         due = chat_wakes.due_of(message.event, time.time())
         late = time.time() - due
         if await asyncio.to_thread(chat_wakes._is_gone, state, chat, late):
@@ -349,11 +365,33 @@ class WakeReceiver:
             await self._wakes._forget(chat, state, late)
             self._wakes._end(settle, {"error": "the chat is gone"})
             return None
-        # Only the chat's own words are shown: what a third party wrote stays out of the note.
-        said = (message.event.get("data") or {}).get("text") if crew else ""
-        said = said if isinstance(said, str) else ""
+        said = _own_words(message, crew)
         await self._notes.tell(state, chat, message.delivery_id, due=due, said=said)
         return left
+
+    async def _drop_for_deleted_bot(
+        self, chat: Conversation, message: Message, crew: bool, settle: str
+    ) -> NotNow | None:
+        """Tell the person what the deleted Bot of *chat* was to be woken for, then drop it.
+
+        An open tab of the Bot would only show that the Bot is unavailable. The Bot's
+        repeating schedules go too: no page lists them, so nobody else could end them."""
+        state = self._wakes._orch.dashboard_state
+        due = chat_wakes.due_of(message.event, time.time())
+        said = _own_words(message, crew)
+        if not await self._notes.tell(
+            state, chat, message.delivery_id, due=due, said=said, bot_deleted=True
+        ):
+            return NotNow("the note about it could not be stored")
+        await self._wakes._forget(chat, state, time.time() - due)
+        self._wakes._end(settle, {"error": "the chat's Bot is deleted"})
+        return None
+
+
+def _own_words(message: Message, crew: bool) -> str:
+    """What the chat itself wrote in *message*: a third party's words stay out of a note."""
+    said = (message.event.get("data") or {}).get("text") if crew else ""
+    return said if isinstance(said, str) else ""
 
 
 def build(orch: Any, entry: dict[str, Any]) -> ChatWakes:

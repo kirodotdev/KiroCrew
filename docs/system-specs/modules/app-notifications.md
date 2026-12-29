@@ -426,7 +426,7 @@ a link to its detail page and the "Review permissions" link label);
 and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_available`);
 and the low-battery note on `system.battery` (`low_battery`, `dashboard/low_battery_notice.py`, with the charge as its `n` param);
 and the note about a chat's own wake-up whose chat is not open (`wake_waits`, `wake_waits_named`,
-their `_event` forms and `wake_chat_deleted`, `channel_host/wake_notes.py`, with the reminder's
+their `_event` forms, `wake_chat_deleted` and `wake_bot_deleted`, `channel_host/wake_notes.py`, with the reminder's
 `text`, the `chat` name and the time as its `due` param);
 and the conductor mode migration notes, chats that stayed on their own agent
 (`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent

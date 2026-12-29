@@ -4371,7 +4371,9 @@
         "wake_waits_body": "“{{text}}”-এর সময় ছিল {{due}}। চ্যাট খুললে এটি আসবে।",
         "wake_waits_event_body": "এর সময় ছিল {{due}}। চ্যাট খুললে এটি আসবে।",
         "wake_chat_deleted_title": "মুছে ফেলা চ্যাটের জাগানো",
-        "wake_chat_deleted_body": "“{{text}}”-এর সময় ছিল {{due}}। এর চ্যাট মুছে ফেলা হয়েছে, তাই এটি আসতে পারবে না।"
+        "wake_chat_deleted_body": "“{{text}}”-এর সময় ছিল {{due}}। এর চ্যাট মুছে ফেলা হয়েছে, তাই এটি আসতে পারবে না।",
+        "wake_bot_deleted_title": "মুছে ফেলা Bot-এর জাগানো",
+        "wake_bot_deleted_body": "“{{text}}”-এর সময় ছিল {{due}}। এর Bot মুছে ফেলা হয়েছে, তাই এটি আসতে পারবে না।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",

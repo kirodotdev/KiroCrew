@@ -4371,7 +4371,9 @@
         "wake_waits_body": "“{{text}}” का समय {{due}} था। चैट खोलने पर यह आएगा।",
         "wake_waits_event_body": "इसका समय {{due}} था। चैट खोलने पर यह आएगा।",
         "wake_chat_deleted_title": "हटाई गई चैट का जगाना",
-        "wake_chat_deleted_body": "“{{text}}” का समय {{due}} था। इसकी चैट हटा दी गई है, इसलिए यह नहीं आ सकता।"
+        "wake_chat_deleted_body": "“{{text}}” का समय {{due}} था। इसकी चैट हटा दी गई है, इसलिए यह नहीं आ सकता।",
+        "wake_bot_deleted_title": "हटाए गए Bot का जगाना",
+        "wake_bot_deleted_body": "“{{text}}” का समय {{due}} था। इसका Bot हटा दिया गया है, इसलिए यह नहीं आ सकता।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",
