@@ -553,6 +553,28 @@ async def test_a_post_slack_refuses_rings_the_bell_with_why(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_one_shots_refused_post_rings_with_the_marks_of_its_result(monkeypatch):
+    """The job is gone afterwards, so the warning offers Done and waits on the person too."""
+    from cron_gateway_integration_helpers import _make_script_job
+    from slack_sdk.errors import SlackApiError
+
+    gw, _ = _posting_gw(monkeypatch)
+    gw.slack.post_message = AsyncMock(
+        side_effect=SlackApiError("not_in_channel", _SlackAnswer(200))
+    )
+    job = _make_script_job(channel="C1")
+    job.delete_after_run = True
+
+    await gw._deliver_script_result(job, "finished", remove=True, pin=("", ""), channel=("C1", ""))
+
+    result, failure = gw.dashboard_state.notify.call_args_list
+    assert "not_in_channel" in failure.args[2]
+    assert failure.kwargs["meta"] == {"job_id": job.id, "one_shot": True}
+    assert result.kwargs["meta"]["one_shot"] is True
+    assert failure.kwargs["waits_on_person"] is result.kwargs["waits_on_person"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_rate_limited_post_is_sent_once_more_after_the_wait(monkeypatch):
     from cron_gateway_integration_helpers import _make_command_job
     from slack_sdk.errors import SlackApiError

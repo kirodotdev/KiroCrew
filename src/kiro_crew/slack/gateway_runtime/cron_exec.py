@@ -642,7 +642,11 @@ async def _deliver_script_result(
             logger.warning("Cron '%s' pinned delivery failed: %s", job.name, pin_exc)
     launched_pinned = pin is not None and all(pin)
     if channel and channel[0] and not launched_pinned and message and not job.silent and self.slack:
-        await self._post_to_launch_channel(job, message, *channel)
+        # A refused post rings with the result's own marks, but it is not that result.
+        failure_meta = {k: v for k, v in note_meta.items() if k != "result_ts"}
+        await self._post_to_launch_channel(
+            job, message, *channel, failure_meta=failure_meta, waits_on_person=last_word
+        )
     if remove and delivered and self.cron_svc:
         try:
             await self.cron_svc.remove_job_async(
@@ -668,7 +672,14 @@ async def _deliver_script_result(
 
 
 async def _post_to_launch_channel(
-    self: GatewayOrchestrator, job: CronJob, message: str, launch_channel: str, launch_thread: str
+    self: GatewayOrchestrator,
+    job: CronJob,
+    message: str,
+    launch_channel: str,
+    launch_thread: str,
+    *,
+    failure_meta: dict[str, str | float | bool],
+    waits_on_person: bool,
 ) -> None:
     """Post *message* to the job's ``--channel`` under its own governance; never raises.
 
@@ -677,6 +688,7 @@ async def _post_to_launch_channel(
     sent. No ``app=`` on that ask: an app bind would replace the cron surface's
     profile rather than intersect with it. No owner-DM fallback and no thread
     claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
+    A failed post rings the bell with *failure_meta* and *waits_on_person*.
     """
     from kiro_crew.slack.retry import post_after_rate_limit
 
@@ -726,7 +738,8 @@ async def _post_to_launch_channel(
                     "cron",
                     redact(job.name),
                     f"Warning: Job completed but Slack delivery failed: {redact(str(post_exc))}",
-                    meta={"job_id": job.id},
+                    meta=failure_meta,
+                    waits_on_person=waits_on_person,
                 )
             except Exception:
                 logger.warning("Cron '%s': could not ring for it", job.name, exc_info=True)
