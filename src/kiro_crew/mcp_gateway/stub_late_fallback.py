@@ -37,23 +37,26 @@ _LATE_HANDSHAKE_SECS = 30.0
 _LATE_EXIT_GRACE_SECS = 5.0
 
 
-def _reply(child_out: IO[bytes], req_id: Any) -> Optional[dict]:
-    """The child's answer to *req_id*; other frames before it go to kiro-cli."""
+def _reply(child_out: IO[bytes], req_id: Any, held: list) -> Optional[dict]:
+    """The child's answer to *req_id*; other frames before it are *held* for kiro-cli."""
     for line in iter(child_out.readline, b""):
         msg = parse_json_object_line(line)
         if msg is not None and msg.get("id") == req_id and "method" not in msg:
             return None if "error" in msg else msg
-        _write_stdout_line(line)
+        held.append(line)
     return None
 
 
-def _handshake(session: StubSession, child_in: IO[bytes], child_out: IO[bytes]) -> bool:
-    """Replay ``initialize`` and check the child lists the tools this session holds."""
+def _handshake(session: StubSession, child_in: IO[bytes], child_out: IO[bytes], held: list) -> bool:
+    """Replay ``initialize`` and check the child speaks the protocol version and lists
+    the tools this session holds."""
     if session.captured_init is None or session.init_result is None or not session.tools_seen:
         return False
     child_in.write(session.captured_init)
     child_in.flush()
-    if _reply(child_out, session.captured_init_id()) is None:
+    init = _reply(child_out, session.captured_init_id(), held)
+    version = (init or {}).get("result", {}).get("protocolVersion")
+    if init is None or version != session.init_result.get("protocolVersion"):
         return False
     for frame in (
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -61,7 +64,7 @@ def _handshake(session: StubSession, child_in: IO[bytes], child_out: IO[bytes]) 
     ):
         child_in.write(json.dumps(frame).encode("utf-8") + b"\n")
     child_in.flush()
-    answer = _reply(child_out, _LATE_TOOLS_ID)
+    answer = _reply(child_out, _LATE_TOOLS_ID, held)
     result = answer.get("result") if answer is not None else None
     if (
         not isinstance(result, dict)
@@ -87,11 +90,20 @@ def _pump_out(session: StubSession, child_out: IO[bytes], pending: set, gone: An
     gone()
 
 
-def _stop(proc: "subprocess.Popen[bytes]") -> None:
+def _end(proc: "subprocess.Popen[bytes]") -> int:
+    """Close the child's stdin, the way an MCP server is told to stop; then end it, and
+    kill it if it ignores that, so the child never outlives the session."""
     with contextlib.suppress(OSError, ValueError):
         cast(IO[bytes], proc.stdin).close()
-    with contextlib.suppress(OSError):
-        proc.terminate()
+    for end in (None, proc.terminate, proc.kill):
+        if end is not None:
+            with contextlib.suppress(OSError):
+                end()
+        try:
+            return proc.wait(_LATE_EXIT_GRACE_SECS)
+        except subprocess.TimeoutExpired:
+            continue
+    return proc.wait()
 
 
 async def serve_late_fallback(
@@ -115,17 +127,23 @@ async def serve_late_fallback(
         logger.warning("late fall-back could not start the server (%s) pool=%s", exc, pool_label)
         return None
     child_in, child_out = cast(IO[bytes], proc.stdin), cast(IO[bytes], proc.stdout)
+    held: list = []
     try:
         took_over = await asyncio.wait_for(
-            asyncio.to_thread(_handshake, session, child_in, child_out), _LATE_HANDSHAKE_SECS
+            asyncio.to_thread(_handshake, session, child_in, child_out, held),
+            _LATE_HANDSHAKE_SECS,
         )
     except (asyncio.TimeoutError, OSError, ValueError):
         took_over = False
     if not took_over:
-        logger.warning("late fall-back refused: the server's tools differ pool=%s", pool_label)
-        _stop(proc)
+        logger.warning(
+            "late fall-back refused: the server's handshake or tools differ pool=%s", pool_label
+        )
+        await asyncio.to_thread(_end, proc)
         return None
     logger.info("late fall-back: this session now runs its own copy pool=%s", pool_label)
+    for line in held:
+        _write_stdout_line(line)
     pending: set = set()
     child_gone = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -156,21 +174,18 @@ async def serve_late_fallback(
                     pending.add(msg["id"])
                 elif msg.get("method") == "notifications/cancelled":
                     pending.discard((msg.get("params") or {}).get("requestId"))
-            await asyncio.to_thread(_send, child_in, line)
+            sent = asyncio.ensure_future(asyncio.to_thread(_send, child_in, line))
+            done, _ = await asyncio.wait({sent, stop, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if sent not in done:
+                crashed = stop not in done
+                break
+            sent.result()
     except (OSError, ValueError):
         crashed = not stop_event.is_set()
     finally:
         stop.cancel()
         gone.cancel()
-        # The end of stdin is how an MCP server is told to stop; one that does not
-        # within the grace is ended, so the child never outlives the session.
-        with contextlib.suppress(OSError, ValueError):
-            child_in.close()
-    try:
-        rc = await asyncio.to_thread(proc.wait, _LATE_EXIT_GRACE_SECS)
-    except subprocess.TimeoutExpired:
-        _stop(proc)
-        rc = await asyncio.to_thread(proc.wait)
+    rc = await asyncio.to_thread(_end, proc)
     await asyncio.to_thread(pump.join, _LATE_EXIT_GRACE_SECS)
     if crashed:
         session.outstanding_ids = list(pending)

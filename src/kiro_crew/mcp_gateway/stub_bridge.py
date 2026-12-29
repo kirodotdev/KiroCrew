@@ -233,6 +233,8 @@ class StubSession:
         #: Set when a reconnect was refused because only sharing the server was
         #: refused (``late_fallback``): the stub may then start its own copy.
         self.late_fallback: bool = False
+        #: The refused reconnect's socket, held while the late copy runs.
+        self.late_writer: Any = None
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
         #: Request IDs still unanswered when that bridge ended.

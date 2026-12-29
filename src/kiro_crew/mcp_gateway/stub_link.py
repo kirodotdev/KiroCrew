@@ -1148,7 +1148,6 @@ async def _reconnect(
                 now=_reconnect_now,
             )
             if outcome != _ADMIT_READY:
-                await _safe_close(writer)
                 cls = _rejection_class(verdict) if verdict is not None else None
                 refuse = outcome == _ADMIT_REJECTED and (
                     cls in _FALLBACK_CLASSES
@@ -1166,6 +1165,12 @@ async def _reconnect(
                     session.late_fallback = session.target_withdrawn and (
                         (verdict or {}).get("late_fallback") is True
                     )
+                    # The daemon charges a fall-back to its host budget until this
+                    # socket closes, so a late copy keeps it open while it runs.
+                    if session.late_fallback:
+                        session.late_writer = writer
+                    else:
+                        await _safe_close(writer)
                     logger.warning(
                         "stub reconnect: gateway rejected ensure_backend (%s: %s); "
                         "refusing pool=%s",
@@ -1174,6 +1179,7 @@ async def _reconnect(
                         pool_label,
                     )
                     return None
+                await _safe_close(writer)
                 logger.info(
                     "stub reconnect: not admitted yet (%s%s); retrying pool=%s",
                     outcome,

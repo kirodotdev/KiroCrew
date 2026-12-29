@@ -107,13 +107,15 @@ async def _sandbox_refusal(
 
     The mapping and the approval are read again after the refusal: a server the owner
     removed, switched off or un-approved while the launch ran gets the plain refusal,
-    so no running chat starts it again.
+    so no running chat starts it again. The approved launch must also be the stub's
+    own (its ``command_args_hash``): that is the one a late copy starts.
     """
     now = await _resolve_target_off_loop(resolver, pool_key)
     if now is None or (now[0], list(now[1])) != launch:
         return _TargetUnknown(text)
     same = declared_launch(pool_key, *launch) == launch_declared
-    return _SharingRefused(text) if same else _TargetUnknown(text)
+    own = hash_command(*launch_declared) == pool_key.command_args_hash
+    return _SharingRefused(text) if same and own else _TargetUnknown(text)
 
 
 def _declared_non_secret_env(pool_key: PoolKey) -> dict[str, str]:

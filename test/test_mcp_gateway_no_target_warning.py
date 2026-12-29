@@ -40,6 +40,7 @@ from test_mcp_gateway_spawn_gate import (
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
+from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.platform.context import PlatformCompositionError
 
@@ -305,7 +306,13 @@ async def _refused(
     with caplog.at_level(logging.WARNING, logger=gw.logger.name):
         connection = asyncio.create_task(
             gw._handle_connection(
-                _ScriptedReader(_register_frame(server_name=_SERVER), next_frame, hangup),
+                _ScriptedReader(
+                    _register_frame(
+                        server_name=_SERVER, command_args_hash=hash_command(_COMMAND, [])
+                    ),
+                    next_frame,
+                    hangup,
+                ),
                 writer,
                 BackendPool(max_backends=4),
                 resolver,

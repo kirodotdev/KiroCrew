@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -32,6 +33,7 @@ from kiro_crew.mcp_gateway import stub_fallback
 from kiro_crew.mcp_gateway import stub_late_fallback as late
 from kiro_crew.mcp_gateway.backend import BackendSandboxRefused
 from kiro_crew.mcp_gateway.daemon import admission_protocol
+from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.pool import BackendPool
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
@@ -49,11 +51,14 @@ def _mapped(monkeypatch, key) -> str:  # noqa: ANN001
     return variable
 
 
-async def _refused_acquire(monkeypatch, *, at_refusal) -> BaseException:  # noqa: ANN001
+async def _refused_acquire(monkeypatch, *, at_refusal, own=True) -> BaseException:  # noqa: ANN001
     """Acquire a backend whose shared launch the sandbox refuses; *at_refusal* runs
-    inside that refusal, where the owner's change lands."""
+    inside that refusal, where the owner's change lands. *own*: the stub's launch is the
+    mapped one."""
     pool = BackendPool(max_backends=2)
     key = _pool_key(server="sharing-mcp")
+    if own:
+        key = dataclasses.replace(key, command_args_hash=hash_command("demo-bin", ["--stdio"]))
     variable = _mapped(monkeypatch, key)
     state = {"removed": False}
 
@@ -102,6 +107,12 @@ async def test_a_launch_approval_changed_at_the_refusal_stays_off(monkeypatch):
         monkeypatch.setenv(variable, "replacement-bin")
 
     frame = _frame(await _refused_acquire(monkeypatch, at_refusal=_reapprove))
+    assert "late_fallback" not in frame
+
+
+@pytest.mark.asyncio
+async def test_a_stub_whose_own_launch_is_not_the_approved_one_gets_no_field(monkeypatch):
+    frame = _frame(await _refused_acquire(monkeypatch, at_refusal=lambda *_a: None, own=False))
     assert "late_fallback" not in frame
 
 
@@ -174,14 +185,20 @@ _WITHDRAWN = "no target mapping for server 'sharing-mcp': no sandbox for a share
 async def test_the_stub_reads_the_field_only_on_a_withdrawn_target(monkeypatch, verdict, allowed):
     session = await _reconnect_refused(monkeypatch, {"type": "rejected", **verdict})
     assert session.late_fallback is allowed
+    # The daemon charges the late copy to its host budget until this socket closes.
+    assert (session.late_writer is not None) is allowed
 
 
 # --- the late start itself -----------------------------------------------------
 
 _SERVER = r"""
-import json, sys
+import json, signal, sys, time
 tools = json.loads(sys.argv[1])
 log = open(sys.argv[2], "a")
+stubborn = sys.argv[3:] == ["stubborn"]  # ignores SIGTERM and the end of stdin
+version = "1999-01-01" if sys.argv[3:] == ["old"] else "2024-11-05"
+if stubborn:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 for line in sys.stdin:
     msg = json.loads(line)
     log.write(line)
@@ -191,7 +208,7 @@ for line in sys.stdin:
         continue
     method = msg.get("method")
     if method == "initialize":
-        result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+        result = {"protocolVersion": version, "capabilities": {"tools": {}},
                   "serverInfo": {"name": "child", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": tools}
@@ -205,14 +222,17 @@ for line in sys.stdin:
         result = {"content": [{"type": "text", "text": "pong"}]}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}) + "\n")
     sys.stdout.flush()
+while stubborn:
+    time.sleep(1)
 """
 
 
 @pytest.fixture(autouse=True)
-def _keep_test_signals(monkeypatch):
+def _keep_test_signals(monkeypatch, tmp_path):
     """The child start hands this process's SIGTERM, SIGINT and SIGHUP to the child;
-    the test process keeps its own."""
+    the test process keeps its own. A child inherits the cwd, so it is the tmp dir."""
     monkeypatch.setattr(stub_fallback.signal, "signal", lambda *_a: None)
+    monkeypatch.chdir(tmp_path)
 
 
 def _session() -> stub_mod.StubSession:
@@ -220,7 +240,10 @@ def _session() -> stub_mod.StubSession:
     session.captured_init = (
         json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}}) + "\n"
     ).encode()
-    session.init_result = {"capabilities": {"tools": {"listChanged": True}}}
+    session.init_result = {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {"tools": {"listChanged": True}},
+    }
     return session
 
 
@@ -236,11 +259,11 @@ def _feed(session: stub_mod.StubSession, *msgs: dict, hang_up: bool = True) -> N
     session.next_line = _next  # type: ignore[method-assign]
 
 
-def _args(tmp_path: Path, tools: list) -> Any:
+def _args(tmp_path: Path, tools: list, *mode: str) -> Any:
     script = tmp_path / "server.py"
     script.write_text(_SERVER)
     log = tmp_path / "child.log"
-    argv = json.dumps([str(script), json.dumps(tools), str(log)]).encode()
+    argv = json.dumps([str(script), json.dumps(tools), str(log), *mode]).encode()
     return (
         stub_mod._parse_args(
             [
@@ -379,3 +402,39 @@ async def test_a_cancel_and_a_server_notification_pass_through(tmp_path, monkeyp
     sent = [json.loads(line) for line in log.read_text().splitlines()]
     assert cancel in sent
     assert [json.loads(line).get("method") for line in out] == ["notifications/message", None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM cannot be ignored on Windows")
+@pytest.mark.parametrize("tools_seen", [_TOOLS, [{"name": "other"}]], ids=["served", "refused"])
+async def test_a_child_that_ignores_the_end_of_stdin_and_sigterm_is_killed(
+    tmp_path, monkeypatch, tools_seen
+):
+    monkeypatch.setattr(late, "_write_stdout_line", lambda _line: None)
+    monkeypatch.setattr(late, "_LATE_EXIT_GRACE_SECS", 0.5)
+    started = _children(monkeypatch)
+    session = _session()
+    session.note_tools_seen({"tools": tools_seen})
+    args, _log = _args(tmp_path, _TOOLS, "stubborn")
+    _feed(session, _call(3))
+
+    await asyncio.wait_for(
+        late.serve_late_fallback(session, asyncio.Event(), args, pool_label="probe"), 10
+    )
+    assert started[0].poll() == -9
+
+
+@pytest.mark.asyncio
+async def test_a_child_on_another_protocol_version_is_refused(tmp_path, monkeypatch):
+    out: list[bytes] = []
+    monkeypatch.setattr(late, "_write_stdout_line", out.append)
+    started = _children(monkeypatch)
+    session = _session()
+    session.note_tools_seen({"tools": _TOOLS})
+    args, _log = _args(tmp_path, _TOOLS, "old")
+    _feed(session, _call(3))
+
+    assert (
+        await late.serve_late_fallback(session, asyncio.Event(), args, pool_label="probe") is None
+    )
+    assert out == [] and started[0].poll() is not None

@@ -966,6 +966,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         if attached is None and session.late_fallback:
             await alog_fallback("late_fallback", stub_uuid, pool_label, args)
             late_rc = await serve_late_fallback(session, stop_event, args, pool_label=pool_label)
+            await _safe_close(session.late_writer)
             if late_rc is not None:
                 return late_rc
         if attached is None:
