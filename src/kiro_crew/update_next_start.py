@@ -430,6 +430,15 @@ def handed_off(pid: int | None, *, since: float | None = None, now: float | None
     return since is not None and started >= since
 
 
+def handed_off_helper() -> tuple[int, float] | None:
+    """``(pid, when)`` of the process the last hand-off left to start the gateway."""
+    try:
+        raw = json.loads(_applying_path().read_text(encoding="utf-8"))
+        return int(raw["helper_pid"]), float(raw["started"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
 def clear_applying() -> None:
     """Drop the running-apply record."""
     try:

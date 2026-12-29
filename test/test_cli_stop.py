@@ -114,8 +114,7 @@ class TestIsKirocrewProcess:
                 assert _is_kirocrew_process(1234) is True
 
     def test_a_windows_gateway_with_an_unbalanced_quote_is_still_recognised(self):
-        """``process_argv``'s split gives up on a stray quote; the string classifier
-        falls back to a whitespace split, so the gateway is still found."""
+        """A stray quote only joins what follows it, so the gateway is still found."""
         from kiro_crew.cli_server import _is_kirocrew_process
 
         line = r"C:\Python312\python.exe -m kiro_crew gateway --seed 'smoke"

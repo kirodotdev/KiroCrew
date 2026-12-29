@@ -1401,8 +1401,26 @@ take the hold in `cli.main` after argument parsing.
   the arm once the armed version runs, or turns the helper's failure into
   `pending_apply_error`; a `started` record whose helper pid is gone, and whose installer
   pid (if any) is gone too, is that failure (`ended_helper_error`: the helper ended without
-  a result; while its installer runs the start hands off again), and `kirocrew status` with no
+  a result), and `kirocrew status` with no
   gateway answering prints it for the armed version above `kirocrew gateway`.
+  **A start made while the helper or its installer still runs** does not serve from the
+  install (`platform/desktop_start_after_install.py`): the installer ends every program in
+  it, and after `kirocrew stop` or `kirocrew update` no helper would start the gateway
+  again. So `gateway_entry.start` looks for the helper's record before it loads anything;
+  `hand_off` writes that record itself right after the spawn. When a process it names
+  still runs and is no younger than the record (a process whose age this account cannot
+  read is not the helper), the start leaves a detached PowerShell script that waits for
+  those processes and then runs this start's own command line. A helper that leaves its
+  installer running names it (`installer`) in the final record too, and the script starts
+  no gateway while that one runs. The start writes the script's pid as `helper_pid` in `update_applying.json`, says on stdout that
+  the gateway starts by itself after the update, and exits 0. A later start during the
+  same install finds that script, or a helper that restarts the gateway, and leaves no
+  second one. When the script cannot be started, the start goes on as if no install ran.
+  A start with `--json-ready` or `--test-mode` prints on stderr to start again in a minute
+  and exits 1: the script writes the gateway's output to a file, and the ready line holds
+  a sign-in token.
+  Another Kiro Crew on the same data home (`headless_desktop_install` is false) does not
+  wait.
   `kirocrew update` there repeats the helper's last failure
   unless it names a version this install runs or has passed, no arm for it is left,
   and it is not the 900 s timeout (a start the desktop app hosts on that version

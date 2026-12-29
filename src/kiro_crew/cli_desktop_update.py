@@ -56,9 +56,7 @@ def _snapshot_memory_or_refuse() -> str:
 
 
 def _log_path() -> str:
-    from kiro_crew.config.paths import data_home
-
-    return str(data_home() / desktop.HELPER_LOG)
+    return desktop.helper_log_path()
 
 
 def _defer_to_app() -> None:

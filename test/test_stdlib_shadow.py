@@ -564,7 +564,8 @@ class TestLaunchersPassSafePath:
         that hardcodes `cwd=Path.home()` -- the exact launch shape of the field
         failure -- so it passes `-P` like the launchers do."""
         text = _CLI_SERVER.read_text(encoding="utf-8")
-        assert 'isolated_python_argv("-P", "-m", "kiro_crew", "gateway")' in text
+        assert "isolated_python_argv(" in text
+        assert '"-P", "-m", "kiro_crew", "gateway", executable=python' in text
 
     def test_self_containment_probes_use_the_shipped_argv(self) -> None:
         """The build's self-containment check runs the exact launcher argv, so a

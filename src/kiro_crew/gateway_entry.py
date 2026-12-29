@@ -77,6 +77,14 @@ _LIVE_TARGET_FILE = "live_target.json"
 _NO_LIVE_TARGET = {"checkout": None}
 _LIVE_TARGET_HANDED_OVER = "KIROCREW_LIVE_EXECED"
 
+#: The same for the record of a Windows desktop installer
+#: (``desktop_installer_update.RESULT_FILE``), the stamp of that install
+#: (``NSIS_DISTRIBUTION`` there) and the variable the desktop app sets on its
+#: own gateway (``update_boot_apply.DESKTOP_HOSTED_ENV``).
+_INSTALL_RECORD = "desktop_update_result.json"
+_WINDOWS_INSTALLER_DIST = "nsis"
+_DESKTOP_HOSTED = "KIROCREW_DESKTOP_GATEWAY"
+
 
 def slim_gateway(argv: list[str]) -> Callable[[], None] | None:
     """The start for ``kirocrew <argv>``, or ``None`` when ``kiro_crew.cli`` must read it.
@@ -116,6 +124,23 @@ def maybe_reexec(argv: list[str]) -> bool:
     from kiro_crew.service.live_target import maybe_reexec as hand_over
 
     return hand_over(argv)
+
+
+def end_start_during_install(args: argparse.Namespace) -> None:
+    """``desktop_start_after_install.end_start_during_install``, for a start of the
+    Windows desktop install without its app that finds an installer's record. No other start loads the updater.
+    """
+    if not platform_compat.IS_WINDOWS or os.environ.get(_DESKTOP_HOSTED):
+        return
+    if not (config_dir() / _INSTALL_RECORD).exists():
+        return
+    from kiro_crew.beacon import distribution
+
+    if distribution() != _WINDOWS_INSTALLER_DIST:
+        return  # another Kiro Crew on this data home
+    from kiro_crew.platform.desktop_start_after_install import end_start_during_install as end
+
+    end(args)
 
 
 def disarm_inherited_alarm() -> bool:
@@ -165,6 +190,8 @@ def start(args: argparse.Namespace, *, began: float | None = None) -> None:
     # the install the user typed, not a worktree someone made live.
     _refuse_unpersistable_data_home()
     live_target_exec = maybe_reexec(sys.argv[1:])
+    # As early as this: the installer ends every program that runs from the install.
+    end_start_during_install(args)
     staged = False
     if began is not None:
         from kiro_crew import staged_start

@@ -1265,10 +1265,8 @@ def process_argv(pid: int) -> list[str] | None:
     ``/proc/<pid>/cmdline``, exact. macOS: ``KERN_PROCARGS2`` through
     :func:`darwin_process_argv`, exact, for the same user or root. Windows: a
     process has only one command-line string, so it is :func:`process_command_line`
-    split the way ``cli_server_stop`` splits it (``shlex``, non-POSIX): a quoted
-    argument keeps its quotes, so a caller that must know where a value with a
-    space ends treats a token with a quote as unreadable. An empty argv (a zombie)
-    is ``None`` too.
+    split by the C runtime's rules, as the process itself split it: an argument that
+    was quoted comes without its quotes. An empty argv (a zombie) is ``None`` too.
     """
     if type(pid) is not int or pid <= 0:
         return None
@@ -1281,9 +1279,9 @@ def process_argv(pid: int) -> list[str] | None:
         elif sys.platform == "darwin":
             argv = darwin_process_argv(pid) or []
         elif IS_WINDOWS:
-            import shlex
+            from kiro_crew.windows_command_line import split_command_line
 
-            argv = shlex.split(process_command_line(pid), posix=False)
+            argv = split_command_line(process_command_line(pid))
         else:
             return None
     except (OSError, ValueError):

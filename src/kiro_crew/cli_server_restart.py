@@ -67,7 +67,7 @@ from kiro_crew.service import linux as svc_linux
 from kiro_crew.service.common import RESTART_NOT_UP, RESTART_REFUSED, RESTART_UNCONFIRMED
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 #: What :func:`_poll_until_serving` saw: the outcome, the child's exit status (for
 #: :data:`_POLL_EXITED`, and for :data:`_POLL_EXPIRED` after a Windows zero exit) and
@@ -149,9 +149,9 @@ def _own_console_script() -> str | None:
     composed providers than the one just stopped — a silent edition downgrade,
     from a command whose only job was to restart what was already running.
 
-    ``which`` remains the fallback for invocations whose argv[0] is not a script
-    path (``python -m kiro_crew restart``, a frozen bundle, a launcher that
-    rewrites argv).
+    A ``python -m kiro_crew restart`` has no such script and is started again as
+    itself (:func:`_ran_as_module`). ``which`` remains the fallback for any other
+    argv[0] (a frozen bundle, a launcher that rewrites argv).
     """
     argv0 = sys.argv[0] if sys.argv else ""
     if not argv0 or _basename_stem(argv0) != "kirocrew":
@@ -180,6 +180,19 @@ def _own_console_script() -> str | None:
     if not path.is_file() or not os.access(path, os.X_OK):
         return None
     return str(path)
+
+
+def _ran_as_module() -> bool:
+    """Whether this CLI is ``python -m kiro_crew``, as the desktop app's own command is.
+
+    Its interpreter names the install, so a restart needs no lookup on ``PATH``, where
+    another Kiro Crew may come first.
+    """
+    import kiro_crew
+
+    argv0 = sys.argv[0] if sys.argv else ""
+    main = os.path.join(os.path.dirname(os.path.abspath(kiro_crew.__file__)), "__main__.py")
+    return bool(argv0) and os.path.realpath(argv0) == os.path.realpath(main)
 
 
 def _launcher_in_current_tree(bin_path: str) -> str:
@@ -319,7 +332,7 @@ def _gateway_log_lines_since(mark: _GatewayLogMark | None) -> list[str]:
 
 
 def _spawn_detached_gateway(
-    port: int | None = None, *, headless: bool = False
+    port: int | None = None, *, flags: Sequence[str] = ()
 ) -> subprocess.Popen[bytes]:
     """Spawn a detached ``kirocrew gateway`` so the calling shell returns.
 
@@ -335,12 +348,14 @@ def _spawn_detached_gateway(
     - Resolves the console script this CLI was invoked as
       (:func:`_own_console_script`) first, so a restart respawns the
       *same* ``kirocrew`` rather than whichever one happens to sit
-      earliest on ``PATH``; then ``shutil.which("kirocrew")``, falling
-      back to ``sys.executable -m kiro_crew`` so editable/source-tree
-      dev installs also work without a global ``kirocrew`` symlink.
+      earliest on ``PATH``. A CLI run as ``python -m kiro_crew`` (the
+      desktop app's own command) is started again the same way. Then
+      ``shutil.which("kirocrew")``, falling back to
+      ``sys.executable -m kiro_crew``.
     - Closes all inherited file descriptors so it does not pin sockets
       or pipes from the parent CLI process.
-    - Binds *port* when given (``--port N``).
+    - Binds *port* when given (``--port N``) and repeats *flags*, the ones the
+      old gateway was started with (``cli_restart_headless.live_gateway_flags``).
 
     Passing *port* is what keeps a restart coherent. The caller has already
     resolved a port, stopped the gateway on it, and will poll *that* port for
@@ -378,24 +393,32 @@ def _spawn_detached_gateway(
     # The PATH fallback goes through ``resolved_command_casing`` for the same
     # reason as in ``_own_console_script``: a ``kirocrew.EXE`` spelling makes a
     # Windows launcher shim exit at once, after the old gateway was stopped.
-    bin_path = _own_console_script() or resolved_command_casing(shutil.which("kirocrew"))
+    bin_path = _own_console_script()
+    python: str | None = None
+    if bin_path is None and _ran_as_module():
+        # deferred: only a restart needs the update engine (_launcher_in_current_tree).
+        from kiro_crew.platform import wheel_engine
+
+        python = wheel_engine.respawn_executable()
+    elif bin_path is None:
+        bin_path = resolved_command_casing(shutil.which("kirocrew"))
     if bin_path:
         bin_path = _launcher_in_current_tree(bin_path)
     if bin_path:
         argv: list[str] = [bin_path, "gateway"]
     else:
-        # Source-tree/editable-install fallback: run the module directly.
-        # This also covers the case where the wrapper script is not on PATH
-        # (e.g. running from an unactivated checkout). ``-P`` because this
+        # Run the module directly: this CLI ran that way, or no script is on
+        # PATH (e.g. running from an unactivated checkout). ``-P`` because this
         # child is spawned with ``cwd=Path.home()`` below and ``-m`` would put
         # that directory first on sys.path, ahead of the standard library --
         # the launch shape under which a stray ``~/concurrent/`` replaced the
         # stdlib package in the field.
-        argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", "gateway")
+        argv = platform_compat.isolated_python_argv(
+            "-P", "-m", "kiro_crew", "gateway", executable=python
+        )
     if port is not None:
         argv += ["--port", str(int(port))]
-    if headless:
-        argv.append("--headless")
+    argv += flags
 
     # Detach so closing the calling terminal doesn't take the gateway with it.
     # Pass both flags explicitly (NOT **dict unpack — that breaks mypy's Popen
@@ -794,10 +817,9 @@ def _poll_until_serving(
 
 
 def _desktop_update_log() -> str:
-    from kiro_crew.config.paths import data_home
-    from kiro_crew.platform.desktop_installer_update import HELPER_LOG
+    from kiro_crew.platform.desktop_installer_update import helper_log_path
 
-    return str(data_home() / HELPER_LOG)
+    return helper_log_path()
 
 
 def _died_replacement_message(pid: int, exit_status: int | None, port: int) -> str:
@@ -1132,7 +1154,7 @@ def _restart(cli_port: int | None = None) -> None:
     # The start this waits for may install an armed update, which can remove the folder
     # this command runs from. So what it needs from that folder afterwards is read here.
     from kiro_crew import port_resolution, sock_diag  # noqa: F401
-    from kiro_crew.cli_restart_headless import live_gateway_headless
+    from kiro_crew.cli_restart_headless import live_gateway_flags
     from kiro_crew.cli_restart_in_place import restart_in_place
     from kiro_crew.dashboard import restart_resume, urls  # noqa: F401
     from kiro_crew.dashboard.headless import print_client_access
@@ -1288,11 +1310,12 @@ def _restart(cli_port: int | None = None) -> None:
     if _refuse_desktop_supervised("gateway_restart", port, explicit_port=cli_port is not None):
         sys.exit(1)
 
-    # Before anything is stopped: the replacement repeats a live gateway's
-    # --headless. A live gateway whose argv cannot be established is restarted
+    # Before anything is stopped: the replacement repeats a live gateway's flags
+    # (cli_restart_headless.KEPT_FLAGS). One whose argv cannot be established is restarted
     # the way a restart that reads no mode restarts it, with one warning line:
     # an ordinary gateway never loses its restart to this read.
-    headless = live_gateway_headless(port)
+    flags = live_gateway_flags(port)
+    headless = None if flags is None else "--headless" in flags
     # A supervised POSIX gateway restarts itself in place: it keeps its pid, so
     # its supervisor keeps its child. The gateway decides, and every other one
     # refuses, which falls through silently to the stop and spawn below. The exec
@@ -1483,9 +1506,7 @@ def _restart(cli_port: int | None = None) -> None:
     _refuse_if_lock_held("gateway_restart", port)
 
     log_mark = _gateway_log_mark()
-    proc = (
-        _spawn_detached_gateway(port, headless=True) if headless else _spawn_detached_gateway(port)
-    )
+    proc = _spawn_detached_gateway(port, flags=flags) if flags else _spawn_detached_gateway(port)
     pid = proc.pid
     # A pid is not a running gateway. The replacement can be refused by the
     # ownership guard, crash on a bad config, or hang before it binds — all of
