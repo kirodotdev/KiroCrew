@@ -33,7 +33,7 @@ from kiro_crew.auth.login.endpoints import (
 )
 from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
 from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
-from kiro_crew.auth.store import KasToken, TokenStore, renewal_blocked_by_organization
+from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
@@ -295,19 +295,24 @@ BLOCKED_HOLD_SECS = 2.0
 # one entry per identity, so a new failure replaces the last. Keyed on the refresh
 # token, so a new sign-in is never answered with an older login's failure.
 _held_failures: dict[str, tuple[str, float, int, float]] = {}
+# The refresh-token digests whose held failure was the organization's own rule.
+_held_blocks: set[str] = set()
 
 
 def _refresh_digest(token: KasToken) -> str:
     return hashlib.sha256((token.refresh_token or "").encode("utf-8")).hexdigest()
 
 
-def _hold_failure(token: KasToken, status: int, hold_secs: float = KEPT_FAILURE_HOLD_SECS) -> None:
-    _held_failures[token.identity] = (
-        _refresh_digest(token),
-        time.monotonic(),
-        status,
-        hold_secs,
-    )
+def _hold_failure(
+    token: KasToken,
+    status: int,
+    hold_secs: float = KEPT_FAILURE_HOLD_SECS,
+    *,
+    blocked: bool = False,
+) -> None:
+    digest = _refresh_digest(token)
+    _held_failures[token.identity] = (digest, time.monotonic(), status, hold_secs)
+    (_held_blocks.add if blocked else _held_blocks.discard)(digest)
 
 
 def _held_failure(token: KasToken) -> RefreshError | None:
@@ -316,9 +321,9 @@ def _held_failure(token: KasToken) -> RefreshError | None:
         return None
     if time.monotonic() - held[1] >= held[3]:
         _held_failures.pop(token.identity, None)
+        _held_blocks.discard(held[0])
         return None
-    # Noted with the hold, and forgotten at the issuer's next answer.
-    kind = RefreshBlockedByOrganization if renewal_blocked_by_organization() else RefreshError
+    kind = RefreshBlockedByOrganization if held[0] in _held_blocks else RefreshError
     failure = kind(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
     failure.held = True
     return failure
@@ -440,24 +445,13 @@ async def ensure_fresh(
                             store.mark_refresh_rejected, token.identity, current.refresh_token
                         )
                     raise
-                except (aiohttp.ClientError, asyncio.TimeoutError):
-                    # No answer names no rule: a line that drops while the person connects.
-                    if record_refusal:
-                        store.forget_organization_block(token.identity)
-                    raise
                 except RefreshError as exc:
                     if record_refusal and exc.status is not None and _is_kept_status(exc.status):
                         blocked = isinstance(exc, RefreshBlockedByOrganization)
                         hold = BLOCKED_HOLD_SECS if blocked else KEPT_FAILURE_HOLD_SECS
-                        _hold_failure(current, exc.status, hold)
+                        _hold_failure(current, exc.status, hold, blocked=blocked)
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
-                    # A renewal that must leave no trace says nothing about a block either.
-                    if record_refusal:
-                        store.forget_organization_block(token.identity)
-                    if record_refusal and isinstance(exc, RefreshBlockedByOrganization):
-                        # After the clear above, which also forgets an earlier block.
-                        store.note_organization_block(token.identity)
                     raise
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.
                 # This coroutine already holds the identity's refresh lock on `fd`;

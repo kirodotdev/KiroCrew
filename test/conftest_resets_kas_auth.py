@@ -30,10 +30,6 @@ def _forget_refused_refresh_tokens():
         if store is not None:
             with store._REFUSED_LOCK:
                 store._REFUSED_IN_PROCESS.clear()
-            # Looked up for the same reason as ``_held_failures`` below.
-            blocked = getattr(store, "_ORGANIZATION_BLOCKED", None)
-            if blocked is not None:
-                blocked.clear()
         # ``auth.refresh._identity_locks`` is the per-identity lock registry refreshes
         # serialize on. Emptied so a lock a test left held, or stood in for, is not the
         # one a later test's refresh of the same identity waits on.
@@ -46,6 +42,9 @@ def _forget_refused_refresh_tokens():
             held = getattr(refresh, "_held_failures", None)
             if held is not None:
                 held.clear()
+            blocks = getattr(refresh, "_held_blocks", None)
+            if blocks is not None:
+                blocks.clear()
 
     clear()
     try:

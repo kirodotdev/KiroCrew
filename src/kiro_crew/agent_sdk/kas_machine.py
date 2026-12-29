@@ -403,7 +403,9 @@ def raise_turn_error(
         if err.sign_in_needed and getattr(runtime, "_kas_sign_in_not_renewed", False) is True:
             from kiro_crew.agent_sdk.host_auth import renewal_failure
 
-            text, tag = renewal_failure()
+            text, tag = renewal_failure(
+                getattr(runtime, "_kas_organization_blocked", False) is True
+            )
             later = AcpError(text, transient=False, user_worded=True)
             setattr(later, tag, True)
             later.raw_detail = raw_error_detail(error)

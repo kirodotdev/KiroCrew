@@ -75,11 +75,11 @@ async def raise_prompt_error(
         raise checked from None
 
 
-def _not_renewed(err: AcpError) -> AcpError:
+def _not_renewed(err: AcpError, *, organization_blocked: bool) -> AcpError:
     """The error for a renewal that failed without a refusal, with no live token left."""
     from kiro_crew.agent_sdk.host_auth import renewal_failure
 
-    text, tag = renewal_failure()
+    text, tag = renewal_failure(organization_blocked)
     later = AcpError(text, transient=False, code=err.code, user_worded=True)
     setattr(later, tag, True)
     later.raw_detail = err.raw_detail
@@ -108,17 +108,12 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
     retry = False
     if not renewed_lately(served):
         bundle = bool(getattr(getattr(runtime, "kas_spawn_route", None), "bundle", False))
-        if await kas_host_auth.sign_in_refused(served, bundle=bundle):
-            return None
-        # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel (kas_host_auth).
-        from kiro_crew.auth.store import renewal_blocked_by_organization
-
-        if renewal_blocked_by_organization():
-            return _not_renewed(err)  # The token is still live, so the read below would not say.
         try:
+            if await kas_host_auth.sign_in_refused(served, bundle=bundle):
+                return None
             answer = await kas_host_auth.answer_get_access_token(bundle=bundle)
-        except kas_host_auth.HostSignInNotRenewed:
-            return _not_renewed(err)
+        except kas_host_auth.HostSignInNotRenewed as exc:
+            return _not_renewed(err, organization_blocked=exc.organization_blocked)
         except kas_host_auth.HostAuthCallbackError:
             return None  # No live token to call the person signed in on.
         current = kas_host_auth.token_digest(answer["accessToken"])

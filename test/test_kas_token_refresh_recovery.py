@@ -321,6 +321,21 @@ class TestAFailClosedStart:
         assert _terminal_error_meta(raised.value) == {"notice": "sign_in_not_renewed"}
         assert acp_error_is_transient(raised.value) is True
 
+    @pytest.mark.asyncio
+    async def test_a_start_whose_live_token_cannot_be_renewed_names_the_rule(
+        self, runtime, data_home
+    ):
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+        from kiro_crew.auth.refresh import RefreshBlockedByOrganization
+        from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
+
+        TokenStore(data_home).save(_token())
+        with _refresh(RefreshBlockedByOrganization("blocked", status=400)):
+            with pytest.raises(KasGovernanceOffError) as raised:
+                await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert str(raised.value) == ORGANIZATION_BLOCKED_TEXT
+        assert _terminal_error_meta(raised.value) == {"notice": "organization_blocked"}
+
     @pytest.mark.parametrize("other_session", [False, True])
     @pytest.mark.asyncio
     async def test_a_new_start_reads_again_only_when_the_process_ends_with_this_one(

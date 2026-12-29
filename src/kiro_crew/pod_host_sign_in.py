@@ -101,6 +101,12 @@ REFUSAL_BACKOFF_SECS = 15.0
 #: ``time.monotonic()`` until which the last refusal (:data:`_refusal`) is repeated.
 _refused_until = 0.0
 _refusal = ""
+#: Whether that refusal was the organization's own rule. It is repeated for
+#: :data:`BLOCKED_BACKOFF_SECS` only: a try right after connecting must reach the host.
+# shortcut: nonstop retries could then pass the host's 30 requests per window and read as a
+# plain refusal until it moves on; raise the hold if an engine is ever seen to do that.
+_refusal_blocked = False
+BLOCKED_BACKOFF_SECS = 2.0
 #: The :data:`IDENTITY_KEY` of the last lend, or ``""`` when none carried one.
 _lent_identity = ""
 #: Serialises host token requests and the cache they set, so a refusal that lands
@@ -114,6 +120,10 @@ _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 class HostSignInError(Exception):
     """The host did not answer with a token. ``str(exc)`` is token-free."""
+
+
+class HostOrganizationBlocked(HostSignInError):
+    """The organization's own rule refused the host's renewal; its sign-in is good."""
 
 
 def preview_on(cfg: Any = None) -> bool:
@@ -475,15 +485,18 @@ def _fetch_answer_locked() -> dict[str, str]:
     so an engine retrying against a signed-out host neither spends the host's rate
     budget nor fills its Security Event Log.
     """
-    global _ready_until, _refused_until, _refusal, _lent_identity
+    global _ready_until, _refused_until, _refusal, _refusal_blocked, _lent_identity
     if time.monotonic() < _refused_until:
-        raise HostSignInError(_refusal)
+        raise (HostOrganizationBlocked if _refusal_blocked else HostSignInError)(_refusal)
     _ready_until = 0.0
     try:
         return _ask_host()
     except HostSignInError as exc:
         _lent_identity = ""
-        _refused_until = time.monotonic() + REFUSAL_BACKOFF_SECS
+        _refusal_blocked = isinstance(exc, HostOrganizationBlocked)
+        _refused_until = time.monotonic() + (
+            BLOCKED_BACKOFF_SECS if _refusal_blocked else REFUSAL_BACKOFF_SECS
+        )
         _refusal = str(exc)
         raise
 
@@ -503,6 +516,10 @@ def _ask_host() -> dict[str, str]:
     code = body.get("code") if isinstance(body, dict) else None
     if code == "host_not_signed_in":
         raise HostSignInError(HOST_NOT_SIGNED_IN)
+    if code == "organization_blocked":
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+        raise HostOrganizationBlocked(ORGANIZATION_BLOCKED_TEXT)
     raise HostSignInError(
         f"host sign-in refused ({code})"
         if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code)
@@ -515,7 +532,8 @@ def ask_refused(served_digest: str | None) -> bool:
 
     The pod's half of ``kas_host_auth.sign_in_refused``. True only on the
     host's word; every failure is False, so a start keeps its retryable error.
-    Blocking IO. Never raises.
+    Raises :class:`HostOrganizationBlocked` on the host's word for that, and nothing
+    else. Blocking IO.
     """
     try:
         body: dict[str, Any] = {"pod": _pod_name()}
@@ -524,7 +542,11 @@ def ask_refused(served_digest: str | None) -> bool:
         status, answer = _post(REFUSED_ROUTE, body)
     except Exception:  # noqa: BLE001
         return False
-    refused = status == 200 and isinstance(answer, dict) and answer.get("refused") is True
+    if status != 200 or not isinstance(answer, dict):
+        return False
+    if answer.get("organization_blocked") is True:
+        raise HostOrganizationBlocked("host sign-in blocked by the organization")
+    refused = answer.get("refused") is True
     if refused:
         global _ready_until
         with _lend_lock:

@@ -59,13 +59,6 @@ KNOWN_IDENTITIES: tuple[str, ...] = _PRIORITY
 #: leaves the refusal visible here (:meth:`TokenStore.refused_in_process`).
 _REFUSED_IN_PROCESS: dict[tuple[str, str], str] = {}
 _REFUSED_LOCK = threading.Lock()
-#: The (vault dir, slot) pairs whose last renewal the organization's own rule refused.
-_ORGANIZATION_BLOCKED: set[tuple[str, str]] = set()
-
-
-def renewal_blocked_by_organization() -> bool:
-    """Whether the organization's own rule refused this process's last renewal."""
-    return bool(_ORGANIZATION_BLOCKED)
 
 
 def _digest(value: str) -> str:
@@ -381,7 +374,6 @@ class TokenStore:
             # account. Cleared inside the same lock as the write, so a peer
             # cannot observe the new token beside the old verdict.
             self._clear_refresh_rejected_unlocked(token.identity)
-            _ORGANIZATION_BLOCKED.clear()  # This sign-in is the one in use now.
 
         if hold_refresh_lock:
             self._with_refresh_lock(token.identity, _write)
@@ -557,7 +549,6 @@ class TokenStore:
         return self._kas_dir / f"refresh-rejected-{identity}"
 
     def _clear_refresh_rejected_unlocked(self, identity: str) -> None:
-        _ORGANIZATION_BLOCKED.discard((str(self._kas_dir), identity))
         try:
             self._refresh_rejected_path(identity).unlink(missing_ok=True)
         except OSError:
@@ -585,7 +576,6 @@ class TokenStore:
         written costs other processes the refusal's wording, not the refusal itself,
         which the caller still raises. Never raises.
         """
-        _ORGANIZATION_BLOCKED.clear()  # A block kept for another slot does not explain this.
         if refresh_token:
             with _REFUSED_LOCK:
                 _REFUSED_IN_PROCESS[(str(self._kas_dir), identity)] = _digest(refresh_token)
@@ -608,15 +598,6 @@ class TokenStore:
         with _REFUSED_LOCK:
             refused = _REFUSED_IN_PROCESS.get((str(self._kas_dir), token.identity))
         return refused is not None and secrets.compare_digest(refused, _digest(token.refresh_token))
-
-    def forget_organization_block(self, identity: str) -> None:
-        """Drop the memory of *identity*'s block: a later answer named no such rule."""
-        _ORGANIZATION_BLOCKED.discard((str(self._kas_dir), identity))
-
-    def note_organization_block(self, identity: str) -> None:
-        """Remember that the organization's rule refused *identity*'s renewal, until it is
-        deleted or any sign-in is saved or refused."""
-        _ORGANIZATION_BLOCKED.add((str(self._kas_dir), identity))
 
     def refresh_rejected_strict(self, identity: str) -> datetime | None:
         """Like :meth:`refresh_rejected`, but a marker it cannot read RAISES.

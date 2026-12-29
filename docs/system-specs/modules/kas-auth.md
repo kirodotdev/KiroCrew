@@ -995,10 +995,12 @@ from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
 `invalid_scope` keeps the login. One that names the organization's own rule
 (`RefreshBlockedByOrganization`) keeps it too, whatever its code: the same grant renews
-once the rule allows Kiro. It is held for `BLOCKED_HOLD_SECS` (2 s) and forgotten when no answer comes, so
-a try right after connecting asks the issuer. The memory of a block is this process's own: after a gateway
-restart a chat says the sign-in couldn't be renewed until a renewal is refused again. Until a sign-in is saved or refused, a turn that ends for want
-of a token then carries `AcpError.organization_blocked` in place of the sign-in tags, and
+once the rule allows Kiro. It is held for `BLOCKED_HOLD_SECS` (2 s), so a
+try right after connecting asks the issuer. The verdict travels with that renewal and is not
+remembered: the callback's `HostSignInNotRenewed.organization_blocked`, and for a pod on its
+host's sign-in the `organization_blocked` field of the host's `refused` answer or that
+code on its `token` refusal, which the pod repeats for 2 s, not 15. A turn that
+such a renewal ends then carries `AcpError.organization_blocked` in place of the sign-in tags, and
 its row (notice `organization_blocked`) offers no sign-in. The social service names no OAuth error, so
 there a 400/401 is refused only if its body is readable and does not ask the client
 to wait. A 403 is kept: that service answers 401 for a refresh token it does not know.
