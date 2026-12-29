@@ -81,7 +81,14 @@ def test_the_card_names_the_added_field(home, tmp_path):
     out: dict[str, Any] = {}
     build_preview(params, server_snapshot(params), out)
     rows = {row["label"]: row for row in out["changes"]}
-    assert rows["headersHelper"] == {"label": "headersHelper", "after": "print-token"}
+    # A headersHelper is a command the bridge runs: a launch row, shown in full.
+    import os
+
+    if os.name != "nt":
+        assert rows["Runs for headers"] == {
+            "label": "Runs for headers",
+            "after": "/bin/sh -c print-token",
+        }
     # The launch rows that did not change say nothing new.
     assert "URL" not in rows and "type" not in rows
 

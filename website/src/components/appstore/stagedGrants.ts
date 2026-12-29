@@ -66,6 +66,16 @@ export function hasPermissionsWaiting(app: StagedGrantSource): boolean {
   return hasApprovalBanner(app) || app.crewApiGrant?.unknown === true
 }
 
+/** Whether the owner approved anything for *app*, in any grant row (`*Grant`) it carries. An app
+ *  with no stored set (`approvedGrants` absent) runs with all it declared at install. */
+export function hasAnyApproval(app: StagedGrantSource): boolean {
+  const some = (value: unknown) => value === true || (Array.isArray(value) && value.length > 0)
+  if (!app.approvedGrants || Object.values(app.approvedGrants).some(some)) return true
+  return Object.entries(app).some(([key, grant]) => key.endsWith('Grant') && !!grant && typeof grant === 'object'
+    // The link and message families name what is approved by its own field, never `approved`.
+    && ['approved', 'hosts', 'textPatterns', 'fullUrl', 'actions'].some(field => some((grant as Record<string, unknown>)[field])))
+}
+
 export function stagedGrantsOf(app: StagedGrantSource | null) {
   // Declared api/events entries outside the approved set (`approvedGrants`) are
   // held back: the app runs without them until the owner approves them here.

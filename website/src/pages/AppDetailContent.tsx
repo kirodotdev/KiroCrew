@@ -24,12 +24,12 @@ import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
-  ConnectionCallsBox, DesktopCapabilitiesBox, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
+  ConnectionCallsBox, DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
   WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'connectionCallsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'connectionCallsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -313,6 +313,7 @@ export default function AppDetailContent({
                 </div>
               )}
               {app.manifest.permissions.workerAutoApprove && <WorkerAutoApproveBox staged={stagedWorkerAutoApprove} />}
+              <FlagGrantBoxes app={app} />
               {app.manifest.permissions.chatSlots === true && <ChatSlotsBox />}
               {app.manifest.permissions.hiddenSessions === true && <HiddenSessionsBox />}
               <ChatLaunchBox declared={app.manifest.permissions.chatLaunch} />

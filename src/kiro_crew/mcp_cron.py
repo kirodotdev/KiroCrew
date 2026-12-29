@@ -1831,6 +1831,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
         _fold_runs,
+        _format_last_run,
         _format_never_runs,
         _format_next_run,
         _job_kind,

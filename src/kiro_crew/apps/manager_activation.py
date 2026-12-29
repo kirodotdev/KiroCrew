@@ -531,7 +531,8 @@ def enable_app(
 
     if confirmed and (entries := missing_grant(name)) is not None:
         # A success, so the route still does everything else the approval asks for. The
-        # page reads ``notice`` and shows the warning in place of "can use them now".
+        # page shows the warning in place of "can use them now". It is the last one: the
+        # enable route sends it as ``approval_held``.
         return AppResult(
             ok=True,
             name=name,

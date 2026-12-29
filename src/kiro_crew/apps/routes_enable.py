@@ -388,6 +388,9 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         resp: dict[str, Any] = result.to_dict()
         if result.warnings:
             resp["warnings"] = [_redact_warning(line) for line in result.warnings]
+        if result.notice == "approval_not_in_effect":
+            # ``enable_app`` puts this one last. The page shows it apart from the others.
+            resp["approval_held"] = resp["warnings"][-1]
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
             from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415

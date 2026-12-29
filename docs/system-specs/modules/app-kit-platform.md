@@ -20429,7 +20429,8 @@ the request confirmed a `crewApi` entry, what is approved needs a grant and ther
 the approval is stored and the enable succeeds with `notice: "approval_not_in_effect"` and a
 warning that says to turn the App off and on in Library (which holds Disable for every App) and
 names every approved entry that gives it
-(where they cannot be read, only that it is not in effect); the page shows that warning and
+(where they cannot be read, only that it is not in effect). The answer repeats that warning in
+`approval_held`; the page shows it as a status, apart from the warning of a step that failed, and
 does not say the App can use the permissions now. An approval of an agent tool or of any
 other family needs no grant and carries no such notice. On an App already on, the grant
 record's lock is taken only for a confirmed, stored `crewApi` entry where a grant is there;

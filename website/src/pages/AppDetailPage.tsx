@@ -34,7 +34,7 @@ import { addedBy, updateAskOf, withUpdateAsk, type UpdateAsk } from '../componen
 import { REGISTRY_STALE_MS, registryQueryFn } from './apps/useAppsData'
 import AppSource from '../components/appstore/AppSource'
 import { consentTierFor } from '../components/appstore/registryTier'
-import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, approvalNotInEffect } from '../components/appstore/backendRefused'
+import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, splitApprovalHeld } from '../components/appstore/backendRefused'
 import { botStopAppState, carryState, stopResultOf, useBotChatStop } from '../components/appstore/useBotChatStop'
 import { recordEvent } from '../rum'
 import { useTheme } from '../hooks/useTheme'
@@ -75,7 +75,7 @@ import { AgentToolsStaged, crewApiScopeLine, runsToolsUnasked, GrantsReconsentUn
 import { ApprovalsUnreadable, CrewApiWaiting, OwnBotsUnreadableHint, confirmOwnBots } from './AppDetailOwnBotNames'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { OWN_BOTS_PREFIX } from '../components/appstore/stagedGrants'
+import { OWN_BOTS_PREFIX, hasAnyApproval } from '../components/appstore/stagedGrants'
 import { PODS_GRANT_ENTRIES, hasApprovalBanner, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
@@ -130,6 +130,8 @@ export default function AppDetailPage() {
   const reconsentInGrantsBox = !!reconsentMsg && !!app?.installed && !app.enabled && hasStagedGrants
   // Shown where the notice was once the owner approves, so the moment is confirmed.
   const [grantsApprovedMsg, setGrantsApprovedMsg] = useState('')
+  // An approval that is stored and takes effect once the app is turned off and on.
+  const [approvalHeldMsg, setApprovalHeldMsg] = useState('')
   const clearError = useCallback(() => {
     setError('')
   }, [])
@@ -793,6 +795,7 @@ export default function AppDetailPage() {
     clearError()
     setSuccessMsg('')
     setBackendRefusedMsg('')
+    setApprovalHeldMsg('')
     try {
       if (action === 'enable') {
         // Consent to chat control is restated at click time, on the trusted and
@@ -1104,15 +1107,16 @@ export default function AppDetailPage() {
             Warn-styled like the PR's other session-approval surfaces -- the text
             says "it is now disabled", so a green box would contradict it. Cleared
             when the user enables the app again; heads the grants box when that one shows. */}
-        {reconsentMsg && !reconsentInGrantsBox && (
+        {[reconsentInGrantsBox ? '' : reconsentMsg, approvalHeldMsg].filter(Boolean).map(text => (
           <div
+            key={text}
             role="status"
             className="mb-4 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-subtle p-3 animate-rise"
           >
             <ShieldAlert size={14} className="mt-[3px] shrink-0 text-warn" />
-            <span className="text-text text-sm">{reconsentMsg}</span>
+            <span className="text-text text-sm">{text}</span>
           </div>
-        )}
+        ))}
 
         {/* A former built-in's move to its published registry copy: blocked, retrying,
             staged for the next restart, or installed on a host too old for it. */}
@@ -1138,7 +1142,7 @@ export default function AppDetailPage() {
                   : reconsentInGrantsBox ? reconsentMsg
                   : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && !firstApproval && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
+              {app.enabled && !firstKiroApproval && !firstApproval && (onlyOwnBots || hasAnyApproval(app)) && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
               {stagedApi.length > 0 && (
                 <div>
                   <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_api')}</div>
@@ -1287,8 +1291,10 @@ export default function AppDetailPage() {
                     ? await api.enableApp(app.name, false, consent, false, connectionCallGrantsShown(app.connectionCallsGrant, toolPicks.picked))
                     : await api.enableApp(app.name, false, consent)
                   landed = true
-                  setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
-                  setGrantsApprovedMsg(approvalNotInEffect(result) ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
+                  const { held, rest } = splitApprovalHeld(result)
+                  setApprovalHeldMsg(held)
+                  setBackendRefusedMsg(appActionNotice(appDisplayName(app), rest, 'enable'))
+                  setGrantsApprovedMsg(held ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
                   // The Bot card's own query: `mc:apps-changed` marks it stale without a refetch.
                   if (stagedBots.length) void queryClient.invalidateQueries({ queryKey: ['apps', app.name, 'bot-grants'] })

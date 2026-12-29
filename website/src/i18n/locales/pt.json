@@ -3883,7 +3883,7 @@
       "setup_intro_unknown_platform": "Coloque um agente de programação para rodar no <0>host do gateway</0> e o painel abrirá automaticamente.",
       "gateway_host": "Host do gateway",
       "use_other_coding_agents": "Usar outros agentes de programação",
-      "other_agents_intro": "Já usa outro agente de programação? O {{productName}} pode executá-lo no lugar do Kiro CLI. Escolha um que esteja instalado no host do gateway.",
+      "other_agents_intro": "Já usa outro agente de programação? O {{productName}} pode executá-lo no lugar do Kiro Agent. Escolha um que esteja instalado no host do gateway.",
       "other_agents_checking": "Verificando quais agentes estão instalados…",
       "other_agents_unavailable": "Não foi possível verificar os outros agentes neste host. Você pode escolher um depois em Configurações > Harness do agente.",
       "could_not_check_coding_agent": "Não foi possível verificar qual agente de programação está configurado.",
@@ -9991,6 +9991,7 @@
         "done": "Concluído"
       },
       "errorCard": {
+        "signed_out_settled": "A sessão do Kiro estava encerrada neste ponto. As mensagens seguintes foram respondidas.",
         "kiro_cli_signed_out": "Você não entrou no Kiro. Execute um destes comandos no seu terminal.",
         "kiro_cli_signed_in": "Você entrou no Kiro. Envie sua mensagem de novo para continuar.",
         "resume": "Retomar",
