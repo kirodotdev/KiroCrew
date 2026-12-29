@@ -49,6 +49,7 @@ from kiro_crew.messaging.commands import compact_unsupported_backend, compact_un
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
+from kiro_crew.shell_parse_hint import ShellParseHint
 from kiro_crew.workflows.library import command_ref
 
 if TYPE_CHECKING:
@@ -588,6 +589,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # Same call, same result, again and again: told once per call (repeat_loop).
     _repeat_loop = RepeatLoopTracker()
     turn._repeat_loop = _repeat_loop
+    # A shell command KAS could not parse: how to rewrite it, told once (shell_parse_hint).
+    turn._shell_parse_hint = ShellParseHint()
     # Whether this turn already said "will compact after this turn" (once per turn).
     _compact_after_turn_noticed = False
     turn._compact_after_turn_noticed = _compact_after_turn_noticed

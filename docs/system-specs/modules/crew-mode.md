@@ -1978,8 +1978,9 @@ is shown, static, for the same 1.5 s, and nothing flies.
 
 **Fresh start.** A quiet "Fresh start" pill under the Bot's name, in the Profile
 card's head (on every screen width; the DM header carries no button; no danger colour;
-the label is the action alone, with no ellipsis and no sub line -- the confirm carries
-both the warning and the line saying the messages stay) asks once in the page's themed confirm.
+the label is the action alone, with no ellipsis and no sub line -- the confirm says that the
+current reply stops, that workers the Bot started keep going, and that the messages stay)
+asks once in the page's themed confirm.
 The action has ONE name in every place it appears -- the pill, the confirm's own button and
 the fold divider all read "Fresh start", in each locale its own single wording -- so the
 divider names the same thing the user pressed rather than a third phrasing of it. It
@@ -2056,7 +2057,10 @@ memory, omitted otherwise). The notice row Pause writes on the thread carries
 says "You paused this bot ... Resume from its profile."; `CrewPausedNoticeCard`
 draws the Bot string from that meta wherever notice rows are drawn. The Bot's own
 chat draws none (`isCrewmateChatRow`, decision 2026-10-09 "the crewmate chat draws messages
-only"), so there the card head and the roster chip say it is paused. Each
+only"), so there the card head, the roster chip and the identity pill's second line
+(in place of "Idle") say it is paused. A message sent to it draws no typing bubble and
+no Stop (`CrewmateIdentity.paused`): it waits for Resume. A conductor chat Pause all
+holds stays idle the same way once its send is only queued (`composerSend.ts`). Each
 `crew_paused` refusal on a Bot's chat or one of its workers names the Bot's profile
 instead of the Board (`bot_pause.paused_text`).
 
@@ -3579,8 +3583,13 @@ view: a stage opened for another of its sessions closes the older one.
   readings to fit the record's size cap (`record_too_large`: the Bot's own write
   sets `member_goals.NO_PRUNE`, because the card's Undo never brings a dropped
   reading back), a card store without room for the completed card
-  (`card_store_full`: its after state and Undo plan are reserved before the
-  goal changes, and `change_cards._write_locked` never saves a store past the
+  (`card_store_full`: room for its after state and Undo plan is kept from before the
+  goal changes until that card is saved or refused, `dashboard/card_store_room.py`,
+  `test_member_self_apply_room.py`; meanwhile a new proposal that would take the room
+  is refused 429 `too_many_cards` before it changes anything, the owner's Undo, Decline
+  or Apply of another card is measured but never refused, and a goal whose kept room is
+  gone right before the write is not changed; the room is memory only; and
+  `change_cards._write_locked` never saves a store past the
   size it reads back), or a refused write puts the card back to `pending`
   (with a second, non-critical row naming why); `capabilities.bot_self_apply`
   off has the same effect. So does a request cut off (a gateway stopping) or an
