@@ -33,9 +33,11 @@ from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.chat_persistence_parts import restore_drivers
 from kiro_crew.dashboard.chat_turn.queue_drain import read_tab_notices
 from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.mcp_gateway import live_manager
+from kiro_crew.owner_actions import notes
 from kiro_crew.testing.wait import finished
 
 _OWNER = OpenerMarks(user=True, owner=True)
@@ -657,3 +659,52 @@ async def test_a_turn_that_leaves_its_card_open_keeps_it(monkeypatch: pytest.Mon
     )
     await run_turn(_own_turn(events=[_ask(), _click(approved=False), Wait(1), _DONE]))
     assert open_then == [1, 0]
+
+
+# ── a chat that is a copy, or was closed ──
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_told_that_the_open_card_is_not_its_own(home: Path) -> None:
+    first, copy = _ChatSlot("chat-1"), _ChatSlot("chat-2")
+    approval_news.tell_fork(first, copy)
+    assert copy._pending_subagent_failures == [], "no card is open"
+    _open_card(first)
+    approval_news.tell_fork(first, copy)
+    [line] = copy._pending_subagent_failures
+    assert "only in the first chat" in line and "make deploy" not in line
+    assert first._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [True, False], ids=["closed", "stopped"])
+async def test_a_chat_opened_again_is_told_that_its_card_closed_with_it(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, closing: bool
+) -> None:
+    held: list[TurnContext] = []
+
+    def close(ctx: TurnContext) -> None:
+        held.append(ctx)
+        if closing:
+            ctx.slot.begin_close()
+        chat_handlers._reject_pending_approvals(ctx.slot)
+
+    await run_turn(
+        _own_turn(
+            events=[_ask(), _click_later(20, Do(close)), _DONE],
+            then=_own_turn(events=[Wait(30), _DONE], user_row=False),
+        )
+    )
+    [ctx] = held
+    again = _ChatSlot(ctx.slot.key)
+    notes.adopt(ctx.state, again, effective_session_key(ctx.slot))
+    assert [approval_news._CHAT_CLOSED] * closing == again._pending_subagent_failures
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_kept_of_a_closed_private_chat(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    slot.memory_mode = "incognito"
+    state = _state(home, slot)
+    approval_news.tell_closed_chat(state, slot)
+    assert not getattr(state, "owner_action_held_notes", None)

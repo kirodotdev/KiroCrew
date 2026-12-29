@@ -124,13 +124,15 @@ def _held(state: Any) -> dict[str, list[str]]:
     return held
 
 
-def _hold(state: Any, session_key: str, text: str) -> bool:
-    """Keep *text* for the next turn of *session_key*; ``False`` for no session. Memory
+def hold(state: Any, session_key: str, text: str) -> bool:
+    """Keep *text*, once, for the next turn of *session_key*; ``False`` for no session. Memory
     only, as a tab's own queue is."""
     if not session_key:
         return False
     held = _held(state)
     lines = held.setdefault(session_key, [])
+    if text in lines:
+        return True
     lines.append(text)
     del lines[:-_HELD_LINES]
     while len(held) > _HELD_SESSIONS:
@@ -170,7 +172,7 @@ def leave(state: Any, req: Any, text: str) -> bool:
     session_key = str(getattr(req, "session_key", "") or "")
     if not _queue(state, slot_key, session_key, text):
         logger.info("owner action %s: no open chat; kept for its session's next turn", req.id)
-        return _hold(state, session_key, text)
+        return hold(state, session_key, text)
     return True
 
 
@@ -303,7 +305,7 @@ def queue_kept(state: Any, rec: dict[str, Any]) -> bool:
     slot_key = str(rec.get("slot_key") or "")
     session_key = str(rec.get("session_key") or "")
     text = str(rec.get("text") or "")
-    return _queue(state, slot_key, session_key, text, row=False) or _hold(state, session_key, text)
+    return _queue(state, slot_key, session_key, text, row=False) or hold(state, session_key, text)
 
 
 __all__ = [

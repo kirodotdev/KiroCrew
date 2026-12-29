@@ -379,6 +379,10 @@ async def _keep_deferred(
             },
         )
         card.state.push_slots_update()
+        if chat.is_closing:
+            from kiro_crew.dashboard import approval_news
+
+            approval_news.tell_closed_chat(card.state, chat)
         return None
     turn._approval_deferred = False
     allowed = decided in ("approved", "approved_trust_reads")

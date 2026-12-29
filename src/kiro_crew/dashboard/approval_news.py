@@ -91,6 +91,35 @@ _CLOSED_UNNAMED = (
     "answered it and the call did not run. There is no card to answer now. If the person who "
     "wanted the call asks for it again, make it again: that asks for approval anew."
 )
+#: What a chat that was closed with a card open is told once it is opened again.
+_CHAT_CLOSED = (
+    f"{_HEAD}An approval card of an earlier turn closed when this chat was closed. Nobody answered "
+    "it and the call did not run. There is no card to answer now, whatever the messages above say. "
+    "If the person still wants the call, make it again: that asks for approval anew."
+)
+#: What a fork is told of the cards still open in the chat it was copied from.
+_OPEN_ELSEWHERE = (
+    f"{_HEAD}This chat is a copy of another one, where an approval card is still open. That card "
+    "is only in the first chat and its answer counts only there. Nothing waits for approval in "
+    "this chat, whatever the copied messages say."
+)
+
+
+def tell_closed_chat(state: Any, slot: Any) -> None:
+    """Keep for the agent of *slot*, a chat that is being closed, that its open card closed
+    too: the chat can be opened again, and its messages say that a call waits."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.owner_actions import notes
+
+    if slot.memory_mode == "persistent":
+        notes.hold(state, effective_session_key(slot), _CHAT_CLOSED)
+
+
+def tell_fork(slot: Any, fork: Any) -> None:
+    """Tell *fork*'s agent, in its first prompt, that the cards *slot* has open are not here:
+    the copied transcript says that a call waits."""
+    if deferred_approvals.open_card_rows(slot):
+        fork._pending_subagent_failures.append(_OPEN_ELSEWHERE)
 
 #: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
 BY_REJECTION = "the call was rejected"
@@ -737,7 +766,9 @@ __all__ = [
     "record_stop",
     "start_turn",
     "take_after_start",
+    "tell_closed_chat",
     "tell_conductor",
+    "tell_fork",
     "tell_rejected",
     "tell_stopped",
 ]
