@@ -600,6 +600,42 @@ mod tests {
     }
 
     #[test]
+    fn a_cursor_past_the_feed_starts_from_the_last_ack() {
+        let (inbox, _) = Inbox::new(
+            "slack",
+            "a",
+            allow(&[("momo", &["alice"])]),
+            None,
+            HashSet::new(),
+        )
+        .unwrap();
+        inbox.take(&ups(1, 1, "alice"));
+        // A host cursor kept from an inbox that is gone names no event here.
+        assert_eq!(inbox.open("momo", Some(50), None), (0, false));
+        inbox.take(&ups(2, 1, "alice"));
+        assert_eq!(inbox.page("momo", 0, PAGE).0.len(), 2, "the queued row and the next");
+    }
+
+    #[test]
+    fn a_saved_ack_past_the_saved_feed_is_dropped() {
+        let d = dir("ahead");
+        let file = d.join("inbox.json");
+        std::fs::write(&file, r#"{"fetched": 1, "acked": {"momo": 50}, "pending": []}"#).unwrap();
+        let (inbox, _) = Inbox::new(
+            "slack",
+            "a",
+            allow(&[("momo", &["alice"])]),
+            Some(file),
+            HashSet::new(),
+        )
+        .unwrap();
+        inbox.take(&ups(2, 1, "alice"));
+        assert_eq!(inbox.open("momo", Some(1), None), (1, false));
+        assert_eq!(inbox.page("momo", 1, PAGE).0.len(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn a_planted_inbox_link_is_refused() {
         let d = dir("link");
         let victim = d.join("victim.json");
