@@ -1951,7 +1951,7 @@
 "pages.settings.sttSettings.language": "语言",
 "pages.settings.sttSettings.microphone": "麦克风",
 "pages.settings.sttSettings.model": "模型",
-"pages.settings.sttSettings.openai_model": "语音模型",
+"pages.settings.sttSettings.openai_model": "转写模型",
 "pages.settings.sttSettings.pointer_enabled": "按住输入框说话",
 "pages.settings.sttSettings.pointer_hold_time": "按住时长",
 "pages.settings.sttSettings.polish": "用 AI 润色转写文本",
