@@ -801,6 +801,15 @@ def session_is_app_bound(session_key: str) -> bool:
         return bool(session_key) and session_key in _KAS_BINDINGS
 
 
+def bound_app(session_key: str) -> str:
+    """The app whose own agent *session_key* is bound to, or ``""`` when it is not."""
+    if not session_key:
+        return ""
+    with _KAS_BINDING_LOCK:
+        bound = _KAS_BINDINGS.get(session_key)
+    return bound[0] if bound else ""
+
+
 def read_bound_app_spec(
     session_key: str, agent: str, *, at_spawn: bool = False
 ) -> dict[str, Any] | None:

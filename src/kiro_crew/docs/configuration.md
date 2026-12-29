@@ -144,8 +144,8 @@ If you moved a tool's sign-in with its own setting, for example Docker's with `D
 
 **What the default leaves visible, and why.** Where Kiro Crew's own sandbox
 runs, the standard tier hides
-`~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, the crew secret vault,
-the governance cache and the desktop app's cookie jar. It deliberately does
+`~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, `~/.config/glab-cli`,
+the crew secret vault, the governance cache and the desktop app's cookie jar. It deliberately does
 **not** hide `~/.aws`, `~/.ssh` or `~/.kube`: the `aws` CLI, boto3 and
 `credential_process`, git-over-SSH and
 `kubectl` all read those directories, and an agent that cannot reach them

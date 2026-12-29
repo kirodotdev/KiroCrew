@@ -4166,7 +4166,7 @@ Separately, in every mode, `off` included, and on each of these hosts, Kiro Crew
 
 | Mode | Config value | Hides | Accessible | Env scrub |
 |------|-------------|-------|------------|-----------|
-| **Standard** | `"auto"` (default) | `.gnupg`, `.gpg`, `.config/gcloud`, `.azure`, `.docker`, the desktop app's cookie jar (`_DESKTOP_COOKIE_DIRS`) | `.aws`, `.ssh`, `.kube` | `AWS_ACCESS_KEY_ID*`, `AWS_SECRET*`, `AWS_SESSION*`, `AWS_SECURITY_TOKEN*`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GIT_ASKPASS` (†) |
+| **Standard** | `"auto"` (default) | `.gnupg`, `.gpg`, `.config/gcloud`, `.config/glab-cli` (the gateway's own glab runs lift it), `.azure`, `.docker`, the desktop app's cookie jar (`_DESKTOP_COOKIE_DIRS`) | `.aws`, `.ssh`, `.kube` | `AWS_ACCESS_KEY_ID*`, `AWS_SECRET*`, `AWS_SESSION*`, `AWS_SECURITY_TOKEN*`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GIT_ASKPASS` (†) |
 | **cc** | (cron jobs; a `sandbox.min_level` floor) | Strict minus `~/.ssh` and `~/.config/gh` | `~/.ssh`, `~/.config/gh`; `~/.aws/config` read-only | Standard's keys + `_AGENT_DENIED_ENV_KEYS` (†) |
 | **Strict** | `"strict"` | All of the above + `.aws`, `.ssh`, `.kube`, `.config/gh`, `.midway` | Only `~/.ssh/known_hosts` | Standard's keys + `_AGENT_DENIED_ENV_KEYS` (†) |
 | **Off** | `"off"` | Nothing | Everything | None of its own; a macOS kiro-cli spawn handed to kiro-cli's internal sandbox gets Standard's (†) |

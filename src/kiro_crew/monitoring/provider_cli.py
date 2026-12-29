@@ -39,6 +39,17 @@ _PASSTHROUGH = {
     "az": frozenset({"AZURE_CONFIG_DIR", "AZURE_DEVOPS_EXT_PAT", "AZURE_EXTENSION_DIR"}),
 }
 _MONITOR_PROVIDER_CLIS = frozenset({"gh", *_PASSTHROUGH})
+
+
+def glab_sign_in_dir() -> str:
+    """``~/.config/glab-cli``, which every sandbox tier hides and a gateway glab run lifts.
+
+    The gateway runs glab for its own reads with the person's sign-in, as it runs ``az``
+    with ``~/.azure`` lifted; only agents lose sight of the token.
+    """
+    return os.path.join(os.path.expanduser("~"), ".config", "glab-cli")
+
+
 _NETWORK_ENV = frozenset(
     {
         "HTTP_PROXY",
@@ -320,10 +331,10 @@ def run_provider_cli(
     try:
         args = [binary, *argv]
         base_env = provider_cli_env(executable, credentials=credentials)
-        visible_dirs = (
+        visible_dirs: tuple[str, ...] = (
             (base_env["AZURE_CONFIG_DIR"], base_env["AZURE_EXTENSION_DIR"])
             if executable == "az"
-            else ()
+            else (glab_sign_in_dir(),) if executable == "glab" else ()
         )
         # In a pod both Azure dirs sit beneath the crew data home, so a data
         # home relocated beneath a foreign mask would lift that mask for this

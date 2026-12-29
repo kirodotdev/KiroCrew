@@ -117,6 +117,8 @@ def _manifest_to_builtin_dict(manifest: AppManifest) -> dict[str, Any]:
         d["credentialMasks"] = list(manifest.credentialMasks)
     if manifest.agentReadOnlyDirs:
         d["agentReadOnlyDirs"] = list(manifest.agentReadOnlyDirs)
+    if manifest.agentHomeMasks:
+        d["agentHomeMasks"] = dict(manifest.agentHomeMasks)
     if manifest.ownerCeilings:
         d["ownerCeilings"] = list(manifest.ownerCeilings)
     notif_d = manifest.notifications.to_dict()

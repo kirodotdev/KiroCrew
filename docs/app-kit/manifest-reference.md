@@ -94,7 +94,7 @@ The signature covers `name`, `version`, `signer` and `permissions`, plus each of
 these groups when it is non-empty: `notifications`, `crons`, `contributes`,
 `setup`, `mcpServers`, `backend`, `ui`, `agents`, `skills`, `sops`,
 `dependencies`, `platform`, `publishProvider`, `config_keys`, `credentialMasks`,
-`agentReadOnlyDirs`, `ownerCeilings`, `desktop` and `agentTools`. An empty group is left
+`agentReadOnlyDirs`, `agentHomeMasks`, `ownerCeilings`, `desktop` and `agentTools`. An empty group is left
 out of the signed bytes. `displayName`, `description` and `author` are display text
 and are not signed.
 
@@ -2635,6 +2635,45 @@ own backend still writes it, and so does any in-gateway code your app runs.
 - Hosts at App Kit seam level 7 or later honour the field; read `ctx.sdk_level` and
   treat a lower level as "nothing fences the directories".
 
+## Agent home masks
+
+### `agentHomeMasks`: Home Paths Your Own Agents Cannot See
+
+An app whose agents must not reach the person's sign-ins lists them, relative to the
+person's home folder, and may name one AWS profile:
+
+```json
+{
+  "agentHomeMasks": {
+    "hide": [".config/glab-cli", ".netrc", ".git-credentials"],
+    "awsProfile": "factory-readonly"
+  }
+}
+```
+
+Every agent process Kiro Crew starts for one of your app's own agents (a palette
+command, an agent turn, a cron that runs it) then runs with each listed path hidden: a
+folder reads as empty and a file reads as empty, through any path, link or nested
+namespace. This applies whatever `agent.sandbox` says: when it is `off`, that spawn
+runs at the `standard` tier for it. A session that is not one of your app's agents is
+not changed.
+
+- `hide` lists at most 32 paths: no leading `/`, no `.`, `..` or empty part, no
+  backslash or colon, and nothing at or beneath `.kiro` or `.kirocrew`.
+- `awsProfile` names a profile in the person's AWS config. It also hides `~/.aws`, and
+  your agents get `AWS_PROFILE` and an AWS config in their own scratch folder that
+  holds that profile alone, with an empty credentials file. Kiro Crew creates no
+  profile and no role. A profile that takes its credentials from another profile or
+  from the SSO cache does not resolve there.
+- A listed path that does not exist when the agent starts is not hidden until its next
+  start.
+- Your agents never share a process with another session: a pooled or shared process
+  would run without these masks.
+- A host whose sandbox cannot hide paths (no sandbox backend, Windows, or a gateway
+  already inside a Kiro Crew sandbox) refuses to start your agents, and so does a host
+  that cannot read your manifest.
+- It only hides. Nothing here makes a path visible that a tier hides.
+
 ## Owner ceilings
 
 ### `ownerCeilings`: Settings Only the Owner Changes
@@ -3200,6 +3239,9 @@ before it runs your command, which is the same silent failure:
   directory (see [Credential masks](#credential-masks))
 - `agentReadOnlyDirs` must be an array of at most 32 paths relative to the app's data
   directory (see [Agent read-only directories](#agent-read-only-directories))
+- `agentHomeMasks` must be an object with at most `hide` (an array of at most 32 paths
+  relative to the home folder) and `awsProfile` (a profile name) (see
+  [Agent home masks](#agent-home-masks))
 - `ownerCeilings` must be an array of 1 to 4 ceilings in the grammar of
   [Owner ceilings](#owner-ceilings); any error refuses the manifest
 - Each cron entry must have a `name`, must specify either `every` or `cron_expr`,

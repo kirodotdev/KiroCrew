@@ -91,6 +91,11 @@ def _session_masks_need_cold_start(key: str) -> bool:
     # was spawned in another folder.
     if session_mounts.confined(key):
         return True
+    # An app's own agent whose app hides home paths from it (``agentHomeMasks``).
+    from kiro_crew.apps.agent_home_masks import session_declares_masks
+
+    if session_declares_masks(key):
+        return True
     try:
         ask = getattr(current_context().sandbox, "session_masks", None)
         return bool(ask(SpawnIdentity(key)).hidden_dirs) if ask is not None else False

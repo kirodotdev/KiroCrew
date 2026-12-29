@@ -376,6 +376,27 @@ class TestPosixProviderPathUnchanged:
         assert on_loop.calls == 1, "POSIX did not use the async spawn path"
         assert on_loop.loop_ids[0] == id(asyncio.get_running_loop())
 
+    @pytest.mark.asyncio
+    async def test_glab_runs_with_its_sign_in_lifted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every tier hides ``~/.config/glab-cli`` from agents; the gateway's glab sees it."""
+        if sys.platform == "win32":
+            pytest.skip("POSIX-semantics test")
+        _install_common_seams(monkeypatch)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", True)
+        monkeypatch.setattr(runner, "create_subprocess_limited", _OnLoopSpawn(block=False))
+        asked: list[dict[str, Any]] = []
+
+        async def _recording_wrap(argv, *, mode="standard", env=None, _prepare=None, **options):
+            asked.append(options)
+            return list(argv), dict(env or {}), None
+
+        monkeypatch.setattr(runner, "sandboxed_spawn_argv_async", _recording_wrap)
+        await runner._run_provider("glab", "api", "user", host="gitlab.com", parse=_parse_ok)
+        await runner._run_provider("gh", parse=_parse_ok)
+        glab_dir = os.path.join(os.path.expanduser("~"), ".config", "glab-cli")
+        assert asked == [{"extra_visible_dirs": (glab_dir,)}, {}]
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="exercises the real Windows off-loop spawn")
 class TestWindowsRealChild:

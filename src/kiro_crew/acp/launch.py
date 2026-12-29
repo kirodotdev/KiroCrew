@@ -49,6 +49,7 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.launch_app_masks import app_aws_env, apply_app_home_masks
 from kiro_crew.acp.mcp_relay_note import NOTES_ENV
 from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
@@ -1606,6 +1607,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             request,
             extra_hidden_dirs=tuple(dict.fromkeys((*request.extra_hidden_dirs, *session_hidden))),
         )
+    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox)
     # Per-process scratch containment. Allocated BEFORE the sandbox is built:
     # the scratch ROOT is masked for every sandboxed process
     # (``sandbox._CREW_HIDDEN_LEAVES``), so this child's own directory is
@@ -1691,6 +1693,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         extra_private_dirs=scratch_window,
         extra_readonly_windows=session_readonly,
         extra_expose_files=request.extra_expose_files,
+        **app_masks.wrap_options(),
         **exec_cwd_options(host),
         # The session's own folder: its project MCP files are sealed read-only, so
         # only a ``request_server`` card adds a server there.
@@ -1705,7 +1708,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # refusal has to name the layer to turn off; the cgroup scope below prepends
     # its own tokens, so the read happens before it.
     host._sandbox_wrapped_by_crew = tools.wrapped_by_crew_sandbox(argv)
-    if session_hidden and not host._sandbox_wrapped_by_crew:
+    if (session_hidden or app_masks.masked) and not host._sandbox_wrapped_by_crew:
         # The governance floor can move between resolution and the wrap; only the
         # returned argv proves that this spawn kept the masks it requires.
         host._discard_sandbox_cleanup()
@@ -1861,6 +1864,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     from kiro_crew.aws_vend import wiring as aws_wiring
 
     await host._to_thread_guarding_sandbox(functools.partial(aws_wiring.apply, host, env))
+    await app_aws_env(host, env, app_masks)
     # Memory-aware cap for pytest-xdist's ``-n auto``: xdist sizes auto to the CPU
     # count, ignoring memory, so a full-suite run in an agent turn can spawn
     # cpu_count workers x ~1 GB each and exhaust the host. xdist honors

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX  # noqa: F401
-from kiro_crew.apps import agent_readonly_dirs, credential_masks
+from kiro_crew.apps import agent_home_masks, agent_readonly_dirs, credential_masks
 from kiro_crew.apps.desktop_manifest import DesktopConfig
 from kiro_crew.apps.manifest_agent_tools import (  # noqa: F401
     _BLOCK_KEYS,
@@ -514,6 +514,7 @@ _KNOWN_FIELDS = frozenset(
         "agentTools",
         "credentialMasks",
         "agentReadOnlyDirs",
+        "agentHomeMasks",
         "ownerCeilings",
     }
 )
@@ -623,6 +624,9 @@ class AppManifest:
     # --- Dirs under the app's own data dir agents may read, never write (agent_readonly_dirs) ---
     agentReadOnlyDirs: list[str] = field(default_factory=list)  # noqa: N815
     agent_readonly_dirs_errors: list[str] = field(default_factory=list, repr=False)
+    # --- Home paths hidden from the app's own agents (apps.agent_home_masks) ---
+    agentHomeMasks: dict[str, Any] = field(default_factory=dict)  # noqa: N815
+    agent_home_masks_errors: list[str] = field(default_factory=list, repr=False)
     # --- Data-home files only the owner edits, in core (owner_ceiling_shape) ---
     ownerCeilings: list[dict[str, Any]] = field(default_factory=list)  # noqa: N815
     owner_ceilings_errors: list[str] = field(default_factory=list, repr=False)
@@ -692,6 +696,7 @@ class AppManifest:
             errors.append(self.config_keys_error)
         errors.extend(self.credential_masks_errors)
         errors.extend(self.agent_readonly_dirs_errors)
+        errors.extend(self.agent_home_masks_errors)
         errors.extend(self.owner_ceilings_errors)
 
         # Path containment check on all app-root-relative resource paths.
@@ -1050,6 +1055,10 @@ class AppManifest:
             # Dropping an entry lets agents write a directory the app fences, so tampering
             # must invalidate the signature. Only when non-empty, like the masks above.
             body["agentReadOnlyDirs"] = sorted(self.agentReadOnlyDirs)
+        if self.agentHomeMasks:
+            # Dropping an entry shows the app's agents a home path the app hides, so
+            # tampering must invalidate the signature. Only when non-empty, like the above.
+            body["agentHomeMasks"] = self.agentHomeMasks
         if self.ownerCeilings:
             # Which data-home file the owner's page writes, and what it may hold.
             body["ownerCeilings"] = self.ownerCeilings
@@ -1278,6 +1287,8 @@ class AppManifest:
             d["credentialMasks"] = list(self.credentialMasks)
         if self.agentReadOnlyDirs:
             d["agentReadOnlyDirs"] = list(self.agentReadOnlyDirs)
+        if self.agentHomeMasks:
+            d["agentHomeMasks"] = dict(self.agentHomeMasks)
         if self.ownerCeilings:
             d["ownerCeilings"] = list(self.ownerCeilings)
         if self.crons:
@@ -1497,6 +1508,12 @@ class AppManifest:
                     data.get(credential_masks.MANIFEST_KEY),
                 ),
             ],
+            agentHomeMasks=agent_home_masks.valid_declaration(  # noqa: N815
+                data.get(agent_home_masks.MANIFEST_KEY)
+            ),
+            agent_home_masks_errors=agent_home_masks.declaration_errors(
+                data.get(agent_home_masks.MANIFEST_KEY)
+            ),
             ownerCeilings=owner_ceilings,  # noqa: N815
             owner_ceilings_errors=owner_ceilings_errors,
             tags=[

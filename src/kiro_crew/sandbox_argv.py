@@ -293,8 +293,12 @@ def _live_plan_host(
     permission_rule_leaves: tuple[str, ...] | None = None,
     configured_hooks_dirs: tuple[str, ...] | None = None,
     own_app_dirs: tuple[str, ...] = (),
+    hidden_files: tuple[str, ...] = (),
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
+
+    *hidden_files* are single files this spawn hides (an app's own agents,
+    ``apps.agent_home_masks``); they are masked like a moved store's file.
 
     Every fact is read from this module at call time -- the tier tables, the platform
     policy, the relocated data-home spellings, the voice-runtime cache, the pod
@@ -1074,7 +1078,7 @@ def _live_plan_host(
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
         moved_store_dirs=moved_dirs,
-        moved_store_files=moved_files,
+        moved_store_files=tuple(dict.fromkeys((*moved_files, *hidden_files))),
         moved_store_exposed=moved_carved,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
@@ -1175,6 +1179,7 @@ def _spawn_plan(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1230,6 +1235,7 @@ def _spawn_plan(
         permission_rule_leaves=permission_rule_leaves,
         configured_hooks_dirs=configured_hooks_dirs,
         own_app_dirs=own_app_dirs,
+        hidden_files=tuple(os.path.abspath(path) for path in extra_hidden_files),
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
@@ -1261,6 +1267,7 @@ def _build_launcher_script(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1293,6 +1300,7 @@ def _build_launcher_script(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs,
+        extra_hidden_files=extra_hidden_files,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1322,6 +1330,7 @@ def _build_seatbelt_profile(
     *,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_readonly_windows: tuple[str, ...] = (),
@@ -1347,6 +1356,7 @@ def _build_seatbelt_profile(
             sandbox_level,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
             extra_hidden_dirs=extra_hidden_dirs,
+            extra_hidden_files=extra_hidden_files,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
             extra_readonly_windows=extra_readonly_windows,
@@ -1365,6 +1375,7 @@ def namespace_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -1575,6 +1586,7 @@ def namespace_argv(
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
+        extra_hidden_files=extra_hidden_files,
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1674,6 +1686,7 @@ def sandbox_exec_argv(
     strip_python_env: bool = False,
     forward_ssh_auth_sock: bool = False,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
@@ -1823,6 +1836,7 @@ def sandbox_exec_argv(
         # refuses above rather than arriving here, and what still arrives is the case where a
         # refusal would be disproportionate: a home the install does not use.
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
+        extra_hidden_files=extra_hidden_files,
         extra_visible_dirs=extra_visible_dirs,
         extra_private_dirs=extra_private_dirs,
         extra_readonly_windows=extra_readonly_windows,

@@ -45,6 +45,7 @@ from kiro_crew.github_runner import (
 )
 from kiro_crew.github_runner import strict_provider_bins as _strict_provider_bins
 from kiro_crew.github_runner import validate_provider_executable as _validate_provider_executable
+from kiro_crew.monitoring.provider_cli import glab_sign_in_dir
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_TOOL,
     create_subprocess_limited,
@@ -814,11 +815,18 @@ async def _run_provider(
             if executable == "gh" and github_host != "github.com" and child_args[:1] == ["api"]:
                 child_args[1:1] = ["--hostname", github_host]
             try:
+                # glab reads its sign-in from ``~/.config/glab-cli``, which every tier
+                # hides from agents; this gateway read lifts it, as monitors do.
+                # Only glab's run takes the option, so every other run's call is unchanged.
+                lift: dict[str, Any] = (
+                    {"extra_visible_dirs": (glab_sign_in_dir(),)} if executable == "glab" else {}
+                )
                 wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
                     [resolved_executable, *child_args],
                     mode="standard",
                     env=base_env,
                     _prepare=sandboxed_spawn_argv,
+                    **lift,
                 )
             except RuntimeError as exc:
                 _audit_provider_cli(executable, "denied", "sandbox_rejected")

@@ -691,6 +691,7 @@ def wrap_argv(
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_alias_credential_ids: tuple[tuple[int, int], ...] = (),
@@ -717,6 +718,9 @@ def wrap_argv(
             re-judged on the tier after the governance floor clamp, so it can
             only turn True into False.
         extra_hidden_dirs: Additional absolute directory trees to deny.
+        extra_hidden_files: Additional absolute single files to deny, masked the way
+            the tier's own files are (an empty file bound over each on Linux, a read
+            deny on Seatbelt). An absent file is skipped, as a tier file is.
         extra_visible_dirs: Trusted paths that must remain visible when an
             otherwise-hidden parent contains them (the whole parent's mask is lifted).
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
@@ -1082,6 +1086,7 @@ def wrap_argv(
         # (on Windows that would send every session to the no-backend path).
         if (
             extra_hidden_dirs
+            or extra_hidden_files
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_readonly_windows
@@ -1098,6 +1103,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
+                    extra_hidden_files=extra_hidden_files,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_visible_dirs=extra_visible_dirs,
                     extra_private_dirs=extra_private_dirs,
@@ -1153,6 +1159,7 @@ def wrap_argv(
         with read_once_per_spawn():
             if (
                 extra_hidden_dirs
+                or extra_hidden_files
                 or extra_visible_dirs
                 or extra_private_dirs
                 or extra_readonly_windows
@@ -1167,6 +1174,7 @@ def wrap_argv(
                     strip_python_env=strip_python_env,
                     forward_ssh_auth_sock=forward_ssh_auth_sock,
                     extra_hidden_dirs=extra_hidden_dirs,
+                    extra_hidden_files=extra_hidden_files,
                     seal_hidden_dirs=seal_hidden_dirs,
                     extra_hidden_dir_ids=extra_hidden_dir_ids,
                     extra_alias_credential_ids=extra_alias_credential_ids,
@@ -1194,6 +1202,7 @@ def wrap_argv(
     if backend == "sandbox-exec":
         if (
             extra_hidden_dirs
+            or extra_hidden_files
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_private_dirs
@@ -1208,6 +1217,7 @@ def wrap_argv(
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 extra_hidden_dirs=extra_hidden_dirs,
+                extra_hidden_files=extra_hidden_files,
                 extra_hidden_dir_ids=extra_hidden_dir_ids,
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,

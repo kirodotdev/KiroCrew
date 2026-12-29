@@ -453,6 +453,7 @@ async def wrap_argv_async(
     forward_ssh_auth_sock: bool = False,
     forward_ssh_auth_sock_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
+    extra_hidden_files: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_readonly_windows: tuple[str, ...] = (),
@@ -483,6 +484,8 @@ async def wrap_argv_async(
         options["forward_ssh_auth_sock_out"] = forward_ssh_auth_sock_out
     if extra_hidden_dirs:
         options["extra_hidden_dirs"] = extra_hidden_dirs
+    if extra_hidden_files:
+        options["extra_hidden_files"] = extra_hidden_files
     if extra_visible_dirs:
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
