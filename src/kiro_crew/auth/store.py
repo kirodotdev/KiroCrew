@@ -96,6 +96,10 @@ class KasToken:
     client_secret: str | None = None
     client_secret_expires_at: int | None = None  # RegisterClient's, epoch seconds
     token_endpoint: str | None = None  # external_idp refresh
+    # External IdP only: the granted scope and the audience its refresh grant repeats
+    # (an IdP may narrow a refresh that omits them).
+    scopes: str | None = None
+    audience: str | None = None
     extra: dict = field(default_factory=dict)
 
     def is_expired(self, *, margin_secs: int = REFRESH_MARGIN_SECS) -> bool:
@@ -505,6 +509,44 @@ class TokenStore:
 
         self._with_refresh_lock(identity, _remove)
 
+    def delete_if(self, identity: str, should_delete: Callable[[KasToken], bool]) -> bool:
+        """Delete *identity*'s token only when *should_delete* says so, judged and done
+        under the identity's refresh lock.
+
+        A refresh in another process holds that lock across its renew and ``save``,
+        so the token judged here is the one deleted: a renewal cannot land between
+        the check and the delete. Returns whether a token was deleted. Exceptions
+        from *should_delete* propagate and nothing is deleted.
+        """
+        name = self._entry(identity)
+        self._assert_unlinked()
+        deleted = False
+
+        def _check_and_remove() -> None:
+            nonlocal deleted
+            held = self.load(identity)
+            if held is None:
+                # ``load`` also answers None for an entry it could not read; one the
+                # vault still lists is reported, not passed over as empty.
+                try:
+                    listed = name in self._vault.list_names()
+                except Exception as err:  # noqa: BLE001 - unknown, so not "empty"
+                    raise TokenStoreError(f"could not read KAS token {identity}") from err
+                if listed:
+                    raise TokenStoreError(f"could not read KAS token {identity}")
+                return
+            if not should_delete(held):
+                return
+            try:
+                self._vault.delete_sync(name)
+            except (OSError, ValueError, TypeError, AttributeError) as err:
+                raise TokenStoreError(f"could not delete KAS token {identity}: {err}") from err
+            self._clear_refresh_rejected_unlocked(identity)
+            deleted = True
+
+        self._with_refresh_lock(identity, _check_and_remove)
+        return deleted
+
     # ---- refresh-rejected marker ---------------------------------------------
     #
     # Whether the issuer still honours a stored refresh token cannot be read off
@@ -528,6 +570,15 @@ class TokenStore:
             # The credential write/delete itself succeeded; a marker that could
             # not be removed is a stale diagnostic, not a failed operation.
             logger.debug("could not clear refresh-rejected marker for %s", identity, exc_info=True)
+
+    def clear_refresh_rejected(self, identity: str) -> None:
+        """Remove this identity's refusal marker, if any. Called by the refresher
+        from inside the identity's refresh lock when the issuer answered without
+        naming a refusal. Never raises."""
+        try:
+            self._clear_refresh_rejected_unlocked(identity)
+        except ValueError:
+            logger.debug("no refresh-rejected marker kind for %s", identity, exc_info=True)
 
     def mark_refresh_rejected(self, identity: str, refresh_token: str | None = None) -> None:
         """Record that the issuer refused this identity's refresh token.

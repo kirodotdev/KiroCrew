@@ -160,12 +160,18 @@ def _verdict_is_settled(entries: tuple[MonitorObservation, ...]) -> bool:
     ``PENDING`` is the not-concluded class (``classify_pull_request_facts``
     returns it for ``checks_incomplete``, ``checks_pending``,
     ``review_threads_incomplete`` and other in-flight reasons), so counting it
-    would retire a watch for being early. A subject parked in PENDING forever,
-    such as a permanent draft, is retired by the runtime budget instead.
+    would retire a watch for being early. An entry that is ``in_flight`` has not
+    concluded either, whatever its status: an ACTIONABLE pull request with a
+    check still pending, such as one failed check beside running ones, may still
+    change and wake.
+    A subject parked in PENDING or in flight forever, such as a permanent draft,
+    is retired by the runtime budget instead.
     ``PROVIDER_ERROR`` is no evidence about the subject and has its own budget.
     A verdict with NO entries never ran a probe, so it concludes nothing.
     """
-    return bool(entries) and all(entry.status in _SETTLED_STATUSES for entry in entries)
+    return bool(entries) and all(
+        entry.status in _SETTLED_STATUSES and not entry.in_flight for entry in entries
+    )
 
 
 def _stall_tripped(state: MonitorState, *, now: float) -> bool:
@@ -635,6 +641,23 @@ def monitor_stall_reason(state: MonitorState, *, now: float) -> str:
     disagree with the fold that decided the stop on the same tick.
     """
     return MONITOR_STOP_VERDICT_STALL if _stall_tripped(state, now=now) else ""
+
+
+def monitor_supplemental_stop_reason(observation: MonitorObservation) -> str:
+    """The reason a stop on a failed checks or review-thread read is filed under.
+
+    A readable subject keeps its own classification (``checks_incomplete``, say)
+    in ``reason_code`` when only a supplemental read failed, and
+    :func:`_supplemental_provider_error_decision` is what stops it. Filed under
+    that classification, the stop would name a normal pending state; it is filed
+    as ``provider_<kind>``, the code a failed primary read of the same kind gets.
+    Empty for an observation with no supplemental failure. Callers ask it after
+    :func:`monitor_stall_reason`; a budget stop never asks it, because both
+    callers file that stop under :func:`monitor_budget_reason` before probing or
+    in an arm of its own.
+    """
+    error = observation.supplemental_provider_error
+    return f"provider_{error.value}" if error is not None else ""
 
 
 def _provider_error_decision(

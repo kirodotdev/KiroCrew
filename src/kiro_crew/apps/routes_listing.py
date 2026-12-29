@@ -23,19 +23,16 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import list_app_processes
-from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
-from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
 from kiro_crew.apps.hooks_integration import get_all_hook_health
 from kiro_crew.apps.manager import (
     _credential_free_source_metadata,
     apps_dir,
-    get_app,
     get_app_manifest,
     list_apps,
 )
 from kiro_crew.apps.manifest import app_endpoint_allowed
 from kiro_crew.apps.registry import _strip_git_target_userinfo, resolve_installed_trust_repository
-from kiro_crew.apps.routes_lifecycle import _redact_warning
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _redact_warning
 from kiro_crew.apps.update_status import attach_update, attach_updates
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sel import sel
@@ -109,7 +106,8 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
     for app in installed:
         _stamp_installed_trust_repository(app)
         # For a script listing the apps, as `kirocrew app list` prints it; absent
-        # when its read raises. The dashboard's own marks read the grant rows.
+        # when its read raises, or when nothing is found while a record cannot be
+        # read. The dashboard's own marks read the grant rows.
         waiting = permissions_waiting_note.has_permissions_waiting(app["name"])
         if waiting is not None:
             app["permissionsWaiting"] = waiting
@@ -184,6 +182,7 @@ async def handle_list_apps(request: web.Request) -> web.Response:
     # module's own names would make the ``kiro_crew.apps.routes`` facade forward
     # names it does not own.
     from kiro_crew.apps import backend as _backend
+    from kiro_crew.apps import boot_start
 
     ceiling = _backend._RESTART_ON_EXIT_FAST_ATTEMPTS
     with _backend._lock:
@@ -199,17 +198,19 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             return proc_row is not None and not proc_row["running"]
         return False
 
-    # A built-in app skipped at boot is listed as unavailable, with the reason, so
-    # the App Store does not present it as a working app.
-    skipped = _unavailable_builtins(request.app)
     for app in apps:
-        _mark_unavailable(app, skipped)
         proc = procs.get(app["name"])
         # Only an app the operator still has enabled is being retried: disabling a
         # crash-looping app persists enabled=False and ends supervision without
         # clearing the attempt counter, so gating on the persisted flag keeps the
         # "will keep retrying" banner off an app whose retry loop has stopped.
         exhausted = bool(app.get("enabled")) and _is_exhausted(app["name"], proc)
+        # Enabling a self-managed app starts no server.
+        has_own_server = bool(
+            app.get("enabled")
+            and app.get("resources", "gateway") == "gateway"
+            and app.get("manifest", {}).get("backend", {}).get("entryPoint")
+        )
         if proc:
             app["backend_status"] = {
                 # Both flags come from the tracking record rather than being asserted
@@ -232,13 +233,33 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             app["backend_status"] = {
                 "restart_exhausted": {"attempts": ceiling},
             }
+        elif has_own_server:
+            # A start in flight and an adopted server have a record, so none runs here: the
+            # gateway has not come to its start yet (``starting`` below), the start failed or
+            # was refused, or an update has stopped it for the moment. An enable that has not
+            # begun its start reads the same: that is true at that moment, and the next read
+            # after the start takes it away.
+            app["backend_status"] = {"running": False}
+        if has_own_server and boot_start.is_starting(app["name"], backend=True):
+            # The gateway's own start of it is not over: it waits for its turn, spawns, or
+            # has not answered its first health check. A reader asks again until this is
+            # gone, and what the row says then is how the start ended.
+            app["backend_status"]["starting"] = True
         health = hook_health.get(app["name"])
         if health:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
+    from kiro_crew.apps.desktop_manifest import (
+        WINDOW_LEVEL_PARAM,
+        announced_window_level,
+        leave_out_newer_desktop,
+    )
     from kiro_crew.dashboard.conditional_get import conditional_json_response
 
+    # A desktop shell older than a row's window declaration refuses it whole.
+    level = announced_window_level(request.query.getall(WINDOW_LEVEL_PARAM, []))
+    leave_out_newer_desktop(apps, level)
     # The dashboard re-reads this list on every load, tab return and reconnect, and
     # each row carries its app's whole manifest: an unchanged list answers 304.
     return await conditional_json_response(request, json.dumps(apps).encode())
@@ -453,7 +474,7 @@ APP_RELEASED_CODE = "app_released"
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web requests hit this generic handler before
         # the deploy module's /api/apps/deploy-web/{tail} redirect (aiohttp
@@ -473,7 +494,15 @@ async def handle_get_app(request: web.Request) -> web.Response:
             )
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
     detail = await asyncio.to_thread(_installed_app_detail, name, info)
-    return web.json_response(_mark_unavailable(detail, _unavailable_builtins(request.app)))
+    # Imported here, as above, so the ``routes`` facade serves none of these names.
+    from kiro_crew.apps.crew_api_grant import holds_own_bots, with_own_bots_named
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    # The names go to who may approve the Bots' part, by the same owner
+    # check those routes use. No app token gets them, the App's own included.
+    if holds_own_bots(detail) and is_owner_dashboard_request(request):
+        detail = await asyncio.to_thread(with_own_bots_named, name, detail)
+    return web.json_response(detail)
 
 
 async def handle_get_manifest(request: web.Request) -> web.Response:
@@ -500,7 +529,7 @@ async def handle_app_config(request: web.Request) -> web.Response:
     file still has that tag, else 412 ``config_changed``.
     """
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web — redirect to canonical deploy config endpoint.
         if name == "deploy-web":

@@ -36,6 +36,7 @@ from kiro_crew.messaging.renderer import (
     count_redaction_tags,
     redaction_notice,
     render_options_as_text,
+    take_back_buffered,
 )
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.sel import sel
@@ -90,9 +91,21 @@ class FeishuRenderer(Renderer):
         # useful.
         pass
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._buf.append(text)
         self._tool = ""  # text resumed -> clear transient tool footer
+
+    async def retract_text(self) -> None:
+        # Nothing was sent mid-turn (single-shot reply), so dropping the buffer is
+        # all it takes.
+        self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        # The refused text is still in the buffer, unsent.
+        return take_back_buffered(self._buf, text)
 
     async def on_thinking(self, text: str) -> None:
         # Feishu v1 does not surface reasoning inline.

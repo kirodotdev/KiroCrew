@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from session_once_helpers import without_once_fields
 
 from kiro_crew import mcp_session_crew as tools
 from kiro_crew import remote_dispatch
@@ -31,8 +32,12 @@ class _Client:
             raise DashboardError(self.refuse)
         return self.reply
 
-    def post(self, path: str, body: dict, *, session_key: str = "") -> dict[str, Any]:
-        self.calls.append(("POST", path, body))
+    def post(
+        self, path: str, body: dict, *, session_key: str = "", timeout: float | None = None
+    ) -> dict[str, Any]:
+        # Create and send post once per call; the rest of their body is pinned here.
+        once = "request_id" in body
+        self.calls.append(("POST", path, without_once_fields(body) if once else body))
         return self._answer()
 
     def get(self, path: str, *, session_key: str = "") -> dict[str, Any]:
@@ -72,6 +77,14 @@ def test_create_sends_only_the_crew_fields_and_renders_the_key():
         ("POST", "/api/session-control/create", {"crew": "lab", "title": "w", "agent": "worker"})
     ]
     assert "`chat-77`" in out and "crew `lab`" in out and "`worker`" in out
+
+
+def test_create_names_the_model_the_crew_stored_and_only_then():
+    stored = {"target": "chat-77", "crew_name": "lab", "model": "claude-sonnet-4.5"}
+    out = tools.run_crew_create({"crew": "lab", "model": "sonnet"}, _ctx(_Client(stored)))
+    assert "crew `lab` on model `claude-sonnet-4.5`. It is empty" in out
+    unpinned = {"target": "chat-77", "crew_name": "lab", "model": ""}
+    assert "on model" not in tools.run_crew_create({"crew": "lab"}, _ctx(_Client(unpinned)))
 
 
 def _bound_create(**reply: Any) -> str:

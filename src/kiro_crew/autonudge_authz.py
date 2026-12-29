@@ -25,7 +25,7 @@ import logging
 import uuid
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol, runtime_checkable
+from typing import Any, Callable, Literal, NamedTuple, Protocol, runtime_checkable
 
 from kiro_crew import autonudge_provider_trust
 from kiro_crew.autonudge import (
@@ -51,11 +51,13 @@ from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
+    MONITOR_REPLACE_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MonitorCreationSurface,
     MonitorState,
 )
 from kiro_crew.platform import PlatformCompositionError
+from kiro_crew.remote_turn import is_turn
 from kiro_crew.security import (
     is_sensitive_path,
     redact_credentials,
@@ -190,9 +192,14 @@ def loop_hosting_refusal(slot: Any) -> str:
     The ONE predicate for the memory-mode rule. Every authorizer path and the
     in-band preflight call it, so the check that refuses an arm and the reading
     that warns about the refusal cannot disagree.
+
+    The session of a remote credential's turn hosts none either: a later wake would
+    run in the Bot's own mode, and a revoke of the credential would not stop it.
     """
     if str(getattr(slot, "memory_mode", "persistent")) != "persistent":
         return LOOP_HOSTING_REFUSED_ERROR
+    if is_turn(getattr(slot, "key", "")):
+        return "a remote credential's turn cannot start an automation loop"
     return ""
 
 
@@ -518,8 +525,13 @@ async def authorize_and_stop_monitor(
     source: str,
     caller: str = "",
     user_reason: str = "",
+    by_agent: bool = False,
 ) -> tuple[Any | None, str | None, int]:
-    """Audit before retaining one ownership-resolved user-stop outcome."""
+    """Audit before retaining one ownership-resolved user-stop outcome.
+
+    *by_agent* is True only for the session's own stop tool, so the record says
+    the agent stopped it (``agent_stop``) rather than a person.
+    """
 
     async def _audit(outcome: str, error: str = "", *, critical: bool = False) -> bool:
         try:
@@ -546,7 +558,10 @@ async def authorize_and_stop_monitor(
     if not await _audit("invoked", critical=True):
         return None, "audit log unavailable — monitor not stopped", 503
     try:
-        loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
+        if by_agent:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason, by_agent=True)
+        else:
+            loop = await svc.stop_monitor(loop_id, user_reason=user_reason)
     except NudgeAdmissionRefused as exc:
         return await _deny(str(exc), admission_refusal_status(exc))
     if loop is None:
@@ -1053,6 +1068,291 @@ async def authorize_and_update_nudge(
     return loop, None, 200
 
 
+class _ArmDenied(Exception):
+    """An arm the binding checks refuse: *reason* and its HTTP *status*."""
+
+    def __init__(self, reason: str, status: int) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.status = status
+
+
+class _ArmBinding(NamedTuple):
+    """What the binding checks of an arm found (:func:`_authorize_arm_binding`)."""
+
+    admission_check: Callable[[], bool]
+    self_armed: bool
+    self_recorded: bool
+    patrol_granted: bool
+
+
+def _authorize_arm_binding(
+    state: NudgeAuthzState,
+    slot_key: str,
+    *,
+    initiator_slot_key: str,
+    audit: Callable[[str], None],
+    patrol: dict[str, Any],
+) -> _ArmBinding:
+    """Who may arm on *slot_key*: the session must be routable or the dashboard slot must
+    exist, a crew or member slot admits only its own turn (or the default patrol, with
+    *patrol* the arguments ``admits_member_default_patrol`` reads), and the slot must
+    host a loop (:func:`loop_hosting_refusal`). Raises :class:`_ArmDenied`. Shared by
+    :func:`authorize_and_add_nudge` and :func:`authorize_arm`.
+    """
+    admission_check: Callable[[], bool]
+    # Set only on the dashboard branch, when a crew/member slot is armed by its
+    # own turn; channel-bound loops have no slot mode and stay False.
+    self_armed = False
+    # Whether the keystone-gated self-arm record is written for this loop: a
+    # crew/member self-arm, or a conductor slot armed by its own turn -- the
+    # record is what lets that loop's wake reset the conversation
+    # (``session_directive_apply``). The ``self_armed`` bit's meaning is unchanged.
+    self_recorded = False
+    # Set when a member slot admits the gateway's fixed default patrol from outside
+    # (``admits_member_default_patrol``): its trust entry is a default-patrol grant.
+    patrol_granted = False
+    if is_channel_key(slot_key):
+        # Channel-bound loop (Slack / Discord ...). Validate the session is
+        # routable so a nudge fired later has somewhere to reply.
+        if slot_key.startswith("slack:"):
+            sessions = getattr(state, "sessions", None)
+            if sessions is None:
+                raise _ArmDenied(f"unknown slack session {slot_key}", 404)
+            channel = sessions.get_channel(slot_key)
+            if channel is None:
+                raise _ArmDenied(f"unknown slack session {slot_key}", 404)
+
+            def _slack_admission() -> bool:
+                return sessions.get_channel(slot_key) is channel
+
+            admission_check = _slack_admission
+        elif slot_key.startswith("discord:"):
+            # Deny-by-default (mirrors the Discord inbound allowlist): only DM
+            # sessions of ALLOWLISTED users, and only the user's CURRENT
+            # session key exactly as the dispatcher derives it. Anything else
+            # would let an authenticated caller mint loops that DM arbitrary
+            # Discord users through the agent.
+            transports = getattr(state, "channel_transports", None) or {}
+            transport = transports.get("discord")
+            dispatcher = transport.dispatcher if transport is not None else None
+            if transport is None or dispatcher is None:
+                raise _ArmDenied("discord transport not running", 404)
+            parts = slot_key.split(":")
+            if len(parts) < 4 or parts[2] != "direct":
+                raise _ArmDenied(f"unsupported discord session {slot_key} (DM sessions only)", 400)
+            user_id = parts[3]
+            if not dispatcher.is_authorized(user_id):
+                raise _ArmDenied("discord user is not in the allowed_user_ids allowlist", 403)
+            try:
+                current_key = dispatcher.current_session_key(user_id)
+            except Exception:
+                current_key = ""
+            if slot_key != current_key:
+                raise _ArmDenied(
+                    "discord session key does not match the user's current session", 404
+                )
+            authorized_transport = transport
+            authorized_dispatcher = dispatcher
+
+            def _discord_admission() -> bool:
+                try:
+                    return (
+                        (getattr(state, "channel_transports", None) or {}).get("discord")
+                        is authorized_transport
+                        and authorized_dispatcher.is_authorized(user_id)
+                        and authorized_dispatcher.current_session_key(user_id) == slot_key
+                    )
+                except Exception:
+                    return False
+
+            admission_check = _discord_admission
+        elif slot_key.startswith("webex:"):
+            # Deny-by-default, mirroring the Discord branch and for the same
+            # reason: an authenticated caller must not be able to mint a loop that
+            # DMs an arbitrary Webex user through the agent. DM sessions of
+            # allow-listed people only, and only the user's CURRENT key exactly as
+            # the dispatcher derives it.
+            transports = getattr(state, "channel_transports", None) or {}
+            transport = transports.get("webex")
+            dispatcher = transport.dispatcher if transport is not None else None
+            if transport is None or dispatcher is None:
+                raise _ArmDenied("webex transport not running", 404)
+            parts = slot_key.split(":")
+            if len(parts) < 4 or parts[2] != "direct":
+                raise _ArmDenied(f"unsupported webex session {slot_key} (DM sessions only)", 400)
+            email = parts[3]
+            if not transport.is_authorized(email):
+                raise _ArmDenied("webex user is not in the allowed_emails allowlist", 403)
+            try:
+                current_key = dispatcher.current_session_key(email)
+            except Exception:
+                current_key = ""
+            if slot_key != current_key:
+                raise _ArmDenied("webex session key does not match the user's current session", 404)
+            authorized_transport = transport
+            authorized_dispatcher = dispatcher
+
+            def _webex_admission() -> bool:
+                try:
+                    return (
+                        (getattr(state, "channel_transports", None) or {}).get("webex")
+                        is authorized_transport
+                        and authorized_transport.is_authorized(email)
+                        and authorized_dispatcher.current_session_key(email) == slot_key
+                    )
+                except Exception:
+                    return False
+
+            admission_check = _webex_admission
+        else:
+            raise _ArmDenied(f"unsupported channel session {slot_key}", 400)
+    else:
+        if slot_key not in state._slots:
+            raise _ArmDenied(f"unknown slot {slot_key}", 404)
+        authorized_slot = state._slots.get(slot_key)
+        if authorized_slot is None:
+            raise _ArmDenied(f"unknown slot {slot_key}", 404)
+        slot_mode = str(getattr(authorized_slot, "mode", ""))
+        if slot_mode in _EXTERNAL_ARM_REFUSED_MODES:
+            # Crew/member slots refuse an arm from OUTSIDE the session (a cron,
+            # another session, an app) -- nothing may inject work into a
+            # member's thread. The session's OWN turn arming a loop on itself is
+            # the one admitted case, because a member that cannot schedule its
+            # own wake is a resident agent that never wakes: the conductor
+            # member thread went silent for a night exactly this way, with the
+            # MCP tool reporting the arm as "requested" and the store holding no
+            # loop. Audited under its own outcome so the trail distinguishes
+            # "member armed itself" from an ordinary success.
+            if is_self_arm(slot_key, initiator_slot_key):
+                audit("self_armed")
+            elif admits_member_default_patrol(slot_mode=slot_mode, slot_key=slot_key, **patrol):
+                # The gateway's fixed ledger patrol on the attested caller's own
+                # member thread. Its trust entry is a DEFAULT-PATROL grant, not a
+                # self-arm: the fire-time guard admits its wakes only while the
+                # stored loop still carries the fixed patrol, and it vouches for no
+                # conversation reset. The thread's own ``monitor_start`` replaces it.
+                patrol_granted = True
+                audit("default_patrol_admitted")
+            else:
+                raise _ArmDenied(external_arm_refusal(slot_mode), 409)
+            self_armed = True
+        self_recorded = self_armed or (
+            str(getattr(authorized_slot, "agent", "") or "") in WAKE_RESET_AGENTS
+            and is_self_arm(slot_key, initiator_slot_key)
+        )
+        hosting_refusal = loop_hosting_refusal(authorized_slot)
+        if hosting_refusal:
+            raise _ArmDenied(hosting_refusal, 403)
+
+        def _dashboard_admission() -> bool:
+            current = state._slots.get(slot_key)
+            current_mode = str(getattr(current, "mode", ""))
+            # A self-armed loop keeps its slot's crew/member mode by
+            # construction; what it must NOT do is follow the slot into a
+            # DIFFERENT mode between authorization and commit. An externally
+            # armed loop keeps the original rule: never into crew/member.
+            mode_ok = (
+                current_mode == slot_mode
+                if self_armed
+                else current_mode not in _EXTERNAL_ARM_REFUSED_MODES
+            )
+            return (
+                current is authorized_slot
+                and mode_ok
+                and not bool(getattr(authorized_slot, "is_closing", False))
+                and not loop_hosting_refusal(current)
+            )
+
+        admission_check = _dashboard_admission
+    return _ArmBinding(admission_check, self_armed, self_recorded, patrol_granted)
+
+
+def authorize_arm(
+    state: NudgeAuthzState,
+    slot_key: str,
+    *,
+    initiator_slot_key: str,
+    source: str,
+    caller: str,
+    tool_name: str,
+) -> tuple[Callable[[], bool] | None, str, int]:
+    """The binding checks :func:`authorize_and_add_nudge` makes, for an arm that adds no
+    loop (a ``monitor_watch`` delivered on MCP events). Answers ``(admission_check, "",
+    200)``, the check to ask again just before the arm lands, or ``(None, reason,
+    status)``; every outcome is audited under *tool_name*, a refusal as ``denied``."""
+
+    def _audit(outcome: str, err: str = "") -> None:
+        try:
+            sel().log_tool_invocation(
+                session_key=slot_key,
+                source=source,
+                tool_name=tool_name,
+                outcome=outcome,
+                error=err,
+                metadata={"slot_key": slot_key, "caller": caller},
+            )
+        except Exception:  # noqa: BLE001 - auditing must never break the flow
+            logger.warning("arm audit failed", exc_info=True)
+
+    if not slot_key:
+        _audit("denied", "session_key (or slot_key) required")
+        return None, "session_key (or slot_key) required", 400
+    try:
+        found = _authorize_arm_binding(
+            state,
+            slot_key,
+            initiator_slot_key=initiator_slot_key,
+            audit=_audit,
+            # No default patrol: that one is a prompt loop of the gateway's own.
+            patrol={
+                "attested_caller_slot_key": "",
+                "caller": caller,
+                "default_patrol": False,
+                "watch": "",
+                "message": "",
+                "idle_secs": 0,
+                "max_cycles": 0,
+                "max_runtime_secs": 0,
+                "gate": False,
+                "monitor": None,
+                "judge": None,
+                "banner": "",
+                "stop_sentinel_path": "",
+            },
+        )
+    except _ArmDenied as denied:
+        _audit("denied", denied.reason)
+        return None, denied.reason, denied.status
+    return found.admission_check, "", 200
+
+
+async def audit_arm(
+    slot_key: str, *, source: str, caller: str, tool_name: str, metadata: dict[str, Any]
+) -> str:
+    """The critical ``invoked`` audit of an arm :func:`authorize_arm` admitted, written as
+    :func:`authorize_and_add_nudge` writes its own before anything is armed: synchronously,
+    off the event loop. ``""`` once written; the refusal when it cannot be (fail closed:
+    no audit, no arm)."""
+
+    def _critical_invoked_audit() -> None:
+        sel().log_tool_invocation(
+            session_key=slot_key,
+            source=source,
+            tool_name=tool_name,
+            outcome="invoked",
+            critical=True,
+            metadata={"slot_key": slot_key, "caller": caller, **metadata},
+        )
+
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, _critical_invoked_audit)
+    except Exception:  # noqa: BLE001 - fail closed: no audit means no arm
+        logger.error("%s arm denied: SEL audit unavailable", tool_name, exc_info=True)
+        return "audit log unavailable — watch not set up"
+    return ""
+
+
 async def authorize_and_add_nudge(
     *,
     svc: Any,
@@ -1205,185 +1505,30 @@ async def authorize_and_add_nudge(
     banner_channel_error = banner_unsupported_for(slot_key, banner)
     if banner_channel_error:
         return _deny(banner_channel_error, 400)
-    admission_check: Callable[[], bool]
-    # Set only on the dashboard branch, when a crew/member slot is armed by its
-    # own turn; channel-bound loops have no slot mode and stay False.
-    self_armed = False
-    # Whether the keystone-gated self-arm record is written for this loop: a
-    # crew/member self-arm, or a conductor slot armed by its own turn -- the
-    # record is what lets that loop's wake reset the conversation
-    # (``session_directive_apply``). The ``self_armed`` bit's meaning is unchanged.
-    self_recorded = False
-    # Set when a member slot admits the gateway's fixed default patrol from outside
-    # (``admits_member_default_patrol``): its trust entry is a default-patrol grant.
-    patrol_granted = False
-    if is_channel_key(slot_key):
-        # Channel-bound loop (Slack / Discord ...). Validate the session is
-        # routable so a nudge fired later has somewhere to reply.
-        if slot_key.startswith("slack:"):
-            sessions = getattr(state, "sessions", None)
-            if sessions is None:
-                return _deny(f"unknown slack session {slot_key}", 404)
-            channel = sessions.get_channel(slot_key)
-            if channel is None:
-                return _deny(f"unknown slack session {slot_key}", 404)
-
-            def _slack_admission() -> bool:
-                return sessions.get_channel(slot_key) is channel
-
-            admission_check = _slack_admission
-        elif slot_key.startswith("discord:"):
-            # Deny-by-default (mirrors the Discord inbound allowlist): only DM
-            # sessions of ALLOWLISTED users, and only the user's CURRENT
-            # session key exactly as the dispatcher derives it. Anything else
-            # would let an authenticated caller mint loops that DM arbitrary
-            # Discord users through the agent.
-            transports = getattr(state, "channel_transports", None) or {}
-            transport = transports.get("discord")
-            dispatcher = transport.dispatcher if transport is not None else None
-            if transport is None or dispatcher is None:
-                return _deny("discord transport not running", 404)
-            parts = slot_key.split(":")
-            if len(parts) < 4 or parts[2] != "direct":
-                return _deny(f"unsupported discord session {slot_key} (DM sessions only)", 400)
-            user_id = parts[3]
-            if not dispatcher.is_authorized(user_id):
-                return _deny("discord user is not in the allowed_user_ids allowlist", 403)
-            try:
-                current_key = dispatcher.current_session_key(user_id)
-            except Exception:
-                current_key = ""
-            if slot_key != current_key:
-                return _deny("discord session key does not match the user's current session", 404)
-            authorized_transport = transport
-            authorized_dispatcher = dispatcher
-
-            def _discord_admission() -> bool:
-                try:
-                    return (
-                        (getattr(state, "channel_transports", None) or {}).get("discord")
-                        is authorized_transport
-                        and authorized_dispatcher.is_authorized(user_id)
-                        and authorized_dispatcher.current_session_key(user_id) == slot_key
-                    )
-                except Exception:
-                    return False
-
-            admission_check = _discord_admission
-        elif slot_key.startswith("webex:"):
-            # Deny-by-default, mirroring the Discord branch and for the same
-            # reason: an authenticated caller must not be able to mint a loop that
-            # DMs an arbitrary Webex user through the agent. DM sessions of
-            # allow-listed people only, and only the user's CURRENT key exactly as
-            # the dispatcher derives it.
-            transports = getattr(state, "channel_transports", None) or {}
-            transport = transports.get("webex")
-            dispatcher = transport.dispatcher if transport is not None else None
-            if transport is None or dispatcher is None:
-                return _deny("webex transport not running", 404)
-            parts = slot_key.split(":")
-            if len(parts) < 4 or parts[2] != "direct":
-                return _deny(f"unsupported webex session {slot_key} (DM sessions only)", 400)
-            email = parts[3]
-            if not transport.is_authorized(email):
-                return _deny("webex user is not in the allowed_emails allowlist", 403)
-            try:
-                current_key = dispatcher.current_session_key(email)
-            except Exception:
-                current_key = ""
-            if slot_key != current_key:
-                return _deny("webex session key does not match the user's current session", 404)
-            authorized_transport = transport
-            authorized_dispatcher = dispatcher
-
-            def _webex_admission() -> bool:
-                try:
-                    return (
-                        (getattr(state, "channel_transports", None) or {}).get("webex")
-                        is authorized_transport
-                        and authorized_transport.is_authorized(email)
-                        and authorized_dispatcher.current_session_key(email) == slot_key
-                    )
-                except Exception:
-                    return False
-
-            admission_check = _webex_admission
-        else:
-            return _deny(f"unsupported channel session {slot_key}", 400)
-    else:
-        if slot_key not in state._slots:
-            return _deny(f"unknown slot {slot_key}", 404)
-        authorized_slot = state._slots.get(slot_key)
-        if authorized_slot is None:
-            return _deny(f"unknown slot {slot_key}", 404)
-        slot_mode = str(getattr(authorized_slot, "mode", ""))
-        if slot_mode in _EXTERNAL_ARM_REFUSED_MODES:
-            # Crew/member slots refuse an arm from OUTSIDE the session (a cron,
-            # another session, an app) -- nothing may inject work into a
-            # member's thread. The session's OWN turn arming a loop on itself is
-            # the one admitted case, because a member that cannot schedule its
-            # own wake is a resident agent that never wakes: the conductor
-            # member thread went silent for a night exactly this way, with the
-            # MCP tool reporting the arm as "requested" and the store holding no
-            # loop. Audited under its own outcome so the trail distinguishes
-            # "member armed itself" from an ordinary success.
-            if is_self_arm(slot_key, initiator_slot_key):
-                _audit("self_armed")
-            elif admits_member_default_patrol(
-                slot_mode=slot_mode,
-                slot_key=slot_key,
-                attested_caller_slot_key=attested_caller_slot_key,
-                caller=caller,
-                default_patrol=default_patrol,
-                watch=watch,
-                message=message,
-                idle_secs=idle_secs,
-                max_cycles=max_cycles,
-                max_runtime_secs=max_runtime_secs,
-                gate=gate,
-                monitor=monitor,
-                judge=judge,
-                banner=banner,
-                stop_sentinel_path=stop_sentinel_path,
-            ):
-                # The gateway's fixed ledger patrol on the attested caller's own
-                # member thread. Its trust entry is a DEFAULT-PATROL grant, not a
-                # self-arm: the fire-time guard admits its wakes only while the
-                # stored loop still carries the fixed patrol, and it vouches for no
-                # conversation reset. The thread's own ``monitor_start`` replaces it.
-                patrol_granted = True
-                _audit("default_patrol_admitted")
-            else:
-                return _deny(external_arm_refusal(slot_mode), 409)
-            self_armed = True
-        self_recorded = self_armed or (
-            str(getattr(authorized_slot, "agent", "") or "") in WAKE_RESET_AGENTS
-            and is_self_arm(slot_key, initiator_slot_key)
+    try:
+        admission_check, self_armed, self_recorded, patrol_granted = _authorize_arm_binding(
+            state,
+            slot_key,
+            initiator_slot_key=initiator_slot_key,
+            audit=_audit,
+            patrol={
+                "attested_caller_slot_key": attested_caller_slot_key,
+                "caller": caller,
+                "default_patrol": default_patrol,
+                "watch": watch,
+                "message": message,
+                "idle_secs": idle_secs,
+                "max_cycles": max_cycles,
+                "max_runtime_secs": max_runtime_secs,
+                "gate": gate,
+                "monitor": monitor,
+                "judge": judge,
+                "banner": banner,
+                "stop_sentinel_path": stop_sentinel_path,
+            },
         )
-        hosting_refusal = loop_hosting_refusal(authorized_slot)
-        if hosting_refusal:
-            return _deny(hosting_refusal, 403)
-
-        def _dashboard_admission() -> bool:
-            current = state._slots.get(slot_key)
-            current_mode = str(getattr(current, "mode", ""))
-            # A self-armed loop keeps its slot's crew/member mode by
-            # construction; what it must NOT do is follow the slot into a
-            # DIFFERENT mode between authorization and commit. An externally
-            # armed loop keeps the original rule: never into crew/member.
-            mode_ok = (
-                current_mode == slot_mode
-                if self_armed
-                else current_mode not in _EXTERNAL_ARM_REFUSED_MODES
-            )
-            return (
-                current is authorized_slot
-                and mode_ok
-                and not bool(getattr(authorized_slot, "is_closing", False))
-                and not loop_hosting_refusal(current)
-            )
-
-        admission_check = _dashboard_admission
+    except _ArmDenied as denied:
+        return _deny(denied.reason, denied.status)
     if len(message) > 8000:
         return _deny("message too long (max 8000 chars)", 400)
     if monitor is None:
@@ -1404,7 +1549,7 @@ async def authorize_and_add_nudge(
             and not displaces_default
         ):
             return _deny(
-                "existing monitor cannot be replaced while a wake is in flight",
+                MONITOR_REPLACE_IN_FLIGHT,
                 409,
             )
     stale_default_sentinel: Path | None = None

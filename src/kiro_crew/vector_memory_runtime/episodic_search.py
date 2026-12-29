@@ -4,8 +4,9 @@
 population; V1 tries the FAISS accelerator, then a cosine scan over the stored
 vectors (numpy-vectorized from the resident scoring set where it fits), then the
 LIKE keyword fallback. The relevance gate reads raw cosine before ranking, MMR
-and the ``limit`` cut. Reads go through the store's locked helpers; the one
-write is the debounced ``last_accessed_at`` touch, taken under ``_db_lock``.
+and the ``limit`` cut, and so does a caller's ``above_cosine`` line. Reads go
+through the store's locked helpers; the one write is the debounced
+``last_accessed_at`` touch, taken under ``_db_lock``.
 ``patch_episodic_scoring`` keeps the resident scoring set current across an
 episode insert or tombstone instead of dropping it for a rebuild.
 """
@@ -20,8 +21,10 @@ from dataclasses import dataclass
 from datetime import timezone
 from typing import TYPE_CHECKING
 
+from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_v2
+from kiro_crew.context_assembly.markers import neutralize_semantic_frame
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
@@ -167,6 +170,7 @@ def search_episodic(
     conversation_id: str = "",
     session_affinity: float = 0.0,
     recency_boost: float = 0.0,
+    above_cosine: float | None = None,
 ) -> list[dict]:
     """Search episodic memories by vector similarity with decay scoring.
 
@@ -181,6 +185,13 @@ def search_episodic(
     relevance gate are dropped BEFORE ranking, so recency cannot order a
     relevant match out of the result. Defaults to False so dashboard/API/CLI
     callers still receive the full ranked set.
+    When ``above_cosine`` is given, a V1 search ranks and cuts only the
+    candidates whose raw cosine is above it. The FAISS window answers such a
+    query when it holds every row above the line: its hits arrive nearest
+    first, so it does unless the last one is itself above the line and the
+    index holds more vectors than the window. Otherwise the cosine scan
+    answers. Keyword-fallback rows carry no cosine and are not held to it; a
+    V2 store does not read it.
     Falls back to FTS5 text search if no embedding provided.
     """
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -205,21 +216,12 @@ def search_episodic(
             recency_boost=recency_boost,
         )
     if recall_query is not None:
-        # Inference has already finished. Keep the identity check and the
-        # local vector/index reads together, never the model wait.
+        # The V1 search takes the store lock itself around each read, so only the
+        # space check runs under it here, as on V2 above. The search below then
+        # runs by the query's vector, inside the one timed call that reached here.
         with store._db_lock:
             store._check_recall_query(recall_query)
-            return store.search_episodic(
-                recall_query.vector,
-                query_text,
-                limit,
-                mmr,
-                tag_filter,
-                relevance_filter,
-                conversation_id=conversation_id,
-                session_affinity=session_affinity,
-                recency_boost=recency_boost,
-            )
+        query_embedding = recall_query.vector
     if store.algorithm_version == "v2":
         return store._search_episodic_v2(
             query_embedding,
@@ -232,23 +234,27 @@ def search_episodic(
             session_affinity=session_affinity,
             recency_boost=recency_boost,
         )
-    if (
-        store._faiss_index is not None
-        and store._faiss_data_version is not None
-        and store._faiss_data_version != store._sqlite_data_version()
-    ):
-        store._faiss_index = None
-        store._faiss_id_map = []
+    index = store._faiss_index
+    if index is not None and store._faiss_data_version is not None:
+        # A writer adds to the index under the lock, so a stale one is dropped under it too.
+        with store._db_lock:
+            if (
+                store._faiss_data_version is not None
+                and store._faiss_data_version != store._sqlite_data_version()
+            ):
+                store._faiss_index = None
+                store._faiss_id_map = []
+            index = store._faiss_index
     if (
         query_embedding is not None
         and vm._HAS_NUMPY
         and vm._HAS_FAISS
-        and store._faiss_index is not None
-        and store._faiss_index.ntotal > 0  # type: ignore[attr-defined]
+        and index is not None
+        and index.ntotal > 0  # type: ignore[attr-defined]
     ):
         logger.debug(
             "Episodic FAISS search: vectors=%d limit=%d",
-            store._faiss_index.ntotal,  # type: ignore[attr-defined]
+            index.ntotal,  # type: ignore[attr-defined]
             limit,
         )
         vec = vm.np.array(query_embedding, dtype=vm.np.float32)
@@ -262,8 +268,8 @@ def search_episodic(
         now = vm.datetime.now(tz=timezone.utc)
         candidates: list[dict] = []
         with store._db_lock:
-            # The checks above ran unlocked: an owner edit, a model swap, a
-            # rollback or a concurrent search can drop the index while this
+            # The checks above read the index before this hold: an owner edit, a
+            # model swap, a rollback or a concurrent search can drop it while this
             # thread waits for the lock. Read it once here and fall back.
             index, id_map = store._faiss_index, store._faiss_id_map
             if index is None or index.ntotal == 0:  # type: ignore[attr-defined]
@@ -274,6 +280,7 @@ def search_episodic(
                     mmr=mmr,
                     tag_filter=tag_filter,
                     relevance_filter=relevance_filter,
+                    above_cosine=above_cosine,
                 )
             # MMR reranks from the FULL candidate pool (see the _mmr_rerank pool
             # comment: truncating toward `limit` silently drops the
@@ -308,11 +315,22 @@ def search_episodic(
                 if idx == -1:
                     break
                 hits.append((id_map[int(idx)], float(dist)))
-            hit_ids = [mem_id for mem_id, _ in hits]
-            blocked = store._ineligible_ids(
-                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids]
+            # The hits arrive nearest first. A caller's cosine line needs every row
+            # above it, and the window holds them all unless its last hit is above
+            # the line while the index holds vectors the window left out.
+            beyond_window = (
+                above_cosine is not None
+                and k < index.ntotal  # type: ignore[attr-defined]
+                and bool(hits)
+                and round(hits[-1][1], 4) > above_cosine
             )
+            hit_ids = [mem_id for mem_id, _ in hits]
             rows_by_id = store._get_episodic_batch(hit_ids)
+            held = [(row, record_meta.record_id_for("episode", i)) for i, row in rows_by_id.items()]
+            blocked = store._ineligible_ids(
+                [record_meta.record_id_for("episode", mem_id) for mem_id in hit_ids],
+                recall_filters.held_stamps("episode", held),
+            )
             for mem_id, cosine_sim in hits:
                 if record_meta.record_id_for("episode", mem_id) in blocked:
                     continue
@@ -337,8 +355,14 @@ def search_episodic(
             candidates = store._filter_by_relevance(
                 candidates, instructed=_embedding.query_is_instructed(query_embedding)
             )
-        expected = min(limit, k)
-        if len(candidates) < expected:
+        if above_cosine is None:
+            starved = len(candidates) < min(limit, k)
+        else:
+            # A window that holds every row above the line is not starved by the
+            # filters: they choose among those rows, here as in the scan.
+            starved = beyond_window
+            candidates = [c for c in candidates if c["cosine_sim"] > above_cosine]
+        if starved:
             return store._sqlite_vector_search(
                 query_embedding,
                 query_text,
@@ -346,6 +370,7 @@ def search_episodic(
                 mmr=mmr,
                 tag_filter=tag_filter,
                 relevance_filter=relevance_filter,
+                above_cosine=above_cosine,
             )
 
         candidates.sort(key=lambda x: x["score"], reverse=True)
@@ -371,6 +396,7 @@ def search_episodic(
             mmr=mmr,
             tag_filter=tag_filter,
             relevance_filter=relevance_filter,
+            above_cosine=above_cosine,
         )
 
     # Fallback 2: FTS5 keyword search (no embeddings — MMR not useful here)
@@ -489,6 +515,8 @@ def sqlite_vector_search(
     mmr: bool = True,
     tag_filter: list[str] | None = None,
     relevance_filter: bool = False,
+    *,
+    above_cosine: float | None = None,
 ) -> list[dict]:
     """Cosine similarity search using embeddings stored in SQLite.
 
@@ -512,6 +540,10 @@ def sqlite_vector_search(
     query two different cosines — and that number is not only a ranking key,
     it is what ``_filter_by_relevance`` compares against a fixed admission
     threshold.
+
+    ``above_cosine`` keeps only the rows whose raw cosine, rounded as the
+    candidate carries it, is above that line. Like the admission gate it runs
+    on every rung before the ranking and the ``limit`` cut.
     """
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -537,6 +569,7 @@ def sqlite_vector_search(
                 relevance_filter,
                 vm.datetime.now(tz=timezone.utc),
                 instructed=instructed,
+                above_cosine=above_cosine,
             )
 
     # Serialized via the locked helper — two threads running a statement at
@@ -598,6 +631,8 @@ def sqlite_vector_search(
 
     if relevance_filter:
         candidates = store._filter_by_relevance(candidates, instructed=instructed)
+    if above_cosine is not None:
+        candidates = [c for c in candidates if c["cosine_sim"] > above_cosine]
     candidates.sort(key=lambda x: x["score"], reverse=True)
     result = _text_scoring._mmr_rerank(candidates, limit=limit) if mmr else candidates[:limit]
     # Same lock discipline as the FAISS path in search_episodic. This UPDATE
@@ -845,14 +880,16 @@ def rank_from_scoring_set(
     now: datetime,
     *,
     instructed: bool = False,
+    above_cosine: float | None = None,
 ) -> list[dict]:
     """Score, filter and rank from the resident set; resolve winner bodies.
 
     The filters run across the FULL population before ``limit``, exactly as
     the per-call path does, which is why ``tags``, ``importance``,
     ``created_at`` and the text length are in the set: a tag matching few
-    rows, or a relevance gate admitting few, must still return those rows
-    rather than whatever happened to fall inside a top-k window.
+    rows, a relevance gate admitting few, or an ``above_cosine`` line few
+    rows clear, must still return those rows rather than whatever happened to
+    fall inside a top-k window.
 
     Bodies are then resolved for the ranked pool only. The pool is the
     candidate set the reranker would see, not ``limit``, because MMR reads
@@ -891,6 +928,8 @@ def rank_from_scoring_set(
             ),
         )
         keep &= sims_rounded >= thresholds
+    if above_cosine is not None:
+        keep &= sims_rounded > above_cosine
 
     surviving = vm.np.flatnonzero(keep)
     if surviving.size == 0:
@@ -902,7 +941,11 @@ def rank_from_scoring_set(
     surviving_ids = [
         record_meta.record_identity_or_none("episode", scoring.ids[int(i)]) for i in surviving
     ]
-    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None])
+    written = None
+    if recall_filters.timed_filters() is not None:  # the set dates every row it ranks
+        held = zip(surviving_ids, scoring.created_ts[surviving].tolist())
+        written = {r: vm.datetime.fromtimestamp(t, timezone.utc) for r, t in held if r is not None}
+    blocked = store._ineligible_ids([rid for rid in surviving_ids if rid is not None], written)
     if blocked:
         surviving = surviving[
             vm.np.fromiter(
@@ -996,7 +1039,9 @@ def get_episodic_context(
     kept: list[str] = []
     total = 0
     for i, r in enumerate(results, 1):
-        text = r["text"][:EPISODIC_BLOCK_TEXT_CHARS]
+        # Scrubbed after the cut and before the cap is measured: an episode cannot
+        # close this block or the memory block that holds it.
+        text = neutralize_semantic_frame(r["text"][:EPISODIC_BLOCK_TEXT_CHARS])
         line = f"{i}. {text}"
         if store.algorithm_version == "v2":
             line = f"{i}. [memory:{r['id']}] {text}"
@@ -1196,12 +1241,17 @@ def touch_last_accessed(store: VectorMemoryStore, mem_ids: list[str]) -> None:
 def fts5_episodic_search(
     store: VectorMemoryStore, query: str, limit: int, tag_filter: list[str] | None = None
 ) -> list[dict]:
-    """Simple LIKE-based text + tags search fallback for episodic memories."""
+    """Simple LIKE-based text + tags search fallback for episodic memories.
+
+    Each query word matches as literal text: ``%`` and ``_`` in it (``80%``,
+    ``user_id``) are escaped, as :func:`tag_filter_sql` escapes a tag.
+    """
     words = [w for w in query.strip().split()[:5] if _text_scoring._is_selective_keyword(w)]
     if not words:
         return []
-    conditions = " OR ".join(["text LIKE ?" for _ in words] + ["tags LIKE ?" for _ in words])
-    params: list[str] = [f"%{w}%" for w in words] * 2
+    like = "LIKE ? ESCAPE '\\'"
+    conditions = " OR ".join([f"text {like}" for _ in words] + [f"tags {like}" for _ in words])
+    params: list[str] = [f"%{_like_literal(w)}%" for w in words] * 2
     if tag_filter:
         tag_conds, tag_params = tag_filter_sql(tag_filter)
         conditions = f"({conditions}) AND {tag_conds}"

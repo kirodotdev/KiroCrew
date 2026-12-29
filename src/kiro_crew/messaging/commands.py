@@ -49,7 +49,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CONTEXT_RECYCLE,
@@ -67,6 +67,8 @@ from kiro_crew.cron import (
     never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.cron_service.model import held_for_usage_limit
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
     EMPTY_TURN_NOTICE_AFTER_WORK,
@@ -79,7 +81,13 @@ from kiro_crew.messaging.empty_turn_copy import (
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, short
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
-from kiro_crew.safety_override import describe_grant_lifetime, safety_override
+from kiro_crew.safety_override import (
+    ARM_POLICY_DENIED_TEXT,
+    ARM_REFUSED_TEXT,
+    describe_grant_lifetime,
+    safety_override,
+    yolo_policy_permits,
+)
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.session_lifecycle import (
@@ -98,6 +106,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import edge
     from kiro_crew.taskrunner import TaskRunner
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 # ── /stop (hard cancel) ──────────────────────────────────────────────────────
@@ -344,6 +354,17 @@ def is_channel_owner(
     return named in {v for v in map(_norm, identities) if v}
 
 
+def channel_owner(allowed: Iterable[_T], *, owner: object) -> _T | None:
+    """The allow-listed identity :func:`is_channel_owner` names, or ``None``.
+
+    For a surface that keeps the owner as one id (session resume): the owner
+    setting picks among the admitted identities and never admits anyone, so a
+    named owner who is not on *allowed* leaves nobody.
+    """
+    roster = list(allowed)
+    return next((a for a in roster if is_channel_owner((a,), owner=owner, allowed=roster)), None)
+
+
 async def run_yolo_command(
     arg: str,
     *,
@@ -351,6 +372,7 @@ async def run_yolo_command(
     caller: str,
     caller_is_owner: bool,
     phrasing: YoloPhrasing,
+    settings_refusal: Callable[[str, str], str],
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
 
@@ -372,6 +394,11 @@ async def run_yolo_command(
     Only the owner changes the grant: *caller_is_owner* is the channel's answer
     (see :func:`is_channel_owner`), and anyone else is refused and audited. Any
     allow-listed caller may still read the status.
+
+    *settings_refusal* (the dashboard's ``chat_yolo.chat_app_refusal``, passed in because
+    this package imports nothing from there) refuses the owner's ``on`` while YOLO is off in
+    Settings > Security: called off-loop with *caller* and *source*, it records the refusal
+    and returns the reply, or "" when nothing refuses.
 
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
@@ -398,13 +425,15 @@ async def run_yolo_command(
     if action == YOLO_ON:
         if so.is_active():
             reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
+        elif refusal := await asyncio.to_thread(settings_refusal, caller, source):
+            return refusal
         elif (await asyncio.to_thread(so.activate, source)).active:
             reply = (
                 f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool auto-approves. "
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
             )
         else:
-            reply = "❌ Couldn't turn YOLO on (audit system unavailable)."
+            reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
             outcome = "denied"
     elif action == YOLO_OFF:
         from kiro_crew import kept_grants
@@ -1092,6 +1121,13 @@ def _relative(delta: float) -> str:
 
 def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> str:
     jobs = cron_service.list_jobs(include_disabled=True)
+    # A corrupt store lists as empty: name it, as cron_remove_all_reply does.
+    probe = getattr(cron_service, "raise_if_store_unreadable", None)
+    if callable(probe):
+        try:
+            probe()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable(exc)
     if not jobs:
         return "No cron jobs scheduled."
     now = time.time()
@@ -1111,6 +1147,8 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         last = ""
         if job.last_status == "ok":
             last = " ✓"
+        elif held_for_usage_limit(job.last_status, getattr(job, "last_error_kind", "")):
+            last = " ⏳"
         elif job.last_status == "error":
             last = " ❌"
         started = running.get(job.id)
@@ -1169,6 +1207,7 @@ async def cron_remove_all_reply(
         return _CRON_BUSY
     except CronStoreUnreadable as exc:
         return _cron_unreadable(exc)
+    await end_removed_runs(cron_service, removed)
     # The listing above is cache-only; ``removed`` is what the store re-read
     # and actually deleted, so only those jobs are reported.
     gone = set(removed)
@@ -1220,11 +1259,17 @@ async def cron_command_reply(
             # Same "nothing happened, so nothing to audit" reasoning, minus the
             # retry: the store will not become readable by itself.
             return _cron_unreadable(exc)
+        if removed:
+            await end_removed_runs(cron_service, [job_id])
         return f"✅ Removed cron job `{job_id}`" if removed else f"❌ Job `{job_id}` not found"
     if action in ("pause", "resume"):
         enabled = action == "resume"
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             changed = await cron_service.enable_job_async(job_id, enabled=enabled)
+        except CronTurnOnRefused as exc:
+            return f"❌ {exc}"
         except CronStoreBusy:
             return _CRON_BUSY
         except CronStoreUnreadable as exc:

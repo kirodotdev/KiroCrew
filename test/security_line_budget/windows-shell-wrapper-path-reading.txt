@@ -1,0 +1,9 @@
++47
+A Windows backslash path to a shell (`C:\Git\bin\bash.exe -c '<script>'`) lost its
+separators in the POSIX tokenizer, so the push, mint and kill floors saw no shell and
+no script. The shared payload walk in `shell_normalizer.py` now also reads each frame
+with backslashes in a command's first word as `/` and walks the payloads of that
+reading. The path-reading helper moved from `argv_floor_ssh_bodies.py` into its own
+module, `shell_normalizer_windows_paths.py`, which the walk imports only for a text
+holding a backslash (so no MCP server loads it on its first calls); the ssh floor
+re-exports it. No pattern, row or threshold changes.

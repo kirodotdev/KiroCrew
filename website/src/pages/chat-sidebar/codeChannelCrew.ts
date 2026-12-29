@@ -39,6 +39,7 @@ import { citedCreatorOf } from './conductor'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import { hasLiveSessionWork, hasRunningWork, onlyWaitsForAdmission } from '../chat/sessionLane'
 import { crewModeRoot } from '../../lib/crewMode'
+import { creatorParent } from '../../lib/creatorParent'
 
 /** A member's state as its own row reads it from the slot list. */
 export type CrewStateKey = 'needs_you' | 'interrupted' | 'working' | 'idle'
@@ -245,7 +246,7 @@ export function codeChannelCrews(rows: readonly Slot[]): Map<string, Slot[]> {
   if (conductors.size === 0) return crews
   for (const s of rows) {
     if (isPeerRow(s) || s.code_channel) continue
-    const cited = citedCreatorOf(s)
+    const cited = creatorParent(s.parent) ? citedCreatorOf(s) : null
     if (cited === null || cited.origin !== undefined) continue
     const conductor = conductors.get(cited.key)
     if (conductor === undefined) continue

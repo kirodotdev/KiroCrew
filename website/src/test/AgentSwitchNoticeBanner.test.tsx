@@ -298,7 +298,7 @@ describe('AgentSwitchNoticeBanner', () => {
       expect(store.getState().chat.agentSwitchNotice).toEqual(STARTED)
     })
 
-    it.each(['/popout/chat/origin-chat', '/embed/chat/origin-chat'])('makes no offer inside the %s frame, which keeps its own sessions', route => {
+    it.each(['/popout/chat/origin-chat', '/embed/chat/origin-chat', '/desktop-agent'])('makes no offer inside the %s frame, which keeps its own sessions', route => {
       renderOnline(STARTED, route)
       expect(screen.getByTestId('agent-switch-notice').textContent).toContain('running in a new chat')
       expect(screen.queryByTestId('agent-switch-notice-open-session')).toBeNull()

@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { DRAFT_SAVE_DEBOUNCE_MS, draftStamp, loadDrafts, saveDrafts, setDraft as putDraft, typedDuringCreate } from '../utils/chatDrafts'
+import { DRAFT_SAVE_DEBOUNCE_MS, draftStamp, loadDrafts, saveDrafts, setDraft as putDraft, trimTrailingNewlines, typedDuringCreate } from '../utils/chatDrafts'
 import { loadPasteDrafts, pasteDraftStamp, sanitizePasteBlocks, savePasteDrafts, setPasteDraft } from '../utils/chatPasteDrafts'
 import { carryPastes, mergeCarriedDraft, type PasteBlock } from '../utils/pasteTokens'
 
@@ -41,11 +41,10 @@ export function mergeSlotDrafts(base: SlotDraft, stored: SlotDraft, local: SlotD
   return { text: base.text ? local.text + carried.text : mergeCarriedDraft(local.text, carried), blocks: carried.pastes }
 }
 
-const TRAILING_NEWLINE_RUN = /(?:\r?\n[^\S\n]*)+$/
 const appendedTo = (base: string, stored: string): string | null => {
   const exact = typedDuringCreate(base, stored)
   if (exact !== null) return exact
-  const trimmed = base.replace(TRAILING_NEWLINE_RUN, '')
+  const trimmed = trimTrailingNewlines(base)
   return trimmed === base ? null : typedDuringCreate(trimmed, stored)
 }
 

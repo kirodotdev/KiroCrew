@@ -9,6 +9,10 @@ export interface Slot {
   running: boolean
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names. */
+  admission_work_id?: string
+  /** The queue ids of the drained sends the waiting turn runs. */
+  admission_queue_ids?: string[]
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
@@ -24,7 +28,7 @@ export interface Slot {
    * nearest session above it that is still open. The row then wears the same
    * closed-creator glyph an orphan does, one level in.
    */
-  parent?: { slot?: string; key?: string | null; ancestor?: boolean; title?: string } | null
+  parent?: { slot?: string; key?: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Present and true while the gateway's lineage projection is still seeding for the
    *  current store, which makes THIS frame's `parent` provisional rather than final.
    *  Absent on an ordinary frame, and absent when there is nothing to wait for (the
@@ -33,6 +37,9 @@ export interface Slot {
   lineage_pending?: boolean
   /** A Crew Mode root (`crew_mode.stamp_rows`): the Crew Mode chip matches it. */
   crew_mode_root?: boolean
+  /** Who opened the session (the gateway's `SlotOrigin`): `"cron"` on a scheduled
+   *  job's tab and on a chat a job opened, which the Scheduled jobs chip matches. */
+  origin?: string
   /** On a session a Crew Mode root dispatched: the root's key. Such rows are left
    *  out of the list before it is built (`crewModeView`). */
   crew_root?: string
@@ -95,6 +102,9 @@ export interface Slot {
   // The interrupted turn ended on a sign-in error with nothing after it
   // (`newest_error_is_sign_in`), so the row names the sign-in first.
   interrupted_by_sign_in?: boolean
+  // A resume run (Resume all, or the restart's own) holds this interrupted chat
+  // behind its bound; its turn starts by itself (`resume_waiting` in slots_frame).
+  resume_waiting?: boolean
   // The slot snapshot can report live child work before the detailed activity
   // map hydrates after reconnect. Never present that gap as an idle interruption.
   subagents_running?: boolean
@@ -212,6 +222,7 @@ export interface HistoryItem {
   agent?: string  // persisted in JSONL metadata (set on session create + agent switch)
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
   folder_id?: string  // folder the session was filed in; used to group search results
+  attribution?: SessionAttribution | null  // who started it, on a Shared Crew
 }
 
 export interface AgentInfo {
@@ -226,7 +237,7 @@ export interface AgentInfo {
   display_name?: string
 }
 
-export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'crew'
+export type SessionFilterKey = 'unread' | 'running' | 'pinned' | 'recent' | 'cron' | 'crew'
 
 /**
  * Which session lane the list renders. One persisted preference, three values.

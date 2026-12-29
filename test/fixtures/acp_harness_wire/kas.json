@@ -18,6 +18,9 @@
               "memory": {
                 "mode": "disabled",
                 "reflection": false
+              },
+              "universalBackgroundTool": {
+                "enabled": false
               }
             }
           }
@@ -31,8 +34,14 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-core",
-            "name": "kirocrew-core"
+            "command": "pinned-cron",
+            "env": [
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
+              }
+            ],
+            "name": "kirocrew-cron"
           },
           {
             "_meta": {
@@ -41,8 +50,14 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-cron",
-            "name": "kirocrew-cron"
+            "command": "pinned-core",
+            "env": [
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
+              }
+            ],
+            "name": "kirocrew-core"
           }
         ]
       }
@@ -77,6 +92,9 @@
               "memory": {
                 "mode": "disabled",
                 "reflection": false
+              },
+              "universalBackgroundTool": {
+                "enabled": false
               }
             }
           }
@@ -90,14 +108,18 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-core",
+            "command": "pinned-cron",
             "env": [
               {
                 "name": "KIROCREW_STUB_SESSION_TOKEN",
                 "value": "pinned-session-token"
+              },
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
               }
             ],
-            "name": "kirocrew-core"
+            "name": "kirocrew-cron"
           },
           {
             "_meta": {
@@ -106,14 +128,18 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-cron",
+            "command": "pinned-core",
             "env": [
               {
                 "name": "KIROCREW_STUB_SESSION_TOKEN",
                 "value": "pinned-session-token"
+              },
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
               }
             ],
-            "name": "kirocrew-cron"
+            "name": "kirocrew-core"
           }
         ],
         "sessionId": "pinned-resume-sid"

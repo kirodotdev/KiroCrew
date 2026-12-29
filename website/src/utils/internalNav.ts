@@ -1,6 +1,7 @@
 import { appPathname } from '../lib/basePath'
 import { chatDeepLinkSlot } from './navIntent'
 import { sessionKeyFrom } from './sessionKeys'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * In-app navigation for links that name a page of this dashboard.
@@ -85,8 +86,9 @@ const DESTINATIONS: readonly Destination[] = [
   // Any settings sub-page: the settings router owns which ones exist.
   { matches: (s) => s[0] === 'settings' && s.length <= 4, params: ['tab', 'sub', 'section', 'highlight', 'channel'] },
   { matches: exactly('capabilities'), params: ['tab'] },
-  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`).
-  { matches: exactly('members'), params: ['member'] },
+  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`); `session`
+  // opens one of that Bot's sessions in its side panel.
+  { matches: exactly('members'), params: ['member', 'session'] },
   { matches: exactly('sessions'), params: [] },
   { matches: exactly('session-dashboards'), params: [] },
   { matches: exactly('notifications'), params: [] },
@@ -201,9 +203,44 @@ export function setInternalNavHandler(next: InternalNavHandler): () => void {
   }
 }
 
+/** Test seam: no navigator installed, as at load. */
+export function __resetInternalNavForTests(): void {
+  handler = null
+}
+registerModuleStateReset(__resetInternalNavForTests)
+
+/**
+ * Whether `href`, resolved as `resolveInternalNav` resolves it, names this
+ * dashboard: the page's own origin, or one the installed navigator counts as
+ * this dashboard, whatever page it names.
+ */
+export function isThisDashboardUrl(href: string | null | undefined): boolean {
+  const own = globalThis.location?.origin
+  if (!href || !own || own === 'null') return false
+  let url: URL
+  try {
+    url = new URL(href.trim(), own)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  return url.origin === own || (handler?.origins.includes(url.origin) ?? false)
+}
+
 /** Whether `openInternalLink(href)` would open it in place, without opening it. */
 export function wouldOpenInternalLink(href: string | null | undefined): boolean {
   return handler !== null && resolveInternalNav(href, handler.origins) !== null
+}
+
+/**
+ * The session key of a chat link `openInternalLink(href)` would open in place
+ * (`/chat?sid=<key>`), or null for any other link, or when no navigator is installed.
+ */
+export function chatLinkSessionKey(href: string | null | undefined): string | null {
+  if (!handler) return null
+  const path = resolveInternalNav(href, handler.origins)
+  if (!path?.startsWith('/chat?')) return null
+  return new URLSearchParams(path.slice('/chat?'.length)).get('sid')
 }
 
 /**

@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from kiro_crew import crew_image
 from kiro_crew.cloud.microvm.image import Recipe, default_build_digest
 
 logger = logging.getLogger(__name__)
@@ -60,12 +61,11 @@ logger = logging.getLogger(__name__)
 #: failure arrives minutes later as a build error rather than here as a refusal.
 DOCKERFILE_NAME = "Dockerfile"
 
-#: The crew runtime's files this lane reads, relative to the runtime directory of
-#: whichever app provides the ``crew_runtime`` seam. Resolved per call through
-#: :func:`runtime_path`, not at import, so ``cloud`` does not pull in that app's
-#: import graph and still imports when no app provides one.
+#: The crew runtime's files this lane reads, relative to core's own runtime directory
+#: (:data:`kiro_crew.crew_image.RUNTIME_DIR`). Resolved per call through
+#: :func:`runtime_path`, not at import.
 #:
-#: ``BASE_DOCKERFILE`` -- the base recipe (runtime, AWS CLI, kiro-cli), shared with Fargate.
+#: ``BASE_DOCKERFILE`` -- the base recipe (runtime, AWS CLI, gh), shared with Fargate.
 #: ``CREW_DOCKERFILE`` -- the crew layer: the bundle only, shared with Fargate.
 #: ``MICROVM_DOCKERFILE`` -- the platform's prerequisites and the hook listener as PID 1.
 #: ``SSM_AGENT_CONFIG`` -- the guest's SSM agent configuration, carried in the zip.
@@ -80,30 +80,21 @@ _RUNTIME_FILES: dict[str, str] = {
 
 
 def runtime_dir() -> Path:
-    """The crew runtime's directory, from the app that provides the ``crew_runtime`` seam.
+    """The crew runtime's directory: core's own build context, ``crew_image/runtime/``.
 
-    Refuses when no app provides one: every recipe this lane builds is that runtime's
-    own, so there is nothing to substitute.
+    No app is asked: the runtime ships with core, so every install that has this lane
+    has the recipe it builds.
     """
-    from kiro_crew.apps import seams
-
-    runtime = seams.crew_runtime()
-    if runtime is None:
-        raise RecipeRefused(
-            "no crew runtime is installed, so this lane has no recipe to build: the "
-            "remote-crew image is built from the crew runtime an app provides through "
-            "the crew_runtime seam (the aws-control app ships it)"
-        )
-    return runtime.runtime_dir
+    return crew_image.RUNTIME_DIR
 
 
 def runtime_path(name: str) -> Path:
     """The runtime file :data:`_RUNTIME_FILES` names *name*, or ``RUNTIME_DIR`` itself.
 
     A function rather than module attributes served by a module ``__getattr__``: the
-    paths are computed from the seam on every call, and a module-level ``__getattr__``
-    would make this module a mirror of a surface it does not re-export. An unknown
-    name raises ``KeyError`` naming it.
+    paths are computed from :func:`runtime_dir` on every call, and a module-level
+    ``__getattr__`` would make this module a mirror of a surface it does not re-export.
+    An unknown name raises ``KeyError`` naming it.
     """
     if name == "RUNTIME_DIR":
         return runtime_dir()
@@ -208,7 +199,7 @@ def base_recipe_digest(wheel: Path) -> str:
     an x86 machine cannot build that base without emulation, and nothing is pushed
     from a laptop. So it covers the recipes' inputs instead -- the Dockerfiles, the
     container package, the SSM config and the wheel. The base recipe still pins
-    every ``FROM``, kiro-cli, the AWS CLI and gh by digest itself.
+    every ``FROM``, the AWS CLI and gh by digest itself.
 
     Each file is hashed under its path RELATIVE TO ITS ROOT: ``container/`` holds
     several ``__init__.py``, so a bare name cannot tell two files apart, and moving

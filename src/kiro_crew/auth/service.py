@@ -24,8 +24,10 @@ from typing import Any, Callable
 
 import aiohttp
 
-from kiro_crew.auth.login import builder_id, control_plane, device, portal
+from kiro_crew import kiro_cps_hosts
+from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
+    _REGION_RE,
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
     USER_AGENT,
@@ -49,7 +51,8 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, is_signed_in, recorded_start_url
+from kiro_crew.connections.l0_probe import _https_url
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -226,10 +229,100 @@ def _canonical_start_url(raw: str) -> str:
         ) from exc
 
 
-# AWS region names: two-letter partition, one or more dash-joined words, numeric
-# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
-# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
-_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+class InvalidExternalIdpInputError(Exception):
+    """An organization sign-in was begun with a domain or start URL that is malformed.
+
+    Both values travel to the Kiro portal as lookup hints, so they are checked
+    against a strict shape before the URL is built.
+    """
+
+
+_DOMAIN_LABEL_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+_DOMAIN_TLD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz")
+_MAX_START_URL_LEN = 2048
+# The only start URL that may be pasted without its scheme: Kiro's own.
+_KIRO_START_URL_PREFIX = "kiro.dev/start/"
+
+
+def _is_domain(name: str) -> bool:
+    """A DNS domain name: dot-joined labels of letters, digits and inner hyphens,
+    ending in an alphabetic TLD. Nothing that could close or extend the query
+    parameter."""
+    if not 1 <= len(name) <= 253:
+        return False
+    *hosts, tld = name.split(".")
+    if not hosts or not 2 <= len(tld) <= 63 or not set(tld) <= _DOMAIN_TLD_CHARS:
+        return False
+    return all(
+        1 <= len(label) <= 63
+        and set(label) <= _DOMAIN_LABEL_CHARS
+        and label[0] != "-"
+        and label[-1] != "-"
+        for label in hosts
+    )
+
+
+# The control-plane region an organization sign-in resolves its profile in when neither
+# the user nor the portal's callback names one (the same default as the IdC flow).
+_EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
+
+# login_option / provider name the dashboard sends for the organization sign-in.
+EXTERNAL_IDP_PROVIDER = "external_idp"
+
+
+def _clean_external_idp_domain(value: str) -> str:
+    """Normalise a work e-mail address or domain to the bare domain, or refuse it."""
+    cleaned = (value or "").strip().lower()
+    if not cleaned:
+        return ""
+    if "@" in cleaned:
+        cleaned = cleaned.rsplit("@", 1)[1]
+    if not _is_domain(cleaned):
+        raise InvalidExternalIdpInputError("not a work e-mail domain")
+    return cleaned
+
+
+def _clean_external_idp_start_url(value: str) -> str:
+    """Require an absolute, credential-free HTTPS Kiro start URL, or refuse it.
+
+    A ``kiro.dev/start/<slug>`` value with no scheme and no ``@``, the form
+    Kiro's profile page copies, gets its ``https://`` from the Identity Center
+    start-URL normaliser. Anything else must still be typed with ``https://``.
+    """
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > _MAX_START_URL_LEN or any(c.isspace() for c in cleaned):
+        raise InvalidExternalIdpInputError("not a Kiro start URL")
+    if "://" not in cleaned:
+        if "@" in cleaned or not cleaned.lower().startswith(_KIRO_START_URL_PREFIX):
+            raise InvalidExternalIdpInputError("not a Kiro start URL")
+        from kiro_crew.cloud.login_target import LoginTargetError, normalize_start_url
+
+        try:
+            cleaned = normalize_start_url(cleaned)
+        except LoginTargetError as err:
+            raise InvalidExternalIdpInputError("not a Kiro start URL") from err
+    try:
+        return _https_url(cleaned, "start URL")
+    except ValueError as err:
+        raise InvalidExternalIdpInputError("not a Kiro start URL") from err
+
+
+# Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
+# GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
+_PORTAL_HOST_RE = re.compile(
+    r"https://(?:ssoins-[0-9a-z]+\."
+    r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
+    r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
+)
+
+
+def _portal_region(start_url: str) -> str:
+    """The Region a canonical *start_url*'s own host names, or ``""``."""
+    match = _PORTAL_HOST_RE.fullmatch(start_url)
+    region = (match[1] or match[2] or match[3] or "us-gov-west-1") if match else ""
+    return region if _REGION_RE.fullmatch(region) else ""
 
 
 @dataclass
@@ -368,7 +461,9 @@ class _PendingLoopbackLogin:
     """
 
     task: asyncio.Task[KasToken]
-    provider: SocialProvider
+    # The social provider the user clicked, or None for the organization
+    # (external IdP) sign-in, which has no device-flow fallback.
+    provider: SocialProvider | None
     expires_at: datetime
 
 
@@ -601,7 +696,7 @@ class KasLoginService:
                 raise MissingStartUrlError("idc login requires the company start URL")
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or BUILDER_ID_REGION,
+                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1218,6 +1313,10 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
+        Without *replaces*, only an outranking slot that does not count as signed
+        in (:func:`kiro_crew.auth.whoami.is_signed_in`), or is expired with a
+        ``refresh_blocker``, is removed, the same way, so a dead slot cannot shadow
+        the new sign-in for any caller; an outranking slot that stays is reported.
 
         *profile_only* (a profile choice of the stored sign-in,
         :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
@@ -1231,6 +1330,56 @@ class KasLoginService:
             refused = ""
             removed: list[str] = []
             failed = False
+
+            def _drop_dead_shadows() -> None:
+                # A sign-in that names no slot to replace (the dashboard
+                # card at the "sign in" banner) still lands under any slot that
+                # outranks it, so a lapsed or refresh-refused entry there would
+                # keep the user signed out. Such a slot is removed; a slot that
+                # still counts as signed in, or whose state cannot be read, stays.
+                # Judged under the slot's refresh lock (``delete_if``), so a refresh
+                # in another process cannot renew it between the check and the delete.
+                nonlocal failed
+
+                shadowing = False
+
+                def _dead(held: KasToken) -> bool:
+                    nonlocal shadowing
+                    # Dead is what every reader already calls signed out
+                    # (``is_signed_in``), plus an expired token that cannot even
+                    # attempt a refresh (``refresh_blocker``), which those readers
+                    # still count as usable. Any slot kept here outranks the new
+                    # sign-in, so the poll says the previous one may still win.
+                    # SSO-OIDC refuses a refresh past the client registration's
+                    # own expiry with a bare invalid_client, so that counts too.
+                    lapse = held.client_secret_expires_at
+                    unrenewable = bool(held.refresh_blocker()) or (
+                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
+                    )
+                    if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
+                        return True
+                    shadowing = True
+                    return False
+
+                for other in KNOWN_IDENTITIES:
+                    if other == token.identity:
+                        break  # only slots that outrank the new one shadow it
+                    try:
+                        shadowing = False
+                        if self._store.delete_if(other, _dead):
+                            removed.append(other)
+                        elif shadowing:
+                            failed = True
+                    except TokenStoreError as err:
+                        logger.warning("could not remove lapsed KAS identity %s: %s", other, err)
+                        failed = True
+                    except (OSError, ValueError) as err:
+                        # An unreadable refused-refresh marker: keep the slot, and say
+                        # the new sign-in may still be shadowed.
+                        logger.warning(
+                            "kept KAS identity %s, its state is unreadable: %s", other, err
+                        )
+                        failed = True
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
@@ -1257,6 +1406,7 @@ class KasLoginService:
                 self._store.bump_signin_generation()
                 self._store.save(token)
                 if not replaces:
+                    _drop_dead_shadows()
                     return
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:
@@ -1293,23 +1443,48 @@ class KasLoginService:
             result["code"] = "previous_identity_not_removed"
         return result
 
-    async def begin_loopback(self, provider_str: str, *, replaces: str = "") -> dict[str, Any]:
-        """Start a loopback (PKCE) social login; returns the portal URL to open.
+    async def begin_loopback(
+        self,
+        provider_str: str,
+        *,
+        replaces: str = "",
+        external_idp_domain: str = "",
+        external_idp_start_url: str = "",
+        region: str = "",
+    ) -> dict[str, Any]:
+        """Start a loopback (PKCE) login through Kiro's portal; returns the URL to open.
 
-        Only Google/GitHub run through Kiro's portal; Builder ID / IdC stay on the
-        device flow (as in kiro-cli). Binding one of the Cognito-allowlisted ports
-        happens HERE, synchronously, so an all-ports-busy host fails the begin with a
-        coded error the dashboard can turn into an immediate device-flow fallback —
-        rather than a listener that never answers.
+        Google/GitHub run the portal's social sign-in; ``external_idp`` runs the
+        organization sign-in (the portal looks up the org's own OIDC IdP, from the
+        optional work e-mail domain or Kiro start URL, and the code exchange happens
+        at that IdP; see :meth:`_run_external_idp_loopback`). Builder ID / IdC stay
+        on the device flow (as in kiro-cli). The organization sign-in has no device
+        flow at all, so a non-loopback install cannot run it. ``region`` (external
+        IdP only) is the control-plane region the profile is resolved in.
 
-        Raises ValueError for a non-social provider, LoopbackUnavailableError when
-        the transport is not loopback for this install shape or no callback port
-        can be bound, and SignedOutDuringLoginError when a sign-out landed
-        between this call's start and its registration.
+        Binding one of the Cognito-allowlisted ports happens HERE, synchronously, so
+        an all-ports-busy host fails the begin with a coded error the dashboard can
+        turn into an immediate device-flow fallback — rather than a listener that
+        never answers.
+
+        Raises ValueError for any other provider, InvalidExternalIdpInputError or
+        InvalidRegionError for a malformed organization hint, LoopbackUnavailableError
+        when the transport is not loopback for this install shape or no callback port
+        can be bound, and SignedOutDuringLoginError when a sign-out landed between
+        this call's start and its registration.
         """
         epoch = self._epoch  # before the first await; see _register_pending
         signout_gen = await asyncio.to_thread(self._store.signout_generation)
         replaces = _validate_replaces(replaces)
+        if (provider_str or "").strip().lower() == EXTERNAL_IDP_PROVIDER:
+            return await self._begin_external_idp_loopback(
+                replaces=replaces,
+                domain=_clean_external_idp_domain(external_idp_domain),
+                start_url=_clean_external_idp_start_url(external_idp_start_url),
+                region=region,
+                epoch=epoch,
+                signout_gen=signout_gen,
+            )
         provider = _parse_provider(provider_str)
         if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
@@ -1351,6 +1526,165 @@ class KasLoginService:
         result["auth_url"] = auth_url
         result["port"] = port
         return result
+
+    async def _begin_external_idp_loopback(
+        self,
+        *,
+        replaces: str,
+        domain: str,
+        start_url: str,
+        region: str,
+        epoch: int,
+        signout_gen: str,
+    ) -> dict[str, Any]:
+        """The organization branch of :meth:`begin_loopback` (arguments already clean)."""
+        cleaned_region = (region or "").strip()
+        if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
+            raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
+        if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
+            raise LoopbackUnavailableError("loopback transport not available on this install")
+        await portal.close_finished_listeners()
+        try:
+            sock, port = await asyncio.to_thread(portal.bind_allowed_port)
+        except portal.PortalAuthError as err:
+            raise LoopbackUnavailableError(str(err)) from err
+        hints = {
+            "external_idp_domain": domain,
+            "external_idp_start_url": start_url,
+            "external_idp_region": cleaned_region,
+        }
+        portal_verifier = portal.generate_code_verifier()
+        state = portal.generate_state()
+        auth_url = portal.build_auth_url(
+            port,
+            state,
+            portal.generate_code_challenge(portal_verifier),
+            signin_methods=EXTERNAL_IDP_PROVIDER,
+            external_idp=hints,
+            # The device ID opt-in is for Google and GitHub; this leg never returns one.
+            ask_device_id=False,
+        )
+        task = asyncio.create_task(
+            self._run_external_idp_loopback(sock, port, state, region=cleaned_region),
+            name=f"kas-loopback-external-idp-{port}",
+        )
+
+        def _close_socket(done: asyncio.Task[KasToken]) -> None:
+            # As in begin_loopback: a signed-in listener keeps it until it closes.
+            if done.cancelled() or done.exception() is not None:
+                sock.close()
+
+        task.add_done_callback(_close_socket)
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=LOOPBACK_TIMEOUT_SECS)
+        result = await self._register_pending(
+            _PendingLoopbackLogin(task=task, provider=None, expires_at=expires_at),
+            user_code="",
+            verification_uri_complete=auth_url,
+            expires_at=expires_at,
+            replaces=replaces,
+            epoch=epoch,
+            signout_gen=signout_gen,
+        )
+        result["auth_url"] = auth_url
+        result["port"] = port
+        return result
+
+    async def _run_external_idp_loopback(
+        self, sock: Any, port: int, state: str, *, region: str
+    ) -> KasToken:
+        """Serve both legs of the organization sign-in and return its token.
+
+        Leg one is the portal naming the org's IdP client (issuer, client id,
+        scopes); the listener answers it with a 302 to the IdP's authorization
+        endpoint, read from the issuer's own discovery document, carrying a fresh
+        PKCE pair and a fresh state. Leg two is the IdP's redirect with the code,
+        which is exchanged at the discovered token endpoint (public client, no
+        secret). The profile ARN is then resolved as the IdC path does, with the
+        ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
+        here. An empty *region* becomes the one leg one names (its partition's default when
+        that one has no control plane), else the default. A typed one wins, except over
+        a leg-one Region in the other AWS partition: that ends the sign-in before
+        discovery. A typed GovCloud Region also ends it when leg one names no Region.
+        """
+        redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
+        verifier = portal.generate_code_verifier()
+        resolved: dict[str, external_idp.ExternalIdpMetadata] = {}
+
+        async def _handoff(query: Any) -> tuple[str, str]:
+            nonlocal region
+            handoff = external_idp.handoff_from_callback(query)
+            # No code is exchanged yet, so stopping here leaves no token to misroute.
+            # A callback without a Region counts as commercial: a typed GovCloud Region
+            # needs the page to confirm it.
+            if region and kiro_cps_hosts.is_govcloud(handoff.region) != kiro_cps_hosts.is_govcloud(
+                region
+            ):
+                if not handoff.region:
+                    raise external_idp.ExternalIdpAuthError(
+                        f"Kiro could not confirm that your organization is in {region}. Check "
+                        "the Region and your work e-mail, then try again."
+                    )
+                raise external_idp.ExternalIdpAuthError(
+                    f"Your organization was found in {handoff.region}, but you typed "
+                    f"{region}. Leave Region empty, or enter the Region your organization "
+                    "uses together with your work e-mail."
+                )
+            region = region or (
+                kiro_cps_hosts.cps_region(handoff.region)
+                if handoff.region
+                else _EXTERNAL_IDP_DEFAULT_REGION
+            )
+            meta = await external_idp.discover(handoff, session=await self._http())
+            resolved["meta"] = meta
+            idp_state = portal.generate_state(32)
+            url = external_idp.build_authorization_url(
+                meta,
+                redirect_uri=redirect_uri,
+                state=idp_state,
+                code_challenge=portal.generate_code_challenge(verifier),
+            )
+            return url, idp_state
+
+        async def _finish(callback: dict) -> KasToken:
+            session = await self._http()
+            token = await external_idp.exchange_code(
+                resolved["meta"],
+                code=callback["code"],
+                code_verifier=verifier,
+                redirect_uri=redirect_uri,
+                session=session,
+            )
+            token.region = region
+            listing = await control_plane.list_available_profiles(
+                token.access_token,
+                region=region,
+                session=session,
+                viewer_cps_url=await _relay_viewer_cps_url(),
+                token_type="EXTERNAL_IDP",
+            )
+            profiles = listing.profiles
+            if not profiles:
+                raise control_plane.ControlPlaneError(
+                    "the organization sign-in has no available Kiro profiles"
+                )
+            if len(profiles) > 1:
+                logger.info(
+                    "external IdP login has %d profiles; using %r",
+                    len(profiles),
+                    profiles[0].profile_name,
+                )
+            token.profile_arn = profiles[0].arn
+            return token
+
+        # The tab's page waits for the exchange and the profile, as on the social path.
+        return await portal.wait_for_callback(
+            sock,
+            port,
+            state,
+            _finish,
+            timeout_secs=LOOPBACK_TIMEOUT_SECS,
+            on_idp_handoff=_handoff,
+        )
 
     async def _run_loopback(
         self,

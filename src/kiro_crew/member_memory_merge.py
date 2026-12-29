@@ -4,7 +4,8 @@ A whole-store restore (:mod:`kiro_crew.member_memory_backup`) replaces everythin
 the rows written between the backup and the restore survive only in the
 ``superseded-*`` copy the restore kept. This module reads the ``memory.db`` of such a
 copy and adds to the live store each row it does not have, as the row
-was: same id, text, value, timestamps, facets, record metadata and revisions.
+was: same id, text, value, timestamps, facets, record metadata, life id, span
+position and revisions.
 
 It writes through the live store's own connection, under its ``_db_lock``, in one
 ``BEGIN IMMEDIATE`` transaction, so a concurrent writer waits for it or it waits for
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterator
 
 from kiro_crew import member_memory_backup
+from kiro_crew import memory_record_metadata as record_meta
+from kiro_crew import memory_record_position
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.sqlite_uri import read_only_uri
 
@@ -50,11 +53,11 @@ def _columns(db: sqlite3.Connection, table: str) -> list[str]:
     return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
 
 
-def _space(db: sqlite3.Connection) -> tuple[str | None, ...]:
+def _space(db: sqlite3.Connection, schema: str = "main") -> tuple[str | None, ...]:
     return tuple(
         (row[0] if row else None)
         for row in (
-            db.execute("SELECT value FROM memory_meta WHERE key=?", (key,)).fetchone()
+            db.execute(f"SELECT value FROM {schema}.memory_meta WHERE key=?", (key,)).fetchone()
             for key in _SPACE_KEYS
         )
     )
@@ -186,7 +189,8 @@ def _copy_row(
     meta_cols: list[str],
     rev_cols: list[str],
 ) -> None:
-    """Insert one item with its record metadata, revisions and full-text row."""
+    """Insert one item with its record metadata, life id, span position, revisions and
+    full-text row."""
     rid = item["id"]
     db.execute(
         f"INSERT INTO memory_items ({','.join(item_cols)}) "
@@ -202,6 +206,16 @@ def _copy_row(
             f"VALUES ({','.join('?' for _ in meta_cols)})",
             tuple(meta),
         )
+    # A chat's pin holds the record's life id and memory_recall open reads its span:
+    # without them the pin reads the row as another life and the span as unknown.
+    life = record_meta.incarnation_of(src, rid)
+    if life and record_meta.has_incarnation_table(db):
+        db.execute(
+            "INSERT INTO memory_record_incarnation (record_id, token) VALUES (?, ?)", (rid, life)
+        )
+    position = memory_record_position.read(src, rid)
+    if position is not None:
+        memory_record_position.record_in_transaction(db, position, [rid], position.recorded_at)
     for revision in src.execute(
         f"SELECT {','.join(rev_cols)} FROM memory_revisions WHERE record_id=? ORDER BY id",
         (rid,),

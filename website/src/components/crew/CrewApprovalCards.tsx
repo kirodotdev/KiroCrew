@@ -13,7 +13,16 @@ import { useCrewWorkerSummary, crewWorkersQueryKey } from '../../pages/chat/comm
 import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
+import { parseToolArgs } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
+import { approvalBtnClass } from '../chat-input/approval'
+import { SoftConfirmWarning } from '../chat-input/SoftConfirmCard'
+import { approveLabel, isIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
+import DenyOverrideDropdown, { DenyOverrideWarning, type DenyOverrideAction, type DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { mateRootOf } from '../../lib/crewMode'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { OfflineInert } from '../OfflineInert'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -21,6 +30,12 @@ import { mateRootOf } from '../../lib/crewMode'
  *  request: it gets its own card (fresh state) and its own place in the stack. */
 const requestKey = (worker: string, approval: PendingApproval): string =>
   [worker, approval.origin || '', approval.request_id, approval.request_mid || '', approval.request_instance || ''].join('\u0000')
+
+type CardAction = 'approve' | 'reject' | 'trust' | DenyOverrideAction
+
+/** The one answer the server takes for an override card, or undefined for both. */
+const overrideOnly = (approval: PendingApproval): DenyOverrideOnly | undefined =>
+  approval.deny_override_session_only ? 'session' : approval.deny_override_once_only === '1' ? 'once' : undefined
 
 /** Which tree a root's workers are read from: a Crew Mode conductor's
  *  (`crew_root`), or a crewmate thread's (`mate_root`). */
@@ -32,6 +47,20 @@ const rootIn = (slot: ChatSlot, tree: ApprovalTree): string =>
 
 /** When this tab first saw each pending request, so the stack is oldest first. */
 const firstSeen = new Map<string, number>()
+/** Test seam: no request seen yet, as at load. */
+function __resetFirstSeenForTests(): void {
+  firstSeen.clear()
+}
+registerModuleStateReset(__resetFirstSeenForTests)
+
+/** Whether *input*, the whole input the card prints, is just the command *tool* already
+ *  spells out: the card then prints it once. */
+export function inputIsTheTool(tool: string | undefined, input: string): boolean {
+  if (!tool || !input) return false
+  if (input.trim() === tool.trim()) return true
+  const args = parseToolArgs(input)
+  return !!args && Object.keys(args).length === 1 && typeof args.command === 'string' && args.command.trim() === tool.trim()
+}
 
 export interface CrewApprovalRequest {
   worker: string
@@ -44,8 +73,8 @@ export interface CrewApprovalRequest {
  *
  *  Read from the live slot rows, so a request decided anywhere else (the worker's
  *  own chat, another window) leaves the stack on the next slot frame. The task
- *  line is the worker list's (its ledger item's summary or title, redacted on the
- *  server). Exported for tests. */
+ *  line is the worker list's (its ledger item's title, redacted on the server,
+ *  never its report, which can be about another step). Exported for tests. */
 export function crewApprovalRequests(
   slots: readonly ChatSlot[],
   root: string,
@@ -57,9 +86,13 @@ export function crewApprovalRequests(
   for (const slot of slots) {
     const info = slot.pending_approval_info
     if (!root || rootIn(slot, tree) !== root || !slot.pending_approval || !info?.request_id) continue
-    const id = requestKey(slot.key, info)
-    if (!firstSeen.has(id)) firstSeen.set(id, now)
-    out.push({ worker: slot.key, title: sessionDisplayTitle(slot), task: tasks.get(slot.key) ?? '', approval: info })
+    // A worker can wait on several requests: each is a card of its own, so a new
+    // one never takes the place of the one being read.
+    for (const approval of [info, ...(info.more ?? [])]) {
+      const id = requestKey(slot.key, approval)
+      if (!firstSeen.has(id)) firstSeen.set(id, now)
+      out.push({ worker: slot.key, title: sessionDisplayTitle(slot), task: tasks.get(slot.key) ?? '', approval })
+    }
   }
   out.sort((a, b) =>
     (firstSeen.get(requestKey(a.worker, a.approval)) ?? 0)
@@ -88,7 +121,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
   // The last list read, kept through a failed re-read: each card keeps its task
   // line, and the notice below says the newest read did not land.
   const { lastWorkers, failed } = useCrewWorkerSummary(root)
-  const tasks = new Map((lastWorkers ?? []).map(w => [w.key, w.summary ?? ''] as const))
+  const tasks = new Map((lastWorkers ?? []).map(w => [w.key, w.task ?? ''] as const))
   const requests = crewApprovalRequests(slots, root, tasks, Date.now(), tree)
   if (requests.length === 0) return null
   return (
@@ -98,7 +131,9 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
         : i18nT('components.crewMode.approvals_label', { n: requests.length })}
       // The mate tree's stack sits in its chat's shared prompt area, which owns
       // the height budget and the scroll (ChatPane).
-      className={compact ? 'space-y-1.5' : tree === 'mate' ? 'mb-2 space-y-2' : 'mx-2 mb-2 space-y-2 max-h-[45vh] overflow-y-auto'}
+      // A flex gap: each card sits in an OfflineInert wrapper that is
+      // `display: contents` while online, and `space-y-*` margins skip it.
+      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[45vh] overflow-y-auto'}
       data-testid="crew-approval-cards"
       data-compact={compact ? 'true' : undefined}
     >
@@ -106,8 +141,10 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           newest read failed this says so, and the cards still show the exact
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
-      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
-      {requests.map(r => <CrewApprovalCard key={requestKey(r.worker, r.approval)} root={root} request={r} compact={compact} tree={tree} />)}
+      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} read askAgent testId="crew-approval-workers-error" />}
+      {/* Held offline like the chat's approval cards: Approve, Reject and
+          Trust write to the gateway, so they are refused until it is back. */}
+      {requests.map(r => <OfflineInert key={requestKey(r.worker, r.approval)}><CrewApprovalCard root={root} request={r} compact={compact} tree={tree} /></OfflineInert>)}
     </section>
   )
 }
@@ -132,12 +169,19 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // The whole input the server sent, never a cut: Approve authorizes all of it,
   // so the person must be able to read all of it (the region scrolls).
   const input = approval.tool_input || ''
+  // The heading names the worker, so a task worded the same adds nothing.
+  const taskLine = task && task !== title ? task : ''
+  // A shell call is titled with its own command, which the input below prints whole.
+  const toolLine = inputIsTheTool(approval.tool, input) ? '' : showInvisible(approval.tool || i18nT('components.crewMode.approval_tool_unknown'))
+  const purpose = approval.tool_purpose ? showInvisible(approval.tool_purpose) : ''
   const headingId = `crew-approval-${worker}-${approval.request_id}`
   const trustHintId = `${headingId}-trust-hint`
+  const paneOnline = usePaneOnline()
   const mutation = useMutation({
     retry: false,
-    mutationFn: (action: 'approve' | 'reject' | 'trust') =>
-      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || ''),
+    mutationFn: (action: CardAction) =>
+      api.crewWorkerApprove(root, worker, action, approval.request_id, approval.request_mid || '', approval.request_instance || '',
+        ...(action === 'approve' && sessionAllowLabel(approval.session_allow) ? ['session'] as const : [])),
     onSuccess: () => setDone(true),
     onSettled: () => {
       locked.current = false
@@ -147,21 +191,27 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // The request is no longer pending on the server (decided elsewhere, or expired):
   // nothing this card can send will land, so its buttons go.
   const gone = isTerminalApprovalRefusal(mutation.error)
-  const decide = (action: 'approve' | 'reject' | 'trust') => {
-    if (locked.current || done || gone) return
+  const decide = (action: CardAction) => {
+    if (locked.current || done || gone || !paneOnline) return
     locked.current = true
     mutation.mutate(action)
   }
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  // A first-use AWS card takes the full form: the compact one folds the input away.
-  if (compact && approval.aws_first_use !== '1') {
+  // A deny-rule override: its own allows and warning, the chat card's, in place of Approve.
+  const override = approval.deny_override === '1'
+  // An override says it cannot be undone in its own warning.
+  const irreversible = !override && isIrreversible(approval.soft_confirm, approval.session_allow)
+  const allow = approveLabel(approval.soft_confirm, approval.session_allow, i18nT('components.crewMode.approval_approve'))
+  // A first-use AWS card and an override take the full form: the compact one folds the
+  // input away.
+  if (compact && approval.aws_first_use !== '1' && !override) {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.
     const mcpTool = (approval.tool || '').match(/^@[^/]+\/(.+)$/)
-    const call = mcpTool ? mcpTool[1].replace(/_/g, ' ') : approvalTitle({ id: approval.request_id, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose }) || approval.tool || i18nT('components.crewMode.approval_tool_unknown')
+    const call = showInvisible(mcpTool ? mcpTool[1].replace(/_/g, ' ') : approvalTitle({ id: approval.request_id, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose }) || approval.tool || i18nT('components.crewMode.approval_tool_unknown'))
     const small = 'inline-flex items-center justify-center h-7 px-2.5 rounded-md text-[12px] font-medium border transition-colors disabled:opacity-40 shrink-0'
     return (
       <article aria-labelledby={headingId} className={`rounded-lg border ${tone.border} bg-card px-2.5 py-2 space-y-1 text-text`} data-testid="crew-approval-card" data-worker={worker}>
@@ -170,16 +220,17 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
             <span className="font-semibold">{title}</span><span className="text-muted">: </span><span>{call}</span>
           </h3>
-          <button type="button" className={`${small} bg-accent text-accent-fg border-accent`} disabled={busy} onClick={() => decide('approve')}>{i18nT('components.crewMode.approval_approve')}</button>
+          <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'}`} disabled={busy} onClick={() => decide('approve')}>{allow}</button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
+        {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />}
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
             <summary className="inline-flex items-center gap-0.5 cursor-pointer list-none hover:text-text">
               <ChevronRight size={12} aria-hidden="true" className="transition-transform group-open:rotate-90" />{i18nT('components.crewMode.conductor_mode_details')}
             </summary>
-            {task && <p className="mt-1 text-text/80 break-words">{task}</p>}
-            <p className="mt-1 text-text/80"><span className="font-semibold">{approval.tool || i18nT('components.crewMode.approval_tool_unknown')}</span>{approval.tool_purpose ? ` · ${approval.tool_purpose}` : ''}</p>
+            {taskLine && <p className="mt-1 text-text/80 break-words">{showInvisible(taskLine)}</p>}
+            {(toolLine || purpose) && <p className="mt-1 text-text/80"><span className="font-semibold">{toolLine}</span>{toolLine && purpose ? ' · ' : ''}{purpose}</p>}
             {input && (
               // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact input.
               <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')} className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded px-2 py-1 font-mono text-[11px] text-text"><ApprovalInputText text={input} /></pre>
@@ -215,11 +266,13 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         <ShieldCheck size={15} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
         <span className="truncate">{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</span>
       </h3>
-      {task && <p className="text-[12px] text-muted break-words line-clamp-2">{task}</p>}
-      <p className="text-[12px] break-words">
-        <span className="font-semibold">{approval.tool || i18nT('components.crewMode.approval_tool_unknown')}</span>
-        {approval.tool_purpose ? <span className="text-muted"> · {approval.tool_purpose}</span> : null}
-      </p>
+      {taskLine && <p className="text-[12px] text-muted break-words line-clamp-2">{showInvisible(taskLine)}</p>}
+      {(toolLine || purpose) && (
+        <p className="text-[12px] break-words">
+          <span className="font-semibold">{toolLine}</span>
+          {purpose ? <span className="text-muted">{toolLine ? ' · ' : ''}{purpose}</span> : null}
+        </p>
+      )}
       {input && (
         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
         <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
@@ -245,15 +298,31 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         askAgent
         testId="crew-approval-failure"
       />
+      {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="text-[12px]" />}
       {/* The two answers to THIS request in one row (primary + secondary). */}
       <div className="flex flex-wrap gap-2">
-        <Btn primary className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
-          {i18nT('components.crewMode.approval_approve')}
-        </Btn>
+        {override ? (
+          // The menu opens over the input above, so it prints the call itself.
+          <DenyOverrideDropdown modal disabled={mutation.isPending || gone} className={`${approvalBtnClass} min-h-11`}
+            family={approval.deny_override_family} only={overrideOnly(approval)} covers={approval.deny_override_session_only || ''}
+            pendingCall={{ command: input ? '' : approval.deny_override_command || '', input, tool: { kind: '', name: approval.tool || '' } }}
+            onAction={decide} />
+        ) : (
+          <Btn primary={!irreversible} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
+            {allow}
+          </Btn>
+        )}
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>
           {i18nT('components.crewMode.approval_reject')}
         </Btn>
       </div>
+      {/* The input above already shows the refused command, so it is not drawn twice. */}
+      {override && !gone && (
+        <div className="-mx-3 pt-1">
+          <DenyOverrideWarning rule={approval.deny_override_rule || ''} family={approval.deny_override_family} detail={approval.deny_override_detail}
+            command={input ? '' : approval.deny_override_command} irreversible={approval.deny_override_irreversible || ''} />
+        </div>
+      )}
       {/* Trust reaches past this request, so it sits on its own row with what it
           grants written beside it, read by everyone and not only on hover. */}
       {approval.trust_grantable === '1' && (

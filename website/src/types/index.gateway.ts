@@ -6,8 +6,8 @@
 export interface StatusData {
   uptime: string
   start_time?: number
-  /** The gateway's epoch second as the WebSocket frame was built
-   *  (`utils/serverClock.ts`). Absent from `/api/status`. */
+  /** The gateway's epoch second as the WebSocket frame was built. A volatile
+   *  key: it never counts as a status change. Absent from `/api/status`. */
   server_now?: number
   sessions: number
   messages: number
@@ -228,9 +228,19 @@ export interface StatusData {
   yolo_duration?: '30m' | '1h' | '6h' | '12h' | '24h' | 'until_shutdown'
   /** Whether enterprise governance currently allows the until_shutdown option. */
   yolo_until_shutdown_permitted?: boolean
+  /** Where YOLO applies (Settings > Security): off, the whole gateway (`yolo` is
+   *  then true), or per chat (each local chat's picker offers it). */
+  yolo_scope?: 'off' | 'gateway' | 'chat'
+  /** True until the owner dismisses the one-time banner: an old YOLO became Trust on all chats. */
+  yolo_migration_notice?: boolean
+  /** That notice's other text: the policy denies Trust, so the chats stayed on Normal. */
+  yolo_migration_kept_normal?: boolean
   /** HTTP reply only: whether this account owns the data home's key entries,
    *  and the gateway's repair line when it does not. Absent on an older gateway. */
   data_home_access?: { ok: boolean; home: string; foreign: string[]; owner: string; help_url: string }
+  /** Why new messages are not being saved (the persistence watchdog's confirmed
+   *  failure), or null while saving works. Absent on an older gateway. */
+  data_home_not_saving?: 'disk_full' | 'quota' | 'read_only' | null
   /** Auto-approve modes forbidden by the `approval_modes` policy scope. Today the
    * scope governs `yolo` only, so this is `['yolo']` or empty; `normal`, `trust`
    * and `trust_reads` are non-deniable and never appear. The approval-mode picker
@@ -328,8 +338,13 @@ export interface UpdateCheckResult {
   image_release_notes_url?: string
   remediation?: { kind?: string; message?: string; command?: string } | null
   current_version?: string
-  auto_update?: boolean
-  /** Whether config.local.json sets `auto_update`, so the switch cannot change it. */
+  overnight_update?: boolean
+  /** When the next overnight update runs (ISO 8601 with offset), and in which zone. */
+  overnight_update_next_at?: string
+  overnight_update_tz?: string
+  /** Whether the overnight update can bring an update in on this install. */
+  overnight_update_applies?: boolean
+  /** Whether config.local.json sets `overnight_update`, so the switch cannot change it. */
   overlay_override?: boolean
   /** Whose entry that is: the person's own (`user`) or a policy an edition enforces (`policy`). */
   overlay_source?: 'user' | 'policy' | null
@@ -365,6 +380,9 @@ export interface SystemData {
   mcp_processes?: { sandbox: number; kiro_cli: number; builder_mcp: number }
   mcp_total?: number
   ollama_running?: boolean; ollama_pid?: number; ollama_mem_mb?: number; ollama_remote?: boolean
+  /** The host's system battery, 0-100, and whether it runs on it rather than wall
+   *  power: both sent together, both absent with no battery or no readable power source. */
+  battery_pct?: number; on_battery?: boolean
 }
 
 /** One age band of the storage report. The labels come from the server so the

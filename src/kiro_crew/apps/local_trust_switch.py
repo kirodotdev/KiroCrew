@@ -92,7 +92,7 @@ def _install_repository(name: str) -> str:
     url = reg._entry_git_url(entry)
     if not url or reg._git_target_is_unsupported(url):
         return ""
-    return reg._normalize_git_target(url)
+    return reg._grant_repository(url)
 
 
 def _check_switch_sync(name: str, consent: str) -> str | SwitchRefusal:
@@ -112,7 +112,7 @@ def _check_switch_sync(name: str, consent: str) -> str | SwitchRefusal:
     # change between the refusal and the click; a stale proof is refused the way
     # the grant endpoint refuses one, and nothing is written. The coordinates are
     # comparison inputs only, never response or audit text.
-    if not repository or repository != reg._normalize_git_target(consent):
+    if not repository or repository != reg._grant_repository(consent):
         return SwitchRefusal(
             409,
             MISMATCH_CODE,

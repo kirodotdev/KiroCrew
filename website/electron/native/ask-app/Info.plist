@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Ask app's Info.plist. packaging/desktop-ask-app.sh stamps the
+     identifier (the containing app's id plus ".ask"), the containing app's id
+     (AskContainerBundleIdentifier, so the app never reads the outer bundle),
+     the name and display name ("Ask " plus the containing app's display name)
+     and the version for each channel, with the values electron-builder uses
+     for the pack, and the minimum macOS, the Ask app's own 12.0; the values
+     here are only what a stamp replaces. No LSUIElement: it is a regular app
+     with a Dock dot. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>Ask</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.kiro.crew.ask</string>
+  <key>AskContainerBundleIdentifier</key>
+  <string>dev.kiro.crew</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Ask Kiro Crew</string>
+  <key>CFBundleDisplayName</key>
+  <string>Ask Kiro Crew</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.0.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>LSMultipleInstancesProhibited</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+</dict>
+</plist>

@@ -9,14 +9,15 @@ Each function here whose first parameter is ``self`` is an ``AcpProvider`` metho
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_client``, ``_cloud_governance_scope``,
+Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
-``_shared_scratch``, ``kas_memory_mode``, ``kas_memory_new_mode``, ``startup_notice``.
+``_shared_scratch``, ``kas_memory_mode``, ``start_phases``.
 
 Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
 ``_harness_pin``, ``_keepalive_routed``, ``_on_gate_acquired``, ``_on_gate_queued``,
-``_tool_search``, ``focus_resume``, ``member_context``, ``memory_mode``, ``owning_app``,
+``_tool_search``, ``focus_resume``, ``kas_memory_new_mode``, ``member_context``, ``memory_mode``,
+``hosts_other_sessions``, ``owning_app``,
 ``start_priority``.
 """
 
@@ -42,11 +43,14 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.kas_cli_settings import default_model_notice, kiro_cli_default_model
 from kiro_crew.acp.kas_engine_refusal import AcpKasEngineRefused, kas_engine_refused
 from kiro_crew.acp.kas_extract_repair import AcpKasExtractBroken
+from kiro_crew.acp.kas_hung_start import KasStartHung, unless_hung
 from kiro_crew.acp.mcp_session_report import (
     McpSessionReport,
     sanitize_sink_text,
     servers_exposing_no_tools,
 )
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
+from kiro_crew.acp.proxy_refusal import _is_proxy_refusal
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -54,6 +58,10 @@ from kiro_crew.acp.session_handle_model_selection import apply_configured_model
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, answer_lost
 from kiro_crew.acp.session_mcp import agent_spec_snapshot
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.session_provider_mcp_reinject import (
+    CLOSE_IN_PROGRESS_MARKER,
+    take_load_timed_out,
+)
 from kiro_crew.acp.session_provider_shared import (
     RuntimeTreeGone,
     note_unconfirmed_teardown,
@@ -63,10 +71,12 @@ from kiro_crew.acp.transport_errors import AcpDelegateLaunchFailed, delegate_lau
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_HARNESS_OWNED_SESSIONS,
+    ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_MEMBER_DISPATCH,
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS
+from kiro_crew.agent_sdk.start_patience import patient_start
 from kiro_crew.agent_sdk.tool_gate import (
     ADAPTER_EXPOSED_CREDENTIAL_LEAVES,
     adapter_expose_files,
@@ -116,11 +126,15 @@ _RESUME_BACKOFF_BASE_S = 1.0  # backoff = base * 2**attempt → 1s, 2s, 4s betwe
 #   previous holder's exit handler unlinked the same path in that window (seen on
 #   the dashboard hard-stop path's eager respawn).
 #
+# * "a close is in progress": KAS is still running a ``session/close`` of this id
+#   (an MCP re-inject's, whose request budget can end before the close does).
+#
 # Not a bare "lock file": a permanent failure ("failed to open lock file:
 # Permission denied") must fail fast to the fresh-session fallback.
 _RESUME_TRANSIENT_LOCK_MARKERS: tuple[str, ...] = (
     "active in another process",
     "re-read lock file",
+    CLOSE_IN_PROGRESS_MARKER,
 )
 
 
@@ -226,6 +240,21 @@ def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: b
         exc.args = (named,)
 
 
+def _raise_if_answered_signed_out(runtime: AcpRuntime, backend: str, exc: AcpRuntimeError) -> None:
+    """Raise the sign-in message when *exc* is *backend*'s own signed-out answer.
+
+    Called from the adapter-only arms, so the kiro path never reaches it (H13).
+    Reads the error frame alone, never the text of a process death, and leaves out
+    a network proxy's 407, which is worded alike and which no sign-in fixes.
+    """
+    if exc.rpc_error is None:
+        return
+    answer = str(exc.rpc_error)
+    if host_auth.reports_signed_out(backend, answer) and not _is_proxy_refusal(answer):
+        signed_out = _with_credential_mask_note(runtime, host_auth.signed_out_message(backend), exc)
+        raise AcpAuthRequired(signed_out, backend=backend) from exc
+
+
 def _launch_agent(provider: AcpProvider) -> str:
     """The launch copy kiro-cli is asked for in place of *provider*'s agent, or ``""``.
 
@@ -234,30 +263,6 @@ def _launch_agent(provider: AcpProvider) -> str:
     """
     launch = getattr(provider, "app_launch_agent", "")
     return launch if isinstance(launch, str) and launch and provider.is_kiro_backend else ""
-
-
-#: Strong references to the end-watchers of cloud runtimes: asyncio keeps weak ones.
-_CLOUD_END_WATCHERS: set[asyncio.Future[Any]] = set()
-
-
-def _forget_cloud_placement_when_ended(session_key: str, runtime: Any) -> None:
-    """Forget a cloud runtime's placement entry once it ends.
-
-    A Coder runtime's entry goes with its workspace relay
-    (``close_relay_when_ended``); a cloud session has no relay, so this is the
-    same end-watch without one, keeping the bounded table to live runtimes.
-    """
-    from kiro_crew.coder.remote_worker import _RUNTIME_END_POLL_SECONDS
-    from kiro_crew.session_environment import forget_remote_workspace
-
-    async def watch() -> None:
-        while runtime.is_alive():
-            await asyncio.sleep(_RUNTIME_END_POLL_SECONDS)
-        forget_remote_workspace(session_key, owner=runtime)
-
-    task = asyncio.ensure_future(watch())
-    _CLOUD_END_WATCHERS.add(task)
-    task.add_done_callback(_CLOUD_END_WATCHERS.discard)
 
 
 def _choices_file_may_exist(session_key: str | None = None) -> bool:
@@ -332,14 +337,26 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     }
     outcome = "error"
     try:
-        await self._start_kiro_runtime_impl(phases, meta)
+        try:
+            await self._start_kiro_runtime_impl(phases, meta)
+        except KasStartHung as exc:
+            if getattr(self, "_kas_shutdown_unconfirmed", False):
+                raise  # the hung engine may still run, and this provider holds it
+            logger.info("%s; starting once more", exc)
+            phases.clear()  # the map tells where the start that worked spent its time
+            with patient_start():
+                await self._start_kiro_runtime_impl(phases, meta)
         outcome = "ready"
+        self.start_phases = phases
         # A session was created, so this backend is signed in: its warm pool may fill.
         backend = meta.get("backend")
         if isinstance(backend, str):
             kiro_signin_hold.note_signed_in(backend)
     except AcpAuthRequired:
         outcome = "auth_required"
+        raise
+    except AcpModelListRefused as exc:
+        outcome = exc.startup_outcome
         raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -575,6 +592,8 @@ def _harness_session_options(provider: AcpProvider) -> dict[str, Any]:
         # This chat's own model, which the session's settings seed names: on a
         # process another session of its tree founded, the runtime's is that one's.
         "model": getattr(client, "_model", None) or "",
+        # The app the gate judges this chat's calls under, for its envelope's profile.
+        "governance_app": getattr(provider, "owning_app", "") or "",
     }
 
 
@@ -668,6 +687,15 @@ async def _load_session_with_retry(
             phases=phases,
         )
 
+    if runtime.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT and take_load_timed_out(resume_sid):
+        # An MCP re-inject just ran this load past its whole budget; another try
+        # would only delay the fresh session with history replay that follows.
+        logger.warning(
+            "Session %s: its MCP re-inject load timed out; starting fresh with "
+            "Kiro Crew history replay instead of loading it again",
+            resume_sid,
+        )
+        return None
     swept = False
     for attempt in range(_RESUME_MAX_ATTEMPTS):
         try:
@@ -820,13 +848,15 @@ async def _start_kiro_runtime_impl(
         # The session this provider serves and the app it runs under, read for
         # the profiles its KAS projection meets.
         governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+        founder_session_key=self._owning_session_key(),
+        founder_hosts_other_sessions=self.hosts_other_sessions,
         background_qos=self.background_qos,
     )
     # One priority for both start queues this path enters, set by the session
     # layer for this start (rule: ``kiro_crew.start_priority``).
     start_priority = self.start_priority
     # Persisted choices, including inherited subagent choices, outlive configuration.
-    from kiro_crew.coder.session_launch import PreparedCloudSession, prepare_for_session
+    from kiro_crew.coder.session_launch import prepare_for_session
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.session_environment import report_start_stage, session_environments_enabled
@@ -841,8 +871,6 @@ async def _start_kiro_runtime_impl(
     remote = (
         await prepare_for_session(
             session_key,
-            agent=governed_agent,
-            app=getattr(self, "owning_app", "") or "",
             before_compute=runtime.check_remote_workspace_supported,
         )
         if session_environments_enabled()
@@ -852,32 +880,16 @@ async def _start_kiro_runtime_impl(
                 or section.profiles
                 or getattr(section, "sprites_profiles", None)
                 or getattr(section, "boxd_profiles", None)
-                or getattr(section, "kiro_cloud_profiles", None)
             )
             or await asyncio.to_thread(_choices_file_may_exist, session_key)
         )
         else None
     )
-    if isinstance(remote, PreparedCloudSession):
-        # The cloud relay does not carry native memory policy; this preview is local.
-        self.kas_memory_mode = ""
-        self.kas_memory_new_mode = ""
-    if isinstance(remote, PreparedCloudSession) and self.memory_mode != "persistent":
-        # Before any sandbox exists: a private chat never reopens its session, so
-        # each start would mint a new sandbox and strand the last one's files.
-        from kiro_crew.coder.session_launch import PRIVATE_CHAT_CLOUD_REFUSAL
-        from kiro_crew.session_environment import SessionEnvironmentUnavailable
-
-        raise SessionEnvironmentUnavailable(PRIVATE_CHAT_CLOUD_REFUSAL)
 
     async def attach_remote_workspace(target: AcpRuntime) -> None:
         from kiro_crew.connected_computers.launch import ConnectedComputerLaunch
 
-        if (
-            remote is not None
-            and not isinstance(remote, PreparedCloudSession)
-            and isinstance(remote.launch, ConnectedComputerLaunch)
-        ):
+        if remote is not None and isinstance(remote.launch, ConnectedComputerLaunch):
             try:
                 await attach_workspace(target)
             except BaseException:
@@ -889,12 +901,6 @@ async def _start_kiro_runtime_impl(
             await attach_workspace(target)
 
     async def attach_workspace(target: AcpRuntime) -> None:
-        if isinstance(remote, PreparedCloudSession):
-            # Kiro Cloud Sessions: KAS places the session in a cloud sandbox at
-            # session/new. No workspace server and no git proxy.
-            target.set_cloud_sandbox(remote.repositories)
-            report_start_stage(session_key, "starting_agent")
-            return
         # A fresh guest worker per runtime: the bridge spends its one-use secret.
         assert remote is not None
         target.check_remote_workspace_supported()
@@ -942,18 +948,8 @@ async def _start_kiro_runtime_impl(
     if remote is not None:
         await attach_remote_workspace(runtime)
         # Per-message context names the guest directory, not the gateway project.
-        remember_remote_workspace(
-            session_key,
-            remote.profile_name,
-            # Empty for a cloud sandbox: Kiro Crew never sees its directory.
-            "" if isinstance(remote, PreparedCloudSession) else remote.workdir,
-            owner=runtime,
-        )
-        if (
-            not isinstance(remote, PreparedCloudSession)
-            and remote.created
-            and getattr(self._client, "_resume_session_id", None)
-        ):
+        remember_remote_workspace(session_key, remote.profile_name, remote.workdir, owner=runtime)
+        if remote.created and getattr(self._client, "_resume_session_id", None):
             # A conversation that already ran got a new, empty workspace.
             from kiro_crew.session_environment import mark_workspace_recreated
 
@@ -1019,6 +1015,7 @@ async def _start_kiro_runtime_impl(
                     signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                 raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
             if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                 _name_credential_mask(runtime, exc)
             raise
 
@@ -1077,12 +1074,24 @@ async def _start_kiro_runtime_impl(
             # handshake apply the values a joiner's key was matched on.
             agent_env=share.spawn_agent_env(),
             kas_telemetry=share.spawn_kas_telemetry(),
+            codex_external_sandbox=share.spawn_codex_external_sandbox(),
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+            founder_session_key=self._owning_session_key(),
+            founder_hosts_other_sessions=self.hosts_other_sessions,
         )
         await _spawn_checked(fresh)
         return fresh
+
+    # Only an engine this start alone uses, on this machine, is ended when it hangs.
+    own_process = share is None and remote is None
+    admitted = asyncio.Event()
+
+    def _on_admitted(*queued: Any) -> None:
+        admitted.set()
+        if self._on_gate_acquired is not None:
+            self._on_gate_acquired(*queued)
 
     _t_spawn = time.monotonic()
     try:
@@ -1099,16 +1108,13 @@ async def _start_kiro_runtime_impl(
         # subprocess launch + ACP `initialize` handshake
         phases["spawn_init"] = (time.monotonic() - _t_spawn) * 1000.0
         turn_timing.phase("spawn_init", phases["spawn_init"])
-        if remote is not None and not isinstance(remote, PreparedCloudSession):
+        if remote is not None:
             # Closed once this runtime ends (at once if the spawn failed); its
             # placement entry goes with it, so the bounded table holds live ones.
-            # A cloud session has no workspace relay.
             remote.launch.close_relay_when_ended(
                 runtime.is_alive,
                 functools.partial(forget_remote_workspace, session_key, owner=runtime),
             )
-        elif isinstance(remote, PreparedCloudSession) and session_key:
-            _forget_cloud_placement_when_ended(session_key, runtime)
 
     # Until the AcpSessionProvider is assigned to self._client, NOTHING owns the
     # spawned process, so every failure below kills the runtime before re-raising
@@ -1156,14 +1162,6 @@ async def _start_kiro_runtime_impl(
                 # crash, OOM, drain timeout) — it never depends on the dead
                 # holder cooperating.
                 _t_load = time.monotonic()
-                # A cloud reopen holds the approvals KAS replays during the load
-                # until the handle is registered. Only the cloud start takes this
-                # step; every other resume calls the unchanged load (H13).
-                cloud_hold = (
-                    runtime.hold_cloud_resume(resume_sid)
-                    if isinstance(remote, PreparedCloudSession)
-                    else None
-                )
                 try:
                     # Off the loop where a key can exist; every other host stops at the
                     # membership read, as on create (H13).
@@ -1172,7 +1170,7 @@ async def _start_kiro_runtime_impl(
                         if self._client.backend in ACP_BACKENDS_MEMBER_DISPATCH
                         else ""
                     )
-                    handle = await self._load_session_with_retry(
+                    load = self._load_session_with_retry(
                         runtime,
                         str(session_file) if session_file else "",
                         resume_sid,
@@ -1188,9 +1186,8 @@ async def _start_kiro_runtime_impl(
                         focus_resume=self.focus_resume,
                         phases=phases,
                     )
+                    handle = await unless_hung(runtime, load, when=own_process)
                 finally:
-                    if cloud_hold is not None:
-                        cloud_hold.settle(handle)
                     phases["session_load"] = (time.monotonic() - _t_load) * 1000.0
                     turn_timing.phase("session_load", phases["session_load"])
                 resumed = handle is not None
@@ -1259,15 +1256,14 @@ async def _start_kiro_runtime_impl(
                         self._owning_session_key(),
                         getattr(self, "owning_app", "") or "",
                     ),
+                    founder_session_key=self._owning_session_key(),
+                    founder_hosts_other_sessions=self.hosts_other_sessions,
                     background_qos=self.background_qos,
                 )
                 if remote is not None:
                     await attach_remote_workspace(runtime)
                     remember_remote_workspace(
-                        session_key,
-                        remote.profile_name,
-                        "" if isinstance(remote, PreparedCloudSession) else remote.workdir,
-                        owner=runtime,
+                        session_key, remote.profile_name, remote.workdir, owner=runtime
                     )
                 try:
                     await runtime.spawn(
@@ -1300,16 +1296,15 @@ async def _start_kiro_runtime_impl(
                             signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                         raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                     if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                        _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                         _name_credential_mask(runtime, exc)
                     raise
                 finally:
-                    if remote is not None and not isinstance(remote, PreparedCloudSession):
+                    if remote is not None:
                         remote.launch.close_relay_when_ended(
                             runtime.is_alive,
                             functools.partial(forget_remote_workspace, session_key, owner=runtime),
                         )
-                    elif isinstance(remote, PreparedCloudSession) and session_key:
-                        _forget_cloud_placement_when_ended(session_key, runtime)
             try:
                 # Read off the loop only on a backend that can mount session control (a
                 # Bot worker's answer reads its Bot's record); every other host reaches
@@ -1319,7 +1314,7 @@ async def _start_kiro_runtime_impl(
                     if self._client.backend in ACP_BACKENDS_MEMBER_DISPATCH
                     else ""
                 )
-                handle = await runtime.create_session(
+                create = runtime.create_session(
                     cwd=session_cwd,
                     agent=agent or None,
                     harness_options=_harness_session_options(self),
@@ -1334,7 +1329,7 @@ async def _start_kiro_runtime_impl(
                     kas_memory_mode=self.kas_memory_mode,
                     session_key=self._owning_session_key(),
                     channel_id=self._owning_channel_id() or "",
-                    on_gate_acquired=self._on_gate_acquired,
+                    on_gate_acquired=_on_admitted,
                     on_gate_queued=self._on_gate_queued,
                     start_priority=start_priority,
                     # A KAS pin goes out as soon as the mode is set, so the engine
@@ -1346,6 +1341,13 @@ async def _start_kiro_runtime_impl(
                     ),
                     phases=phases,
                 )
+                # Not where a load was tried first: run again, the start would load again.
+                created = await unless_hung(
+                    runtime, create, when=own_process and not resume_sid, admitted=admitted
+                )
+                handle = created
+            except KasStartHung:
+                raise
             except AcpRuntimeError as exc:
                 sandbox_failure = await sandbox_init_failure_for_runtime(runtime)
                 if sandbox_failure is not None:
@@ -1371,6 +1373,7 @@ async def _start_kiro_runtime_impl(
                         signed_out = _with_credential_mask_note(runtime, signed_out, exc)
                     raise AcpAuthRequired(signed_out, backend=self._client.backend) from exc
                 if self._client.backend in ADAPTER_EXPOSED_CREDENTIAL_LEAVES:
+                    _raise_if_answered_signed_out(runtime, self._client.backend, exc)
                     _name_credential_mask(runtime, exc)
                 raise
             finally:
@@ -1384,48 +1387,6 @@ async def _start_kiro_runtime_impl(
                 # that would understate the phase's real distribution.
                 phases["session_new"] = (time.monotonic() - _t_sess) * 1000.0
                 turn_timing.phase("session_new", phases["session_new"])
-        # The cloud session id this chat's row held before this start, when this
-        # start replaced it with a new one (a new sandbox, without its files).
-        replaced_cloud_session = ""
-        if isinstance(remote, PreparedCloudSession) and session_key:
-            # Kiro's cloud now holds this session, so its environment is
-            # fixed from here on (the dashboard's choice lock reads this).
-            from kiro_crew.coder.session_launch import record_cloud_session
-
-            try:
-                previous = await record_cloud_session(
-                    session_key, handle.session_id, profile_id=remote.profile_id
-                )
-                if previous and previous != handle.session_id:
-                    # Edit & Resend, a reset and compaction drop the resume id,
-                    # and a failed reopen falls back: each starts a new sandbox.
-                    replaced_cloud_session = previous
-            except BaseException:
-                if _early_pin.task is not None:
-                    _early_pin.task.cancel()
-                try:
-                    if not resumed:
-                        # A sandbox this start created and could not record would be
-                        # left in Kiro's cloud with nothing pointing at it. It holds
-                        # no conversation yet, so it is deleted (bounded, best
-                        # effort) before the start fails. A reopened session is kept.
-                        # Shielded so a second cancel cannot skip the delete, and
-                        # waited for, so the failed start does not stop the runtime
-                        # under it.
-                        cleanup = asyncio.ensure_future(
-                            runtime.terminate_session(handle.session_id, delete_cloud_session=True)
-                        )
-                        try:
-                            await asyncio.shield(cleanup)
-                        except asyncio.CancelledError:
-                            await asyncio.wait({cleanup})
-                            raise
-                finally:
-                    await drop_early_pin(_early_pin)
-                raise
-
-        # Record a cloud session before this wait so a cancellation cannot leave
-        # its sandbox both unrecorded and undeleted.
         _sent_early, _early_pin_ms = await finish_early_pin(_early_pin)
 
         # kiro-cli starts an unpinned chat on its cli.json chat.defaultModel,
@@ -1512,35 +1473,6 @@ async def _start_kiro_runtime_impl(
         if getattr(self, "_keepalive_routed", False) is True:
             provider.mark_keepalive_routed()
         self._client = provider  # type: ignore[assignment]
-        # What each later turn re-checks Kiro Cloud governance against (acp_turns.
-        # _readmit_cloud_session): the same session, agent and app as this start.
-        self._cloud_governance_scope = (
-            (session_key, governed_agent, getattr(self, "owning_app", "") or "")
-            if isinstance(remote, PreparedCloudSession) and session_key
-            else None
-        )
-        if (
-            isinstance(remote, PreparedCloudSession)
-            and meta.get("resume_outcome") == "fallback_replay"
-        ):
-            self.startup_notice = (
-                "cloud_session_replayed",
-                "Couldn't reopen the cloud session, so a new cloud session started "
-                "with this conversation carried over. Files and changes from the "
-                "earlier session aren't in it. The earlier session wasn't deleted "
-                "and is still listed in Kiro Web (app.kiro.dev).",
-            )
-            logger.warning(self.startup_notice[1])
-        elif replaced_cloud_session:
-            # No reopen was attempted (the resume id was dropped), but the chat
-            # still had a sandbox: say it moved, and that nothing was deleted.
-            self.startup_notice = (
-                "cloud_session_replaced",
-                "This chat now runs on a new Kiro Cloud Sessions sandbox. Files and changes "
-                "from the earlier sandbox aren't in it. The earlier sandbox wasn't "
-                "deleted and is still listed in Kiro Web (app.kiro.dev).",
-            )
-            logger.warning(self.startup_notice[1])
         # The tree this session ACTUALLY has, read off the live process:
         # the runtime drops an inherited window that was swept and falls
         # back to its own directory, so the value handed in at
@@ -1580,7 +1512,14 @@ async def _start_kiro_runtime_impl(
             else:
                 killed = False
                 try:
-                    await runtime.kill(expected=True, reason="failed session setup cleanup")
+                    await runtime.kill(
+                        expected=True,
+                        reason=(
+                            "cancelled session setup cleanup"
+                            if isinstance(setup_exc, asyncio.CancelledError)
+                            else "failed session setup cleanup"
+                        ),
+                    )
                     killed = True
                 finally:
                     # The placeholder ``_client`` this start never replaced launched

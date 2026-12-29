@@ -1,15 +1,19 @@
-"""The Shared Crew gates a ``POST /api/chat`` send passes: the typing lease
-(``_composer_locked_answer``), the send race (``_settle_send_race``) and the commit of
-a claim the send won (``_committed_if_accepted``).
+"""The gates a ``POST /api/chat`` send passes: whether the wait it answers is still open
+(``_wait_over_refusal``, ``steered_answer``, ``retire_answered_card``), and Shared Crew's typing lease (``_composer_locked_answer``),
+send race (``_settle_send_race``) and commit of a claim the send won
+(``_committed_if_accepted``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
 if TYPE_CHECKING:
+    import time
+
     from kiro_crew.dashboard.chat_handlers import effective_session_key, normalize_send_id
 
 
@@ -17,11 +21,103 @@ def _send_id_of(user_meta: dict | None) -> str:
     return (normalize_send_id(user_meta.get("sendId")) or "") if user_meta else ""
 
 
-def _committed_if_accepted(request: web.Request, resp: Any, user_meta: dict | None) -> Any:
-    """Record the claimed send when *resp* accepted it; a refusal gives the claim back."""
+def _wait_over_refusal(slot: Any, answers: object) -> web.Response | None:
+    """409 ``wait_over`` for an answer to a wait *slot* is not in, else ``None``.
+
+    An answer given on a card outside the chat (the bell) names the wait that card shows
+    in *answers*: the ``options_ts`` of the reply that offers the
+    choice, or a question card's ``card_id``. Answered in another window first, it would
+    otherwise reach whatever the chat asks next. A choice is open while the slot list offers
+    it: not in a chat with a queued message, which may be the answer, nor in one with a turn
+    running, such as the regeneration of the very reply that offers it, nor in one whose
+    last turn was interrupted, such as by that regeneration failing, nor once the reply
+    is too old to count as waiting. A question card is
+    open until it is retired (:func:`retire_answered_card`), and not while another answer to
+    it is being steered (:func:`steered_answer`). A send that names no wait is not compared.
+    A chat that is not open (*slot* is ``None``, or closing) waits for nothing.
+    """
+    if answers is None:
+        return None
+    from kiro_crew.dashboard.slot_projection import options_ending_is_stale, summary_rows
+    from kiro_crew.dashboard.state import is_turn_interrupted, live_choice
+
+    is_open = slot is not None and getattr(slot, "is_closing", False) is not True
+    named = answers if isinstance(answers, str) and is_open else ""
+    if named and named not in getattr(slot, "_native_steer_in_flight", ()):
+        card = (getattr(slot, "_question_pending", None) or {}).get(named)
+        if isinstance(card, dict) and not card.get("blocking"):
+            return None
+        if (
+            not slot.queue_depth
+            and not (slot.turn_running or slot.linked_turn_running)
+            and named == live_choice(slot)
+            and not is_turn_interrupted(summary_rows(slot))
+            and not options_ending_is_stale(named, time.time())
+        ):
+            return None
+    return web.json_response(
+        {"error": "This question is no longer waiting for an answer.", "code": "wait_over"},
+        status=409,
+    )
+
+
+async def late_wait_over_refusal(
+    slot: Any, answers: str | None, admission: Any
+) -> web.Response | None:
+    """:func:`_wait_over_refusal` asked again once *admission* was waited for: the wait may
+    have ended meanwhile, and its parked work is then cancelled."""
+    refusal = _wait_over_refusal(slot, answers)
+    if refusal is not None:
+        from kiro_crew.shared_crew.admission_entry import cancel_parked
+
+        await cancel_parked(admission)
+    return refusal
+
+
+async def steered_answer(slot: Any, answers: str | None, steering: Awaitable[str]) -> str:
+    """The outcome of *steering*, with the question card *answers* names held for it.
+
+    The card is retired only once the steer landed, so without the hold an answer given in
+    an embedded chat (``/question/steer``, which takes the same claim) would reach the turn
+    as well. The caller asks :func:`_wait_over_refusal` with no await in between.
+    """
+    from kiro_crew.dashboard.handlers.slot_question import (
+        _release_native_steer,
+        _reserve_native_steer,
+    )
+
+    held = bool(answers) and _reserve_native_steer(slot, str(answers))
+    try:
+        return await steering
+    finally:
+        if held:
+            _release_native_steer(slot, str(answers))
+
+
+def retire_answered_card(state: Any, slot: Any, answers: str | None) -> None:
+    """Retire the question card *answers* names, its answer now steered or queued.
+
+    Neither is a row yet, and it is a row of the person's that ends the wait otherwise. The
+    window that answered dismisses the card too, but it may be gone by then; taking a queued
+    answer back hands its text to the composer, and the card stays retired either way.
+    """
+    if answers:
+        state.clear_question_pending(slot.key, blocking=False, card_id=answers)
+
+
+def _committed_if_accepted(
+    request: web.Request,
+    resp: Any,
+    user_meta: dict | None,
+    *,
+    answered: tuple[Any, Any, str | None],
+) -> Any:
+    """Record the claimed send when *resp* accepted it; a refusal gives the claim back.
+    *answered*: the arguments of :func:`retire_answered_card`, for a send it accepted."""
     from kiro_crew.shared_crew import send_race
 
     if getattr(resp, "status", 500) < 400:
+        retire_answered_card(*answered)
         send_race.commit_request(request, message_id=_send_id_of(user_meta))
     return resp
 

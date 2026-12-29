@@ -26,17 +26,22 @@ _HELPER = "rewrite_spans"
 _READERS = {
     "dashboard/chat_history_search.py::row_images": "collects each reference's own path",
     "dashboard/chat_history_search.py::row_videos": "collects each reference's own path",
+    "dashboard/chat_history_search.py::_ref_alts": "collects each reference's own alt text",
     "dashboard/chat_turn/recipient.py::_cross_surface_images": "asks whether any reference exists",
     "discord/renderer.py::DiscordRenderer._rotate_on_length": "reads whether spans exist and where the first starts",
     "discord/renderer.py::DiscordRenderer._flush_thinking": "asks whether any span exists",
     "discord/renderer_text.py::_transform_buries_refs": "compares span counts",
     "telegram/renderer.py::TelegramRenderer._rotate_on_length": "reads where the first span starts",
+    "acp/prompt_blocks.py::_wrapped_destinations": "keeps no wrap that starts inside one already kept",
     "image_artifacts.py::register_images": "registers each reference's own path",
     "image_refs.py::mask_literal_spans": "masks characters span by span, which overlap cannot move",
     "messaging/outbound_files.py::iter_local_refs": "is the scan",
     "messaging/outbound_files.py::protected_ref_spans": "returns the spans in order for the readers above",
     "messaging/outbound_files.py::extract_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
     "messaging/outbound_files.py::hide_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "messaging/outbound_files.py::hide_complete_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "messaging/part_local_refs.py::hide_part_local_refs": "asks whether any destination failed to walk",
+    "whatsapp/turn_renderer.py::_image_cut_start": "reads where the run of spans reaching the end starts",
 }
 
 

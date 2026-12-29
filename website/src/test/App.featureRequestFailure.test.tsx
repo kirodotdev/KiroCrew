@@ -14,15 +14,17 @@
  * `pages.chatPage.send_failed` catalog entry, and the optimistic running state
  * is undone. The accepted-receipt case pins that success stays untouched.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { loadShellParts } from './shellLazyParts'
 import { i18nT } from '../i18n/t'
 import type { RootState } from '../store'
 import { sseChatMessage } from '../store/chatSlice'
 import App from '../App'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
+vi.mock('../components/StartupModules', () => ({ default: () => null }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
 vi.mock('../pages/ProjectsPage', () => ({ default: () => null }))
 vi.mock('../pages/LogsPage', () => ({ default: () => null }))
@@ -81,9 +83,12 @@ const connectedState = {
   dashboard: { connected: true, status: { platform: 'darwin' }, slots: [], approvalMode: 'normal' } as unknown as RootState['dashboard'],
 }
 
+beforeAll(async () => { await loadShellParts() }, 30_000)
+
 /** Mount, click the feedback pill's Request-a-Feature action, and settle. */
 async function clickRequestFeature() {
   const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+  await act(async () => { await loadShellParts() })
   const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
   await act(async () => {
     fireEvent.click(button)

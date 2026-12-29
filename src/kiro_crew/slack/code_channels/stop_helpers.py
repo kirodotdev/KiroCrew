@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.slack.code_channels.store import StoreUnavailable, store
 
@@ -33,12 +33,17 @@ NOT_STOPPED = frozenset({"not running", "compacting"})
 _ENDED = frozenset({"not running"})
 
 
+class _HelperStop(NamedTuple):
+    slot_key: str
+    stop_info: str
+
+
 @dataclass
 class Tally:
     """What one Stop stopped: the channel's own session's answer, then the rest."""
 
     own: str = "idle"  # the channel session's stop info ("idle" when it was not running)
-    helpers: list[tuple[str, str]] = field(default_factory=list)  # (slot key, stop info)
+    helpers: list[_HelperStop] = field(default_factory=list)
     subagents: int = 0
     #: Helpers whose stop was refused (``ok: False``), raised or was cancelled: not stopped.
     refused: set[str] = field(default_factory=set)
@@ -120,10 +125,21 @@ async def _cancel_all(state: Any, slots: list[Any], tally: Tally) -> None:
 
 
 async def _stop_one(
-    state: Any, helper: Any, tally: Tally, *, escalate: bool = True, cancel_key: str = ""
+    state: Any,
+    helper: Any,
+    tally: Tally,
+    *,
+    escalate: bool = True,
+    cancel_key: str = "",
+    alone: bool = False,
 ) -> dict[str, Any]:
-    """Stop *helper*'s turn; its answer (``{}`` when it raised). *cancel_key* pins it."""
+    """Stop *helper*'s turn; its answer (``{}`` when it raised). *cancel_key* pins it.
+
+    Its conductor is told of the Stop when the person stopped this helper *alone*: a Stop
+    of the whole channel stops the conductor too, and must not start its next turn.
+    """
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+    from kiro_crew.undelivered_call_watch import person_stops
 
     key = str(helper.key)
     # Not stopped until its answer arrives: a call cancelled midway is said and
@@ -133,14 +149,15 @@ async def _stop_one(
     result: dict[str, Any] = {}
     pin: dict[str, Any] = {"cancel_key": cancel_key} if cancel_key else {}
     try:
-        result = await stop_slot_turn(state, helper, source="slack", escalate=escalate, **pin)
+        stop = stop_slot_turn(state, helper, source="slack", escalate=escalate, **pin)
+        result = await (person_stops(helper, stop) if alone else stop)
         if result.get("ok") is not False:
             tally.refused.discard(key)
             info = str(result.get("info") or "stopping")
     except Exception:
         logger.warning("code channel stop: helper %s not stopped", key, exc_info=True)
     finally:
-        tally.helpers.append((key, info))
+        tally.helpers.append(_HelperStop(key, info))
     return result
 
 
@@ -153,7 +170,9 @@ async def stop_one_helper(
     caller admitted; the sweep follows (and runs even when the stop raised).
     """
     tally = Tally()
-    answer = await _stop_one(state, helper, tally, escalate=escalate, cancel_key=cancel_key)
+    answer = await _stop_one(
+        state, helper, tally, escalate=escalate, cancel_key=cancel_key, alone=True
+    )
     await _cancel_all(state, [helper], tally)
     return tally, answer
 

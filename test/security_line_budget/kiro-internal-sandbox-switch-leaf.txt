@@ -1,0 +1,2 @@
++15
+kiro-cli's settings/amazon-internal.json on the write-only tier in paths_lists, at $HOME only (kept off the KIRO_HOME-anchored kiro-cli leaves, because the launcher reads the $HOME copy whatever KIRO_HOME says), and named in the paths facade: on macOS its sandbox key decides whether a kiro-cli spawn leaves Crew's Seatbelt profile, so it is a protected settings file, write-protected like settings/mcp.json.

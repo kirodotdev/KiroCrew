@@ -1,6 +1,6 @@
 """Every Settings enum offers exactly the values the config schema declares.
 
-``dashboard/handlers/core_config_schema.py`` hand-maintains a ``values`` list for each
+``dashboard/core_config_schema.py`` hand-maintains a ``values`` list for each
 ``_EDITABLE_CONFIG`` entry of ``type: enum``. The config schema
 (``config/sections.py`` ``_meta(enum=...)``, exported as ``SCHEMA_REGISTRY``)
 declares the same set for the CLI and the loader. When the two lists differ, a
@@ -32,9 +32,14 @@ _SCHEMA_DECLARES_NO_ENUM: dict[str, str] = {
     # ``agent.role_efforts`` is one dict-typed schema entry; its per-role
     # keys are dashboard paths only. Both offer "" plus ``EFFORT_LEVELS``.
     "agent.role_efforts.background": "per-role key of a dict entry",
+    "agent.role_efforts.bot_background": "per-role key of a dict entry",
     "agent.role_efforts.optimizer": "per-role key of a dict entry",
     "agent.role_efforts.subagent": "per-role key of a dict entry",
     "agent.role_efforts.subagent_light": "per-role key of a dict entry",
+    "agent.role_efforts.subagent_coding": "per-role key of a dict entry",
+    "agent.role_efforts.subagent_research": "per-role key of a dict entry",
+    "agent.role_efforts.subagent_review": "per-role key of a dict entry",
+    "agent.role_efforts.subagent_writing": "per-role key of a dict entry",
     # Onboarding profile slugs: the schema types them as plain strings.
     "dashboard.user_role": "plain string in the schema",
     "dashboard.user_technical_level": "plain string in the schema",

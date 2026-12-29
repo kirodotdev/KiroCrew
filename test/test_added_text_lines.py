@@ -10,10 +10,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "added-text-lines.sh"
@@ -42,6 +45,7 @@ class _Repo:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     def write(self, rel: str, data: bytes) -> None:
@@ -54,12 +58,15 @@ class _Repo:
         self._git("commit", "-qm", "c")
         return self._git("rev-parse", "HEAD")
 
-    def added_lines(self, base: str, head: str, *pathspecs: str) -> list[str]:
+    def added_lines(
+        self, base: str, head: str, *pathspecs: str, env: dict[str, str] | None = None
+    ) -> list[str]:
         result = subprocess.run(
             ["bash", str(SCRIPT), base, head, *pathspecs],
             cwd=self.root,
             check=False,
             capture_output=True,
+            env=env,
         )
         assert result.returncode == 0, result
         return result.stdout.decode("utf-8", "replace").splitlines()
@@ -122,6 +129,55 @@ def test_an_exclude_pathspec_keeps_its_file_out(tmp_path: Path) -> None:
     repo.write("logo.png", PNG + b"\nother\n")
     head = repo.commit()
     assert repo.added_lines(base, head, ":(exclude)CHANGELOG.md") == []
+
+
+def _env_with_a_tr_that_reads_the_locale_charset(bin_dir: Path) -> dict[str, str]:
+    """An environment whose tr stops at a byte the UTF-8 locale cannot decode.
+
+    macOS's tr does this ("tr: Illegal byte sequence"), and the macOS runners
+    run in en_US.UTF-8; GNU tr reads bytes whatever the locale, so on Linux the
+    script's binary check only meets this behaviour through the stand-in.
+    """
+    real_tr = shutil.which("tr")
+    assert real_tr is not None
+    bin_dir.mkdir()
+    stand_in = bin_dir / "tr"
+    stand_in.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        "charset = (os.environ.get('LC_ALL') or os.environ.get('LC_CTYPE')"
+        " or os.environ.get('LANG') or '').lower()\n"
+        "data = sys.stdin.buffer.read()\n"
+        "if 'utf-8' in charset or 'utf8' in charset:\n"
+        "    try:\n"
+        "        data.decode('utf-8')\n"
+        "    except UnicodeDecodeError:\n"
+        "        sys.exit('tr: Illegal byte sequence')\n"
+        f"sys.exit(subprocess.run([{real_tr!r}, *sys.argv[1:]], input=data).returncode)\n",
+        encoding="utf-8",
+    )
+    stand_in.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if k not in ("LC_ALL", "LC_CTYPE")}
+    env["LANG"] = "en_US.UTF-8"
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
+@pytest.mark.parametrize(
+    "header",
+    (PNG, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(64)),
+    ids=("png", "jpeg"),
+)
+def test_a_binary_file_stays_out_when_tr_reads_the_locale_charset(
+    tmp_path: Path, header: bytes
+) -> None:
+    repo = _Repo(tmp_path / "repo")
+    repo.write("logo.bin", header)
+    base = repo.commit()
+    repo.write("logo.bin", header + f"\n{MARKER}\n".encode())
+    head = repo.commit()
+    env = _env_with_a_tr_that_reads_the_locale_charset(tmp_path / "bin")
+    assert not [line for line in repo.added_lines(base, head, env=env) if MARKER in line]
 
 
 def test_the_woke_step_scans_the_script_output() -> None:

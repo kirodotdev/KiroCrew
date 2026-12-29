@@ -45,6 +45,8 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "add-contributor.yml"
 
 pytestmark = pytest.mark.skipif(
@@ -240,7 +242,13 @@ def test_merge_commit_merge_credits_the_merged_branch_commits(tmp_path):
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], cwd=repo, env=env, capture_output=True, encoding="utf-8", check=True
+            ["git", *args],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     repo.mkdir()

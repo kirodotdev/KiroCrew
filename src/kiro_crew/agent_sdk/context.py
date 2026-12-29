@@ -80,3 +80,9 @@ class ContextPromptProvider(Protocol):
 
     @property
     def loads_project_memory(self) -> bool: ...
+
+    @property
+    def user_memory_loaded(self) -> frozenset[str]: ...
+
+    @property
+    def local_memory_held(self) -> bool | None: ...

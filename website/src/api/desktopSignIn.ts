@@ -21,6 +21,8 @@
  * lands after another request already proved recovery changes nothing.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 let attempt: Promise<boolean> | null = null
 let spent = false
 /** Bumped on every re-arm, so a caller can tell its expiry was superseded. */
@@ -95,3 +97,4 @@ export function __resetDesktopSignInForTests(): void {
   spent = false
   generation += 1
 }
+registerModuleStateReset(__resetDesktopSignInForTests)

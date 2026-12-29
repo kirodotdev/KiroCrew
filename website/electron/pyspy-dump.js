@@ -21,25 +21,108 @@ const os = require("os");
 const path = require("path");
 
 // Electron's PATH under launchd is minimal (no shell profile is sourced), so
-// probe the common install locations explicitly before falling back to PATH.
-const PYSPY_CANDIDATES = [
-  "/opt/homebrew/bin/py-spy",
-  "/usr/local/bin/py-spy",
-  path.join(os.homedir(), ".cargo", "bin", "py-spy"),
-  path.join(os.homedir(), ".local", "bin", "py-spy"),
+// probe fixed install locations. py-spy runs with the owner's rights outside
+// every sandbox, so on POSIX a copy is only run when every folder and symlink
+// met while resolving it sits in a root-owned folder that is not
+// group/other-writable, and it ends at a root-owned executable: a folder the
+// user's agent can write (`pip --user` in ~/.local/bin, `cargo install` in
+// ~/.cargo/bin, a user-owned Homebrew) could hold a planted file or link.
+// PATH is not searched on POSIX for the same reason (it often leads with
+// ~/.local/bin).
+const PYSPY_CANDIDATES = ["/opt/homebrew/bin/py-spy", "/usr/local/bin/py-spy", "/usr/bin/py-spy"];
+// Probed only so a copy there is named in the log; never run.
+const PYSPY_USER_DIRS = [
+  [".cargo", "bin"],
+  [".local", "bin"],
 ];
+const PYSPY_INSTALL_HINT = "have an administrator install py-spy into /usr/local/bin or /usr/bin";
+const MAX_LINKS = 40;
 
-function resolvePySpy(existsSync = fs.existsSync, platform = process.platform) {
-  // POSIX-only candidates; on Windows PATH (+.exe) is the only lookup, as in perf_sampler.
-  if (platform === "win32") return "py-spy";
+function isRootOwned(st) {
+  return st.uid === 0 && (st.mode & 0o022) === 0;
+}
+
+/**
+ * Resolve `p` one path part at a time without following anything the user
+ * controls. Each folder entered must be root-owned and not group/other-writable,
+ * so every symlink met was made by root; the end must be a root-owned
+ * executable file. Returns the resolved path, or null when not trusted. A
+ * missing part throws (ENOENT) so the caller can tell "absent" from "untrusted".
+ */
+function trustedRealPath(p, lstatSync, readlinkSync) {
+  if (!isRootOwned(lstatSync("/"))) return null;
+  let todo = p.split("/").filter(Boolean);
+  let cur = "/";
+  let links = 0;
+  while (todo.length) {
+    const part = todo.shift();
+    if (part === ".") continue;
+    if (part === "..") {
+      cur = path.posix.dirname(cur); // an ancestor of a checked folder is checked
+      continue;
+    }
+    const next = path.posix.join(cur, part);
+    const st = lstatSync(next);
+    if (st.isSymbolicLink()) {
+      if (++links > MAX_LINKS) return null;
+      const target = String(readlinkSync(next));
+      if (target.startsWith("/")) cur = "/";
+      todo = [...target.split("/").filter(Boolean), ...todo];
+      continue;
+    }
+    if (todo.length) {
+      if (!st.isDirectory() || !isRootOwned(st)) return null;
+      cur = next;
+      continue;
+    }
+    if (!st.isFile() || !isRootOwned(st) || (st.mode & 0o111) === 0) return null;
+    return next;
+  }
+  return null;
+}
+
+/**
+ * Find a py-spy that is safe to run outside the sandbox.
+ * @returns {{bin: string|null, skipped: string[]}} bin is the checked resolved
+ *   path (null = none usable); skipped lists copies found but not run.
+ */
+function resolvePySpy({
+  platform = process.platform,
+  homedir = os.homedir,
+  lstatSync = fs.lstatSync,
+  readlinkSync = fs.readlinkSync,
+} = {}) {
+  // On Windows PATH (+.exe) is the only lookup, as in perf_sampler.
+  if (platform === "win32") return { bin: "py-spy", skipped: [] };
+  const skipped = [];
   for (const c of PYSPY_CANDIDATES) {
     try {
-      if (existsSync(c)) return c;
+      lstatSync(c); // absent copies are not "skipped"
+      // Run the resolved path that was checked, so a link swapped later cannot redirect it.
+      const real = trustedRealPath(c, lstatSync, readlinkSync);
+      if (real) return { bin: real, skipped };
+    } catch (e) {
+      if (e && e.code === "ENOENT") continue; // not there
+      /* unreadable: not trusted */
+    }
+    skipped.push(c);
+  }
+  let home = "";
+  try {
+    home = homedir() || "";
+  } catch {
+    /* no home: nothing to name */
+  }
+  for (const parts of home ? PYSPY_USER_DIRS : []) {
+    const c = path.posix.join(home, ...parts, "py-spy");
+    try {
+      lstatSync(c);
+      skipped.push(c);
     } catch {
-      /* ignore unreadable candidate */
+      /* not there */
     }
   }
-  return "py-spy"; // fall back to PATH; ENOENT is handled by the caller
+  return { bin: null, skipped };
 }
 
 function defaultRun(bin, args, timeoutMs, cb) {
@@ -48,7 +131,7 @@ function defaultRun(bin, args, timeoutMs, cb) {
   // a polite TERM at the deadline may not actually stop it. SIGKILL guarantees
   // the child dies; the JS-side backstop timer below guarantees WE stop waiting
   // even in the pathological case where Node's own timeout doesn't fire.
-  execFile(bin, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, cb);
+  execFile(bin, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, cb);
 }
 
 /**
@@ -59,8 +142,9 @@ function defaultRun(bin, args, timeoutMs, cb) {
  * @param {string} o.dumpDir          directory to write the dump into
  * @param {number} [o.timeoutMs=5000] hard cap so a hung py-spy can't delay the kill
  * @param {(msg: string) => void} [o.log]
- * @param {string} [o.bin]            py-spy path (defaults to resolved/PATH)
+ * @param {string} [o.bin]            py-spy path (defaults to a vetted lookup)
  * @param {string} [o.platform]       process.platform -- injectable for tests
+ * @param {Function} [o.resolveBin]   py-spy lookup ({platform}) -> {bin, skipped} -- injectable for tests
  * @param {Function} [o.run]          (bin, args, timeoutMs, cb) -- injectable for tests
  * @param {Function} [o.writeFileSync]
  * @param {() => Date} [o.now]
@@ -75,6 +159,7 @@ function capturePySpyDump({
   log = () => {},
   bin,
   platform = process.platform,
+  resolveBin = resolvePySpy,
   run = defaultRun,
   writeFileSync = fs.writeFileSync,
   now = () => new Date(),
@@ -87,7 +172,25 @@ function capturePySpyDump({
       resolve({ ok: false, reason: "no pid" });
       return;
     }
-    const exe = bin || resolvePySpy(fs.existsSync, platform);
+    let exe = bin;
+    if (!exe) {
+      let found;
+      try {
+        found = resolveBin({ platform });
+      } catch {
+        found = { bin: null, skipped: [] };
+      }
+      exe = found.bin;
+      if (!exe) {
+        const why = found.skipped.length
+          ? `py-spy at ${found.skipped.join(", ")} not run: only a root-owned system folder is trusted ` +
+            `(a pip --user or cargo install copy is writable by the agent); ${PYSPY_INSTALL_HINT}`
+          : `no runnable py-spy in /opt/homebrew/bin, /usr/local/bin or /usr/bin; ${PYSPY_INSTALL_HINT}`;
+        log(`py-spy dump skipped — ${why}`);
+        resolve({ ok: false, reason: why });
+        return;
+      }
+    }
     let settled = false;
     let backstop = null;
     const done = (r) => {
@@ -140,4 +243,4 @@ function capturePySpyDump({
   });
 }
 
-module.exports = { capturePySpyDump, resolvePySpy, PYSPY_CANDIDATES };
+module.exports = { capturePySpyDump, resolvePySpy, PYSPY_CANDIDATES, PYSPY_USER_DIRS };

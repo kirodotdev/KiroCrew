@@ -624,7 +624,6 @@ class TestTheReinjectLoadKeysTheWorkerToo:
             kas_memory_mode=None,
             _harness_options={},
         )
-        monkeypatch.setattr(reinject, "_mcp_independent", lambda self: False)
         with pytest.raises(AcpError):
             await reinject.apply_pending_mcp_reinjection(provider)
         assert runtime.load_session.await_args.kwargs["member_session_key"] == expected
@@ -668,7 +667,6 @@ class TestTheReinjectLoadKeysTheWorkerToo:
             kas_memory_mode=None,
             _harness_options={},
         )
-        monkeypatch.setattr(reinject, "_mcp_independent", lambda self: False)
         apply = asyncio.ensure_future(reinject.apply_pending_mcp_reinjection(provider))
         try:
             await await_until(reading, what="the worker's key read to start")
@@ -689,10 +687,10 @@ class TestTheSwitchTurnedOffMidTask:
     session next starts (a resume included), and is a plain worker from then on.
 
     The lineage mark stays. The parts read per call (the hand-off, the own-child
-    exemption, the bound of 4) key on the kit the running handle took, through
+    exemption) key on the kit the running handle took, through
     ``mate_worker_conducts.holds_conducting_kit``, so they keep it conducting until
-    that start (``test_mate_worker_dispatch``, ``test_conductor_own_child_approval``,
-    ``test_worker_conducts_cap``); the owner's save brings the start by reloading the
+    that start (``test_mate_worker_dispatch``, ``test_conductor_own_child_approval``);
+    the owner's save brings the start by reloading the
     Bot's workers (``test_crew_worker_conducts_setting``). The next start's spec and
     KAS grant set are today's (``TestOffIsTodaysSpecByteForByte``,
     ``test_no_flag_projects_no_dashboard_verb_for_a_conducting_worker``).

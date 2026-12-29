@@ -89,27 +89,40 @@ Security controls (fixed as acceptance criteria):
   6. The caller runs the returned dict through ``_redact_strings`` before it is
      cached and served.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-import math
 import ssl
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from kiro_crew import hooks
+from kiro_crew import hooks, kiro_cps_hosts
+from kiro_crew import usage_limit_contract as contract
 
 # The kiro-cli store is also read in this process through the shim; one SQLite
 # library keeps the other readers' locks when this connection closes.
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.dashboard.handlers.kiro_usage_fields import plan_fields, user_id_field, with_windows
+from kiro_crew.dashboard.handlers.kiro_usage_grants import (
+    MAX_CREDITS,
+    add_on_credits,
+    bonus_grants,
+    bonus_rows,
+)
+from kiro_crew.dashboard.handlers.kiro_usage_grants import bounded as _bounded
+from kiro_crew.dashboard.handlers.kiro_usage_grants import (
+    paying,
+)
 from kiro_crew.identity_stores import (
     AUTH_EXTERNAL_IDP_TOKEN_KEY,
+    AUTH_PROFILE_STATE_KEY,
     AUTH_TOKEN_KEYS,
     Trust,
     parse_token_expiry,
@@ -120,16 +133,12 @@ from kiro_crew.sqlite_uri import read_only_uri
 logger = logging.getLogger(__name__)
 
 # Kiro control-plane hosts (control 1): source literals, never config-derived.
-# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to, and the
-# same entries as sign-in's ``auth/login/control_plane._CPS_ENDPOINTS`` (a test
-# holds the two equal). A copy rather than an import, because importing
-# ``kiro_crew.auth`` here would load it and aiohttp at dashboard boot. A missing
-# ARN or a region outside this table falls back to us-east-1.
-_USAGE_ENDPOINTS = {
-    "us-east-1": "https://management.us-east-1.kiro.dev/",
-    "eu-central-1": "https://management.eu-central-1.kiro.dev/",
-    "eu-west-1": "https://management.eu-central-1.kiro.dev/",
-}
+# The hosts kiro-cli sends GetUsageLimits and ListAvailableProfiles to: sign-in's
+# own table, read from ``kiro_cps_hosts``, which imports nothing, so this module
+# still loads without ``kiro_crew.auth`` and aiohttp at dashboard boot. A missing
+# ARN falls back to us-east-1; a region outside this table falls back to its own
+# partition's default, never to another partition's host.
+_USAGE_ENDPOINTS = kiro_cps_hosts.CPS_ENDPOINTS
 _DEFAULT_USAGE_REGION = "us-east-1"
 _USAGE_ENDPOINT = _USAGE_ENDPOINTS[_DEFAULT_USAGE_REGION]
 _SVC = "com.amazon.aws.codewhisperer.runtime.AmazonCodeWhispererService"
@@ -271,18 +280,8 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 # the audit event's tool_name so the credential access is traceable.
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
-# Range guard: reject absurd numbers so a corrupt/hostile response can't render
-# as a wild figure. An individual plan is in the thousands, but a shared credit
-# pool (500 credits per seat a month) can give one user a limit, or a month's
-# use, past a million. A billion credits is far above any one account, keeps
-# every figure it accepts below 2**53 (so a whole figure stays exact in the
-# browser), and still rejects an int32-max "unlimited" placeholder
-# (2,147,483,647). The overage rate, overage charges and bonus grants share it.
-_MAX_CREDITS = 1_000_000_000.0
-_MAX_BONUS_GRANTS = 32
-_MAX_BONUS_NAME_CHARS = 100
-#: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
-_MAX_BONUS_DAYS_LEFT = 3_650
+_MAX_CREDITS = MAX_CREDITS  #: The range guard, for the text reader's bonus bound.
+_NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
 
 # Cap the usage response body so an oversized or indefinitely-streamed response
 # cannot exhaust memory or tie up a shared subprocess worker. The usage JSON is
@@ -413,8 +412,8 @@ def _unexpired(exp: object, now: datetime) -> bool:
     return _expiry_if_unexpired(exp, now) is not None
 
 
-def _token_from_json(read_id: str, now: datetime) -> tuple[str, datetime, str | None] | None:
-    """Return ``(accessToken, expiry)`` from a sanctioned JSON SSO cache read.
+def _token_from_json(read_id: str, now: datetime) -> _StoreToken | None:
+    """Return the live token from a sanctioned JSON SSO cache read.
 
     The bytes are read via ``hooks.safe_read_file_internal`` (not a direct
     ``~/.aws`` read) so the sensitive-path deny rule + SEL audit apply. The
@@ -440,16 +439,78 @@ def _token_from_json(read_id: str, now: datetime) -> tuple[str, datetime, str | 
     # IdC userId when the cache file carries it. Bounded; not a secret, not logged.
     uid_raw = data.get("userId") or data.get("user_id")
     user_id = uid_raw[:128] if isinstance(uid_raw, str) and uid_raw else None
-    return (tok, expiry, user_id)
+    token_type = TOKEN_TYPE_EXTERNAL_IDP if data.get("authMethod") == "external_idp" else ""
+    return _StoreToken(tok, expiry, user_id, token_type, _json_region(data))
 
 
 class _StoreToken(NamedTuple):
-    """One live token read from a SQLite store, with the ``TokenType`` its key implies."""
+    """One live token read from a store, with the ``TokenType`` its key implies."""
 
     token: str
     expiry: datetime
     user_id: str | None
     token_type: str = ""
+    region: str = ""
+
+
+def _region_of(blob: dict) -> str:
+    """The sign-in Region a stored token names, or ``""``."""
+    region = blob.get("region")
+    return region if isinstance(region, str) else ""
+
+
+def _arn_region(arn: object) -> str:
+    """The Region a profile ARN names, or ``""`` when *arn* is not one."""
+    parts = arn.split(":") if isinstance(arn, str) else []
+    return parts[3] if len(parts) >= 6 and parts[2] == "codewhisperer" else ""
+
+
+def _json_region(blob: dict) -> str:
+    """The Region an SSO cache file ties its token to, or ``""`` when nothing does.
+
+    Its own field, else its profile's. A Google or GitHub sign-in is commercial: that
+    service has no GovCloud side.
+    """
+    region = _region_of(blob) or _arn_region(blob.get("profileArn"))
+    if not region and blob.get("authMethod") == "social":
+        region = _DEFAULT_USAGE_REGION
+    return region
+
+
+def _state_value(con: sqlite3.Connection, key: str) -> str | None:
+    """One text value of kiro-cli's ``state`` table: ``""`` for no row, None when unreadable."""
+    try:
+        row = con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return ""
+    return row[0] if isinstance(row[0], str) else None
+
+
+def _sqlite_region(con: sqlite3.Connection, key: str, blob: dict) -> str:
+    """The Region kiro-cli ties the token under *key* to, or ``""`` when nothing does.
+
+    An organization (External IdP) token names no Region. kiro-cli keeps the profile
+    selected for that sign-in beside it and picks its own hosts from that ARN, so the
+    ARN's Region is the token's. An SSO-OIDC token without a Region has it in
+    ``auth.idc.region``, and with neither it is a Builder ID one, which kiro-cli renews
+    in us-east-1. A Google or GitHub sign-in is commercial. No kind reads another
+    kind's row.
+    """
+    region = _region_of(blob)
+    if region:
+        return region
+    if key == AUTH_EXTERNAL_IDP_TOKEN_KEY:
+        try:
+            profile = json.loads(_state_value(con, AUTH_PROFILE_STATE_KEY) or "")
+        except ValueError:
+            return ""
+        return _arn_region(profile.get("arn")) if isinstance(profile, dict) else ""
+    if ":odic:" in key:
+        idc_region = _state_value(con, "auth.idc.region")
+        return "" if idc_region is None else idc_region or _DEFAULT_USAGE_REGION
+    return _DEFAULT_USAGE_REGION
 
 
 def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
@@ -479,6 +540,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
         hooks.emit_internal_read_audit(_SQLITE_AUDIT_READ_ID, "unreadable")
         return None
     try:
+        con.execute("BEGIN")
         audited = False
         for key in _SQLITE_TOKEN_KEYS:
             try:
@@ -517,7 +579,8 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
                 token_type = (
                     TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
                 )
-                return _StoreToken(tok, expiry, user_id, token_type)
+                region = _sqlite_region(con, key, blob)
+                return _StoreToken(tok, expiry, user_id, token_type, region)
         # Audit-on-every-outcome: the DB was opened, so record the access even
         # when it yielded no usable token (missing rows / malformed blob / query
         # failure) — otherwise an opened credential store would leave no trail.
@@ -553,6 +616,8 @@ class _Candidate(NamedTuple):
     user_id: str | None = None
     # ``TokenType`` header for both control-plane calls made with this token.
     token_type: str = ""
+    # The sign-in Region the store names; decides the partition the token stays in.
+    region: str = ""
 
 
 def _candidate_tokens() -> list[_Candidate]:
@@ -588,23 +653,24 @@ def _candidate_tokens() -> list[_Candidate]:
     # Deduped by token value, keeping the latest expiry seen for it and ORing the
     # provenance: the same token can appear in more than one store, and if any of
     # them is kiro-cli's own store then it is kiro-cli's credential.
-    freshest: dict[str, tuple[datetime, bool, str | None, str]] = {}
+    freshest: dict[str, tuple[datetime, bool, str | None, str, str]] = {}
 
     def _add(
         found: tuple[str, datetime, str | None] | _StoreToken | None, *, from_cli_store: bool
     ) -> None:
         if not found:
             return
-        tok, exp, uid, tt = _StoreToken(*found)
+        tok, exp, uid, tt, region = _StoreToken(*found)
         current = freshest.get(tok)
         if current is None:
-            freshest[tok] = (exp, from_cli_store, uid, tt)
+            freshest[tok] = (exp, from_cli_store, uid, tt, region)
         else:
-            cur_exp, cur_cli, cur_uid, cur_tt = current
+            cur_exp, cur_cli, cur_uid, cur_tt, cur_region = current
             # OR provenance; prefer first non-None userId and the first non-empty
             # token type (same token = same user and sign-in).
             freshest[tok] = (max(exp, cur_exp), cur_cli or from_cli_store,
-                             cur_uid if cur_uid is not None else uid, cur_tt or tt)
+                             cur_uid if cur_uid is not None else uid, cur_tt or tt,
+                             cur_region or region)
 
     for read_id in _JSON_TOKEN_READ_IDS:
         _add(_token_from_json(read_id, now), from_cli_store=False)
@@ -614,7 +680,8 @@ def _candidate_tokens() -> list[_Candidate]:
         _add(_token_from_sqlite(db, now), from_cli_store=False)
     # (from_cli_store, expiry) descending: own-store tokens first, freshest first.
     ranked = sorted(freshest.items(), key=lambda kv: (kv[1][1], kv[1][0]), reverse=True)
-    return [_Candidate(tok, exp, own, uid, tt) for tok, (exp, own, uid, tt) in ranked]
+    return [_Candidate(tok, exp, own, uid, tt, region)
+            for tok, (exp, own, uid, tt, region) in ranked]
 
 
 def _anchor_user_id(candidates: list[_Candidate]) -> str | None:
@@ -647,17 +714,17 @@ def _load_bearer_token() -> str | None:
 def _region_from_arn(arn: str | None) -> str:
     """Return the CodeWhisperer region in ``arn``, or the commercial default.
 
-    Profile ARNs are ``arn:aws:codewhisperer:<region>:<account>:profile/<name>``.
-    A missing or malformed ARN, or a region not in :data:`_USAGE_ENDPOINTS`,
-    falls back to us-east-1 so the request still goes to a known AWS prod host.
+    Profile ARNs are ``arn:<partition>:codewhisperer:<region>:<account>:profile/<name>``.
+    A missing or malformed ARN falls back to us-east-1, and a region not in
+    :data:`_USAGE_ENDPOINTS` to its partition's default (us-gov-west-1 for a
+    GovCloud one), so the request still goes to a known prod host of its partition.
     """
     if not isinstance(arn, str) or not arn:
         return _DEFAULT_USAGE_REGION
     parts = arn.split(":")
     if len(parts) < 6 or parts[2] != "codewhisperer":
         return _DEFAULT_USAGE_REGION
-    region = parts[3]
-    return region if region in _USAGE_ENDPOINTS else _DEFAULT_USAGE_REGION
+    return kiro_cps_hosts.cps_region(parts[3])
 
 
 def _usage_endpoint(arn: str | None = None) -> str:
@@ -866,77 +933,65 @@ def _account_name(token: str, expected_arn: str | None = None) -> str | None:
     return _PROFILE_NAME_CACHE.get(_profile_cache_key(token, expected_arn))
 
 
-def _bounded(value: object) -> float | None:
-    """Coerce to a finite float within the safe range, else None."""
-    try:
-        f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(f) or f < 0 or f > _MAX_CREDITS:
-        return None
-    return f
+def _dimension(entry: dict) -> str:
+    """An entry's ``dimensionType``: ``POOLED`` (a credit pool's own entry), ``NON_POOLED`` or ``""``."""
+    return str(entry.get("dimensionType") or "").upper()
 
 
-def _nested_bonuses(credit: dict) -> list[dict[str, object]]:
-    """The active bonus grants GetUsageLimits nests under the CREDIT entry (``bonuses``).
+def _pooled_without_limit(pool: dict) -> bool:
+    """True when ``pool`` is a shared credit pool's user with no personal limit.
 
-    Each grant names itself in ``displayName``; ``bonusCode`` is a redemption code
-    and is never shown. A grant whose ``status`` is present and not ``ACTIVE`` is
-    over. ``days_left`` is the whole days until ``expiresAt`` (epoch seconds), as
-    kiro-cli's ``/usage`` shows it, and is omitted when the time is missing or out
-    of range.
+    The service marks that user's own share with the no-limit placeholder as the
+    limit, and Kiro's own docs name the placeholder this way; a share tagged
+    ``NON_POOLED`` with no limit at all says the same. The Kiro CLI shows such a
+    user's used amount with no bar. Any other limit-less answer keeps
+    :func:`_plan_without_limit`'s strict reading.
     """
-    grants = credit.get("bonuses")
-    if not isinstance(grants, list):
-        return []
-    out: list[dict[str, object]] = []
-    for g in grants:
-        if len(out) >= _MAX_BONUS_GRANTS:
-            break
-        if not isinstance(g, dict):
-            continue
-        status = g.get("status")
-        if status is not None and str(status).upper() != "ACTIVE":
-            continue
-        used = _bounded(g.get("currentUsageWithPrecision"))
-        if used is None:
-            used = _bounded(g.get("currentUsage"))
-        limit = _bounded(g.get("usageLimitWithPrecision"))
-        if limit is None:
-            limit = _bounded(g.get("usageLimit"))
-        name = g.get("displayName")
-        if used is None or limit is None or limit <= 0:
-            continue
-        if not isinstance(name, str) or not name or not name.isprintable():
-            continue
-        entry: dict[str, object] = {
-            "name": name[:_MAX_BONUS_NAME_CHARS],
-            "used": used,
-            "total": limit,
-        }
-        try:
-            seconds_left = float(g.get("expiresAt")) - time.time()  # type: ignore[arg-type]
-            days: int | None = math.floor(seconds_left / 86400)
-        except (TypeError, ValueError, OverflowError):
-            days = None
-        if days is not None and 0 <= days <= _MAX_BONUS_DAYS_LEFT:
-            entry["days_left"] = days
-        out.append(entry)
-    return out
+    limits = [_no_limit_value(pool.get(key)) for key in ("usageLimitWithPrecision", "usageLimit")]
+    if None in limits:
+        # A value present but unreadable (``"-1"``, ``"abc"``) is a limit this
+        # module cannot rule out, so it is never read as "no personal limit".
+        return False
+    if _NO_LIMIT_PLACEHOLDER in limits:
+        return True
+    return _dimension(pool) == "NON_POOLED"
+
+
+def _no_limit_value(raw: object) -> float | None:
+    """``0.0`` for a missing, null or zero limit, the placeholder for the placeholder, else ``None``."""
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if value == 0:
+        return 0.0
+    if value == _NO_LIMIT_PLACEHOLDER:
+        return _NO_LIMIT_PLACEHOLDER
+    return None
 
 
 def _plan_pool(breakdowns: list[dict]) -> dict | None:
-    """The breakdown entry read as the plan: the first ``CREDIT``-typed one.
+    """The breakdown entry read as the plan: the user's own ``CREDIT`` entry.
+
+    An answer for a shared credit pool's user can list the pool's own entry
+    (``dimensionType: POOLED``) beside the user's share (``NON_POOLED``), in any
+    order. The share is the plan, and the pool's entry is never read as the
+    user's. Otherwise the first ``CREDIT``-typed entry is.
 
     Legacy/untyped responses omit resourceType, so with no ``CREDIT`` entry the
     first untyped one is accepted, but never a typed non-CREDIT entry (e.g. a
     TOKEN quota), which would display an unrelated number as the credit total.
     """
-    for b in breakdowns:
-        if b.get("resourceType") == "CREDIT":
+    credit = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    for b in credit:
+        if _dimension(b) == "NON_POOLED":
             return b
+    if credit:
+        return credit[0]
     for b in breakdowns:
-        if not b.get("resourceType"):
+        if not b.get("resourceType") and _dimension(b) != "POOLED":
             return b
     return None
 
@@ -947,12 +1002,27 @@ def _pool_used(pool: dict) -> float | None:
     return used if used is not None else _bounded(pool.get("currentUsage"))
 
 
+def _pool_limit(pool: dict) -> float | None:
+    """A pool's limit: the precision field when it is a real limit, else the legacy one.
+
+    A precision value that is missing, unreadable, zero or below, or the no-limit
+    placeholder falls back to ``usageLimit``, so a zero precision field never hides
+    a legacy limit the service still sends.
+    """
+    limit = _bounded(pool.get("usageLimitWithPrecision"))
+    if limit is None or limit <= 0 or limit == _NO_LIMIT_PLACEHOLDER:
+        legacy = _bounded(pool.get("usageLimit"))
+        if legacy is not None:
+            return legacy
+    return limit
+
+
 def _limit_absent(node: object, depth: int = 0) -> bool:
     """True when no ``usageLimit*`` value inside ``node`` is a limit.
 
     Every such key down to a bounded depth (a pool, a grant nested in it, a trial
-    block) must be null or exactly zero. Strict on purpose: any other value, readable
-    or not, is a limit this module cannot rule out, and so is a shape nested deeper.
+    block) must be null, exactly zero or the no-limit placeholder. Strict on purpose: any
+    other value, readable or not, is a limit this module cannot rule out, as is a deeper shape.
     """
     if depth > 6:
         return False
@@ -963,13 +1033,31 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     for key, value in node.items():
         if key.startswith("usageLimit") and value is not None:
             try:
-                if float(value) != 0:
+                if float(value) not in (0, _NO_LIMIT_PLACEHOLDER):
                     return False
             except (TypeError, ValueError, OverflowError):
                 return False
         if not _limit_absent(value, depth + 1):
             return False
     return True
+
+
+def _breakdowns_of(data: object) -> list[dict]:
+    """An answer's ``usageBreakdownList`` entries that are objects, ``[]`` for none."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    return [b for b in rows if isinstance(b, dict)] if isinstance(rows, list) else []
+
+
+def _plan_pool_of(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks from an answer, ``None`` when there is none."""
+    return _plan_pool(_breakdowns_of(data))
+
+
+def _used_plan_pool(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks, when it carries a used amount."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    pool = _plan_pool([b for b in rows if isinstance(b, dict)]) if isinstance(rows, list) else None
+    return pool if pool and _pool_used(pool) is not None else None
 
 
 def _plan_without_limit(data: object) -> bool:
@@ -980,12 +1068,14 @@ def _plan_without_limit(data: object) -> bool:
     it (a second pool, a bonus or trial grant, expired or not, another quota) keeps
     the generic no-reading message rather than claim there is none.
     """
-    if not isinstance(data, dict) or not isinstance(data.get("usageBreakdownList"), list):
-        return False
-    pool = _plan_pool([b for b in data["usageBreakdownList"] if isinstance(b, dict)])
-    if not pool or _pool_used(pool) is None:
-        return False
-    return _limit_absent(data)
+    return _used_plan_pool(data) is not None and _limit_absent(data)
+
+
+def _plan_is_placeholder(data: object) -> bool:
+    """True when the used plan pool's limit fields hold the placeholder, beside nothing or zero."""
+    pool = _used_plan_pool(data) or {}
+    limits = {_bounded(pool.get("usageLimitWithPrecision")), _bounded(pool.get("usageLimit"))}
+    return _NO_LIMIT_PLACEHOLDER in limits and limits <= {None, 0.0, _NO_LIMIT_PLACEHOLDER}
 
 
 def _map_response(data: dict) -> dict | None:
@@ -1002,6 +1092,10 @@ def _map_response(data: dict) -> dict | None:
       overage_rate     per-credit overage rate
       plan, resets     display strings
       source           "api"
+      add_on_credits   purchased packs summed (:func:`~kiro_crew.dashboard.handlers.kiro_usage_grants.add_on_credits`), when there are any
+
+    A shared credit pool's user with no personal limit (:func:`_pooled_without_limit`)
+    gets ``credits_used`` and ``credits_no_limit: True`` instead of the plan fields.
 
     Returns None when no usable CREDIT breakdown with a finite used+limit exists.
     """
@@ -1028,7 +1122,11 @@ def _map_response(data: dict) -> dict | None:
     # vs deterministic pick) against real evidence. Log resource types, counts
     # and per-pool booleans only, never balances or identifiers
     # (billing-adjacent). Additive: nothing about which pool wins changes.
-    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT"]
+    # Only rows that could have won the pick compete: a pool's own POOLED entry
+    # never can, and a NON_POOLED share outranks every untagged row.
+    _credit_typed = [b for b in breakdowns if b.get("resourceType") == "CREDIT" and _dimension(b) != "POOLED"]
+    if _dimension(credit) == "NON_POOLED":
+        _credit_typed = [b for b in _credit_typed if _dimension(b) == "NON_POOLED"]
     if len(_credit_typed) > 1:
         logger.warning(
             "Kiro usage API: %d CREDIT-typed pools in usageBreakdownList "
@@ -1046,90 +1144,54 @@ def _map_response(data: dict) -> dict | None:
     # present-but-null/malformed precision value must fall back to the legacy
     # currentUsage/usageLimit rather than reject an otherwise-valid response.
     used = _pool_used(credit)
-    plan = _bounded(credit.get("usageLimitWithPrecision"))
-    if plan is None:
-        plan = _bounded(credit.get("usageLimit"))
-    if used is None or plan is None or plan <= 0:
-        return None
+    plan = _pool_limit(credit)
+    result: dict[str, object]
+    if used is None or plan is None or plan <= 0 or plan == _NO_LIMIT_PLACEHOLDER:
+        # A shared credit pool's user with no personal limit: the used amount is
+        # the reading, with no plan, balance or share (``credits_no_limit``).
+        if used is None or not _pooled_without_limit(credit):
+            return None
+        result = {"credits_used": used, "credits_no_limit": True, "source": "api"}
+    else:
+        overage = _bounded(credit.get("currentOverages"))
+        if overage is None:
+            overage = max(0.0, used - plan)
 
-    overage = _bounded(credit.get("currentOverages"))
-    if overage is None:
-        overage = max(0.0, used - plan)
+        result = {
+            "credits_used": used,
+            "credits_plan": plan,
+            "credits_overage": overage,
+            "credits_covered": min(used, plan),
+            "percentage": round(used / plan * 100, 1),
+            "source": "api",
+        }
 
-    result: dict[str, object] = {
-        "credits_used": used,
-        "credits_plan": plan,
-        "credits_overage": overage,
-        "credits_covered": min(used, plan),
-        "percentage": round(used / plan * 100, 1),
-        "source": "api",
-    }
+        rate = _bounded(credit.get("overageRate"))
+        if rate is not None:
+            result["overage_rate"] = rate
+        cost = _bounded(credit.get("overageCharges"))
+        if cost is not None:
+            result["cost_usd"] = cost
 
-    rate = _bounded(credit.get("overageRate"))
-    if rate is not None:
-        result["overage_rate"] = rate
-    cost = _bounded(credit.get("overageCharges"))
-    if cost is not None:
-        result["cost_usd"] = cost
+    result.update(plan_fields(data))
+    result.update(_balance_fields(breakdowns, credit, windows=False))
+    return result
 
-    sub = data.get("subscriptionInfo")
-    if not isinstance(sub, dict):
-        sub = {}
-    plan_name = sub.get("subscriptionTitle") or sub.get("type")
-    # Only a non-empty string may reach the dashboard as usage.plan — an object
-    # or array here would be cached and handed to React, crashing the usage UI.
-    # Bound the length defensively too.
-    if isinstance(plan_name, str) and plan_name:
-        result["plan"] = plan_name[:100]
 
-    ts = data.get("nextDateReset")
-    if ts is not None:
-        try:
-            result["resets"] = datetime.fromtimestamp(
-                float(ts), tz=timezone.utc
-            ).strftime("%Y-%m-%d")
-        except (ValueError, OSError, OverflowError, TypeError):
-            pass
+def _balance_fields(breakdowns: list[dict], credit: dict, *, windows: bool) -> dict[str, object]:
+    """The balances beside the plan pool's monthly numbers, read the same with or without them.
 
-    # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
-    # breakdown entries (promotional / welcome or free-trial pools) that are spent
-    # BEFORE the plan; kiro-cli's text output shows the same thing as a "Bonus
-    # Credits" section. The exact resourceType label is not documented, so match
-    # conservatively on known bonus-like markers and never treat the primary
-    # CREDIT entry or an unrelated quota (e.g. TOKEN) as bonus. Emitted only when
-    # a finite used+limit pair exists, mirroring the text-scrape fields so the
-    # dashboard never branches on source. Retain every bounded grant; the legacy
-    # scalar fields mirror the first one for older clients.
-    _bonus_markers = ("FREE_TRIAL", "FREETRIAL", "TRIAL", "BONUS", "PROMO", "GIFT", "WELCOME")
-    bonus_credits: list[dict[str, object]] = _nested_bonuses(credit)
-    for b in breakdowns:
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
-        if b is credit:
-            continue
-        rtype = str(b.get("resourceType") or "").upper()
-        if not any(mk in rtype for mk in _bonus_markers):
-            continue
-        b_used = _bounded(b.get("currentUsageWithPrecision"))
-        if b_used is None:
-            b_used = _bounded(b.get("currentUsage"))
-        b_limit = _bounded(b.get("usageLimitWithPrecision"))
-        if b_limit is None:
-            b_limit = _bounded(b.get("usageLimit"))
-        if b_used is None or b_limit is None or b_limit <= 0:
-            continue
-        label = b.get("title") or b.get("displayName") or rtype.replace("_", " ").title()
-        if not isinstance(label, str) or not label or not label.isprintable():
-            continue
-        bonus_credits.append(
-            {
-                "name": label[:_MAX_BONUS_NAME_CHARS],
-                "used": b_used,
-                "total": b_limit,
-            }
-        )
-        if len(bonus_credits) >= _MAX_BONUS_GRANTS:
-            break
+    Bonus grants, the add-on packs, the organization's shared pool and the currency
+    of any money amount (:mod:`~kiro_crew.dashboard.handlers.kiro_usage_grants`). A
+    reading of usage windows carries these too (``kiro_usage_fields.with_windows``), so a
+    plan with no usable monthly limit still shows its balances. *credit* is the plan pool
+    :func:`_plan_pool` picked. A reading of *windows* also names the credits that pay once
+    a window is spent (``extra_credits``), lists the packs, and leaves out every grant
+    that has expired. The legacy scalar bonus fields mirror the first row for older clients.
+    """
+    result: dict[str, object] = {}
+    bonuses = bonus_grants(breakdowns, credit, windows=windows)
+    bonus_credits = bonus_rows(bonuses)
     if bonus_credits:
         result["bonus_credits"] = bonus_credits
         first = bonus_credits[0]
@@ -1137,7 +1199,60 @@ def _map_response(data: dict) -> dict | None:
         result["bonus_limit"] = first["total"]
         result["bonus_label"] = first["name"]
 
+    # A typed non-CREDIT quota (e.g. TOKEN) never lends its packs to the credit reading.
+    others = (b for b in breakdowns if b is not credit and b.get("resourceType") in (None, "", "CREDIT"))
+    add_on, packs = add_on_credits([credit, *others], windows=windows)
+    if add_on:
+        result["add_on_credits"] = add_on
+    if windows:
+        # Sent when empty too: that says nothing can pay, where no field says nothing.
+        result["extra_credits"] = paying(bonuses, packs)
+
+    pool = _organization_pool(breakdowns, credit)
+    if pool:
+        result["credit_pool"] = pool
+
+    currency = credit.get(contract.CURRENCY_KEY)
+    # Every dict that may carry money: the bonuses, the packs' sum and each listed pack.
+    amounts: list[Any] = [*bonus_credits]
+    if add_on:
+        amounts += [add_on, *add_on.get("packs", [])]
+    if (
+        isinstance(currency, str)
+        and len(currency) == 3
+        and currency.isascii()
+        and currency.isalpha()
+    ):
+        if any("used_amount" in item for item in amounts):
+            result["currency"] = currency.upper()
+    else:
+        # No currency to show money in: the amounts stay credits only.
+        for item in amounts:
+            item.pop("used_amount", None)
+            item.pop("limit_amount", None)
+
     return result
+
+
+def _organization_pool(breakdowns: list[dict], credit: dict) -> dict[str, float] | None:
+    """The shared credit pool's own entry (``dimensionType: POOLED``) beside the user's reading.
+
+    It is shown as the organization's pool, never as the user's: ``used`` is the
+    whole pool's use this cycle and ``total`` its limit, when the service sends a
+    real one. The first ``POOLED`` CREDIT (or untyped) entry with a readable used amount wins.
+    """
+    for b in breakdowns:
+        if b is credit or b.get("resourceType") not in (None, "", "CREDIT") or _dimension(b) != "POOLED":
+            continue
+        used = _pool_used(b)
+        if used is None:
+            continue
+        out: dict[str, float] = {"used": used}
+        total = _pool_limit(b)
+        if total is not None and 0 < total != _NO_LIMIT_PLACEHOLDER:
+            out["total"] = total
+        return out
+    return None
 
 
 #: Longest e-mail published, matching ``parse_whoami_output``'s bound.
@@ -1218,6 +1333,7 @@ class UsageResult(NamedTuple):
     #: The service answered with a used amount and no credit limit anywhere
     #: (:func:`_plan_without_limit`), so there is no balance to read.
     plan_without_limit: bool = False
+    no_limit_placeholder: bool = False  #: The plan's limit is the no-limit placeholder.
 
 
 class _Attempt(NamedTuple):
@@ -1301,17 +1417,19 @@ def _get_usage(
     except ValueError:
         logger.debug("Kiro usage API returned a non-JSON body")
         return _Attempt(None, "non-JSON body")
-    mapped = _map_response(body)
+    pool = _plan_pool_of(body)
+    balances = _balance_fields(_breakdowns_of(body), pool, windows=True) if pool is not None else {}
+    mapped = with_windows(_map_response(body), body, pool, balances)
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.
-        without_limit = _plan_without_limit(body)
+        without_limit, placeholder = _plan_without_limit(body), _plan_is_placeholder(body)
         _note_api_outcome(
             False,
             "no usable CREDIT breakdown in response"
             + ("; credits used and no credit limit" if without_limit else ""),
         )
-        return _Attempt(UsageResult(None, AUTH_OTHER, plan_without_limit=without_limit))
+        return _Attempt(UsageResult(None, AUTH_OTHER, None, without_limit, placeholder))
     # WHO the plan belongs to: the profile display name the ARN probe cached.
     # Absent for individual Builder ID accounts, which have no profile, and for
     # a key, which is never probed (so no digest of it is made for the lookup).
@@ -1322,6 +1440,9 @@ def _get_usage(
         email = _user_email(body)
         if email:
             mapped["email"] = email
+    if token_type != TOKEN_TYPE_API_KEY:
+        # The id the account panel offers to copy. A key has no signed-in user.
+        mapped.update(user_id_field(body))
     # Coupling metadata for the caller's identity check (private -- stripped
     # before the payload is cached or served). None for individual accounts.
     mapped["_profile_arn"] = arn
@@ -1388,10 +1509,6 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
         _note_api_outcome(False, "no live bearer token available")
         logger.debug("Kiro usage API: no live bearer token available")
         return UsageResult(None, AUTH_NO_CREDENTIAL)
-    # Resolve once from the whoami ARN so ListAvailableProfiles and
-    # GetUsageLimits hit the same regional host. Unknown/absent region stays
-    # on the us-east-1 default (control 1: the URL is still a file literal).
-    endpoint = _usage_endpoint(expected_arn)
     # Apply IdC userId ownership filter when the signed-in user's userId is
     # available from kiro-cli's own store. This is the third proof of ownership,
     # beyond ARN-anchored and source-anchored: two accounts on the same IdC org
@@ -1428,6 +1545,24 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             reason = f"aggregate deadline {_TOTAL_DEADLINE_SECS}s exceeded"
             logger.debug("Kiro usage API: %s; falling back to text scrape", reason)
             break
+        # A token never leaves its partition, so one that nothing ties to a Region
+        # is not sent at all.
+        # Resolved once per token from the whoami ARN so ListAvailableProfiles and
+        # GetUsageLimits hit the same regional host (control 1: still a file literal).
+        if not candidate.region:
+            reason = "a credential names no AWS partition"
+            logger.debug("Kiro usage API: skipping one: %s", reason)
+            continue
+        endpoint = _usage_endpoint(expected_arn)
+        govcloud = kiro_cps_hosts.is_govcloud(candidate.region)
+        # With no whoami ARN, an organization token's Region is its own profile's, so
+        # it names the host. An Identity Center Region need not be the profile's.
+        if not expected_arn and (govcloud or token_type == TOKEN_TYPE_EXTERNAL_IDP):
+            endpoint = _USAGE_ENDPOINTS[kiro_cps_hosts.cps_region(candidate.region)]
+        elif govcloud != kiro_cps_hosts.is_govcloud(_region_from_arn(expected_arn)):
+            reason = "a credential belongs to another AWS partition"
+            logger.debug("Kiro usage API: skipping one: %s", reason)
+            continue
         try:
             if not expected_arn and not candidate.from_cli_store:
                 # Source-anchored mode with nothing to prove this credential's

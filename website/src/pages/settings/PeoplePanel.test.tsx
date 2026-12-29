@@ -160,7 +160,9 @@ describe('PeoplePanel', () => {
     const note = await screen.findByTestId('people-note')
     expect(note).toHaveTextContent(/not running/i)
     expect(screen.getAllByTestId('people-note')).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: 'More information' })).toBeNull()
+    // The note itself is a visible line; the only tip is the list heading's own.
+    expect(within(note).queryByRole('button', { name: 'More information' })).toBeNull()
+    expect(screen.queryByTitle(/not running/i)).toBeNull()
   })
 
   it('says inline when this Crew cannot report work per person, and not when it can', async () => {
@@ -1274,7 +1276,7 @@ describe('People: connection sources at once, one list with source chips', () =>
     const people = within(list).getAllByTestId(/^person-p_/)
     expect(people).toHaveLength(6)
     expect(screen.getByText('People · 6')).toBeInTheDocument()
-    expect(screen.getByTestId('people-list-note')).toHaveTextContent('The same person can appear once for each source they came in through.')
+    expect(screen.getByTitle('The same person can appear once for each source they came in through.')).toBeInTheDocument()
     // Invites nobody used are rows of the same list, with their chip, and not counted.
     const ssmInvite = await within(list).findByTestId('ssm-invite-s_new')
     expect(within(ssmInvite).getByTestId('person-source')).toHaveTextContent('AWS SSM')

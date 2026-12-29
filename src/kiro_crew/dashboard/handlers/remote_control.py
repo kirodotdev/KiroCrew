@@ -1,9 +1,10 @@
 """``/api/remote-control``: the personal Remote Control setting, its notice, one-click off.
 
 ``GET`` reports what the setting asks for, whether this build locks it, whether
-the relay is connected now, (``problem``) why config keeps it from starting, and
-(``restart_needed``) whether only a restart connects it. ``cannot_host_yet`` is
-added when a personal Crew on only by default cannot host yet.
+the relay is connected now, (``problem``) why config keeps it from starting,
+(``stop_reason``) why the relay stopped, and (``restart_needed``) whether only a
+restart connects it. ``cannot_host_yet`` is added when a personal Crew on only by
+default cannot host yet.
 
 ``PUT {"enabled": false}`` is one-click off: it writes an explicit ``false`` (so it
 stays off across a restart), answers, and then stops a running relay once the
@@ -14,10 +15,10 @@ refused with 400 and writes nothing; that is the terminal command's job
 (``kirocrew remote-control on``).
 
 Both verbs are owner-only. ``PUT`` is also local-only: a request the Kiro relay
-delivered is refused with 403 (``relay_remote_control_refused``) and audited, even
-from the owner, because a Crew turned off over the relay can only be turned on again
-at its machine. ``GET`` still answers over the relay, with ``relayed: true``, so the
-card shows the state read-only there.
+delivered, or one that arrived on the trusted-front port, is refused with 403
+(``relay_remote_control_refused``) and audited, even from the owner, because a Crew
+turned off from elsewhere can only be turned on again at its machine. ``GET`` still
+answers there, with ``relayed: true``, so the card shows the state read-only.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from aiohttp import web
 from kiro_crew.config import live
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+from kiro_crew.dashboard.origin import is_trusted_front_request
 from kiro_crew.remote_control import guard as guard_mod
 from kiro_crew.remote_control import setting
 from kiro_crew.sel import sel
@@ -49,6 +51,7 @@ async def _view(request: web.Request) -> dict[str, Any]:
     problem = await asyncio.to_thread(setting.start_problem) if requested and not locked else None
     guard = guard_mod.current_guard()
     connected = connecting = cannot_host_yet = False
+    stop_reason = endpoint_id = ""
     # No relay client in this gateway, and none refused at start: the relay was not
     # selected at boot, or the guard stopped it on an off. Only a restart starts one.
     waits = guard is None
@@ -56,7 +59,17 @@ async def _view(request: web.Request) -> dict[str, Any]:
         try:
             connected = await guard.connected()
             connecting = not connected and await guard.connecting()
-            waits = await guard.waits_for_restart()
+            stop_reason = guard.stop_reason()
+            endpoint_id = guard.endpoint_id() if connected else ""
+            # A relay client on changed lease settings that pass its check waits too:
+            # they are restart-only. So does a start its lease settings refused, once
+            # config names ones that pass. A start refused past them (a bind it cannot
+            # reach) keeps its error and gets no offer: a restart meets it again.
+            waits = await guard.waits_for_restart() or (
+                not connected
+                and guard.settings_moved()
+                and (await guard.running() or guard.refused_on_settings())
+            )
             # Someone who ran ``on``, and a team Crew, keep the not-connected line.
             cannot_host_yet = (
                 not connected
@@ -75,18 +88,33 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # Connected to the relay, so other devices can reach this Crew. A client
         # that ended in error is not.
         "running": connected,
+        # The relay's id for this endpoint, which a relay admin maps a channel to.
+        **({"endpoint_id": endpoint_id} if endpoint_id else {}),
         **({"problem": problem} if problem else {}),
-        # Still starting (waiting for its first host token): it connects on its own.
-        "connecting": connecting,
-        # Turned on since this gateway started, or off and on again: only a restart
-        # connects it.
+        # The relay stopped and does not retry: the Tunnel tile's error.
+        **({"stop_reason": stop_reason} if stop_reason else {}),
+        # Still starting (waiting for its first host token): it connects on its own,
+        # unless a restart is needed to adopt a changed setting, which the card offers.
+        "connecting": connecting and not restart_needed,
+        # Turned on since this gateway started, off and on again, or a lease setting
+        # changed since: only a restart connects it.
         "restart_needed": restart_needed,
         # A personal Crew on only by default that waits on its own sign-in or
         # account: nothing is connected, and the card says what it needs.
         **({"cannot_host_yet": True} if cannot_host_yet else {}),
-        # Delivered by the Kiro relay: the card shows the state but no Turn off.
-        "relayed": published_relay_caller(request) is not None,
+        # Delivered by the Kiro relay or a trusted front: the card shows the state
+        # but no Turn off.
+        "relayed": _remote_reason(request) is not None,
     }
+
+
+def _remote_reason(request: web.Request) -> str | None:
+    """What delivered *request* from off this machine, ``None`` for a request at it."""
+    if published_relay_caller(request) is not None:
+        return "relay"
+    if is_trusted_front_request(request):
+        return "trusted-front"
+    return None
 
 
 async def api_remote_control_get(request: web.Request) -> web.Response:
@@ -112,8 +140,9 @@ async def api_remote_control_put(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, _OPERATION)
     if denied is not None:
         return denied
-    if published_relay_caller(request) is not None:
-        _audit(request, "denied", "enabled=false reason=relay")
+    remote = _remote_reason(request)
+    if remote is not None:
+        _audit(request, "denied", f"enabled=false reason={remote}")
         return web.json_response(
             {
                 "error": "Remote Control can only be turned off on the machine running this Crew",

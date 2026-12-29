@@ -19,6 +19,7 @@ from kiro_crew import change_card_catalog as catalog
 from kiro_crew.browser_harness import live_hub as lh
 from kiro_crew.dashboard import full_chat_waits
 from kiro_crew.dashboard.change_cards import (
+    CARD_TTL_SECONDS,
     INFLIGHT_STALE_SECONDS,
     STATUS_APPLIED,
     STATUS_APPLYING,
@@ -135,7 +136,7 @@ def test_a_running_step_may_close_its_card_when_it_goes_stale_before_the_expiry(
     )
 
 
-def test_an_applying_card_kept_past_its_expiry_has_nothing_to_wait_for() -> None:
+def test_an_applying_card_kept_past_its_expiry_waits_only_for_its_settle_deadline() -> None:
     clock = Clock()
     store = CardStore(None, clock=clock, key=lambda: b"k" * 32)
     rec = store._cards[_propose(store)["id"]]
@@ -144,7 +145,7 @@ def test_an_applying_card_kept_past_its_expiry_has_nothing_to_wait_for() -> None
     clock.now = rec["expires_at"] + 1
 
     assert store.holds_open_card(SLOT) is True
-    assert store.next_close_in() is None
+    assert store.next_close_in() == CARD_TTL_SECONDS - 1
 
 
 def test_a_finished_card_and_a_cold_store_have_nothing_to_wait_for(tmp_path) -> None:

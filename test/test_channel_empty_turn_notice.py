@@ -10,7 +10,9 @@ stuck would all read as a finished, empty reply. The real
 control, an answer) into each bridge's real renderer; the screen is everything
 the bridge's fake client was handed.
 The three Chinese-language bridges post the same verdict in Chinese, while the
-driver's sentence, the one the transcript records, stays English.
+driver's sentence, the one the transcript records, stays English. A turn that
+streams text and then closes on an ``error:`` terminal ends with the same
+verdict after its text, so the start of an answer is not read as the reply.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp.types_stop import (
     STOP_REASON_CANCELLED,
+    STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
     STOP_REASON_REFUSAL,
 )
@@ -51,6 +54,7 @@ from kiro_crew.messaging import TurnDriver
 from kiro_crew.messaging import commands as messaging_commands
 from kiro_crew.messaging import driver as messaging_driver
 from kiro_crew.messaging.commands import empty_turn_notice_zh
+from kiro_crew.messaging.dispatch import _TransientCompactionRetryGuard
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
     EMPTY_TURN_NOTICE_AFTER_WORK,
@@ -181,16 +185,38 @@ def _run(
     tool: bool = False,
     text: str = "",
 ) -> tuple[str, TurnDriver]:
+    screen, driver, _ = _turn(bridge, stop_reason, tmp_path, steered, tool=tool, text=text)
+    return screen, driver
+
+
+def _turn(
+    bridge: str,
+    stop_reason: str,
+    tmp_path: Path,
+    steered: bool = False,
+    *,
+    tool: bool = False,
+    text: str = "",
+    guarded: bool = False,
+) -> tuple[str, TurnDriver, str]:
+    """:func:`_run`, plus the text the driver returned (what the transcript files).
+
+    *guarded* hands the driver the renderer inside the shared pipeline's
+    compaction-retry guard, as ``ChannelTurns`` does on every channel.
+    """
     renderer, screen = _BRIDGES[bridge](tmp_path)
     provider = _Provider(stop_reason, steered, tool=tool, text=text)
-    driver = TurnDriver(provider, renderer, approval_mode="auto")
+    seen = _TransientCompactionRetryGuard(renderer) if guarded else renderer
+    driver = TurnDriver(provider, seen, approval_mode="auto")
 
-    async def turn() -> None:
-        await driver.run("x")
-        await renderer.close()
+    async def turn() -> str:
+        try:
+            return await driver.run("x")
+        finally:
+            await renderer.close()
 
-    asyncio.run(turn())
-    return screen(), driver
+    returned = asyncio.run(turn())
+    return screen(), driver, returned
 
 
 @pytest.mark.parametrize("bridge", sorted(_BRIDGES))
@@ -251,6 +277,60 @@ def test_an_answer_is_shown_without_a_notice(bridge: str, tmp_path: Path) -> Non
 @pytest.mark.parametrize("bridge", sorted(_BRIDGES))
 def test_a_cancelled_turn_is_not_given_a_notice(bridge: str, tmp_path: Path) -> None:
     screen, driver = _run(bridge, "cancelled", tmp_path)
+    assert driver.empty_turn_notice == ""
+    for notice in _every_notice_the_driver_can_state():
+        assert _shown(bridge, notice) not in screen, screen
+
+
+#: The opening line of an answer the turn never finished.
+_PARTIAL = "I will look into that now."
+#: Every ``error:`` terminal that is owed the after-text notice: each labelled
+#: one bar the failed compaction (which the ACP layer already announces), and
+#: one no label map knows.
+_ERRORS_AFTER_TEXT = sorted(
+    {*messaging_driver._ERROR_STOP_LABELS, "error: a value no map knows"}
+    - {STOP_REASON_COMPACTION_FAILED}
+)
+
+
+def test_the_after_text_error_roster_has_labelled_reasons() -> None:
+    assert {*messaging_driver._ERROR_STOP_LABELS} - {STOP_REASON_COMPACTION_FAILED}
+
+
+@pytest.mark.parametrize("bridge", sorted(_BRIDGES))
+@pytest.mark.parametrize("stop_reason", _ERRORS_AFTER_TEXT)
+@pytest.mark.parametrize("guarded", [False, True], ids=["bare", "guarded"])
+def test_an_error_after_text_is_named(
+    bridge: str, stop_reason: str, guarded: bool, tmp_path: Path
+) -> None:
+    """The streamed text is the start of an answer, not the reply."""
+    sentence = messaging_driver.empty_turn_notice(
+        "", completed=True, stop_reason=stop_reason, productive=True
+    )
+    screen, driver, returned = _turn(bridge, stop_reason, tmp_path, text=_PARTIAL, guarded=guarded)
+    assert _PARTIAL in screen, screen
+    assert _shown(bridge, sentence) in screen, screen
+    if bridge in _CHINESE_BRIDGES:
+        assert sentence not in screen, screen
+    assert returned == f"{_PARTIAL}\n\n{sentence}", "the transcript keeps the English sentence"
+    assert driver.empty_turn_notice == ""
+
+
+@pytest.mark.parametrize("bridge", sorted(_BRIDGES))
+@pytest.mark.parametrize(
+    "stop_reason",
+    [
+        STOP_REASON_COMPACTION_FAILED,
+        STOP_REASON_END_TURN,
+        messaging_driver.STOP_REASON_MAX_TURN_REQUESTS,
+        *sorted(messaging_driver.UNFINISHED_STOP_REASONS),
+    ],
+)
+def test_other_ends_after_text_get_no_error_notice(
+    bridge: str, stop_reason: str, tmp_path: Path
+) -> None:
+    screen, driver = _run(bridge, stop_reason, tmp_path, text=_PARTIAL)
+    assert _PARTIAL in screen, screen
     assert driver.empty_turn_notice == ""
     for notice in _every_notice_the_driver_can_state():
         assert _shown(bridge, notice) not in screen, screen

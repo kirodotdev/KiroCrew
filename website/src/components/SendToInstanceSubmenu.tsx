@@ -19,7 +19,7 @@ import { OfflineReasonRow, REASON_ROW_WIDTH } from './OfflineMenuReason'
 import { i18nT } from '../i18n/t'
 import { resolveDefaultDestination, withDefaultFirst } from '../utils/defaultDestinationCrew'
 import { offlineProps } from '../utils/offline'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 
 /** Per-instance outcome of the most recent send attempt in this open menu. */
 type SendState =
@@ -91,6 +91,7 @@ export function InstanceSendItems({ instances, states, onSend, Item, Separator, 
   // The gateway link, not the peer's `status.state` below — read here, as
   // FolderPickerItems does, so no caller can omit the gate.
   const gatewayOnline = useConnected()
+  const connecting = useGatewayConnecting()
   const notConnected = i18nT('components.sendToInstanceSubmenu.not_connected')
   const defaultLabel = i18nT('components.sendToInstanceSubmenu.default_badge')
   const sendVerb = i18nT('utils.offline.send_to_instances')
@@ -110,7 +111,7 @@ export function InstanceSendItems({ instances, states, onSend, Item, Separator, 
           <Item
             title={connected ? name : `${name} — ${notConnected}`}
             offline={!gatewayOnline}
-            {...(gatewayOnline ? {} : offlineProps(false, sendVerb, name))}
+            {...(gatewayOnline ? {} : offlineProps(false, sendVerb, name, connecting))}
             disabled={!connected || st.kind === 'sending'}
             onSelect={connected && gatewayOnline
               ? (event: Event) => {
@@ -190,6 +191,7 @@ export function InstanceSendItems({ instances, states, onSend, Item, Separator, 
 export default function SendToInstanceSubmenu({ slotKey, variant, folderDefault }: SendToInstanceSubmenuProps) {
   // Read here, not taken as a prop: an optional one left a caller ungated.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const [states, setStates] = useState<Record<string, SendState>>({})
 
   const { data } = useQuery({
@@ -248,7 +250,7 @@ export default function SendToInstanceSubmenu({ slotKey, variant, folderDefault 
   return (
     <Sub>
       <SubTrigger
-        {...offlineProps(connected, i18nT('utils.offline.send_to_instances'))}
+        {...offlineProps(connected, i18nT('utils.offline.send_to_instances'), undefined, connecting)}
         className={connected ? undefined : 'opacity-40 text-muted'}
       >
         <Send size={13} className="shrink-0 text-muted" />
@@ -266,7 +268,7 @@ export default function SendToInstanceSubmenu({ slotKey, variant, folderDefault 
           Separator={Separator}
         />
         {/* LAST, as the top-level menu does: a reconnect unmounts this row, and above the peers it would shift them under a mid-aim pointer. */}
-        {!connected && <OfflineReasonRow testId="send-instance-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send_to_instances') })} />}
+        {!connected && <OfflineReasonRow testId="send-instance-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send_to_instances') })} />}
       </SubContent>
     </Sub>
   )

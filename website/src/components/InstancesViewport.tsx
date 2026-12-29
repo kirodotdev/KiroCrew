@@ -31,7 +31,7 @@
  *   Retry, which force-reloads the iframe even for an identical re-minted src.
  */
 import { openRemoteCrewsWindow } from './remoteCrewsWindowStore'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react'
 import { Trans } from 'react-i18next'
@@ -51,7 +51,15 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../store'
 import { clearPaneReady, removeWarm, setActiveId, setPaneReady, setUnread, setWarm, type RelayTab, type WarmConn } from '../store/instancesSlice'
 import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrewPin, useCrewSwitcherStableOrder, setStableOrder } from './InstanceTabBar'
 import { crewIconOf, useCrewIcons } from './crewIcons'
-import { isEmbeddableLoopbackOrigin, parseLoopbackOriginPort, resolveTunnelOrigin } from '../lib/tunnelOrigin'
+import { PanePorts, isPanePortHello } from '../lib/panePort'
+import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
+import { paneTimeoutMessage, usePaneRelayCapability, useSignInFront } from './usePaneRelayCapability'
+import { usePaneLease } from './usePaneLease'
+// Lazy: these cards show only for a pane the relay serves or refuses, which most
+// dashboards never open, so they stay out of the first-load chunk.
+const NonLoopbackCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.NonLoopbackCard })))
+const RelayMintErrorCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.RelayMintErrorCard })))
+const RelayReconnectBar = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.RelayReconnectBar })))
 import {
   CURSOR_AWAY_CANCEL_TYPE,
   CURSOR_AWAY_RESULT_TYPE,
@@ -75,8 +83,9 @@ import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
 import { hasGesture } from '../hooks/useFrameOpenLink'
 import { copyImageToClipboard } from '../utils/clipboard'
 import { copyImageWithText } from '../pages/chat/share/shareSupport'
-import { frameDocumentState, paneLog, safePaneUrl } from '../lib/paneLog'
+import { frameDocumentState, journalUnattributedPane, paneLog, safePaneUrl } from '../lib/paneLog'
 import { clearPaneHttpCache, paneOriginFor } from '../lib/paneCache'
+import { useRecoverFailedPaneLoads } from '../lib/paneLoadFailure'
 import { usePaneForwardPending } from '../lib/paneForward'
 import { connectInstanceInto, type ConnectVia } from '../lib/connectInstance'
 import { paneCredentialFor } from '../lib/paneCredential'
@@ -86,105 +95,33 @@ import { useSearchParams } from 'react-router-dom'
 import { useRelayViewerCrews } from '../hooks/useRelayViewerCrews'
 import { OPEN_RELAY_CREW_PARAM, paneRelayCrews, pickRelayFromPane } from '../lib/paneRelayCrews'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
-import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, winDragReservePx } from '../lib/electron'
+import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, isElectron, isLinuxFramelessElectron, isWinElectron, winDragReservePx } from '../lib/electron'
 import { isEmbeddedPane } from '../lib/embedded'
-import { PANE_ACTIVE_SLOT_TYPE, PANE_SLOT_HINT_PARAM, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
+import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
+import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKept, settleRecoveryMint, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
-import { canProbePanePort, panePortUrl, probePanePort, sshForwardCommand, type PanePortProbe } from '../utils/panePortProbe'
+import { AUTO_WARM_STAGGER_MS, MAX_REACTIVE_REMINTS, PANE_LOAD_TIMEOUT_MS, REFRESH_AT_ELAPSED_FRAC, REFRESH_MIN_INTERVAL_MS } from './instancesViewportTiming'
+import { canProbePanePort, panePortUnreachableMessage, panePortUrl, probePanePort, type PanePortProbe } from '../utils/panePortProbe'
+import { RELAY_PANE_SANDBOX, loopbackPaneUrl, relayPaneUrl } from '../utils/instancePaneRelayUrl'
 import type { ErrorReport } from '../utils/errorReport'
-import { isElectron, isLinuxFramelessElectron, isWinElectron } from '../lib/electron'
 import type { DragGap } from '../lib/dragGaps'
 import { useFocusMode, useFocusChromeVisible, setFocusModeEnabled, setFocusChromeVisible } from '../hooks/useFocusMode'
 import { useChatCompleteNotify } from '../hooks/chatCompleteNotify'
+import { notificationDndQueryOptions, type NotificationDnd } from '../hooks/useNotificationDnd'
 import { useCrewWarmSet } from '../hooks/useCrewWarmSet'
+import { useWinRootReserve } from '../hooks/useWinRootReserve'
+import { useFrontPaneKeyboard } from '../hooks/useFrontPaneKeyboard'
 
 import { i18nT } from '../i18n/t'
 // What a pane's frame delegates; why each grant, at the pane's <iframe> below.
 // The framed crew pop-out (pages/CrewPopoutFrame.tsx) delegates the same.
 export const PANE_FRAME_ALLOW = ['microphone', 'fullscreen', 'clipboard-write', 'display-capture'].join('; ')
 
-// Refresh the embedded token once elapsed reaches this fraction of its TTL
-// (mirrors the gateway's default 80% threshold). Proactive refresh reloads the
-// out-of-view iframe with a fresh token well before the gateway's TTL cap.
-const REFRESH_AT_ELAPSED_FRAC = 0.8
-// Don't re-mint the same instance more than once per this window — bounds the
-// reactive (auth-expired) path so a persistently-rejecting remote can't spin
-// a reconnect/reload storm.
-const REFRESH_MIN_INTERVAL_MS = 10_000
-// If the ACTIVE pane's embedded SPA hasn't announced `mc-embedded-ready`
-// within this long of its iframe (re)loading, treat the load as failed and
-// surface the error panel (with the tab strip) instead of a silent black pane.
-// Iframes report no load errors to the parent, and the backend can say
-// "connected" while the browser-side load is dead (tunnel half-up, token
-// rejected, remote gateway mid-restart) — this watchdog is the only signal.
-// NOTE: this is deliberately LONGER than REFRESH_MIN_INTERVAL_MS, so the two
-// cannot be compared to decide whether the watchdog can fire. The countdown is
-// per LOAD, not per iframe src: the token is absent from the watchdog effect's
-// deps below precisely so that a re-mint arriving inside the window cannot
-// postpone it.
-const PANE_LOAD_TIMEOUT_MS = 15_000
-// What the panel says when this browser cannot reach the pane's port. Worded as
-// the likely cause next to the restart one, because a same-host forward whose
-// far end is down fails the probe the same way. The command forwards every
-// crew's pane port, so one paste fixes every pane.
-function panePortUnreachableMessage(port: number, forwardPorts: number[]): string {
-  return i18nT('components.instancesViewport.pane_port_unreachable', {
-    port,
-    command: sshForwardCommand([...forwardPorts, port]),
-  })
-}
-// Gap between successive auto-warm iframe mounts on first load (see the
-// auto-warm effect). Long enough for a tunnel's shell + entry bundle to land
-// before the next pane starts pulling its own; short enough that four panes
-// are all warm within the time the user spends reading the Local tab.
-const AUTO_WARM_STAGGER_MS = 1_500
-// How many reactive re-mints one pane may ask for before the parent stops
-// answering. The child posts `mc-auth-expired` on EVERY 403 it sees
-// (api/client.ts hands recovery to the hub before it latches its own banner),
-// so a pane whose session cannot be repaired by a fresh token asks forever —
-// one SSH mint per REFRESH_MIN_INTERVAL_MS, for as long as the window stays
-// open. Past this count the reactive path goes quiet and the pane is failed to
-// the error panel, so the user gets Retry (which re-mints on demand) instead of
-// an invisible mint storm.
-//
-// Only Retry resets the count. `mc-embedded-ready` deliberately does NOT:
-// EmbeddedHostBridge posts it from a mount effect, BEFORE the pane's first
-// authenticated request, so it proves the SPA mounted — not that the new token
-// worked. A pane whose shell mounts fine and whose API then 403s posts it on
-// every reload, so resetting there would clear the count once per re-mint and
-// leave the very loop this cap exists to bound running unbounded.
-const MAX_REACTIVE_REMINTS = 3
-
 const NO_RELAY_CREWS: RelayCrewEntry[] = []
 const NO_RELAY_TABS: RelayTab[] = []
-
-
-/**
- * A live reserve the main process sets inline on this document's <html>
- * (pushWinCaptionReserve in electron/runtime/window/chrome.js), followed across
- * every rewrite (zoom step, reload): `--mc-win-caption-reserve` is relayed into
- * embedded panes, which are separate documents and never inherit it, and
- * `--mc-win-drag-reserve` re-clips the host drag strips. Empty when there is no
- * Windows inset or the main process has not pushed a value yet.
- */
-function useWinRootReserve(enabled: boolean, name: string): string {
-  const [value, setValue] = useState(() => (enabled ? document.documentElement.style.getPropertyValue(name).trim() : ''))
-  useEffect(() => {
-    if (!enabled) {
-      setValue('')
-      return
-    }
-    const read = () => document.documentElement.style.getPropertyValue(name).trim()
-    setValue(read())
-    const observer = new MutationObserver(() => setValue(read()))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
-    return () => observer.disconnect()
-  }, [enabled, name])
-  return value
-}
 
 export default function InstancesViewport({ macInset = false }: { macInset?: boolean } = {}) {
   // Windows counterpart of `macInset`: the caption overlay is a shell property,
@@ -244,6 +181,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const crewIcons = useCrewIcons()
   // Relayed in the host model (`HostModel.chatCompleteNotify`).
   const chatCompleteNotify = useChatCompleteNotify()
+  // Relayed too (`HostModel.dnd`): a pane's sounds play on this computer.
+  const { data: dnd } = useQuery<NotificationDnd>(notificationDndQueryOptions)
   // Focus mode is a property of the WINDOW, not of one pane: a remote crew shown
   // inside a focused window must hide its chrome too. Relayed down the host model
   // below, and it also gates the host drag strips (see their render site).
@@ -299,6 +238,32 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // postMessage listener) always sees the latest ports without re-subscribing.
   const warmRef = useRef(warm)
   warmRef.current = warm
+
+  // The pane relay (RFC rfc-remote-crew-pane-relay): a non-loopback dashboard can
+  // open a pane ONLY through the relay, and only once a capability is minted for
+  // it. The hub origin cannot embed a loopback pane (the server's CSP frame-src
+  // admits only a loopback set), so on a non-loopback origin with the setting on
+  // the pane loads from `/instance-pane/<cap>/` instead. Computed here (early) so
+  // the mint/renewal hook and its handles are available to every pane-relay use
+  // below, including the downward postMessage targets.
+  const nonLoopbackOrigin = !isEmbeddableLoopbackOrigin(
+    window.location.protocol,
+    window.location.hostname,
+  )
+  const paneRelayEnabled = instancesQuery.data?.pane_relay === true
+  const paneRelayAvailable = nonLoopbackOrigin && paneRelayEnabled
+  // Mint/renew capabilities and get the relay handles (identity + downward
+  // targetOrigin). The hook owns the per-attempt, generation-binding and renewal
+  // logic; see usePaneRelayCapability.
+  const { isRelayPaneId, paneTargetOrigin, replyOrigin, reconnectRelayPane, retryRelayMint } = usePaneRelayCapability(
+    warm,
+    warmRef,
+    paneRelayAvailable,
+    dispatch,
+    instancesQuery.data?.instances,
+  )
+  const signInFront = useSignInFront(nonLoopbackOrigin && activeId !== null) // can the relay work at this address?
+
   // Read inside the message listener rather than closed over: the listener is
   // registered once, and only the ACTIVE pane may speak for the window's chrome.
   const activeIdRef = useRef(activeId)
@@ -336,9 +301,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         const paneId = activeIdRef.current
         const watch = paneId ? paneScrollTouchRef.current.get(paneId) : undefined
         const frame = paneId ? iframeRefs.current.get(paneId)?.contentWindow : undefined
-        if (!watch || !frame) return
+        if (!paneId || !watch || !frame) return
         try {
-          frame.postMessage({ type: SCROLL_TOUCH_PHASE_TYPE, v: SCROLL_TOUCH_VERSION, id: watch.watchId, phase }, watch.origin)
+          panePortsRef.current.send(paneId, frame, { type: SCROLL_TOUCH_PHASE_TYPE, v: SCROLL_TOUCH_VERSION, id: watch.watchId, phase }, watch.origin)
         } catch {
           /* frame mid-navigation: its reader falls back to the gap */
         }
@@ -365,9 +330,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // Panes already granted their one automatic cache-evict-and-reload after a
   // `script-error` (see the relay listener). Cleared by Retry.
   const scriptErrorHealsRef = useRef<Set<string>>(new Set())
+  const kept = useKeptOfflineState() // panes kept on screen while their tunnel is down
+  const { setPaneOnline, refs: keptRefs, readsRef: readsOfflineRef } = kept
   // Live iframe elements by id, so the parent can postMessage the switcher model
   // into each embedded pane. Set/cleared by the iframe ref cb.
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map())
+  const panePortsRef = useRef(new PanePorts())
   // One STABLE ref callback per pane id. An inline `ref={el => ...}` gets a new
   // function identity on every render, and React 18 then calls the OLD callback
   // with null and the NEW one with the same, never-detached element on each
@@ -381,12 +349,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const iframeRefCallbacks = useRef<Map<string, (el: HTMLIFrameElement | null) => void>>(new Map())
   // Read-only mirrors for the long-lived message listener, kept current without
   // re-subscribing (mirrors the warmRef pattern already used here).
-  const postModelToRef = useRef<(id: string) => void>(() => {})
-  // Distinct readiness ack, sent ONLY from the mc-embedded-ready handler (never
-  // from the input-driven broadcast). It is the pane's proof that THIS parent
-  // recorded its readiness, so the pane can stop re-announcing without mistaking
-  // an ordinary model broadcast for an ack — see EmbeddedHostBridge.
-  const postAckToRef = useRef<(id: string) => void>(() => {})
+  const postModelToRef = useRef<(id: string, newDocument?: boolean) => void>(() => {})
   const instancesRef = useRef<InstanceView[]>([])
   // A `kirocrew://chat?crew=` link's session, posted once its pane is ready.
   useDeliverPendingPaneSlot(iframeRefs, warm, ready)
@@ -405,17 +368,40 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // warm[id].token (srcFor re-derives the ?token= URL, so changing the token
   // reloads the iframe). Mirrors the gateway's mint-and-load. Concurrency- and
   // rate-guarded so the reactive path can't loop.
+  const store = useAppStore()
   const refreshToken = useCallback(
     async (id: string) => {
-      if (!canRefreshNow(id)) return
+      // A recovery asked for by releaseKept is settled whichever way this goes.
+      if (!canRefreshNow(id)) { settleRecoveryMint(keptRefs, id, null); return }
       refreshingRef.current.add(id)
+      let committed: string | null = null
+      const started = store.getState().instances.warm[id]
+      // Evicted, disconnected or re-warmed while a request was in flight:
+      // committing would remount the pane (and evict a different one) or
+      // overwrite a newer connection. The store is current before a render,
+      // so it is read here rather than `warm`.
+      const stillStarted = () => {
+        const now = store.getState().instances.warm[id]
+        return !!now && !!started && now.port === started.port && now.token === started.token
+      }
       try {
         const res = await api.refreshInstanceToken(id)
         const port = res.local_port || warmRef.current[id]?.port
         if (res.token && port) {
+          // Checked before the page credential too, so a pane that is gone
+          // does not mint one for nothing.
+          if (!stillStarted()) {
+            paneLog('remint-dropped', { id })
+            return
+          }
           // The gateway re-minted for its own port; this page may be on another.
           const conn = await paneCredentialFor(id, { port, token: res.token })
+          if (!stillStarted()) {
+            paneLog('remint-dropped', { id })
+            return
+          }
           dispatch(setWarm({ id, conn }))
+          committed = conn.token
           paneLog('remint', { id, port: conn.port })
         } else {
           // A mint that returns nothing usable leaves the OLD warm entry standing,
@@ -426,12 +412,17 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       } catch (err) {
         paneLog('remint-failed', { id, error: (err as Error)?.message || 'unknown' })
       } finally {
+        settleRecoveryMint(keptRefs, id, committed)
         refreshingRef.current.delete(id)
         lastRefreshRef.current.set(id, Date.now())
       }
     },
-    [dispatch, canRefreshNow],
+    [dispatch, canRefreshNow, store, keptRefs],
   )
+  // The ready ack and the lease that keeps `ready` true only while the pane
+  // answers. A lost lease only clears `ready`; the load watchdog then shows the
+  // panel with Retry.
+  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut })
 
   // Adopt a crew a pane just connected, as a top-level tab of ours.
   //
@@ -539,9 +530,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         const el = iframeRefs.current.get(parentId)
         const w = warmRef.current[parentId]
         if (el?.contentWindow && w) {
-          // Addressed to the pane's exact loopback origin, never '*': the same
-          // rule every other downward post here follows.
-          const origin = `${window.location.protocol}//${window.location.hostname}:${w.port}`
+          // Addressed to the pane's exact origin, never '*': the hub origin for a
+          // relay pane, the loopback port for a direct one (paneTargetOrigin).
+          const origin = paneTargetOrigin(parentId, w.port)
           try {
             el.contentWindow.postMessage(
               {
@@ -558,7 +549,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         }
       }
     },
-    [queryClient, dispatch],
+    [queryClient, dispatch, paneTargetOrigin],
   )
 
   // Pre-mint + warm one connected instance without surfacing it. Cheap when the
@@ -594,12 +585,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // passive effects come later. A fast loopback iframe can post its first
   // `mc-embedded-boot` inside that gap, so a map refreshed by an effect on
   // `warm` would still lack the new port and drop the boot as unattributed.
-  const store = useAppStore()
   const currentPortToId = useCallback((): Map<number, string> => {
     const m = new Map<number, string>()
     for (const [id, w] of Object.entries(store.getState().instances.warm)) m.set(w.port, id)
     return m
   }, [store])
+  // A failed load's recovery mint has to navigate the pane, so it drops any hold.
+  const recoverMint = useCallback((id: string) => { releaseKept(keptRefs, id); return refreshToken(id) }, [keptRefs, refreshToken])
+  useRecoverFailedPaneLoads(currentPortToId, recoverMint)
 
   // Drop relayed drag gaps for panes that are no longer warm, so the map cannot
   // grow without bound and a re-warmed pane starts from its own fresh report.
@@ -616,6 +609,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     for (const id of iframeRefCallbacks.current.keys()) {
       if (!warm[id]) iframeRefCallbacks.current.delete(id)
     }
+    panePortsRef.current.closeExcept(id => Boolean(warm[id]))
     // The one-shot script-error heal is per LOAD: an evicted pane that re-warms
     // is a new load and gets its budget back, otherwise its next poisoned-cache
     // failure could only be healed by a manual Retry.
@@ -624,36 +618,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
   }, [warm])
 
+  useEffect(() => () => panePortsRef.current.closeAll(), [])
+
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      const data = e.data
-      if (!data || typeof data !== 'object') return
-      const portToId = currentPortToId()
-      const id = resolveTunnelOrigin(e.origin, portToId)
-      if (!id) {
-        // A readiness or boot announce from a loopback origin this parent does
-        // not currently map to a warm pane is the handshake being dropped on
-        // the floor: the pane's bundle ran and said so, and the parent could
-        // not tell whose voice it was (the warm entry moved to another port or
-        // was evicted). Only these two types are journaled -- the child sends
-        // ready at most six times and boot exactly three times per load, so
-        // the lines cannot flood; every other unattributed message stays
-        // silent. Journaling the boot here is what keeps "no `boot` line" a
-        // trustworthy reading of "no JavaScript of ours ran in that frame".
-        if (parseLoopbackOriginPort(e.origin) !== null) {
-          const knownPorts = [...portToId.keys()].join(',')
-          if (data.type === 'mc-embedded-ready') {
-            paneLog('ready-unattributed', { origin: e.origin, knownPorts })
-          } else if (data.type === 'mc-embedded-boot') {
-            paneLog('boot-unattributed', {
-              origin: e.origin,
-              stage: typeof data.stage === 'string' ? data.stage : 'unknown',
-              knownPorts,
-            })
-          }
-        }
-        return
-      }
+    // One reader for what a pane says, by window message or over its port.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const handlePaneMessage = (id: string, data: any, e: { source: MessageEventSource | null; origin: string }) => {
+      if (paneLease.accept(id, data, e.source)) return
       if (data.type === 'mc-unread-slots') {
         const count = Number(data.count)
         if (!Number.isFinite(count) || count < 0) return
@@ -680,6 +651,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           dispatch(setActiveId(id))
         })
       } else if (data.type === 'mc-auth-expired') {
+        // A relayed pane takes this path too: the relay reaches the remote with
+        // the manager-held token, so an auth denial there is that token going
+        // stale (a dead capability answers 404, never this), and the bounded
+        // re-mint below repairs it. setWarm carries the pane's capability across
+        // the new token, so the pane is not reloaded.
+        //
         // Reactive recovery: the embedded dashboard reported an expired session.
         // Force a fresh mint and reload its iframe rather than letting it show
         // the in-pane paste-token banner. No foreground guard here — the active
@@ -701,6 +678,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           // dead end this fix is about. Retract readiness and record the verdict
           // so the error panel carrying Retry surfaces instead.
           dispatch(clearPaneReady(id))
+          paneLease.invalidate(id)
           setTimedOut(prev => (prev[id] ? prev : { ...prev, [id]: true }))
           paneLog('remint-budget-exhausted', { id, spent })
           return
@@ -715,6 +693,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (!canRefreshNow(id)) return
         reactiveMintsRef.current.set(id, spent + 1)
         paneLog('auth-expired', { id, spent: spent + 1 })
+        releaseKept(keptRefs, id) // this mint must reach the document: let it navigate
         void refreshToken(id)
       } else if (data.type === PANE_ACTIVE_SLOT_TYPE) {
         // The pane's chat changed. The SENDER is already trusted (its origin
@@ -814,10 +793,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // One watch per window: the main process polls once per window, so a
         // newer request supersedes whatever was pending.
         stopPaneCursorWatch()
-        const origin = e.origin
+        const origin = replyOrigin(id, e.origin) // '*' for a relay pane, whose origin is "null"
         const reply = (msg: Record<string, unknown>) => {
           try {
-            frame.postMessage({ v: CURSOR_AWAY_VERSION, id: watchId, ...msg }, origin)
+            panePortsRef.current.send(id, frame, { v: CURSOR_AWAY_VERSION, id: watchId, ...msg }, origin)
           } catch {
             /* frame mid-navigation — nothing left to answer */
           }
@@ -843,7 +822,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (data.v !== SCROLL_TOUCH_VERSION) return
         const frame = iframeRefs.current.get(id)?.contentWindow
         if (!frame || e.source !== frame) return
-        paneScrollTouchRef.current.set(id, { watchId, origin: e.origin })
+        paneScrollTouchRef.current.set(id, { watchId, origin: replyOrigin(id, e.origin) })
         syncScrollTouch()
       } else if (data.type === SCROLL_TOUCH_CANCEL_TYPE) {
         const watchId = (data as { id?: unknown }).id
@@ -869,10 +848,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (!frameEl || !frame || e.source !== frame) return
         const req = parsePaneClipboardImageRequest(data)
         if (!req) return
-        const origin = e.origin
+        const origin = replyOrigin(id, e.origin)
         const reply = (ok: boolean) => {
           try {
-            frame.postMessage({ type: PANE_CLIPBOARD_RESULT_TYPE, v: PANE_CLIPBOARD_VERSION, id: req.id, ok }, origin)
+            panePortsRef.current.send(id, frame, { type: PANE_CLIPBOARD_RESULT_TYPE, v: PANE_CLIPBOARD_VERSION, id: req.id, ok }, origin)
           } catch {
             /* frame mid-navigation — the pane's own timeout reports "not copied" */
           }
@@ -934,6 +913,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             else reload()
           }
         }
+      } else if (data.type === 'mc-pane-online') {
+        setPaneOnline(id, data.online === true)
       } else if (data.type === 'mc-embedded-ready') {
         // The pane just (re)mounted and asked for the current model — send it now
         // rather than waiting for the next input-driven broadcast. Also record
@@ -942,13 +923,24 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // NOTE: deliberately does NOT clear reactiveMintsRef — this fires on
         // mount, before the pane's first authenticated request, so it is no
         // evidence the token works. See MAX_REACTIVE_REMINTS.
+        readsOfflineRef.current[id] = data.offlineReading === true
+        // A lease-capable pane given up on after its auth budget ran out keeps
+        // its panel and Retry: a mount announces nothing about auth. A pane
+        // without the lease keeps one-shot readiness, as before the lease.
+        if (paneLease.holdsRetry(id, data.lease === 1)) {
+          paneLog('ready-held', { id })
+          return
+        }
         dispatch(setPaneReady(id))
+        // A verdict from an earlier load would otherwise reappear at once the
+        // next time this document's lease is lost, instead of a fresh watchdog.
+        setTimedOut(prev => (prev[id] ? { ...prev, [id]: false } : prev))
         paneLog('ready', { id })
-        postModelToRef.current(id)
+        postModelToRef.current(id, true)
         // Distinct ack so the pane can stop re-announcing. Sent only here (after
         // readiness is recorded), never from the broadcast, so a late announce
         // can't revive readiness once this pane has been given up on.
-        postAckToRef.current(id)
+        paneLease.ready(id, data.lease === 1)
       } else if (data.type === 'mc-drag-gaps') {
         // The embedded pane relays the control-free spans of its header so the
         // host can re-add `-webkit-app-region: drag` there (the blanket marks
@@ -969,9 +961,42 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         setDragGaps(prev => ({ ...prev, [id]: gaps }))
       }
     }
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data
+      if (!data || typeof data !== 'object') return
+      const portToId = currentPortToId()
+      // Attribute by the SENDING WINDOW first (event.source === the pane iframe's
+      // contentWindow), which a different pane cannot forge. This is the only
+      // reliable key on the relay path, where every pane shares the hub origin so
+      // event.origin cannot tell two panes apart. The origin is checked as a
+      // second condition inside resolvePaneBySource (hub origin for a relay pane,
+      // loopback port for a direct one). Fall back to the loopback-origin map only
+      // when the source is not a known iframe -- it never is for a relay pane, and
+      // for a direct pane the two agree.
+      const id =
+        resolvePaneBySource(
+          e.source,
+          e.origin,
+          iframeRefs.current,
+          portToId,
+          (paneId: string) => isRelayPaneId(paneId),
+        ) ?? resolveTunnelOrigin(e.origin, portToId)
+      if (!id) {
+        journalUnattributedPane(e.origin, data, portToId)
+        return
+      }
+      if (isPanePortHello(data)) {
+        // Answer only the window this parent mounted for that pane.
+        const frame = iframeRefs.current.get(id)?.contentWindow
+        if (frame && e.source === frame) panePortsRef.current.grant(id, frame, replyOrigin(id, e.origin), d =>
+          handlePaneMessage(id, d, { source: frame, origin: isRelayPaneId(id) ? 'null' : e.origin }))
+        return
+      }
+      handlePaneMessage(id, data, e)
+    }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch])
+  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, setPaneOnline, readsOfflineRef, keptRefs, paneLease])
 
   // Proactive refresh: when an embedded token passes REFRESH_AT_ELAPSED_FRAC of
   // its TTL, re-mint and reload that iframe ahead of the cap. Skips the active
@@ -1072,16 +1097,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const warmPorts = useMemo(() => Object.values(warm).map(w => w.port), [warm])
   const paneForwardPending = usePaneForwardPending(warmPorts)
   const activeForwardPending = activeWarmPort !== undefined && paneForwardPending(activeWarmPort)
-  // The dashboard's own origin cannot embed a loopback pane: the server's CSP
-  // `frame-src` permits only a specific loopback (protocol, host) set, so a
-  // dashboard served on an HTTPS reverse proxy, a tunnel origin, an [::1]
-  // address, or an https `*.localhost` host (none of which the CSP admits) has
-  // the browser refuse the frame before any gateway check runs. Detected up
-  // front from the parent's own protocol+hostname so the watchdog never arms
-  // and the render shows an honest card instead of mounting a doomed iframe and
-  // waiting out the 15s timeout only to assert "the tunnel looks connected" —
-  // which no gateway check contradicts.
-  const nonLoopbackOrigin = !isEmbeddableLoopbackOrigin(window.location.protocol, window.location.hostname)
+  // (`nonLoopbackOrigin`, `paneRelayAvailable` and usePaneRelayCapability are
+  // declared up near warmRef so the relay handles reach the earlier handlers.)
+  const activeRelayMounted = paneRelayAvailable && !!activeId && !!warm[activeId]?.relayCapability
+
   // The watchdog's countdown is anchored to the identity of the LOAD — (id, port,
   // reloadSeq) — and NOT to the iframe src. A token re-mint also changes the src,
   // but the token is deliberately ABSENT from the deps below, so a re-mint neither
@@ -1098,11 +1117,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // `!activeReady`.
   useEffect(() => {
     if (!activeId || activeWarmPort === undefined || activeReady || activeForwardPending) return
-    // A non-loopback dashboard origin can never embed the pane (CSP frame-src),
-    // and no iframe is mounted for it, so there is nothing to time out: arming
-    // the watchdog would only journal a load-timeout for a frame that does not
-    // exist. The honest card is shown instead.
-    if (nonLoopbackOrigin) return
+    // A non-loopback dashboard origin cannot embed the loopback pane (CSP
+    // frame-src), so with no relay frame mounted there is nothing to time out.
+    // A relayed pane IS a mounted frame: its countdown starts when its
+    // capability lands, so a relay error page that never announces readiness
+    // still reaches the error panel and its Retry.
+    if (nonLoopbackOrigin && !activeRelayMounted) return
     const id = activeId
     const port = activeWarmPort
     // The countdown STARTING is journaled too, not only its expiry. A pane that
@@ -1125,7 +1145,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       })
     }, PANE_LOAD_TIMEOUT_MS)
     return () => window.clearTimeout(t)
-  }, [activeId, activeWarmPort, activeSeq, activeReady, nonLoopbackOrigin, activeForwardPending])
+  }, [activeId, activeWarmPort, activeSeq, activeReady, nonLoopbackOrigin, activeRelayMounted, activeForwardPending])
 
   // After a load timeout, ask whether THIS browser can reach the pane's port at
   // all (utils/panePortProbe.ts). The tunnel's `connected` is measured on the
@@ -1191,13 +1211,20 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           })
         } else {
           iframeRefs.current.delete(id)
+          forgetKept(keptRefs, id)
+          // A detached frame's document is gone: the viewport or the pane was
+          // unmounted (a setup screen that replaces the app, an /embed/ route,
+          // Retry's remount). Its readiness described that document, so the
+          // watchdog must watch the replacement until it announces ready. A
+          // `load` on the same element is not a detach and keeps readiness.
+          dispatch(clearPaneReady(id))
           paneLog('iframe-unmounted', { id })
         }
       }
       iframeRefCallbacks.current.set(id, cb)
     }
     return cb
-  }, [])
+  }, [dispatch, keptRefs]) // keptRefs is stable: one object for the viewport's life
 
   const retry = useCallback(
     (id: string) => {
@@ -1230,7 +1257,16 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // and the one-shot script-error heal likewise.
         reactiveMintsRef.current.delete(id)
         scriptErrorHealsRef.current.delete(id)
-        connectMutation.mutate({ id, rebuild })
+        paneLease.retried(id)
+        connectMutation.mutate({ id, rebuild }, {
+          // A relayed pane's capability is bound to the forward it was minted
+          // for, and a rebuild replaces that forward, so carrying it over would
+          // reload the pane into 404s. Retry is the person starting over: once
+          // the forward is back, drop the old capability so a new one is minted.
+          onSuccess: () => {
+            if (warmRef.current[id]?.relayCapability) reconnectRelayPane(id)
+          },
+        })
       }
       // Desktop only: evict this origin's HTTP cache BEFORE the reload, so a
       // chunk 404 the cache is replaying (the failure a tunnel rebuild cannot
@@ -1241,7 +1277,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       if (cleared) void cleared.then(proceed, proceed)
       else proceed()
     },
-    [connectMutation],
+    [connectMutation, reconnectRelayPane, paneLease],
   )
 
   // K-cap eviction drops only the least-recently-used non-active *warm iframe*
@@ -1251,7 +1287,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   useEffect(() => {
     const ids = Object.keys(warm)
     if (ids.length <= warmCap) return
-    const victim = [...mru].reverse().find(id => id !== activeId && warm[id])
+    // A relayed pane (drafts only in its opaque document) is the last victim; the cap
+    // still holds, so a set of only relayed panes drops the least recent of them.
+    const candidates = [...mru].reverse().filter(id => id !== activeId && warm[id])
+    const victim = candidates.find(id => !warm[id]?.relayCapability) ?? candidates[0]
     if (victim) {
       // Journaled because eviction is the one teardown the user never asked
       // for: the tab stays, the tunnel stays, only the iframe goes — and the
@@ -1405,25 +1444,35 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     (id: string) => {
       const w = warm[id]
       if (!w) { delete srcCacheRef.current[id]; return '' }
-      const load = `${w.port}|${w.token}|${reloadSeq[id] || 0}`
+      // The capability is in the load key so minting one (relay path) re-derives
+      // the src and reloads the pane onto the relay URL. A relay URL carries
+      // neither port nor token, so neither changing may reload a relayed pane.
+      const load = `${w.relayCapability ? '' : `${w.port}|${w.token}`}|${w.relayCapability || ''}|${reloadSeq[id] || 0}`
       const cached = srcCacheRef.current[id]
       if (cached?.load === load) return cached.src
-      // Use the parent dashboard's OWN hostname (not a hardcoded 127.0.0.1) so
-      // the iframe is same-site with the parent, so SameSite=Lax auth cookies
-      // ride the iframe's subrequests. The scheme stays http: the gateway binds
+      // A kept pane's reconnect re-mint does not navigate the page it holds.
+      const held = holdKeptSrc(keptRefs, id, cached, load, w.port, reloadSeq[id] || 0, !!w.relayCapability)
+      if (held) { srcCacheRef.current[id] = held; return held.src }
+      // Loopback path: use the parent dashboard's OWN hostname (not a hardcoded
+      // 127.0.0.1) so the iframe is same-site with the parent and SameSite=Lax auth
+      // cookies ride its subrequests. The scheme stays http: the gateway binds
       // plain http on the SSH-forwarded loopback port, and http://127.0.0.1 /
       // http://localhost are trustworthy origins the browser exempts from
-      // mixed-content blocking even under an https parent — minting the parent's
-      // https here would instead fail the TLS handshake against the plain-http
-      // forwarded port and never load. Non-loopback origins never reach here:
-      // the pane is not mounted for them (see nonLoopbackOrigin).
+      // mixed-content blocking even under an https parent. A non-loopback origin
+      // reaches here only on the relay path below (a capability is minted and the
+      // pane mounts); without the relay it is not mounted (see paneRelayAvailable).
       const hint = readPaneSlot(id)
-      const src = `http://${window.location.hostname}:${w.port}/?token=${encodeURIComponent(w.token)}`
-        + (hint ? `&${PANE_SLOT_HINT_PARAM}=${encodeURIComponent(hint)}` : '')
+      // On a non-loopback origin with the relay on and a capability minted, the
+      // pane loads from the hub's OWN origin under the capability prefix (no token;
+      // the hub holds the remote session itself). Otherwise it loads from the
+      // loopback forward port exactly as before -- byte-identical on loopback.
+      const src = paneRelayAvailable && w.relayCapability
+        ? relayPaneUrl({ capability: w.relayCapability, slot: hint || undefined })
+        : loopbackPaneUrl(window.location.hostname, { port: w.port, token: w.token, slot: hint || undefined })
       srcCacheRef.current[id] = { load, src }
       return src
     },
-    [warm, reloadSeq],
+    [warm, reloadSeq, paneRelayAvailable, keptRefs],
   )
 
   // Build the switcher model relayed to the embedded pane `id`: the full tab
@@ -1479,6 +1528,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         stableOrder,
         crewActions: true,
         chatCompleteNotify,
+        ...(dnd ? { dnd } : null),
         // This host performs image copies for the pane (mc-clipboard-image).
         // Advertised so a pane relays only to a host that will answer.
         clipboardRelay: PANE_CLIPBOARD_VERSION,
@@ -1486,17 +1536,18 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify, dnd],
   )
 
-  // Post the model into one embedded pane, addressed to its exact loopback
-  // origin (never '*') so it can't leak to an unexpected frame.
+  // Post the model into one embedded pane, addressed to its exact origin (never
+  // '*') so it can't leak to an unexpected frame: the hub origin for a relay
+  // pane, the loopback port for a direct one (paneTargetOrigin).
   const postModelTo = useCallback(
-    (id: string) => {
+    (id: string, newDocument = false) => {
       const el = iframeRefs.current.get(id)
       const w = warm[id]
       if (!el?.contentWindow || !w) return
-      const origin = `${window.location.protocol}//${window.location.hostname}:${w.port}`
+      const origin = paneTargetOrigin(id, w.port)
       // A frame still on about:blank inherits THIS origin, so the post below is
       // rejected with a target-origin mismatch. Chromium reports that as a
       // console error rather than an exception, so the catch cannot see it —
@@ -1505,37 +1556,18 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // delivery that would have worked.
       const frame = frameDocumentState(el)
       if (frame !== 'cross-origin') paneLog('post-model-undeliverable', { id, origin, frame })
+      // The old document's port is dead; this model reaches the new one by `postMessage`.
+      if (newDocument) panePortsRef.current.close(id)
       try {
-        el.contentWindow.postMessage(buildModelFor(id), origin)
+        panePortsRef.current.send(id, el.contentWindow, buildModelFor(id), origin)
       } catch (err) {
         /* frame mid-navigation — the next broadcast / ready ping retries */
         paneLog('post-model-threw', { id, origin, frame, error: (err as Error)?.message || 'unknown' })
       }
     },
-    [warm, buildModelFor],
+    [warm, buildModelFor, paneTargetOrigin],
   )
   postModelToRef.current = postModelTo
-
-  // Acknowledge a pane's readiness announce, addressed to its exact loopback
-  // origin like the model post. A dedicated message (not a model) so the pane
-  // can distinguish "the parent recorded my readiness" from an ordinary model
-  // broadcast — the pane stops re-announcing only on this. A dropped ack (frame
-  // mid-navigation) is harmless: the pane's next re-announce re-triggers it.
-  const postAckTo = useCallback(
-    (id: string) => {
-      const el = iframeRefs.current.get(id)
-      const w = warm[id]
-      if (!el?.contentWindow || !w) return
-      const origin = `${window.location.protocol}//${window.location.hostname}:${w.port}`
-      try {
-        el.contentWindow.postMessage({ type: 'mc-embedded-ack', v: 1 }, origin)
-      } catch {
-        /* frame mid-navigation — the pane's next re-announce re-triggers this */
-      }
-    },
-    [warm],
-  )
-  postAckToRef.current = postAckTo
   instancesRef.current = instancesQuery.data?.instances ?? []
 
   // Broadcast the model to every warm pane whenever any input changes (active
@@ -1543,7 +1575,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // to a loopback frame.
   useEffect(() => {
     for (const id of Object.keys(warm)) postModelTo(id)
-  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify])
+  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify, dnd])
 
   // Keep warm iframes mounted across Local<->remote switches (hide-not-unmount).
   // Also render when the active tab is a remote instance with no warm iframe
@@ -1562,22 +1594,33 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // not announced readiness (a late `mc-embedded-ready` clears the alarm).
   const activeTimedOut = activeId !== null && !!timedOut[activeId] && !activeReady
   // A non-loopback origin with a remote tab active takes the dedicated card
-  // (below) rather than the loading/error panel, and suppresses the iframe
-  // mount entirely so the watchdog never arms. `nonLoopbackOrigin` is computed
-  // once above (near the watchdog effect).
-  const showNonLoopbackCard = nonLoopbackOrigin && activeId !== null
+  // (below) rather than the loading/error panel, and suppresses the iframe mount
+  // so the watchdog never arms -- UNLESS the relay is serving this pane. With the
+  // pane relay on, the active tab's pane mounts through the hub origin once its
+  // capability is minted, so the card yields to it; it still stands while the
+  // relay is off, or before a capability is minted, to say what to do.
+  const activeHasRelayPane =
+    paneRelayAvailable && activeId !== null && !!warm[activeId]?.relayCapability
+  const activeRelayMintError = paneRelayAvailable && activeId !== null ? warm[activeId]?.relayMintError : undefined
+  const showNonLoopbackCard = nonLoopbackOrigin && activeId !== null && !activeHasRelayPane && !activeRelayMintError
   // `showPanel`/`showLoading` keep the plain derivation the gates below read —
   // the empty-warm early return and the `showLoading` overlay both depend on
   // `showPanel`, so the card must not zero it. The card instead wins at render
   // time: its JSX branch fires on `showNonLoopbackCard`, and the two overlay
   // branches carry `&& !showNonLoopbackCard` so neither paints over it.
-  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut)
+  const { keep: keepOfflinePane, showCard: showKeptCard } = keptPaneView(kept, activeId, {
+    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady, src: activeId ? srcCacheRef.current[activeId]?.src : undefined,
+  })
+  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
+  // A background pane keeps its page across the hub's own reconnect as well.
+  for (const id of Object.keys(warm)) if (id !== activeId) keptPaneView(kept, id, { warm: true, live: instancesQuery.data?.instances.find(i => i.id === id)?.status?.state === 'connected', timedOut: !!timedOut[id] && !ready[id], ready: !!ready[id], src: srcCacheRef.current[id]?.src })
   // Loading overlay: the active pane is warm and the backend says connected,
   // but the embedded SPA hasn't announced readiness yet. Without this the
   // window between Retry succeeding (setWarm) and the remote SPA rendering its
   // embedded switcher is a black pane with NO tabs — the local header is
   // display:none while a remote tab is active, so the user would be stranded.
   const showLoading = !showPanel && activeId !== null && !!warm[activeId] && !activeReady
+  useFrontPaneKeyboard(iframeRefs, activeId, activeReady && !showPanel && !showNonLoopbackCard && !activeRelayMintError)
   // Journal the failure this panel is about to show, so its hand-off carries the
   // diagnosis ladder instead of the one sentence on screen. Recorded here rather
   // than by the API client because the panel's evidence arrives on a SUCCESSFUL
@@ -1607,7 +1650,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // no-failure path is what clears its de-dup signature, and gating this call
       // on `showPanel` would make that branch unreachable — leaving the signature
       // standing after recovery so a later identical failure is suppressed.
-      status: showPanel ? inst?.status : undefined,
+      status: showPanel || keepOfflinePane ? inst?.status : undefined,
       stage: activeTimedOut ? 'pane_load' : 'connect',
       // The watchdog case has no backend error string at all — the tunnel claims
       // connected while the pane never loaded — so name that state explicitly
@@ -1618,12 +1661,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         ? (panePortUnreachable && port !== undefined
             ? panePortUnreachableMessage(port, forwardPorts)
             : i18nT('components.instancesViewport.pane_failed_to_load'))
-        : (showPanel ? activeConnectError : ''),
+        : (showPanel || keepOfflinePane ? activeConnectError : ''),
       unreachablePanePort: showPanel && panePortUnreachable && port !== undefined
         ? { host: probeHost, port }
         : undefined,
     }))
-  }, [showPanel, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  useKeptPaneRecovery(kept, { iframes: iframeRefs, srcCache: srcCacheRef, instances: instancesQuery.data?.instances, warm, dispatch })
   if (embedded || (warmIds.length === 0 && !showPanel && !showNonLoopbackCard)) return null
 
   const nameFor = (id: string) =>
@@ -1673,11 +1717,17 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       className="absolute inset-0 bg-bg"
       style={{ display: activeId === null ? 'none' : 'block', zIndex: 1 }}
     >
-      {/* On a non-loopback origin the browser refuses the pane frame, so mount
-          no iframe at all: a doomed frame would only arm the 15s watchdog and
-          end at a "tunnel looks connected" error. The honest card below says
-          what to do instead. */}
-      {!nonLoopbackOrigin && warmIds.filter(id => !paneForwardPending(warm[id].port)).map(id => (
+      {/* On a non-loopback origin the browser cannot reach the loopback forward
+          port, so the pane mounts only on the relay path -- and only once a
+          capability is minted for it (srcFor then returns the hub-origin relay
+          URL). Without the relay, no iframe is mounted: a doomed loopback frame
+          would only arm the 15s watchdog and end at a "tunnel looks connected"
+          error, and the card below says what to do instead. On a loopback origin
+          every warm pane mounts exactly as before. */}
+      {warmIds
+        .filter(id => !paneForwardPending(warm[id].port))
+        .filter(id => !nonLoopbackOrigin || (paneRelayAvailable && !!warm[id].relayCapability))
+        .map(id => (
         // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onLoad is a document-load lifecycle hook: it posts the model handshake once the pane's document exists. Not a user interaction, and nothing here needs a keyboard path — the pane's own SPA owns focus once loaded.
         <iframe
           // reloadSeq in the key forces a remount (= reload) on Retry even when
@@ -1686,6 +1736,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           ref={iframeRefFor(id)}
           title={nameFor(id)}
           src={srcFor(id)}
+          // A relayed pane is on the hub origin: keep the frame opaque too (see RELAY_PANE_SANDBOX).
+          sandbox={paneRelayAvailable && warm[id].relayCapability ? RELAY_PANE_SANDBOX : undefined}
           // The embedded pane is the SAME SPA on the tunnel's loopback port, so
           // it is a CROSS-ORIGIN iframe (same host, different port). Browsers
           // deny microphone, fullscreen and clipboard-write in cross-origin
@@ -1741,9 +1793,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
               seq: reloadSeq[id] || 0,
               frame: frameDocumentState(e.currentTarget),
             })
-            postModelTo(id)
+            postModelTo(id, true)
+            paneLease.loaded(id, e.currentTarget)
           }}
-          className="absolute inset-0 w-full h-full border-0"
+          className="absolute inset-0 w-full h-full border-0 outline-hidden"
           style={{ display: id === activeId ? 'block' : 'none' }}
         />
       ))}
@@ -1782,31 +1835,20 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           if (width < 1) return null
           return <div key={`drag-${i}`} aria-hidden className="host-drag-strip" style={{ left, width }} />
         })}
-      {showNonLoopbackCard && activeId && (
-        <div className="absolute inset-0 flex flex-col bg-bg">
-          {overlayDragStrip}
-          {/* Escape hatch, same as the panels below: while a remote tab is
-              active the local header is display:none, so this strip is the only
-              way back to Local or another instance. */}
-          <InstanceTabBar
-            variant="strip"
-            style={stripInsetStyle}
-          />
-          <div className="flex-1 flex items-center justify-center p-6">
-            <div className="max-w-md w-full flex flex-col items-center gap-3 text-center">
-              <AlertTriangle size={28} className="text-[var(--danger)]" />
-              <div className="text-sm font-medium text-text">{nameFor(activeId)}</div>
-              <div className="text-xs text-muted">
-                {i18nT('components.instancesViewport.pane_needs_loopback_origin')}
-              </div>
-              <div className="text-xs text-muted">
-                {i18nT('components.instancesViewport.pane_needs_loopback_origin_how')}
-              </div>
-            </div>
-          </div>
-        </div>
+      {activeRelayMintError && activeId && (
+        <Suspense fallback={null}><RelayMintErrorCard name={nameFor(activeId)} error={activeRelayMintError} onRetry={() => retryRelayMint(activeId)} onHandoff={() => dispatch(setActiveId(null))} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
-      {showLoading && !showNonLoopbackCard && activeId && (
+      {showNonLoopbackCard && activeId && (
+        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} front={signInFront} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
+      )}
+      {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
+        <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
+      )}
+      {showKeptCard && activeId && (
+        <KeptPaneCard name={nameFor(activeId)} connecting={panelConnecting} error={panelError} report={panelReport}
+          onReconnect={() => { const disarm = armHold(keptRefs, activeId, srcCacheRef.current[activeId]?.src); connectMutation.mutate({ id: activeId, rebuild: false }, { onSettled: () => { setTimeout(disarm, 0) } }) }} onHandoff={() => dispatch(setActiveId(null))} />
+      )}
+      {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (
         <div className="absolute inset-0 flex flex-col bg-bg">
           {overlayDragStrip}
           {/* Same escape hatch as the error panel: while this overlay is up the
@@ -1825,7 +1867,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
           </div>
         </div>
       )}
-      {showPanel && !showNonLoopbackCard && activeId && (
+      {showPanel && !showNonLoopbackCard && !activeRelayMintError && activeId && (
         <div className="absolute inset-0 flex flex-col bg-bg">
           {overlayDragStrip}
           {/* Escape hatch. While a remote
@@ -1864,7 +1906,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
                     ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
-                    : i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')}
+                    : paneTimeoutMessage(activeHasRelayPane, signInFront)}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}
                   onHandoff={() => dispatch(setActiveId(null))}

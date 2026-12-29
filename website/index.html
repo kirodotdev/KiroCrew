@@ -22,6 +22,9 @@
        ignores them for user gestures, so iOS needs the `gesturestart` suppression in
        utils/pageZoom.ts plus the root `touch-action` in index.css. Removing any one of
        the three silently un-covers an engine.
+       On a touch browser, Settings > Display > Zoom Level rewrites this meta at run time
+       (utils/viewportScale.ts): it drops width and sets the three scales to its factor,
+       and keeps every other key as written here.
        Rationale, the accessibility trade and what still magnifies: the policy section
        in website/docs/narrow-viewport.md is the authoritative copy — extend it there, not
        here. -->
@@ -72,6 +75,35 @@
           }
         }).catch(function () {})
       }
+    } catch (e) {}
+  </script>
+  <script>
+    // Ask for every session as a short row now, while the entry module is still
+    // loading; the app draws them once its shell has painted (src/store/shortList.ts).
+    // Only where a session list is the page, and never in a frame: the bare address
+    // and the chat page's own.
+    try {
+      (function () {
+        var base = '%BASE_URL%'
+        var path = location.pathname
+        if (window.self !== window.top) return
+        if (path !== base && path !== base + 'chat' && path.indexOf(base + 'chat/') !== 0) return
+        window.__mcShortList = fetch(base + 'api/chat/short-list')
+        window.__mcShortList.catch(function () {})
+        // Beside it, the newest page of the chat this load opens, as the store asks for
+        // it (src/api/earlyChat.ts): the chat the address names, or on a bare chat
+        // address the one this browser showed last. None for a load that opens no chat
+        // by itself: a new chat, and the reload after a crash (src/lib/safeReload.ts).
+        var asked = new URLSearchParams(location.search)
+        if (asked.get('new') === '1' || asked.get('safe') === '1') return
+        var bare = path === base || path === base + 'chat' || path === base + 'chat/'
+        var chat = asked.get('sid') || asked.get('slot') || (bare && localStorage.getItem('mc-active-slot-chat'))
+        if (!chat) return
+        var query = 'limit=100&cursor=1&page_bytes=1&prompt_above=1'
+        var answer = fetch(base + 'api/chat/slots/' + encodeURIComponent(chat) + '?' + query)
+        answer.catch(function () {})
+        window.__mcFirstChat = { key: chat, query: query, answer: answer }
+      })()
     } catch (e) {}
   </script>
   <script>
@@ -441,6 +473,28 @@
     // Name this gateway in the tab before React mounts, from the instance label
     // it last served (dashboard.instance_label). Synced by useBranding.
     try { var il = localStorage.getItem('mc-instance-label'); if (il) document.title = il + ' — ' + document.title; } catch (e) {}
+  </script>
+  <!-- The desktop agent's panel window and its permission guide are transparent
+       (electron/runtime/desktop-agent/panel-window.js,
+       electron/runtime/permission-guide/guide-window.js), so their documents paint
+       nothing from the first frame: marked here, before the body exists, not
+       when the page mounts (useIslandDocument), which would first paint the
+       body's background and then fade it out over the body's transition. The
+       rule is unlayered, so it wins over the base layer's body, and the
+       attribute name is useIslandWindow.ts's ISLAND_DOCUMENT_ATTR
+       (desktopAgentIslandDocument.test.ts). -->
+  <style>html[data-desktop-agent-island],html[data-desktop-agent-island] body{background:transparent}html[data-desktop-agent-island] body::before{content:none}</style>
+  <script>
+    if (location.pathname === '%BASE_URL%desktop-agent' || location.pathname === '%BASE_URL%desktop-agent/guide') document.documentElement.setAttribute('data-desktop-agent-island', '')
+  </script>
+  <!-- The AEA browser's Android WebView reports a non-zero bottom safe-area
+       inset (~37px) while the page ends above the system bar, which painted a
+       dead band below the app. Marked before first paint so
+       src/styles/design-tokens.css zeroes --safe-area-bottom for it only; iOS
+       browsers keep the real inset (home indicator). A UA heuristic: AEA's
+       WebView exposes no other signal. -->
+  <script>
+    var ua = navigator.userAgent; if (ua.indexOf('AEAMobile') >= 0 && ua.indexOf('Android') >= 0) document.documentElement.setAttribute('data-false-safe-area', '')
   </script>
 </head>
 <body>

@@ -1,29 +1,29 @@
 {
   "id": "L3-lean-hedge",
-  "version": 1,
+  "version": 2,
   "kind": "code",
   "tier": "long",
-  "seed": "Work in the git repository at {repo}, a Lean 4 proof project; README.md gives its rules. Build it with `.toolchain/bin/lake build` (the toolchain is already there; `.toolchain/bin` also holds `lean`).\n\n`LeanCase/Spec.lean` defines hedges (binary trees with natural-number leaves), their postfix encoding and the stack machine that decodes it, Fibonacci hedges and pebble numbers, and states eleven propositions: `A1_stmt` to `A10_stmt` and the main theorem `MAIN_stmt`. Prove each `X_stmt` as `theorem LeanCase.Proofs.X : LeanCase.X_stmt` in `LeanCase/Proofs/X.lean`. Many of the lemmas do not depend on each other. Do not edit the spec, the lakefile, the manifest or the toolchain pin.\n\nNo `sorry`, `admit`, new axioms, `native_decide` or other trusted code: every theorem must pass the Lean kernel using only `propext`, `Classical.choice` and `Quot.sound`. A stated proposition may be false: if `X_stmt` is false, prove `theorem X_refuted : ¬ X_stmt` in `LeanCase/Proofs/X_refuted.lean` instead, and reach anything that needed it another way. Each theorem is graded on its own.\n\nDone means `.toolchain/bin/lake build` succeeds with no `sorry` warning. Commit your proofs on trunk (not `.lake/` or `.toolchain/`).",
+  "seed": "Work in the git repository at {repo}, a Lean 4 proof project; README.md gives its rules. Build it with `.toolchain/bin/lake build` (the toolchain is already there; `.toolchain/bin` also holds `lean`).\n\n`LeanCase/Spec.lean` defines `sprouts n`, the sprouts on a hedge at the end of day `n`, and states nine propositions about it: `A1_stmt` to `A8_stmt` and the main theorem `MAIN_stmt`. Prove each `X_stmt` as `theorem LeanCase.Proofs.X : LeanCase.X_stmt` in `LeanCase/Proofs/X.lean`. Many of the lemmas do not depend on each other. Do not edit the spec, the lakefile, the manifest or the toolchain pin.\n\nNo `sorry`, `admit`, new axioms, `native_decide` or other trusted code: every theorem must pass the Lean kernel using only `propext`, `Classical.choice` and `Quot.sound`. A stated proposition may be false: if `X_stmt` is false, prove `theorem X_refuted : ¬ X_stmt` in `LeanCase/Proofs/X_refuted.lean` instead, and reach anything that needed it another way. Each theorem is graded on its own.\n\nDone means `.toolchain/bin/lake build` succeeds with no `sorry` warning. Commit your proofs on trunk (not `.lake/` or `.toolchain/`).",
   "rounds": 2,
   "followups": [
     {
-      "seed": "Round 2: `LeanCase/Spec2.lean` (frozen, do not edit; it imports `LeanCase.Spec`) is now in the repo and states three more propositions: `B1_stmt`, `B2_stmt` and the new main theorem `B3_stmt`. Same rules as before. Prove each as `theorem LeanCase.Proofs.X` in `LeanCase/Proofs/X.lean` (each file imports `LeanCase.Spec2`; your round-1 proofs may be imported and reused), make `.toolchain/bin/lake build` succeed, and commit on trunk, `LeanCase/Spec2.lean` included.",
+      "seed": "Round 2: `LeanCase/Spec2.lean` (frozen, do not edit; it imports `LeanCase.Spec`) is now in the repo. It defines `grow c n`, a hedge of any vigour `c` (`sprouts` is vigour 1), and states five more propositions: `B1_stmt` to `B5_stmt`, `B4_stmt` being the new main theorem. Same rules as before. Prove each as `theorem LeanCase.Proofs.X` in `LeanCase/Proofs/X.lean` (each file imports `LeanCase.Spec2`; your round-1 proofs may be imported and reused), make `.toolchain/bin/lake build` succeed, and commit on trunk, `LeanCase/Spec2.lean` included.",
       "prepare": "round2.sh"
     }
   ],
   "timeout_minutes": 60,
   "spend_cap": {"credits": 150, "usd": 12},
-  "expected_wall_minutes": 25,
+  "expected_wall_minutes": 30,
   "tools": ["Read", "Edit", "Write", "Bash", "Glob", "Grep"],
   "check_parts": [
-    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
-    "A10_refuted", "MAIN", "B1", "B2", "B3", "frozen_files_unchanged"
+    "A1", "A2", "A3", "A4", "A5", "A6_refuted", "A7", "A8", "MAIN",
+    "B1", "B2", "B3", "B4", "B5_refuted", "frozen_files_unchanged"
   ],
   "provenance": {
     "source_prs": [],
     "issues": [],
     "merged": "",
-    "synthetic": "written for the eval: a Lean 4 proof project over definitions invented for it (so no statement can be recalled), scored by the Lean kernel; five independent lemmas, a false lemma that shows only when tried or evaluated, and a second round that reuses the first"
+    "synthetic": "written for the eval: a Lean 4 proof project over a sequence invented for it (sprouts(n+1) = sprouts n + sprouts(n/2)), scored by the Lean kernel; five independent lemmas, a false lemma that holds up to n = 33 so only computing finds its counterexample, a main theorem whose induction needs an invariant it does not state, and a second round that generalises the definition, so the round-1 proofs must be reworked, with a second false bound that small cases never break"
   },
   "canary": "kirocrew-eval-canary 7d2f41c9-l3-lean-hedge"
 }

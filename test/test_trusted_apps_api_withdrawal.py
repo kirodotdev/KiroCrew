@@ -268,6 +268,43 @@ async def test_refused_revoke_does_not_switch_the_app_off(home: Path, tmp_path: 
     assert meta is not None and meta.enabled is True
 
 
+@pytest.mark.asyncio
+async def test_a_revoke_is_refused_while_a_windows_hold_keeps_config_local_unread(
+    home: Path, tmp_path: Path, mock_sel, monkeypatch: pytest.MonkeyPatch
+):
+    # A process holding config.local.json without read sharing past the read retry
+    # hides its grant only until the hold ends. Answering 200 would report a revoke
+    # the overlay undoes, so the revoke is refused, names the file, and stops nothing.
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    _install(tmp_path, _APP, enabled=True)
+    (home / "config.json").write_text(json.dumps({"agent": {"bot_name": "Base"}}), encoding="utf-8")
+    (home / "config.local.json").write_text(
+        json.dumps({"agent": {"apps_trusted": [_APP]}}), encoding="utf-8"
+    )
+    base_before = (home / "config.json").read_bytes()
+    with patch("kiro_crew.dashboard.handlers.security.teardown_app_runtime") as teardown:
+        async with _client() as client:
+            with (
+                monkeypatch.context() as held,
+                read_text_sharing_violation(match="config.local.json", times=10_000),
+            ):
+                held.setattr(platform_compat, "IS_WINDOWS", True)
+                held.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+                resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 409
+            body = await resp.json()
+            assert body["code"] == "config_corrupt"
+            assert "config.local.json" in body["error"]
+
+    teardown.assert_not_called()
+    meta = _read_installed(_APP)
+    assert meta is not None and meta.enabled is True
+    assert (home / "config.json").read_bytes() == base_before
+
+
 def test_uninstall_holds_the_shared_config_lock_across_the_grant_drop(home: Path, tmp_path: Path):
     # REGRESSION: `_drop_trust_grant` is a read-modify-write of config.json, but the
     # uninstall route held only `app_lifecycle_lock(name)` — keyed on the APP, so it

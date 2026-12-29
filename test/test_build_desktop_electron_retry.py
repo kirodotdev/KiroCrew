@@ -75,10 +75,14 @@ def _run(
     """Run a bash snippet with a stubbed ``_eb_invoke`` and the real retry
     function sourced above it. ``sleep`` is a no-op so the real backoff
     (``attempt * 10`` seconds for the network class) doesn't slow the suite.
+    ``sync`` is a no-op too: ``_eb_release_busy_dmg`` flushes before its
+    detach, and a host-wide flush waits on every dirty page of the machine, so
+    on a busy host it alone can outlast the ``timeout`` below.
     """
     script = (
         "set -uo pipefail\n"  # not -e: the harness itself checks $? after the call
         "sleep() { :; }\n"
+        "sync() { :; }\n"
         f"{stub_calls}\n"
         + "".join(f"{_extract_function(name)}\n" for name in functions)
         + f"{harness}"

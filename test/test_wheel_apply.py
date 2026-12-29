@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import update_restart_ready
 from kiro_crew.platform import wheel_apply, wheel_engine
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -756,6 +757,30 @@ class TestOutcomes:
 
         outcome = await _run(apply, monkeypatch)
         assert outcome.status == "failed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reaches", [False, True], ids=["unreached", "reached"])
+    async def test_a_failed_apply_drops_a_staged_note_only_when_a_restart_does_not_reach_it(
+        self, monkeypatch: pytest.MonkeyPatch, reaches: bool
+    ) -> None:
+        """A rebuild points the stable link back at the running tree before it can fail."""
+        monkeypatch.setattr(update_restart_ready, "_current", None)
+        update_restart_ready.mark(update_restart_ready.REASON_STAGED, version="9.9.9")
+        asked: list[str] = []
+
+        def _restart_reaches(version: str) -> bool:
+            asked.append(version)
+            return reaches
+
+        monkeypatch.setattr(wheel_apply, "restart_reaches", _restart_reaches)
+
+        def apply(**_kwargs: object) -> Path:
+            raise wheel_engine.WheelUpdateError("pip install into the shadow venv exited 1")
+
+        outcome = await _run(apply, monkeypatch)
+        assert outcome.status == "failed"
+        assert asked == ["9.9.9"]
+        assert (update_restart_ready.current() is not None) is reaches
 
     @pytest.mark.asyncio
     async def test_the_deadline_starts_at_the_lock_and_stops_the_apply_through_its_cancel(

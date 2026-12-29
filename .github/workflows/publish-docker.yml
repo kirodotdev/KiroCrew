@@ -223,20 +223,6 @@ jobs:
         if: steps.existing.outputs.exists == 'false'
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
-      # Read the pinned kiro-cli version BEFORE the build so it lands in the
-      # dev.kirocrew.kiro-cli.version OCI label -- an auditable record of the
-      # agent runtime a digest carries. The Dockerfile installs the same pin
-      # (packaging/kiro-cli-version), sha256-verified against
-      # packaging/kiro-cli-sha256, and fails if the two disagree.
-      - name: Resolve kiro-cli version
-        if: steps.existing.outputs.exists == 'false' && !inputs.promote
-        id: kirocli
-        run: |
-          set -euo pipefail
-          VERSION_RESOLVED="$(tr -d '[:space:]' < packaging/kiro-cli-version)"
-          echo "Pinned kiro-cli ${VERSION_RESOLVED}"
-          echo "version=${VERSION_RESOLVED}" >> "$GITHUB_OUTPUT"
-
       # Version tag ONLY here — channel aliases move after attestation.
       # provenance:false keeps the pushed manifest a plain two-arch index
       # (no unknown/unknown attestation entries); SLSA provenance is
@@ -255,7 +241,6 @@ jobs:
           build-args: |
             KIROCREW_VERSION=${{ inputs.version }}
             VCS_REF=${{ github.sha }}
-            KIRO_CLI_VERSION=${{ steps.kirocli.outputs.version }}
             SOURCE_REPO_URL=${{ github.server_url }}/${{ github.repository }}
 
       # The digest every subsequent step operates on: fresh build OR the
@@ -369,6 +354,27 @@ jobs:
             exit 1
           fi
 
+      # A fresh build can be a hotfix on an old line (0.17.1-rc.1 after
+      # 0.18.0-rc.2): on hold the version tag is published and the channel
+      # alias stays. Runs on re-runs too, because the promotion check below
+      # needs the answer. Nightly has no tags to compare, so it advances.
+      - name: Check whether the channel alias may move
+        run: |
+          set -euo pipefail
+          # awk drops the ^{} peel refs; an ls-remote failure aborts via pipefail.
+          git ls-remote --tags origin 'refs/tags/v*' \
+            | awk -F/ '$NF !~ /\^\{\}$/ {print $NF}' > "$RUNNER_TEMP/repo-tags.txt"
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${VERSION}" --channel "${CHANNEL}" \
+            --tags-file "$RUNNER_TEMP/repo-tags.txt" --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "hold" ]; then
+            echo "ALIAS_HELD=true" >> "$GITHUB_ENV"
+            echo "::notice::A newer ${CHANNEL} release is already tagged; the ${CHANNEL} image alias is NOT moved (hotfix on an old line). The version tag is published."
+          elif [ "$VERDICT" != "advance" ]; then
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
+
       # FRESH BUILDS ONLY: re-running an OLD workflow (e.g. re-running the
       # v0.1.0 publish after v0.1.1 shipped) hits the existing-tag path and
       # would otherwise repoint nightly/stable/latest BACKWARD to the stale
@@ -385,6 +391,10 @@ jobs:
           set -euo pipefail
           IMAGE="${{ steps.image.outputs.name }}"
           DIGEST="${{ steps.digest.outputs.value }}"
+          echo "DIGEST=${DIGEST}" >> "$GITHUB_ENV"
+          if [ "${ALIAS_HELD:-}" = "true" ]; then
+            exit 0
+          fi
           # imagetools create points a new tag at an existing manifest by
           # digest — no rebuild, no byte movement, works for multi-arch
           # indexes. Alias written AFTER the version tag + attestation.
@@ -392,7 +402,6 @@ jobs:
           if [ "${CHANNEL}" = "stable" ]; then
             docker buildx imagetools create -t "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
           fi
-          echo "DIGEST=${DIGEST}" >> "$GITHUB_ENV"
 
       - name: Reconcile aliases (re-run)
         if: steps.existing.outputs.exists == 'true'
@@ -423,23 +432,28 @@ jobs:
       # the manifest-recorded digest. This final-state check also catches an
       # interrupted first promotion where the immutable version tag was written
       # but the stable alias was not: the re-run must fail visibly rather than
-      # report success with stale channel state.
+      # report success with stale channel state. When a newer release holds the
+      # alias, the version tag is the one that must resolve to the digest.
       - name: Verify promoted stable alias reconciliation
         if: inputs.promote
         run: |
           set -euo pipefail
           IMAGE="${{ steps.image.outputs.name }}"
           EXPECTED_DIGEST="$PROMOTE_DIGEST"
-          if ! INSPECT_OUT=$(docker buildx imagetools inspect "${IMAGE}:stable" --format '{{json .Manifest.Digest}}' 2>&1); then
-            echo "::error::Could not resolve promoted stable alias ${IMAGE}:stable: ${INSPECT_OUT}"
+          TAG=stable
+          if [ "${ALIAS_HELD:-}" = "true" ]; then
+            TAG="$VERSION"
+          fi
+          if ! INSPECT_OUT=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}' 2>&1); then
+            echo "::error::Could not resolve promoted tag ${IMAGE}:${TAG}: ${INSPECT_OUT}"
             exit 1
           fi
           STABLE_DIGEST=$(echo "$INSPECT_OUT" | tr -d '"')
           if [ "$STABLE_DIGEST" != "$EXPECTED_DIGEST" ]; then
-            echo "::error::Promoted stable alias resolves to ${STABLE_DIGEST}, expected recorded digest ${EXPECTED_DIGEST}. The promotion is incomplete."
+            echo "::error::Promoted tag ${TAG} resolves to ${STABLE_DIGEST}, expected recorded digest ${EXPECTED_DIGEST}. The promotion is incomplete."
             exit 1
           fi
-          echo "Promoted stable alias reconciled to recorded digest ${EXPECTED_DIGEST}."
+          echo "Promoted tag ${TAG} reconciled to recorded digest ${EXPECTED_DIGEST}."
 
       # Insider carries the newest of its RCs and stable, as the CDN lanes'
       # "Mirror stable feed to insider" steps do. The insider feed guard counts
@@ -491,22 +505,29 @@ jobs:
           echo "Anonymous pull OK — package is public."
 
       - name: Summary
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          EXISTS: ${{ steps.existing.outputs.exists }}
+          PUBLIC_ACCESS: ${{ inputs.require_public_access }}
         run: |
           {
             echo "## Publish Docker (${CHANNEL})"
-            echo "- Image: \`${{ steps.image.outputs.name }}:${VERSION}\`"
+            echo "- Image: \`${IMAGE}:${VERSION}\`"
             echo "- Digest: \`${DIGEST}\`"
-            echo "- Channel alias: \`${{ steps.image.outputs.name }}:${CHANNEL}\`"
+            echo "- Channel alias: \`${IMAGE}:${CHANNEL}\`"
             if [ "${CHANNEL}" = "stable" ]; then
-              echo "- Latest alias: \`${{ steps.image.outputs.name }}:latest\`"
+              echo "- Latest alias: \`${IMAGE}:latest\`"
             fi
-            if [ "${{ steps.existing.outputs.exists }}" = "true" ]; then
+            if [ "${EXISTS}" = "true" ]; then
               echo "- Note: version tag already existed (job re-run) — build skipped, provenance verified, channel alias NOT moved."
             fi
-            if [ "${{ inputs.require_public_access }}" = "true" ]; then
+            if [ "${ALIAS_HELD:-}" = "true" ]; then
+              echo "- Note: a newer ${CHANNEL} release is already tagged — channel alias NOT moved."
+            fi
+            if [ "${PUBLIC_ACCESS}" = "true" ]; then
               echo "- Registry access: public (anonymous pull verified)"
             else
               echo "- Registry access: private (authenticate to GHCR before pulling)"
             fi
-            echo "- Run: \`docker run -d -p 127.0.0.1:5476:5476 -v kirocrew-home:/home/kirocrew ${{ steps.image.outputs.name }}:${CHANNEL}\`"
+            echo "- Run: \`docker run -d -p 127.0.0.1:5476:5476 -v kirocrew-home:/home/kirocrew ${IMAGE}:${CHANNEL}\`"
           } >> "$GITHUB_STEP_SUMMARY"

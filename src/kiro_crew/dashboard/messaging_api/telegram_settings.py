@@ -33,6 +33,8 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -49,6 +51,7 @@ async def _validate_telegram_token(token: str) -> str | None:
     """
     import aiohttp  # noqa: F811
 
+    from kiro_crew.http_proxy import proxy_for_url
     from kiro_crew.telegram.client import _api_base, _resolve_proxy, _url_is_loopback
 
     timeout = aiohttp.ClientTimeout(total=_TOKEN_VERIFY_TIMEOUT)
@@ -58,9 +61,14 @@ async def _validate_telegram_token(token: str) -> str | None:
     # never target a different host than the live channel; unset falls back to
     # the public host.
     verify_url = _api_base().format(token=token, method="getMe")
-    # The client's forward-proxy rule (``_proxy_for``): the env proxy, except
-    # that a loopback base never leaves the machine.
-    proxy = None if _url_is_loopback(verify_url) else _resolve_proxy()
+    # The client's forward-proxy rule (``_proxy_for``): the channel's proxy, except
+    # that a loopback base never leaves the machine and a ``NO_PROXY`` host is
+    # reached directly. Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = (
+        None
+        if _url_is_loopback(verify_url)
+        else proxy_for_url(await asyncio.to_thread(_resolve_proxy), verify_url)
+    )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         # verify_url carries the bot token; refuse a proxy redirect to a
         # plaintext http:// Location rather than follow it off-box, matching the
@@ -87,15 +95,9 @@ async def api_telegram_config_get(request: web.Request) -> web.Response:
         return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_TELEGRAM_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     token = creds.get(CRED_TELEGRAM_BOT_TOKEN, "") or cfg.telegram.bot_token
     tg = cfg.telegram
     state: DashboardState = request.app["state"]
@@ -186,6 +188,13 @@ async def _telegram_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "telegram.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with
@@ -420,6 +429,11 @@ async def _telegram_config_save_locked(request: web.Request) -> web.Response:
                 await cfg_write.commit()
             except ConfigReadError:
                 return _deny("config.json is corrupt", status=500)
+            except OSError:
+                # Full disk, read-only storage: the atomic write left the file as
+                # it was, so this is a refusal the caller can report and retry.
+                logger.warning("telegram config save: config.json write failed", exc_info=True)
+                return _deny("failed to write config file", status=500, code="config_write_failed")
         if env_updates:
             # A failed .env write undoes the config commit above, so a refused
             # save changes nothing (see _write_env_or_roll_back).

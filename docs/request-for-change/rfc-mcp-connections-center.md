@@ -1,6 +1,6 @@
 ---
 title: MCP Connections Center — credentials, last error and fix hints, and a curated list on the MCP Servers tab
-status: accepted
+status: partial
 author: RohanK6
 created: 2026-11-19
 last-audited: 2026-11-24
@@ -17,7 +17,8 @@ superseded-by: []
 - Status: accepted. Maintainer bolichen97 (Bolin Chen) accepted it in full on
   2026-11-25 in [the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/39645#pullrequestreview-6063857798), stage 2b
   included; the implementation PRs still go through the usual security review.
-  Nothing built; this document changes no code. It is the
+  Stage 3 (the last error and a fix hint on each row) is built; stages 2a,
+  2b and 4 are not. It is the
   request-for-change that the automated triage note on
   [#38054](https://github.com/kirodotdev/KiroCrew/issues/38054) points to; that
   note also says the issue is not on the current plan, and no maintainer has
@@ -44,10 +45,11 @@ from and who may resolve it.
 
 Every claim below was checked at `3d36b459fd`.
 
-- **Keys are named, not entered.** `McpBrowserModal` lists a discovered
-  server's required env names after install
-  (`website/src/components/McpBrowserModal.tsx`, `requiredEnv`). It has no
-  field to type a value, so the person edits a config file by hand.
+- **Keys are named, not entered.** The add dialog of that commit lists a
+  discovered server's required env names after install (`requiredEnv`). It has no
+  field to type a value, so the person edits a config file by hand. The dialog
+  that replaced it (`website/src/pages/overview/McpAddServerDialog.tsx`) asks for
+  the values.
 - **The vault and its write route exist.** `SecretVault`
   (`src/kiro_crew/secrets/vault.py`) is an encrypted per-entry store.
   `POST /api/secrets` writes it, and its handler `api_secrets_set` is
@@ -111,7 +113,7 @@ Every claim below was checked at `3d36b459fd`.
   hint.
 - **The popular list is eight bundled rows, in file order.** The Add Server modal shows the
   `mcp_servers` rows of `src/kiro_crew/data/discovery_featured.json` when the
-  search is empty (the `featured: true` query in `McpBrowserModal.tsx`, and
+  search is empty (the `featured: true` query, now in `McpBrowse.tsx`, and
   `_featured_results` in `src/kiro_crew/dashboard/handlers/mcp_discover.py`). The rows carry
   `id`, `name`, `provider`, `title`, `description`, `repo_url` and `methods`.
   `featured_entries` in `src/kiro_crew/discovery_featured.py` returns them in

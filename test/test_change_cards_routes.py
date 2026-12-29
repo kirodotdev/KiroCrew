@@ -701,6 +701,43 @@ def test_find_setting_finds_the_pinned_memory_switch_on_the_memory_tab():
     assert entry["route"].startswith("/settings/memory?focus=settings&")
 
 
+def test_find_setting_reads_pinned_memory_off_on_a_half_read_config():
+    # The agent offers only a change current_value lacks, so it must see the mode the
+    # runtime applies: off beside an unparseable overlay, not the stored enforce.
+    from kiro_crew.config.paths import config_dir
+
+    home = config_dir()
+    (home / "config.json").write_text(
+        json.dumps({"memory": {"pinned_memory": "enforce"}}), encoding="utf-8"
+    )
+    target = cards.resolve_setting({"path": "memory.pinned_memory"})
+    assert cards.read_setting_value(target) == "enforce"
+    (home / "config.local.json").write_text("{not json", encoding="utf-8")
+    assert cards.read_setting_value(target) == "off"
+    assert cards.find_settings("pinned memory")[0]["current_value"] == "off"
+
+
+def test_find_setting_finds_the_repeated_failures_note_on_the_failures_tab():
+    rows = cards.find_settings("repeated failures")
+    assert rows and rows[0]["setting_id"] == "memory.weekly-note-in-the-bell"
+    assert rows[0]["tab"] == "memory"
+    entry = next(
+        e for e in cards.settings_registry() if e["id"] == "memory.weekly-note-in-the-bell"
+    )
+    assert entry["configKey"] == "memory.repeated_failures_notice"
+    # The link opens the Memory page's Failures tab, where the switch sits.
+    assert entry["route"].startswith("/settings/memory?focus=failures&")
+
+
+def test_find_setting_finds_the_strands_model_on_the_agent_harness_tab():
+    rows = cards.find_settings("strands model")
+    assert rows and rows[0]["setting_id"] == "agent.model-strands"
+    assert rows[0]["tab"] == "agent"
+    entry = next(e for e in cards.settings_registry() if e["id"] == "agent.model-strands")
+    assert entry["configKey"] == "agent.strands_model"
+    assert entry["route"] == "/settings/agent?highlight=key%3Aagent.strands_model"
+
+
 def test_find_setting_keeps_tip_text_apart_from_row_text(monkeypatch):
     """A row's tip prose comes back as `hint`, never inside `description`, so
     the agent quotes only what the row shows as on-row text."""

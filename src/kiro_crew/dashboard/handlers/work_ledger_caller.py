@@ -1,9 +1,9 @@
 """Who is calling the work ledger, and which ledger that makes it.
 
-The entry gate every route passes: the internal-secret principal, the session
-recognition and restricted-mode refusals, the channel containment and its owner-DM
-exemption (re-checked after a read), the fold to the ledger spelling, and the caller's
-own binding or conductor record.
+The entry gate every route passes: the internal-secret principal, the attested
+session key of a TCP caller, the session recognition and restricted-mode refusals, the
+channel containment and its owner-DM exemption (re-checked after a read), the fold to the
+ledger spelling, and the caller's own binding or conductor record.
 
 Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
 import and patch; this module never imports it.
@@ -55,7 +55,8 @@ def _refuse_non_internal(request: web.Request, operation: str) -> web.Response |
         # the authenticated principal, so without this check a cookie-authed
         # loopback caller could name ANOTHER session's key and read or write its
         # ledger. The unix-socket peer check that makes the header unforgeable for
-        # MCP callers does not run on TCP loopback.
+        # MCP callers does not run on TCP loopback; :func:`_refuse_unattested` asks
+        # an internal TCP caller for its session token instead.
         #
         # Costs nothing reachable: all four routes are MCP-only by design (the
         # ``handlers.work_ledger`` docstring says so, and no browser code calls them). A future Crew
@@ -77,18 +78,44 @@ def _refuse_non_internal(request: web.Request, operation: str) -> web.Response |
     return None
 
 
+def _refuse_unattested(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal for an internal TCP caller whose declared key nothing attests, else ``None``.
+
+    :func:`_caller_key`'s second gate, run beside :func:`_refuse_non_internal`
+    before ``session_control_replay.once`` too. ``token_auth`` marks exactly the
+    requests it logs as "would refuse": the internal secret over loopback TCP (not
+    the Unix socket, not an agent-socket grant) with an ``X-Session-Key`` other than
+    ``dashboard:ui`` that no verified ``X-Session-Token`` binds. Refused in either
+    ``dashboard.unattested_session_keys`` mode, and before recognition, so the
+    answer says nothing about whether the key names a live session.
+    """
+    if request.get("unattested_session_key") is not True:
+        return None
+    _audit(
+        request.headers.get("X-Session-Key", ""),
+        operation,
+        "denied",
+        resources="unattested_session_block",
+        error="session_unattested",
+    )
+    return _refuse_403("session_unattested", "caller session is not attested")
+
+
 async def _caller_key(
     request: web.Request, operation: str
 ) -> tuple[str, None] | tuple[None, web.Response]:
     """Vet the calling session and fold its key to the ledger spelling.
 
     Returns ``(key, None)`` or ``(None, refusal)``. Identical in shape and in
-    reasoning to ``session_ledger._resolve_ledger_key``: the recognition gate
-    decides whether this key names a session at all, and the fold is the lossless
+    reasoning to ``session_ledger._resolve_ledger_key``: an unattested TCP key is
+    refused first, the recognition gate decides whether this key names a session
+    at all, and the fold is the lossless
     dashboard-prefix strip so one session's two legitimate spellings reach one
     record while two distinct channel keys can never collide.
     """
     internal = _refuse_non_internal(request, operation)
+    if internal is None:
+        internal = _refuse_unattested(request, operation)
     if internal is not None:
         return None, internal
     state: DashboardState = request.app["state"]

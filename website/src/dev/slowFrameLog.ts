@@ -20,6 +20,7 @@
  */
 
 import { LOCKED_DEBUG_TOOLS, controlLocked } from '../utils/editionLocks'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const ENABLED_KEY = 'mc-slow-frame-log'
 const ENABLED_EVENT = 'mc-slow-frame-log-changed'
@@ -256,6 +257,7 @@ export function __resetSlowFrameLogForTests(): void {
   listeners.clear()
   snapshot = null
 }
+registerModuleStateReset(__resetSlowFrameLogForTests)
 
 if (typeof window !== 'undefined') {
   setSlowFrameLogEnabled(readFlag())

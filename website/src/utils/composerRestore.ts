@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { loadDrafts, mergeIntoDraft, putFirstInDraft, saveDrafts, setDraft } from './chatDrafts'
 import { hasPaneListener, mergePaneDraft } from './chatPaneDrafts'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Where text goes in a composer that already holds a draft: after it, or in
  *  front of it (a token that only works at the start of a message). */
@@ -24,6 +25,9 @@ export function registerMainComposer(target: MainComposer): () => void {
   mainComposers.add(target)
   return () => { mainComposers.delete(target) }
 }
+
+/** Whether a main chat composer is mounted, and so owns the stored drafts. */
+export function hasMainComposer(): boolean { return mainComposers.size > 0 }
 
 /** Text no composer showed and no stored draft took, per chat, until a composer
  *  showing that chat takes it with `takeHeldText`. In memory only: the last
@@ -49,6 +53,7 @@ export function useHeldText(slot: string | null | undefined): string | undefined
 
 export function __heldTextForTests(): Record<string, string> { return Object.fromEntries(held) }
 export function __resetHeldTextForTests(): void { held.clear() }
+registerModuleStateReset(__resetHeldTextForTests)
 
 /** Hold `text` for `slot` until a composer showing it takes it (after any text held before). */
 export function holdForComposer(slot: string, text: string): void {

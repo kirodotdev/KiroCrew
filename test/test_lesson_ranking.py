@@ -508,3 +508,56 @@ class TestImportedLessonShapes:
 
         assert shown(block) == [TABS]
         assert "omitted" not in block
+
+
+class TestRowCjkPartsMemo:
+    """A lesson with a negative clause carries a non-ASCII separator in its rendered text."""
+
+    RULES = (
+        "Zorblax routing uses staged gateways",
+        "Quenthil caches expire after midnight",
+        "Vorpelt queues drain in batches",
+    )
+
+    def _seed(self, store: VectorMemoryStore) -> None:
+        for rule in self.RULES:
+            store.write_lesson(rule, negative=f"Never skip the {rule.split()[0]} check")
+
+    def test_second_ranking_does_not_rescan_unchanged_rows(
+        self, store: VectorMemoryStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each row's CJK parts are derived once, not once per ranking."""
+        from kiro_crew.vector_memory_runtime import lessons
+
+        self._seed(store)
+        real = lessons.cjk_parts
+        scanned: list[str] = []
+
+        def counting(text: str) -> set[str]:
+            if "check" in text:
+                scanned.append(text)
+            return real(text)
+
+        monkeypatch.setattr(lessons, "cjk_parts", counting)
+
+        first = store.get_lessons_context(query_text="zorblax gateways")
+        scanned.clear()
+        second = store.get_lessons_context(query_text="zorblax gateways")
+
+        assert second == first
+        assert scanned == []
+        assert shown(second)[0].startswith(self.RULES[0])
+
+    def test_cjk_row_still_matches_a_cjk_request_on_a_repeat_read(
+        self, store: VectorMemoryStore
+    ) -> None:
+        """The memoised parts keep a CJK lesson reachable by a CJK request."""
+        store.write_lesson("部署前必须运行数据库迁移", negative="不要跳过迁移")
+        for rule in self.RULES:
+            store.write_lesson(rule)
+
+        first = store.get_lessons_context(query_text="数据库")
+        second = store.get_lessons_context(query_text="数据库")
+
+        assert shown(second)[0].startswith("部署前必须运行数据库迁移")
+        assert second == first

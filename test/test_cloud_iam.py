@@ -724,8 +724,13 @@ _ROLE_MGMT_VERBS = (
 #    root-path prefix, which stays so pre-path stacks can still be destroyed.
 #  * CreateRole accepts exactly two boundary names, and the launcher may read
 #    (never create) the opt-in kirocrew-ec2-kms-boundary.
+_SESSION_ARN = "arn:aws:ssm:*:*:session/*"
 EXPECTED_PERMISSION_DELTA_REMOVED = {
     *(("Allow", a, "Resource", "*", "null") for a in _EC2_DESCRIBES_REPLACED),
+    # Neither StartSession nor SendCommand authorizes a session resource.
+    ("Allow", "ssm:StartSession", "Resource", _SESSION_ARN, "null"),
+    ("Allow", "ssm:SendCommand", "Resource", _SESSION_ARN, "null"),
+    ("Deny", "ssm:StartSession", "NotResource", _SESSION_ARN, "null"),
     ("Allow", "iam:CreateRole", "Resource", _ROOT_ROLE, _BOUNDARY_COND),
     ("Allow", "iam:PutRolePolicy", "Resource", _ROOT_ROLE, _TAG_COND),
     ("Allow", "iam:TagRole", "Resource", _ROOT_ROLE, _TAG_COND),
@@ -746,6 +751,9 @@ EXPECTED_PERMISSION_DELTA_REMOVED = {
     ),
 }
 EXPECTED_PERMISSION_DELTA_ADDED = {
+    # The Lightsail lane's hosts are exempt from the session Deny (its own policy
+    # grants the session); every document but the port-forward one stays denied.
+    ("Deny", "ssm:StartSession", "NotResource", "arn:aws:ssm:*:*:managed-instance/*", "null"),
     ("Allow", "ec2:RevokeSecurityGroupEgress", "Resource", "*", _TAG_COND),
     ("Allow", "ec2:Describe*", "Resource", "*", "null"),
     ("Allow", "ssm:DescribeAssociation", "Resource", "*", "null"),
@@ -781,6 +789,19 @@ EXPECTED_PERMISSION_DELTA_ADDED = {
 
 
 class TestReachabilityCheck:
+    def test_without_service_reads_only_the_identity_is_read(self, monkeypatch):
+        """A lane whose policy grants no EC2 or CloudFormation read makes none."""
+        calls: list = []
+
+        def run(args, *a, **k):
+            calls.append(args[:2])
+            return 0, '{"Account": "000000000000", "Arn": "arn"}', ""
+
+        monkeypatch.setattr(aws, "run_aws", run)
+        r = iam.reachability_check("dev", "us-east-1", service_reads=False)
+        assert r["reachable"] is True and r["account"] == "000000000000"
+        assert calls == [["sts", "get-caller-identity"]] and r["denied_reads"] == []
+
     def test_profile_unresolved(self, monkeypatch):
         monkeypatch.setattr(
             aws, "run_aws", lambda *a, **k: (255, "", "Unable to locate credentials")
@@ -895,6 +916,87 @@ class TestReachabilityCheck:
         monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
         r = iam.reachability_check("demo")
         assert r["credential_helper_missing"] == ""
+        assert "did not resolve" in r["note"]
+
+    _NO_CLI = "sandbox: FATAL — cannot exec aws (No such file or directory)"
+    _NO_PROFILE = "aws: [ERROR]: The config profile (kirocrew-test) could not be found"
+    _BAD_TOKEN = (
+        "aws: [ERROR]: An error occurred (InvalidClientTokenId) when calling the "
+        "GetCallerIdentity operation: The security token included in the request is invalid"
+    )
+
+    @pytest.mark.parametrize(
+        "rc, err",
+        [
+            (255, _NO_CLI),
+            (127, "aws CLI not found — install it (https://example.test/install), then retry"),
+        ],
+        ids=["sandbox-cannot-exec", "spawn-failed"],
+    )
+    def test_a_missing_cli_says_so_and_does_not_send_the_user_to_the_cli(
+        self, monkeypatch, rc, err
+    ):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (rc, "", err))
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        r = iam.reachability_check("kirocrew-test", "us-east-1")
+        assert r["cause"] == "cli_missing"
+        assert "AWS CLI is not installed" in r["note"]
+        assert aws.AWS_CLI_INSTALL_URL in r["note"]
+        assert "aws configure" not in r["note"]
+        assert r["detail"] == err.strip()
+
+    def test_an_unknown_profile_is_named_with_its_own_fix(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", self._NO_PROFILE))
+        r = iam.reachability_check("kirocrew-test", "us-east-1")
+        assert r["cause"] == "profile_not_found"
+        assert r["profile_missing"] == "kirocrew-test"
+        assert "no AWS profile named kirocrew-test" in r["note"]
+        assert "aws configure sso --profile kirocrew-test" in r["note"]
+
+    def test_a_region_that_rejects_working_credentials_names_both_causes(self, monkeypatch):
+        calls = []
+
+        def fake_run(args, profile="", region="", **_kw):
+            calls.append((args[0], region))
+            if region == "us-east-1":
+                return 0, json.dumps({"Account": "123"}), ""
+            return 255, "", self._BAD_TOKEN
+
+        monkeypatch.setattr(aws, "run_aws", fake_run)
+        r = iam.reachability_check("kirocrew-test", "af-south-1")
+        assert r["cause"] == "region_rejects_credentials"
+        assert "Region af-south-1 rejected these credentials" in r["note"]
+        # A success in us-east-1 does not prove the Region is disabled: name both causes.
+        assert "af-south-1 is not enabled" in r["note"]
+        assert "valid only in Regions enabled by default" in r["note"]
+        assert "InvalidClientTokenId" in r["detail"]
+        assert calls == [("sts", "af-south-1"), ("sts", "us-east-1")]
+
+    @pytest.mark.parametrize("region", ["us-east-1", ""])
+    def test_invalid_token_stays_a_credentials_failure_when_no_other_region_is_tried(
+        self, monkeypatch, region
+    ):
+        calls = []
+
+        def fake_run(args, profile="", region="", **_kw):
+            calls.append(region)
+            return 255, "", self._BAD_TOKEN
+
+        monkeypatch.setattr(aws, "run_aws", fake_run)
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        r = iam.reachability_check("work", region)
+        assert r["cause"] == ""
+        assert "did not resolve" in r["note"]
+        assert calls == [region]
+
+    def test_invalid_token_in_every_region_stays_a_credentials_failure(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", self._BAD_TOKEN))
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        r = iam.reachability_check("work", "af-south-1")
+        assert r["cause"] == ""
         assert "did not resolve" in r["note"]
 
     def test_all_reachable(self, monkeypatch):
@@ -1115,8 +1217,8 @@ class TestFargateSessionGrants:
     def test_the_inverted_deny_names_only_this_lane_resources(self):
         """ALLOW direction: a legitimate port-forward cannot be caught by this Deny.
 
-        Every resource a real port-forward presents (the document, the EC2 or Fargate
-        target, the session) is exempt, whichever subset IAM evaluates.
+        Every resource a real port-forward presents (the document, the EC2, Fargate or
+        hybrid-node target) is exempt, whichever subset IAM evaluates.
         """
         statement = self._by_sid("DenyStartSessionOutsideTheLane")
         assert statement["Effect"] == "Deny"
@@ -1126,9 +1228,23 @@ class TestFargateSessionGrants:
             "arn:aws:ssm:*::document/AWS-StartPortForwardingSession",
             "arn:aws:ec2:*:*:instance/*",
             "arn:aws:ecs:*:*:task/kirocrew-crew-*/*",
-            "arn:aws:ssm:*:*:session/*",
+            "arn:aws:ssm:*:*:managed-instance/*",
         }, statement["NotResource"]
         assert len(statement["NotResource"]) == 4, "a duplicate would pass the set check"
+        assert statement["NotResource"] == list(iam.START_SESSION_TARGETS)
+
+    def test_no_statement_names_a_session_arn(self):
+        """``StartSession`` and ``SendCommand`` authorize no session resource.
+
+        The Service Authorization Reference lists a document, an instance, a managed
+        instance and a task for ``StartSession``, and a bucket, a document, an instance and
+        a managed instance for ``SendCommand``. A session ARN in either statement is dead
+        weight in a policy kept under IAM's size cap.
+        """
+        for statement in self._statements():
+            listed = statement.get("Resource", statement.get("NotResource"))
+            listed = listed if isinstance(listed, list) else [listed]
+            assert "arn:aws:ssm:*:*:session/*" not in listed, statement["Sid"]
 
     def test_every_start_session_allow_resource_is_exempt_from_the_deny(self):
         """The lane cannot be broken by an Allow the Deny does not exempt.

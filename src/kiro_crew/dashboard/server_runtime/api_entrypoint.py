@@ -10,7 +10,6 @@ import asyncio
 import os
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -34,20 +33,25 @@ if TYPE_CHECKING:
         _arm_secondary_listener_guard,
         _dispatch_healthy_boot_marker,
         _export_bound_port,
+        _export_reserved_bind_evidence,
         _install_api_middlewares,
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_driver_removal,
+        _kick_kiro_cli_carry_over,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
         _kick_pinned_order_load,
+        _kick_ready_records,
         _kick_session_search_index,
         _kick_workflow_initialization,
+        _load_dashboard_records,
+        _load_notifications,
         _make_csrf_middleware,
         _make_deny_audit_middleware,
         _make_host_validation_middleware,
         _note_listener_sidecar,
-        _precompute_telemetry,
         _reconcile_listener_publication,
         _register_browser_harness_lifecycle,
         _register_config_watch,
@@ -61,11 +65,11 @@ if TYPE_CHECKING:
         _register_stt_hooks,
         _register_unix_socket_cleanup,
         _register_workflow_lifecycle,
+        _reserve_dashboard_port,
         _resolve_tailnet_trust,
         _resolved_bound_host,
         _resolved_bound_port,
         _start_secondary_loopback_site,
-        _start_site,
         _start_unix_site,
         _tailnet_origin_enabled,
         _write_instance_credentials,
@@ -77,7 +81,6 @@ if TYPE_CHECKING:
         handlers,
         install_acquire_identity_check,
         logger,
-        record_boot_to_ready,
         register_skill_read_observer,
         set_global_hook_store,
         subprocess_executor,
@@ -105,6 +108,8 @@ async def start_api_server(
     conversation_log: Any = None,
     schedule_memory_preparation: "Callable[[], asyncio.Task[None] | None] | None" = None,
     context_builder: ContextBuilder | None = None,
+    gateway_approval_mode: str = "",  # --approval, else agent.approval_mode
+    on_serving: "Callable[[web.AppRunner, DashboardState, int], None] | None" = None,
 ) -> tuple[web.AppRunner, DashboardState]:
     """Start a minimal API-only server for MCP tool transport (no UI).
 
@@ -116,6 +121,8 @@ async def start_api_server(
     ``X-Internal-Secret`` machine-to-machine handshake, and state-changing
     requests are guarded against DNS-rebinding (Host) and cross-site browsers
     (Origin). Every in-repo caller (mcp-core, cron) already sends the secret.
+
+    *on_serving* is ``start_dashboard``'s.
     """
     if task_runner is not None:
         task_runner.defer_workflow_attachment()
@@ -135,7 +142,11 @@ async def start_api_server(
         # position and every click on it was honoured, however stale.
         conversation_log=conversation_log,
         context_builder=context_builder,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
+    # Before the runner serves a request: a workflow start the model asks for reads it.
+    state.gateway_approval_mode = gateway_approval_mode
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
     from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
@@ -183,13 +194,10 @@ async def start_api_server(
     # whichever thread happens to arrive first.
     state.bind_serving_loop(asyncio.get_running_loop())
     crewmate_feed.start(state)  # the goal and waiting folds a crewmate's page reads
-    # Voice settings live in slack/handler's module state and are otherwise
-    # loaded only on the Slack startup path (set_orch_cfg) — without this a
-    # dashboard-only gateway (no Slack tokens) resets TTS to defaults on
-    # every restart (see load_voice_reply_config).
-    from kiro_crew.slack.handler import load_voice_reply_config
+    # The hosts apps launched are removed once their lifetime passes in this mode too.
+    from kiro_crew.dashboard import cloud_app_hosts_sweep
 
-    await asyncio.to_thread(load_voice_reply_config)
+    cloud_app_hosts_sweep.start(state)
     # LTS build only: no kiro sign-in, no Crew. Checked here, still before
     # the bind, on the one LTS sign-in (Crew's vault sign-in) that
     # the rules fetch read. A plain store read, so a repeat costs nothing. A
@@ -243,16 +251,7 @@ async def start_api_server(
     # returning users. Fire-and-forget — a warm-up is never a boot dependency,
     # and the task is cancelled by the service's shutdown hook.
     app["kiro_prerequisite_service"].warm_up()
-    state.load_folders()
-    # Off-loop: a large cron_folders.json would otherwise block the event
-    # loop with synchronous file I/O + JSON parsing during startup.
-    await asyncio.to_thread(state.load_cron_folders)
-    # Off-loop: a large chat_pins.json must not block the event loop at startup.
-    await asyncio.to_thread(state.load_chat_pins)
-    # Off-loop: load_tags runs a synchronous save_tags() during load (status
-    # back-fill / seed) which fsyncs on the event loop; a large tags.json —
-    # including preserved-but-malformed rows — must not stall startup.
-    await asyncio.to_thread(state.load_tags)
+    await _load_dashboard_records(state)
     # A gateway with no dashboard keeps YOLO across an exit the user did not choose
     # too, and records its own grant transitions, so a grant it ends is not restored
     # by a later boot (``kept_yolo``). Fire-and-forget, off the boot path: an owner's
@@ -264,8 +263,6 @@ async def start_api_server(
         asyncio.to_thread(kept_yolo.restore_at_boot)
     )
     app["port"] = port
-
-    _precompute_telemetry(state)
 
     # ── Auth parity with start_dashboard ─────────────────────────────────────
     # The MCP route surface is identical to the dashboard's, so the middleware
@@ -376,6 +373,15 @@ async def start_api_server(
         tailnet_direct_listener.prepare_access_set(_cfg)
         lifecycle.install(app)
         start_shared_crew_maintenance = lifecycle.install_lifecycle(app)
+    # What only the Crew's owner may do, as on the dashboard (shared_crew.teammate_rules).
+    from kiro_crew.shared_crew import teammate_gate
+
+    teammate_gate.install(app)
+    # The scope refusals it is still counting are written on every planned exit, as on
+    # the dashboard, whose ``routes.system`` installs it beside the token exchange.
+    from kiro_crew.dashboard import app_token_denials
+
+    app_token_denials.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often
@@ -409,10 +415,10 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
-    # The computer-use driver child stops with the gateway and before a restart.
-    from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+    # Computer Use's driver child and private desktop stop with the gateway.
+    from kiro_crew.computer_use import lifecycle_hooks as _cu_lifecycle_hooks
 
-    _cu_driver_lifecycle.register(app)
+    _cu_lifecycle_hooks.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
     # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
@@ -422,8 +428,7 @@ async def start_api_server(
 
     # Unix-socket cleanup hook — same holder pattern as start_dashboard,
     # registered before runner.setup freezes the signal lists.
-    _unix_socket_holder: dict[str, Path | None] = {"path": None}
-    _register_unix_socket_cleanup(app, _unix_socket_holder)
+    _register_unix_socket_cleanup(app, {"path": None})
 
     # Hardened runner: same slowloris / CWE-400 mitigation as start_dashboard,
     # plus the raised max_field_size (see start_dashboard for the cookie-jar
@@ -436,8 +441,19 @@ async def start_api_server(
     # documented `gateway --slack-only` container path would silently bind
     # loopback and be unreachable through a published Docker port.
     bind_addr = state._bind_asked = bind_address_for(local_only)
-    site = web.TCPSite(runner, bind_addr, port)
-    await _start_site(site, port)
+    # Same reserved socket as start_dashboard: on Windows it holds the port
+    # exclusively, so no other process can bind 127.0.0.1 on it beside a
+    # widened bind.
+    _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    # Same bind evidence as start_dashboard: a `::1` bind exports
+    # KIROCREW_BOUND_HOST, which children need to dial the family this socket holds.
+    _export_reserved_bind_evidence(_api_sock)
+    try:
+        site = web.SockSite(runner, _api_sock)
+        await site.start()
+    except BaseException:
+        _api_sock.close()
+        raise
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
@@ -461,9 +477,13 @@ async def start_api_server(
     _bound_port = _resolved_bound_port(runner, port)
     # Parity with start_dashboard: announced to the MCP gateway daemon.
     state._listener_bound_port = _bound_port
+    # Before the credential below: a stop from here on must find what to withdraw.
+    if on_serving is not None:
+        on_serving(runner, state, _bound_port)
     # Additional kernel-verifiable transport for the internal API (parity with
-    # start_dashboard; POSIX only, degrades to TCP-only on any failure).
-    _unix_socket_holder["path"] = await _start_unix_site(runner, _bound_port)
+    # start_dashboard; POSIX only, degrades to TCP-only on any failure). It shares
+    # nothing with the bind and the credential write below, so it runs beside them.
+    _unix_site = asyncio.create_task(_start_unix_site(runner, _bound_port))
     # Parity with start_dashboard: hold the other loopback family so a client
     # dialling a NAME cannot be answered by anyone else.
     _second_loopback = await _start_secondary_loopback_site(
@@ -478,17 +498,23 @@ async def start_api_server(
     # publication as start_dashboard: both surfaces must pair the credential
     # with the address AND the port, or a client that dialled one address can
     # resolve the credential of a listener sharing only the port number.
+    _publishing = asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(),
+        _write_instance_credentials,
+        _secret_path,
+        _bound_port,
+        _resolved_bound_host(runner, bind_addr),
+        _internal_secret,
+        (_second_loopback.address,) if _second_loopback else (),
+    )
     try:
-        await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
-            _write_instance_credentials,
-            _secret_path,
-            _bound_port,
-            _resolved_bound_host(runner, bind_addr),
-            _internal_secret,
-            (_second_loopback.address,) if _second_loopback else (),
-        )
+        await asyncio.shield(_publishing)
+    except asyncio.CancelledError:
+        await asyncio.wait({_publishing})  # else it writes behind the exit's clearing
+        raise
     except OSError:
+        # The cleanup below unlinks this socket, so it must be up, or have failed, first.
+        await _unix_site
         await runner.cleanup()
         raise
 
@@ -515,6 +541,7 @@ async def start_api_server(
         )
         _arm_secondary_listener_guard(state, runner, _second_loopback, _bound_port)
         _reconcile_listener_publication(state, "secondary", _bound_port, _second_loopback.address)
+    await _unix_site
 
     # Listener is bound — kick the warm crash-residue scavenge (parity with
     # start_dashboard: never an on_startup hook, which would run the deferred
@@ -526,18 +553,32 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_driver_removal(state)
+    _kick_kiro_cli_carry_over(state)
     # Parity with start_dashboard: a start with no engine for this pin installs it.
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 
     _engine_task = asyncio.create_task(asyncio.to_thread(_kas_bundle.ensure_engine_at_startup))
     state._background_tasks.add(_engine_task)
     _engine_task.add_done_callback(state._background_tasks.discard)
+    # Parity with start_dashboard: learned Bot note rules are read post-bind, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
     # Parity with start_dashboard's post-bind restore: build fair admission's
     # service (and probe containment) before any channel turn can arrive, so a
     # headless gateway enforces the configured limits too. Never raises.
     from kiro_crew.shared_crew.wiring import prepare_gateway
 
     await prepare_gateway(state)
+
+    # Headless gateways own the same pending-report record and may rehydrate a
+    # Bot thread through the API, so they must load and flush it too.
+    from kiro_crew.dashboard.mate_thread_wakes import restore_pending_reports
+
+    _reports_task = asyncio.create_task(restore_pending_reports(state))
+    state._background_tasks.add(_reports_task)
+    _reports_task.add_done_callback(state._background_tasks.discard)
 
     logger.info("API-only server listening on %s:%d", bind_addr, _bound_port)
 
@@ -547,15 +588,17 @@ async def start_api_server(
     # asked about the bound port for the same reason.
     _arm_prevent_sleep_poll(state, _bound_port)
 
-    # Boot-to-ready (rec #1): headless API server is bound and ready. Privacy-safe
-    # fixed labels only; best-effort.
     # Publish the gateway's shared memory task at the same no-yield boundary as
     # the full dashboard. Headless MCP/chat callers therefore see the barrier
     # whenever they can observe ready=True.
     if schedule_memory_preparation is not None:
         state.memory_startup_task = schedule_memory_preparation()
     state.ready = True
-    record_boot_to_ready((time.time() - state.start_time) * 1000.0, server="api")
+    _kick_ready_records(state, server="api")
+    # The jobs the kicks above held for a quiet moment are timed from here.
+    from kiro_crew.dashboard import quiet_queue
+
+    quiet_queue.start(state)
     # Tells the NEXT boot that this instance got the whole startup battery
     # away, so a stall from here on does not implicate the battery.
     _dispatch_healthy_boot_marker(state)

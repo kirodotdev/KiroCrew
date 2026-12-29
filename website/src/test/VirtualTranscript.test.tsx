@@ -185,6 +185,9 @@ describe('VirtualTranscript', () => {
     // restoreGate is exposed for the host skeleton cover; a fresh mount at the
     // live end has no saved anchor to wait on, so it is down.
     expect(ref.current!.restoreGate).toBe(false)
+    // The pane passes this to the pinned prompt card, so a flick the card
+    // forwards counts as reader input for the older-history walk.
+    expect(typeof ref.current!.noteReaderInput).toBe('function')
   })
 
   it('accepts the level-triggered older-history walk as an alternative to the earlier bar (P5-f)', () => {

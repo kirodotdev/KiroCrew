@@ -20,8 +20,10 @@ import importlib
 import io
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import time
 import zipfile
 from collections.abc import Callable
@@ -33,6 +35,8 @@ from kiro_crew import pinned_fs
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.notifications.bus import without_restricted_notes
+from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 from kiro_crew.snapshot import (
     CRONS_ARCHIVE_FILE,
     CRONS_HOME_FILE,
@@ -139,6 +143,86 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
         return _pf._backup_sqlite(src, dest)
 
 
+#: How many times a product database is copied again when its log restarted under the copy.
+_TREE_DATABASE_COPY_ATTEMPTS = 3
+
+#: A SQLite WAL header: magic, version, page size, checkpoint count, salts, checksums.
+_WAL_HEADER_BYTES = 32
+
+
+def _keep_tree_member(rel: PurePath) -> bool:
+    """`_keep_for_export`, minus the ``-wal``, ``-shm`` and ``-journal`` of a product database.
+
+    Such a database (`is_product_tree_database`: the Knowledge library) is archived as one
+    self-contained copy (`_add_tree_database`), and a log archived beside it would be
+    replayed into whichever database it lands next to. The same suffixes on any other
+    file are the operator's own and travel. Lexical only, like the filter it extends.
+    """
+    posix = rel.as_posix()
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        if posix.endswith(suffix) and is_product_tree_database(posix[: -len(suffix)]):
+            return False
+    return bool(_facade()._keep_for_export(rel))
+
+
+def _copy_out(fd: int, dest: Path) -> None:
+    """Copy the whole file behind *fd* to *dest*, a file in a private directory."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    with os.fdopen(os.dup(fd), "rb") as src, open(dest, "wb") as out:
+        shutil.copyfileobj(src, out)
+
+
+def _database_state(fd: int, log_fd: int | None) -> tuple[object, ...]:
+    """What must not change while the database *fd* and its log *log_fd* are copied.
+
+    With a log: which file it is and its header, which SQLite rewrites whenever it
+    restarts the log. A checkpoint writes into the main file only pages whose frames are
+    still in that log, so a main file copied while one runs is made whole again from the
+    log copied after it. An empty log has no header, and a sync that writes it and
+    checkpoints it empty again leaves its mark only on the main file, so then, as without a
+    log, the main file's size and times count too.
+    """
+    st = os.fstat(fd)
+    main = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if log_fd is None:
+        return main
+    log = os.fstat(log_fd)
+    os.lseek(log_fd, 0, os.SEEK_SET)
+    header = os.read(log_fd, _WAL_HEADER_BYTES)
+    return (log.st_dev, log.st_ino, header, *(main if len(header) < _WAL_HEADER_BYTES else ()))
+
+
+def _add_tree_database(
+    zf: zipfile.ZipFile, mc_real: str, rel: PurePath, fd: int, arcname: str
+) -> int:
+    """Archive the product database the walk opened as *fd* as one consistent file.
+
+    The gateway holds it open under WAL, so part of it lives in its ``-wal``. Both files
+    are read through descriptors the export's own checks opened (`_open_contained_file`),
+    never by name, into a private directory, and SQLite backs that pair up into one file
+    (`_add_sqlite_member`). When the log restarted between the two copies, or the database
+    behind an empty log changed (`_database_state`), the pair is copied again; after the
+    last attempt the export fails rather than carry a library the import would refuse.
+    """
+    _pf = _facade()
+    log_rel = rel.with_name(rel.name + "-wal")
+    with tempfile.TemporaryDirectory() as private:
+        copy = Path(private, rel.name)
+        log_copy = Path(private, log_rel.name)
+        for _attempt in range(_TREE_DATABASE_COPY_ATTEMPTS):
+            with _pf._open_contained_file(mc_real, log_rel) as log_fd:
+                before = _database_state(fd, log_fd)
+                _copy_out(fd, copy)
+                if log_fd is None:
+                    log_copy.unlink(missing_ok=True)
+                else:
+                    _copy_out(log_fd, log_copy)
+            with _pf._open_contained_file(mc_real, log_rel) as log_fd:
+                if _database_state(fd, log_fd) == before:
+                    return _add_sqlite_member(zf, copy, arcname)
+    raise OSError(f"{rel.as_posix()} kept changing while it was copied; export again")
+
+
 def _build_export_zip(
     zf: zipfile.ZipFile,
     prefix: str,
@@ -182,7 +266,13 @@ def _build_export_zip(
         src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
-            zf.write(str(src), f"{prefix}/{archived}")
+            with open(src, "rb") as fh:
+                if fname == "notifications.jsonl":
+                    notes = without_restricted_notes(fh.read())
+                    zf.writestr(f"{prefix}/{archived}", notes)
+                    contents_summary[archived] = len(notes)
+                    continue
+                _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/{archived}")
             contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
@@ -190,7 +280,8 @@ def _build_export_zip(
     # file is this host's runtime state), so the pinned tree walk below is not needed.
     teams_src = mc / "crew-teams" / "teams.json"
     if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
-        zf.write(str(teams_src), f"{prefix}/crew-teams/teams.json")
+        with open(teams_src, "rb") as fh:
+            _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
         contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
 
     # SQLite databases via backup API
@@ -215,11 +306,15 @@ def _build_export_zip(
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
         count = 0
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
                 # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
                 # it from depending on ``ZipInfo`` rewriting ``os.sep``.
-                _pf._add_from_fd(zf, fd, f"{prefix}/{rel.as_posix()}")
+                arcname = f"{prefix}/{rel.as_posix()}"
+                if is_product_tree_database(rel.as_posix()):
+                    _add_tree_database(zf, mc_real, rel, fd, arcname)
+                else:
+                    _pf._add_from_fd(zf, fd, arcname)
             finally:
                 os.close(fd)
             count += 1
@@ -319,8 +414,10 @@ def _measure_nonsession_footprint(
 
     Mirrors what :func:`_build_export_zip` writes before the chats -- same files,
     same filters -- so the streaming export can budget the chat selection against the
-    real baseline without compressing anything. A SQLite member is sized by its
-    logical page total (`_sqlite_logical_size`), the bytes its backup writes.
+    real baseline without compressing anything. The note history is sized whole, an
+    upper bound on the copy the writer stores without its private-chat notes. A SQLite
+    member is sized by its logical page total (`_sqlite_logical_size`), the bytes its
+    backup writes.
 
     This walks the trees and stores exactly as the writer does (the pinned,
     reparse-safe `_walk_contained`), so a workspace junction is skipped here too and
@@ -364,10 +461,14 @@ def _measure_nonsession_footprint(
 
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
                 members += 1
                 nbytes += os.fstat(fd).st_size
+                if is_product_tree_database(rel.as_posix()):
+                    # Its one member holds at most the main file and its log.
+                    with _pf._open_contained_file(mc_real, rel.with_name(rel.name + "-wal")) as log:
+                        nbytes += 0 if log is None else os.fstat(log).st_size
             finally:
                 os.close(fd)
 

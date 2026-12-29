@@ -59,8 +59,10 @@ Candidates, by code:
 * ``work_state`` -- a ``project.*`` row whose key names a PR, issue, CI run,
   branch, round, SHA, status, next step or worktree, which GitHub, git or the work
   ledger already holds (the classes kind routing tags ``state``). A key that names
-  only a topic (PR, CI, issue) and ends in a decision, rule, gate or contract word,
-  with no status word and no number, is a lasting fact and is not proposed.
+  only a topic (PR, CI, issue) is read with its value (:func:`is_work_state`): a
+  decision, rule, gate or contract word anywhere in the key, or a lasting
+  conclusion in the value, makes it a lasting fact, which is not proposed unless
+  the value says it is still open or records one item's progress.
 * ``numbered_family`` -- ``project.*`` keys that differ only by their numbers,
   grouped for review; nothing would change.
 * ``legacy_tier`` -- an agent-inferred lesson (L3) in the rule tier, which would
@@ -86,13 +88,17 @@ Candidates, by code:
   procedures (:func:`is_procedure`: a command and an ordered step). It proposes
   turning the cluster into a script or skill and then retiring the cluster;
   Dreaming writes neither.
+* ``retire_unused`` -- an experience the store's injection receipts show no chat
+  used for 30 days, never a safety rule, decided by code in
+  :mod:`kiro_crew.memory_dream_retire`. Pool-wide like ``mislabeled_l1``.
 
 The gate (:func:`gate`) refuses a proposal that cites an id this run did not read
 or that is deleted by now, that would change a user-taught (L1) or user-quoted (L2)
 row (a ``mislabeled_l1`` proposal only for a row that rule still gives), whose merged sentence holds a content word its sources lack, that names a row
 another proposal already holds, that cites a row outside the pair the model was
-shown, or that is a cluster whose ``owner_approval`` is not exactly its L1 and L2
-rows. Each refusal is counted by reason in the run receipt with its ids.
+shown, that is a cluster whose ``owner_approval`` is not exactly its L1 and L2
+rows, or that would retire a safety rule. Each refusal is counted by reason in
+the run receipt with its ids.
 
 Everything is kept in ``memory_meta`` under ``memory_dream:``, ids, kinds and counts
 only, plus the merged sentence of an ``uncertain_merge`` or a cluster:
@@ -103,6 +109,9 @@ only, plus the merged sentence of an ``uncertain_merge`` or a cluster:
   :data:`PROPOSALS_CAP` entries and the kind-routing byte cap; a row already in an
   open proposal is not proposed again;
 * ``memory_dream:runs`` -- the last :data:`RUNS_KEPT` run receipts;
+* ``memory_dream:ids:<day>`` -- the keys each listed proposal would change, with its
+  kind and when its rows were read, for the shadow report's outcome replay
+  (:func:`_add_ids`);
 * ``memory_dream:counts:<day>`` -- one counter row per UTC day, pruned after the
   kind-routing ``COUNTER_DAYS_KEPT`` days.
 
@@ -139,6 +148,7 @@ from kiro_crew import memory_kind_routing as _kind_log
 from kiro_crew import memory_lesson_dedup as _dedup
 from kiro_crew.config.memory_sections import dream_mode_from
 from kiro_crew.lesson_validation import _relevance_tokens
+from kiro_crew.memory_dream_work_state import is_work_state
 from kiro_crew.memory_item_identity import (
     SAME_ITEM_COSINE,
     TIER_RULE,
@@ -151,6 +161,7 @@ from kiro_crew.memory_item_identity import (
 if TYPE_CHECKING:
     import sqlite3
 
+    from kiro_crew.memory_dream_retire import Usage
     from kiro_crew.vector_memory import VectorMemoryStore
 
 logger = logging.getLogger(__name__)
@@ -181,6 +192,9 @@ MERGED_CHARS_CAP: Final = 600
 
 LOCK_FILE: Final = "memory-dream.lock"
 REQUEST_FILE: Final = "memory-dream.request"
+#: When a visit first saw ``propose`` (recall outcome lines are written since); a visit
+#: seeing ``off`` removes it, a stopped gateway leaves it (no chat runs while down).
+OBSERVING_FILE: Final = "memory-dream.observing"
 
 KIND_EXACT: Final = "exact_copy"
 KIND_NEAR: Final = "near_duplicate"
@@ -191,6 +205,7 @@ KIND_TIER: Final = "legacy_tier"
 KIND_MISLABELED: Final = "mislabeled_l1"
 KIND_CLUSTER: Final = "topic_cluster"
 KIND_SKILLIFY: Final = "skillify"
+KIND_RETIRE: Final = "retire_unused"
 KINDS: Final = (
     KIND_EXACT,
     KIND_NEAR,
@@ -201,6 +216,7 @@ KINDS: Final = (
     KIND_MISLABELED,
     KIND_CLUSTER,
     KIND_SKILLIFY,
+    KIND_RETIRE,
 )
 CLUSTER_KINDS: Final = frozenset({KIND_CLUSTER, KIND_SKILLIFY})
 
@@ -236,6 +252,7 @@ REFUSE_CLAIMED: Final = "row_in_another_proposal"
 REFUSE_OUTSIDE_GROUP: Final = "outside_model_group"
 REFUSE_EMPTY: Final = "empty_merge"
 REFUSE_TOO_LARGE: Final = "too_large"
+REFUSE_SAFETY: Final = "safety_rule"
 
 #: Why :func:`recheck` drops an open proposal.
 DROP_GONE: Final = "gone"
@@ -248,6 +265,11 @@ STATE_KEY: Final = _META_PREFIX + "state"
 PROPOSALS_KEY: Final = _META_PREFIX + "proposals"
 RUNS_KEY: Final = _META_PREFIX + "runs"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
+#: ``ids:<day>``: the rows each listed proposal would change, ``{key, path: kind, at}``,
+#: so ``kirocrew memory shadow report`` can replay what followed after the proposal
+#: rolls off the list. Bounded by the kind-routing sample caps, oldest day first.
+IDS_PREFIX: Final = _META_PREFIX + "ids:"
+IDS_PER_DAY: Final = 500
 
 _ROW_COLUMNS: Final = "key, value_json, source, embedding, created_at, updated_at"
 _BATCH_SQL: Final = (
@@ -272,65 +294,6 @@ _LESSON_UPDATED_SQL: Final = (
     "SELECT key, updated_at FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
 )
 
-#: Key words that mark a ``project.*`` row as work state: the status of a PR, issue,
-#: CI run, branch, round or SHA, a next step, a blocker, a worktree or scratch path.
-_STATE_WORDS: Final = frozenset(
-    {
-        "pr",
-        "prs",
-        "issue",
-        "issues",
-        "ci",
-        "checks",
-        "branch",
-        "round",
-        "sha",
-        "head",
-        "status",
-        "pending",
-        "blocked",
-        "blocker",
-        "worktree",
-        "scratch",
-        "wip",
-    }
-)
-_STATE_PAIRS: Final = frozenset(
-    {"pr_number", "pr_status", "next_action", "next_step", "next_steps", "in_progress"}
-)
-#: The words of :data:`_STATE_WORDS` that name a status itself, not a topic.
-_STATUS_WORDS: Final = frozenset({"status", "pending", "blocked", "blocker", "sha", "head", "wip"})
-#: Last key words that name a lasting decision, rule or contract (a kind routing
-#: ``fact``), as in ``ci.error_code_contract_gate`` or ``prepare_pr.rule_files_decision``.
-_DURABLE_HEADS: Final = frozenset(
-    {
-        "decision",
-        "decisions",
-        "contract",
-        "contracts",
-        "rule",
-        "rules",
-        "policy",
-        "convention",
-        "conventions",
-        "gate",
-        "gates",
-        "invariant",
-        "invariants",
-        "design",
-        "pattern",
-        "protocol",
-        "workflow",
-        "approval",
-        "guideline",
-        "guidelines",
-        "principle",
-        "principles",
-        "approach",
-        "strategy",
-        "rationale",
-    }
-)
 _ASCII_DIGITS: Final = "0123456789"
 
 #: The day consolidation's source label was fixed. Before it, history consolidation
@@ -427,6 +390,10 @@ class Snapshot:
     read_at: str = ""
     #: Signatures of clusters the model declined (:func:`cluster_signature`).
     declined: frozenset[str] = frozenset()
+    #: Rows whose only open proposal is ``legacy_tier``: they may still join a merge.
+    tier_held: frozenset[str] = frozenset()
+    #: Of those, the ones this run already put in a merge: no later batch frees them.
+    tier_merged: set[str] = field(default_factory=set)
 
     @property
     def read_ids(self) -> set[str]:
@@ -506,6 +473,8 @@ class Proposal:
             out["checked"] = self.checked
             out["owner_approval"] = list(self.owner_approval or ())
             out["keeps_clause"] = list(self.keeps_clause or ())
+        if self.kind == KIND_RETIRE:
+            out["action"] = "retire"
         if self.text is not None:
             out["text"] = self.text
         return out
@@ -524,39 +493,6 @@ def _rule_text(row: Row) -> str:
     from kiro_crew.vector_memory_runtime import lessons as _lessons
 
     return _lessons._lesson_embed_text(row.value) or ""
-
-
-def is_work_state_key(key: str) -> bool:
-    """Whether ``project.*`` *key* names work state another system already holds.
-
-    A key that only names a topic word (a PR, CI, an issue) and ends in a durable
-    word (:data:`_DURABLE_HEADS`) is a decision or contract about that topic, not
-    its status, so it is not work state. A status word or a number (a work-item
-    number, a date) anywhere in the key keeps it work state: like kind routing's
-    mixed-item rule, it reads true only while that item is open.
-    """
-    if not key.startswith("project."):
-        return False
-    parts = key[len("project.") :].replace(".", "_").split("_")
-    topic = False
-    for i, part in enumerate(parts):
-        word = _before_digit(part)
-        if word in _STATUS_WORDS:
-            return True
-        if i + 1 < len(parts) and f"{part}_{_before_digit(parts[i + 1])}" in _STATE_PAIRS:
-            return True
-        topic = topic or word in _STATE_WORDS
-    if not topic:
-        return False
-    return parts[-1] not in _DURABLE_HEADS or any(c in _ASCII_DIGITS for c in key)
-
-
-def _before_digit(part: str) -> str:
-    """*part* up to its first ASCII digit."""
-    for i, c in enumerate(part):
-        if c in _ASCII_DIGITS:
-            return part[:i]
-    return part
 
 
 def family_of(key: str) -> str | None:
@@ -604,6 +540,8 @@ def find_candidates(
     this run) and grows with each candidate, so a row lands in at most one.
     """
     proposals: list[Proposal] = []
+    held = (snap.tier_held - snap.tier_merged) & claimed
+    claimed -= held
     in_batch = {r.key for r in batch}
     rows = {r.key: r for r in snap.pool}
     items = [i for i in (_item(r, snap.dim, snap.space) for r in snap.pool) if i is not None]
@@ -652,11 +590,13 @@ def find_candidates(
         if best is not None:
             pairs.append(Pair(rows[best[1].key], rows[item.key], best[0]))
             claimed.update({item.key, best[1].key})
+    snap.tier_merged |= held & claimed
+    claimed |= held
 
     for row in batch:
         if row.key in claimed or row.is_lesson or row.protected:
             continue
-        if is_work_state_key(row.key):
+        if is_work_state(row.key, row.value):
             proposals.append(Proposal(KIND_STATE, [row.key], [row.key]))
             claimed.add(row.key)
 
@@ -944,6 +884,11 @@ def gate(
             return REFUSE_PROTECTED
     elif any(live[k].protected for k in proposal.changes):
         return REFUSE_PROTECTED
+    if proposal.kind == KIND_RETIRE:
+        from kiro_crew.memory_dream_retire import is_safety_rule
+
+        if any(is_safety_rule(live[k].value) for k in proposal.keys):
+            return REFUSE_SAFETY
     if proposal.kind in CLUSTER_KINDS:
         # Every L1 and L2 row a cluster cites is flagged for the owner, and only those.
         flagged = sorted(proposal.owner_approval or ())
@@ -1029,6 +974,8 @@ class Receipt:
     dropped: dict[str, int] = field(default_factory=dict)
     #: Open proposals of earlier runs rolled off a full list to make room, by kind.
     rolled_off: dict[str, int] = field(default_factory=dict)
+    #: Experiences ``retire_unused`` looked at and did not propose, by hold reason.
+    held: dict[str, int] = field(default_factory=dict)
 
     def refuse(self, proposal: Proposal, reason: str) -> None:
         self.refused[reason] = self.refused.get(reason, 0) + 1
@@ -1049,6 +996,7 @@ def _bump_counts(db: "sqlite3.Connection", receipt: Receipt, now: datetime) -> N
     add.update({f"refused_{k}": n for k, n in receipt.refused.items()})
     add.update({f"dropped_{k}": n for k, n in receipt.dropped.items()})
     add.update({f"rolled_off_{k}": n for k, n in receipt.rolled_off.items()})
+    add.update({f"held_{k}": n for k, n in receipt.held.items()})
     for name, n in add.items():
         if n:
             counts[name] = _kind_log._count(counts.get(name)) + n
@@ -1080,29 +1028,35 @@ def _space_of(store: "VectorMemoryStore") -> object:
     return (signature, store._space_generation) if signature is not None else None
 
 
-def recheck(store: "VectorMemoryStore", listed: list[dict]) -> tuple[list[dict], dict[str, int]]:
+def recheck(
+    store: "VectorMemoryStore", listed: list[dict], used: frozenset[str] = frozenset()
+) -> tuple[list[dict], dict[str, int]]:
     """The open proposals that still hold, and how many were dropped, by reason.
 
     Dropped: a row gone (``gone``), a row updated after the run that listed it started
     (``changed``), a row it would change now L1 or L2 (``protected_row``), or a
     ``work_state``, ``legacy_tier`` (servable, rule tier), ``numbered_family``,
-    ``mislabeled_l1``, ``topic_cluster`` or ``skillify`` proposal today's candidate
-    rules do not give (``no_longer_qualifies``; for a cluster: fewer rows than the
-    minimum, a row no prompt serves, a mean pairwise cosine under the floor, or the
-    other cluster kind). A cluster whose ``owner_approval`` does not name exactly
-    its L1 and L2 rows today is ``protected_row``. Read-only; the caller holds the store lock.
+    ``mislabeled_l1``, ``topic_cluster``, ``skillify`` or ``retire_unused`` proposal
+    today's candidate rules do not give (``no_longer_qualifies``; for a cluster:
+    fewer rows than the minimum, a row no prompt serves, a mean pairwise cosine
+    under the floor, or the other cluster kind; for a retirement: not a servable
+    experience, a safety rule, or in *used*). A cluster whose
+    ``owner_approval`` does not name exactly its L1 and L2 rows today is
+    ``protected_row``. Read-only; the caller holds the store lock.
     """
     db = store.db
     live = _live_rows(db, proposed_keys(listed))
     started = {str(r.get("run")): r.get("started_at") for r in read_runs(db)}
     dim, space = int(store._embedding_dim), _space_of(store)
     servable: set[str] = set()
-    if any(e.get("kind") in (KIND_TIER, KIND_MISLABELED, *CLUSTER_KINDS) for e in listed):
+    if any(
+        e.get("kind") in (KIND_TIER, KIND_MISLABELED, KIND_RETIRE, *CLUSTER_KINDS) for e in listed
+    ):
         servable = {str(r["key"]) for r in _dedup._live_lessons(store)}
     kept: list[dict] = []
     dropped: dict[str, int] = {}
     for entry in listed:
-        reason = _stale_reason(entry, live, started, servable, dim, space)
+        reason = _stale_reason(entry, live, started, servable, dim, space, used)
         if reason is None:
             kept.append(entry)
         else:
@@ -1117,6 +1071,7 @@ def _stale_reason(
     servable: set[str],
     dim: int,
     space: object,
+    used: frozenset[str] = frozenset(),
 ) -> str | None:
     keys = [str(k) for k in entry["keys"]]
     if not keys or any(k not in live for k in keys):
@@ -1140,13 +1095,24 @@ def _stale_reason(
     protect = keys if kind == KIND_UNCERTAIN else changes
     if any(k in live and live[k].protected for k in protect):
         return DROP_PROTECTED
-    if kind == KIND_STATE and not all(is_work_state_key(k) for k in keys):
+    if kind == KIND_STATE and not all(is_work_state(k, live[k].value) for k in keys):
         return DROP_RULES
     if kind == KIND_TIER:
         if keys[0] not in servable:
             return DROP_RULES
         item = _item(live[keys[0]], dim, space)
         if item is None or item.tier != TIER_RULE:
+            return DROP_RULES
+    if kind == KIND_RETIRE:
+        from kiro_crew import memory_dream_retire as _retire
+
+        row = live[keys[0]]
+        if (
+            keys[0] not in servable
+            or not _retire.is_experience(row)
+            or _retire.is_safety_rule(row.value)
+            or keys[0] in used
+        ):
             return DROP_RULES
     if kind == KIND_FAMILY:
         families = {family_of(k) for k in keys}
@@ -1169,6 +1135,37 @@ def _stale_reason(
     return None
 
 
+def _add_ids(db: "sqlite3.Connection", added: Sequence[Mapping], now: datetime) -> None:
+    """Append the rows *added* proposals would change to today's ``ids:`` row.
+
+    One ``{key, path, at}`` entry per changed row (``path`` is the proposal kind,
+    ``at`` when its rows were read), at most :data:`IDS_PER_DAY` a day, within the
+    kind-routing totals for the family (oldest day first). Keys only, never text.
+    The caller holds the transaction.
+    """
+    fresh = [
+        {"key": str(k), "path": str(e.get("kind")), "at": str(e.get("seen") or now.isoformat())}
+        for e in added
+        for k in e.get("changes") or ()
+    ]
+    if not fresh:
+        return
+    today_key = IDS_PREFIX + now.date().isoformat()
+    today = _kind_log._loads_list(_kind_log._read(db, today_key))[:IDS_PER_DAY]
+    room = IDS_PER_DAY - len(today)
+    if room <= 0:
+        return
+    rows: dict[str, list] = {
+        str(key): _kind_log._loads_list(raw)
+        for key, raw in db.execute(
+            "SELECT key, value FROM memory_meta WHERE key GLOB ? ORDER BY key",
+            (IDS_PREFIX + "*",),
+        ).fetchall()
+    }
+    rows[today_key] = today + fresh[:room]
+    _kind_log._trim_samples(db, rows, today_key, now.isoformat())
+
+
 def persist(
     store: "VectorMemoryStore",
     receipt: Receipt,
@@ -1181,6 +1178,7 @@ def persist(
     marks: Sequence[tuple[int, tuple[str, str]]] = (),
     read_at: str = "",
     declined: Sequence[str] = (),
+    used: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Gate *candidates* against the store as it is now, and record the run.
 
@@ -1207,10 +1205,13 @@ def persist(
         db.execute("BEGIN IMMEDIATE")
         try:
             before = read_proposals(db)
-            listed, receipt.dropped = recheck(store, before)
+            listed, receipt.dropped = recheck(store, before, used)
             # A rolled-off proposal's rows stay claimed for this run: this run's
             # candidates were found without them, so nothing here can cite them.
             claimed = proposed_keys(listed)
+            from kiro_crew.memory_dream_tier import MERGE_KINDS, tier_held
+
+            held = set(tier_held(listed))
             live = _live_rows(db, (k for p in candidates for k in p.keys))
             sizes = [len(json.dumps(e)) for e in listed]
             # ``json.dumps`` of a list is its entries joined by ", " inside "[]",
@@ -1218,7 +1219,8 @@ def persist(
             body = sum(sizes) + 2 * len(sizes)
             head = 0
             for index, proposal in enumerate(candidates):
-                reason = gate(proposal, read=read, live=live, claimed=claimed)
+                blocked = claimed - held if proposal.kind in MERGE_KINDS else claimed
+                reason = gate(proposal, read=read, live=live, claimed=blocked)
                 if reason is not None:
                     receipt.refuse(proposal, reason)
                     if (
@@ -1257,9 +1259,11 @@ def persist(
                 added.append(entry)
                 body += one + 2
                 claimed.update(proposal.keys)
+                held.difference_update(proposal.keys)
                 receipt.proposed[proposal.kind] = receipt.proposed.get(proposal.kind, 0) + 1
             if added or head or len(listed) != len(before):
                 _kind_log._upsert(db, PROPOSALS_KEY, json.dumps(listed[head:] + added), stamp)
+            _add_ids(db, added, now)
             state = read_state(db)
             state["cursor"] = list(cursor)
             if declined:
@@ -1323,20 +1327,31 @@ async def run_store(
     offload: Offload = _inline,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _kind_log._utcnow,
+    usage: Callable[[datetime], Usage] | None = None,
+    data_home: Path | None = None,
 ) -> Receipt:
     """One pass over *store*; see the module docstring. Never writes a memory row.
 
     *offload* runs a blocking step (a store read, the candidate search, the final
     record) off the event loop; *merge* sends one prompt to the consolidation
     model and returns its parsed answer, or is ``None`` when no model is wired.
+    *usage* reads the store's :class:`Usage` at a given instant; without it no
+    ``retire_unused`` proposal is made. *data_home* holds :data:`OBSERVING_FILE`;
+    without it every experience is held as ``no_coverage``.
     """
     started = clock()
     receipt = Receipt(
         run=uuid.uuid4().hex[:12], store=store_name, trigger=trigger, started_at=now().isoformat()
     )
+    from kiro_crew import memory_dream_retire as _retire
+
+    used_now: Usage | None = None
+    if usage is not None:
+        used_now = await offload(_retire.store_usage, usage, now(), data_home)
+    used = used_now.used if used_now is not None else frozenset()
     # A full list does not stop the scan: :func:`persist` rolls the oldest open
     # proposals off to make room.
-    cursor, claimed, snap = await offload(_start_state, store, now)
+    cursor, claimed, snap = await offload(_start_state, store, now, used)
     # Rule G goes first: it reads the pool, not the batch, so a store whose batch
     # alone fills the list (a work_state backlog) still gets its few rows listed,
     # and a caught-up store with no new rows still gets them. Its mark is the
@@ -1350,6 +1365,12 @@ async def run_store(
     # until after the batches, so the model step asks about pairs first.
     declined: list[str] = []
     await _cluster_step(snap, claimed, candidates, None, receipt, 0.0, declined, offload)
+    if used_now is not None:
+        # Pool-wide like rule G, for the same reason, and under the same mark.
+        retired, receipt.held = await offload(
+            _retire.retire_candidates, snap, claimed, used_now, now()
+        )
+        candidates.extend(retired)
     completed = True
     for start in range(0, len(snap.batch), BATCH_ROWS):
         marks.append((len(candidates), cursor))
@@ -1389,7 +1410,10 @@ async def run_store(
                 )
             else:
                 # No merge: each row of the pair is still judged on its own tier.
-                candidates.extend(_tier_proposals((pair.keep, pair.other), snap))
+                from kiro_crew.memory_dream_tier import tier_proposals
+
+                snap.tier_merged.difference_update((pair.keep.key, pair.other.key))
+                candidates.extend(tier_proposals((pair.keep, pair.other), snap))
         if interrupted is not None:
             receipt.stopped, completed = interrupted, False
             break
@@ -1432,6 +1456,7 @@ async def run_store(
         marks,
         snap.read_at,
         declined,
+        used,
     )
     return receipt
 
@@ -1567,23 +1592,10 @@ async def _ask_model(
     return text
 
 
-def _tier_proposals(rows: Iterable[Row], snap: Snapshot) -> list[Proposal]:
-    """A ``legacy_tier`` proposal for each of *rows* in the rule tier.
-
-    Called for an uncertain pair that produced no merge: :func:`find_candidates`
-    held both rows for the pair, so their tier was not judged there. Pair rows are
-    leaders of the servable pool and never protected.
-    """
-    out = []
-    for row in rows:
-        item = _item(row, snap.dim, snap.space)
-        if item is not None and item.tier == TIER_RULE and not row.protected:
-            out.append(Proposal(KIND_TIER, [row.key], [row.key]))
-    return out
-
-
 def _start_state(
-    store: "VectorMemoryStore", now: Callable[[], datetime]
+    store: "VectorMemoryStore",
+    now: Callable[[], datetime],
+    used: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, str], set[str], Snapshot]:
     """The watermark, every row in an open proposal that still holds, and the snapshot.
 
@@ -1593,12 +1605,15 @@ def _start_state(
     hold, so an edit the batch already holds is never read as a later change.
     """
     with store._db_lock:
-        listed, _dropped = recheck(store, read_proposals(store.db))
+        listed, _dropped = recheck(store, read_proposals(store.db), used)
         cursor = cursor_of(read_state(store.db))
         read_at = now().isoformat()
         snap = read_snapshot(store, cursor, ROWS_PER_RUN)
         snap.read_at = read_at
         snap.declined = frozenset(_declined_of(read_state(store.db)))
+        from kiro_crew.memory_dream_tier import tier_held
+
+        snap.tier_held = tier_held(listed)
         return cursor, proposed_keys(listed), snap
 
 
@@ -1613,6 +1628,7 @@ def _persist_now(
     marks: Sequence[tuple[int, tuple[str, str]]],
     read_at: str,
     declined: Sequence[str] = (),
+    used: frozenset[str] = frozenset(),
 ) -> list[dict]:
     return persist(
         store,
@@ -1625,6 +1641,7 @@ def _persist_now(
         marks=marks,
         read_at=read_at,
         declined=declined,
+        used=used,
     )
 
 
@@ -1724,8 +1741,8 @@ def open_stores(orchestrator: Any) -> list[tuple[str, "VectorMemoryStore"]]:
 async def gateway_visit(orchestrator: Any) -> int:
     """Run every due open store once if the host is idle; return how many ran.
 
-    Called from the gateway's memory repair loop. With the flag ``off`` it returns
-    before reading anything else.
+    Called from the gateway's memory repair loop. With the flag ``off`` it removes
+    :data:`OBSERVING_FILE` and returns before reading anything else.
     """
     from kiro_crew.executors import memory_background_executor
     from kiro_crew.memory_provider.resolver import builtin_background_allowed
@@ -1763,6 +1780,8 @@ async def gateway_visit(orchestrator: Any) -> int:
                     should_stop=lambda: person_turn_running(orchestrator),
                     merge=_consolidation_merge(orchestrator, name, member),
                     offload=offload,
+                    usage=_usage_reader(name),
+                    data_home=_data_home(),
                 )
             except Exception:
                 # One broken store must not starve the others.
@@ -1793,14 +1812,25 @@ async def gateway_visit(orchestrator: Any) -> int:
 def _visit_wanted(orchestrator: Any) -> bool | None:
     """``None`` when this visit does nothing; else whether a manual run was asked for.
 
-    Reads the flag first and nothing else while it is ``off``. Otherwise the trigger
-    gates are re-read at most every :data:`CHECK_EVERY_SECS`, unless a manual
-    request waits. Never raises.
+    Reads the flag first; while it is ``off``, removes :data:`OBSERVING_FILE` only.
+    Otherwise stamps that file when missing or unreadable, and re-reads the trigger
+    gates at most every :data:`CHECK_EVERY_SECS`, unless a manual request waits.
+    Never raises.
     """
     try:
         if configured_mode() != MODE_PROPOSE:
+            (_data_home() / OBSERVING_FILE).unlink(missing_ok=True)
             return None
-        manual = (_data_home() / REQUEST_FILE).exists()
+        stamp = (home := _data_home()) / OBSERVING_FILE
+        try:
+            kept = _kind_log._parse_instant(stamp.read_text("utf-8", "replace").strip())
+        except FileNotFoundError:
+            kept = None
+        if kept is None:
+            stamp.unlink(missing_ok=True)
+            with os.fdopen(os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+                out.write(_kind_log._utcnow().isoformat())
+        manual = (home / REQUEST_FILE).exists()
         last = getattr(orchestrator, "_dream_checked_at", None)
         moment = time.monotonic()
         if not manual and last is not None and moment - last < CHECK_EVERY_SECS:
@@ -1825,6 +1855,16 @@ def _take_lock() -> "HostLock | None":
 
 def _consume_request() -> None:
     (_data_home() / REQUEST_FILE).unlink(missing_ok=True)
+
+
+def _usage_reader(store_name: str) -> Callable[[datetime], "Usage"]:
+    """:func:`~kiro_crew.memory_dream_retire.read_usage` of *store_name* over the
+    gateway's own injection receipts."""
+    from kiro_crew.injection_receipts import _receipt_dir
+    from kiro_crew.memory_dream_retire import read_usage
+
+    directory = _receipt_dir()
+    return lambda now: read_usage(directory, store_name, now)
 
 
 def _due_now(store: "VectorMemoryStore") -> bool:

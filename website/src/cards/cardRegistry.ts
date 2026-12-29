@@ -9,10 +9,12 @@ import { AlarmClock, Anchor, Brain,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, OwnerActionNoticeBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
-import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts } from './MemoryChangesBody'
+import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
 
 export interface CardKindSpec {
@@ -25,8 +27,8 @@ export interface CardKindSpec {
   decline?: () => string
   /** One line beside the primary button: what the press does and how to take it back. */
   pressNote?: (card?: Card) => string
-  /** The kind's own `code_exec` warning, when the generic one misstates when code runs. */
-  riskNote?: () => ReactNode
+  /** The kind's own `code_exec` warning, when the generic one misstates when or where code runs. */
+  riskNote?: (card?: Card) => ReactNode
   /** A page the finished card links to, where the change it made is managed. */
   resultLink?: { to: string; label: () => string }
   Body: ComponentType<KindBodyProps>
@@ -40,6 +42,20 @@ export interface CardKindSpec {
 
 /** The switches a check-ins card can turn on or off; its other fields are timing. */
 const CHECK_IN_SWITCHES: ReadonlySet<string> = new Set(['daily', 'weekly', 'monthly', 'heartbeat'])
+/** Owner actions whose yes keeps working after the press: a host stays attached and every
+ * new pod signs in the way the owner set (and keeps the saved key on its machine). */
+function isLastingOwnerAction(kind: string): boolean {
+  return kind === 'host.attach' || kind === 'pod_sign_in.set_mode' || kind === 'pod_sign_in.set_key'
+}
+
+/** An attach card's warning names the machine the pod runs on (`user@host`), which is
+ * not the one the owner is reading the card on. */
+function attachRiskNote(card?: Card): string {
+  const name = (card?.params.facts as { name?: unknown } | undefined)?.name
+  return card?.params.kind === 'host.attach' && typeof name === 'string' && name
+    ? i18nT('components.changeCards.risk_code_exec_on', { machine: name })
+    : i18nT('components.changeCards.risk_code_exec')
+}
 
 /**
  * A check-ins card's primary names what the press does, read from the rows the
@@ -123,6 +139,12 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     pressNote: card => memoryPressNote(card),
     Body: MemoryChangesBody,
   },
+  'memory.send': {
+    icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
+    primary: () => i18nT('components.changeCards.primary_memory_send'),
+    pressNote: () => i18nT('components.changeCards.note_memory_send'),
+    Body: MemoryChangesBody,
+  },
   'template.update': {
     icon: LayoutTemplate, label: () => i18nT('components.changeCards.kind_template_update'),
     primary: () => i18nT('components.changeCards.primary_template_update'), Body: NoBody,
@@ -162,9 +184,37 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     reasonLabel: () => i18nT('components.changeCards.reason_why'),
     Body: NoBody,
   },
+  'owner.action': {
+    // The title is the gateway's line for the action; the press is the owner's yes. A yes
+    // whose effect lasts (an attached host, the pods' sign-in) is not "once".
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action'),
+    primary: card => i18nT(isLastingOwnerAction(String(card?.params.kind ?? ''))
+      ? 'components.changeCards.primary_owner_action_lasting'
+      : 'components.changeCards.primary_owner_action'),
+    decline: () => i18nT('components.changeCards.decline_owner_action'),
+    riskNote: attachRiskNote,
+    // The attach sentence in the owner's language, by its id (`facts.notice_id`).
+    Body: OwnerActionNoticeBody,
+  },
+  'owner.grant': {
+    // The heading asks (the card is a question, not a grant already made), and the no is
+    // the owner action card's own word.
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action_grant'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_grant'),
+    decline: () => i18nT('components.changeCards.decline_owner_action'),
+    Body: NoBody,
+  },
+  'owner.revoke': {
+    // Its own header and decline: "Decline" on a card that stops a grant reads as a
+    // double negative, so the no says what it keeps.
+    icon: ShieldOff, label: () => i18nT('components.changeCards.kind_owner_action_revoke'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_revoke'),
+    decline: () => i18nT('components.changeCards.decline_owner_action_revoke'),
+    Body: NoBody,
+  },
   'connection.connect': {
     icon: Link2, label: () => i18nT('components.changeCards.kind_connection_connect'),
-    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: NoBody,
+    primary: () => i18nT('components.changeCards.primary_connection_connect'), Body: ConnectionConnectBody,
   },
   'secret.save': {
     icon: KeyRound, label: () => i18nT('components.changeCards.kind_secret_save'),
@@ -202,8 +252,9 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     riskNote: () => createElement(HookRiskNote),
     resultLink: { to: '/hooks', label: () => i18nT('pages.hooksPage.hooks') },
     reasonLabel: () => i18nT('components.changeCards.reason_why'),
-    // The bot's own words, then what the system says happens when the hook matches.
-    leadFields: ['hook_does', 'hook_effect'],
+    // The bot's own words, what the system says happens when the hook matches, then
+    // the line the agent reads when the hook stops a step.
+    leadFields: ['hook_does', 'hook_effect', 'hook_block_message'],
     Body: NoBody, Option: HookScopeOptions,
   },
 }
@@ -256,20 +307,8 @@ function listOp(card: Pick<Card, 'kind' | 'params'>): ListOp | null {
   return { op, item, wording }
 }
 
-/** The one card that lets a crewmate ask the user for its worker's tools
- *  (`kiro_crew/mate_tool_access.py`): a `crewmate.update` writing only its
- *  `dynamic_capabilities` flag on. It is a preview opt-in, so it carries the
- *  Preview badge the Profile card's switch shows. */
-export function isToolAccessCard(card: Pick<Card, 'kind' | 'params'>): boolean {
-  if (card.kind !== 'crewmate.update') return false
-  const fields = card.params.fields
-  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false
-  const entries = Object.entries(fields as Record<string, unknown>)
-  return entries.length === 1 && entries[0][0] === 'dynamic_capabilities' && entries[0][1] === true
-}
-
 /** The card's title in the reader's language where the dashboard owns the
- *  wording (a list setting's add/remove, the tool-access ask, the import); otherwise
+ *  wording (a list setting's add/remove, the import); otherwise
  *  the gateway's title. */
 /** An `mcp.server` card's title in the reader's language: "Add server: weather". */
 function mcpServerTitle(params: Card['params']): string | null {
@@ -282,10 +321,6 @@ function mcpServerTitle(params: Card['params']): string | null {
 }
 
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
-  if (isToolAccessCard(card)) {
-    const name = card.scope?.members?.[0] || String(card.params.name ?? '')
-    return i18nT('components.changeCards.tool_access_title', { name })
-  }
   // The gateway's title is English; the import's is rebuilt in the reader's language.
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
   if (typeof name === 'string' && name) return i18nT('components.changeCards.title_crewmate_import', { name })
@@ -298,6 +333,11 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   }
   if (card.kind === 'hook.create' && typeof card.params?.name === 'string') {
     return i18nT('components.changeCards.title_hook_create', { name: card.params.name })
+  }
+  if (card.kind === 'memory.send') {
+    const name = card.scope?.members?.[0] || String(card.params.to ?? '')
+    const count = memorySendCount(card)
+    return i18nT('components.changeCards.title_memory_send', { name, count, formatted: fmtNumber(count) })
   }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
@@ -354,7 +394,7 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   // A hook card's scope offer is drawn as its tick boxes (HookScopeOptions).
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
-  if (card.kind === 'crewmate.memory') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

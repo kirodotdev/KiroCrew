@@ -1,12 +1,5 @@
-# Built-in apps package.
-
-BUILTIN_NAMES: list[str] = [
-    "auto_improvement",
-    "aws_control",
-    # Spawned backend AND in-gateway routes: the live-target cutover must run in the
-    # gateway process (gateway_routes.py), so the package exports register_routes.
-    "dev_fleet",
-]
+# Built-in apps package. ``workflows`` is found by its ``app.json`` and runs its own
+# backend process; no package here registers code in the gateway process.
 
 # Deploy-web lives in the core deploy module, not as a separate builtin.
 # Kept as a constant so the startup migration can identify stale installs.
@@ -16,7 +9,7 @@ _MIGRATED_BUILTINS: list[str] = [
     "deploy-web",
     "deploy_web",
     # The auto-triage pipeline is not an app: it is one of Issue Radar's
-    # dashboards. Dropping it from BUILTIN_NAMES stops it being REGISTERED, but an
+    # dashboards. Deleting its package stops it being REGISTERED, but an
     # install that already has it keeps the directory and its installed.json
     # entry -- leaving an App Store card for an app with no manifest behind it,
     # present enough to show and not present enough to open. Both spellings are

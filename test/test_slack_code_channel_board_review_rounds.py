@@ -1608,10 +1608,10 @@ def test_the_page_clock_keeps_only_the_items_paged_inside_the_gap(slack, monkeyp
 #: build without the classifier and fail there by assertion.
 _MAP_BUSY = "the session store is busy saving; try again in a moment"
 _UNREAD = (
-    "whether the code channel is shared outside this workspace is not "
+    "whether the code channel is shared with another organisation is not "
     "freshly on record -- it is being checked now, so retry in a moment"
 )
-_SHARED = "the code channel is shared outside this workspace (Slack Connect)"
+_SHARED = "the code channel is shared with another organisation (Slack Connect)"
 _PASSING = pytest.mark.parametrize("passing", [_MAP_BUSY, _UNREAD], ids=["map-busy", "unread"])
 
 

@@ -8,6 +8,7 @@ import { useOptimisticConfigPaths, setConfigPathValue } from '../settings/useOpt
 import { useFolderSortRead, type FolderSortConfigBody } from '../../hooks/useFolderSortMode'
 import { type FolderSortMode, folderComparator, coveredByHiddenAncestor, collectFolderSubtreeIds } from '../../utils/folderTree'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import { CHAT_FOLDERS_WRITE_KEY, invalidateFoldersWhenIdle, seedCreatedChatFolder } from '../../api/chatFoldersWrite'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
@@ -123,7 +124,7 @@ export function useFolderSort({ queryClient, mcCfg, mcCfgStatus, mcCfgError, mcC
       // Nothing changed on screen (the tree never left the stored order), so the
       // person has to be told why their pick did not take, on the same notice the
       // other folder actions report through.
-      onFailure: e => setFolderActionError(errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')),
+      onFailure: e => setFolderActionError(saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
     }),
     // ONE save on the wire at a time, in pick order. Two picks inside one
     // round-trip would otherwise be two concurrent PATCHes to the same path,
@@ -182,7 +183,7 @@ export function useUnfiledAboveFolders({ queryClient, mcCfg }: {
       path: () => UNFILED_ABOVE_FOLDERS_CONFIG_PATH,
       displayValue: v => v,
       applyToCache: (cached, on) => setConfigPathValue(cached, UNFILED_ABOVE_FOLDERS_CONFIG_PATH, on),
-      onFailure: e => setUnfiledAboveFoldersError(errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')),
+      onFailure: e => setUnfiledAboveFoldersError(saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
       onSupersede: () => setUnfiledAboveFoldersError(''),
     }),
     scope: { id: UNFILED_ABOVE_FOLDERS_CONFIG_PATH },

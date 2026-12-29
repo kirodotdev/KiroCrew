@@ -11,9 +11,9 @@ cgroup layout decides nothing.
 
 from __future__ import annotations
 
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -42,13 +42,13 @@ def cgroup_files(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Path -> text, or an exception to raise; every other path is absent."""
     files: dict[str, Any] = {}
 
-    def read(path: object, **_kwargs: object) -> StringIO:
+    def read(path: object, mode: str = "r", **_kwargs: object) -> IO[Any]:
         value = files.get(str(path))
         if value is None:
             raise FileNotFoundError(path)
         if isinstance(value, BaseException):
             raise value
-        return StringIO(str(value))
+        return BytesIO(str(value).encode()) if "b" in mode else StringIO(str(value))
 
     monkeypatch.setattr(subagent, "open", read, raising=False)
     monkeypatch.setattr(subagent.platform_compat, "IS_LINUX", True)

@@ -138,6 +138,11 @@ ok "$($PY --version 2>&1)"
 
 # --- 2. AWS CLI ------------------------------------------------------------
 step 2 "AWS CLI"
+# From here root uses sudo too where it is there. Where it is not, root's installs below
+# search the system's own folders alone (a plain `su` leaves out sbin). "has" asks the
+# shell's PATH, but a package tool that is found only there is never run as root.
+if has sudo; then SUDO="sudo"
+elif [ "$(id -u)" = "0" ]; then SUDO="/usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin"; fi
 if has aws; then
     ok "$(aws --version 2>&1 | head -1)"
 else
@@ -151,7 +156,7 @@ else
             aarch64|arm64) url="https://awscli.amazonaws.com/awscli-exe-linux-aarch64-${AWSCLI_VERSION}.zip"; sha="$AWSCLI_SHA256_LINUX_AARCH64";;
             *) url="https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWSCLI_VERSION}.zip"; sha="$AWSCLI_SHA256_LINUX_X86_64";;
         esac
-        fetch_verified "$url" "$tmp/awscliv2.zip" "$sha" && (cd "$tmp" && unzip -q awscliv2.zip && sudo ./aws/install --update) \
+        fetch_verified "$url" "$tmp/awscliv2.zip" "$sha" && (cd "$tmp" && unzip -q awscliv2.zip && $SUDO ./aws/install --update) \
             && ok "aws CLI installed" || warn "aws CLI install failed — see https://aws.amazon.com/cli/"
     fi
     rm -rf "$tmp"
@@ -179,13 +184,13 @@ else
         # Explicit if/elif (not a mixed &&/|| chain, which can latch a success
         # message onto a partial failure). Verify the binary landed at the end.
         if fetch_verified "$url" "$tmp/ssm.rpm" "$sha"; then
-            if has dnf; then sudo dnf install -y "$tmp/ssm.rpm" 2>/dev/null || true
-            else sudo rpm -i "$tmp/ssm.rpm" 2>/dev/null || true; fi
+            if has dnf; then $SUDO dnf install -y "$tmp/ssm.rpm" 2>/dev/null || true
+            else $SUDO rpm -i "$tmp/ssm.rpm" 2>/dev/null || true; fi
         fi
         if has session-manager-plugin; then ok "session-manager-plugin installed"; else warn "SSM plugin install failed"; fi
     elif has apt-get || has dpkg; then
         case "$ARCH" in aarch64|arm64) url="$ssm_base/ubuntu_arm64/session-manager-plugin.deb"; sha="$SSM_SHA256_UBUNTU_ARM64_DEB";; *) url="$ssm_base/ubuntu_64bit/session-manager-plugin.deb"; sha="$SSM_SHA256_UBUNTU_64BIT_DEB";; esac
-        if fetch_verified "$url" "$tmp/ssm.deb" "$sha"; then sudo dpkg -i "$tmp/ssm.deb" 2>/dev/null || true; fi
+        if fetch_verified "$url" "$tmp/ssm.deb" "$sha"; then $SUDO dpkg -i "$tmp/ssm.deb" 2>/dev/null || true; fi
         if has session-manager-plugin; then ok "session-manager-plugin installed"; else warn "SSM plugin install failed"; fi
     else
         warn "Could not auto-install the SSM plugin — see AWS docs; connect will still print the URL."
@@ -233,6 +238,11 @@ ln -sf "$_venv/bin/kirocrew" "$HOME/.local/bin/kirocrew"
 KC="$_venv/bin/kirocrew"
 
 # Confirm AWS is configured before launching.
+if ! has aws; then
+    warn "No aws command on this shell's PATH."
+    info "Install the AWS CLI (https://aws.amazon.com/cli/) or put it on PATH, then re-run this script."
+    exit 0
+fi
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
     warn "AWS credentials aren't configured yet."
     info "Run one of:  ${CYAN}aws configure sso${RESET}  (recommended)  or  ${CYAN}aws configure${RESET}"

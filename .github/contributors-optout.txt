@@ -31,6 +31,7 @@ noreply
 claude
 cursoragent
 kirocrew
+kiro-crew
 Autofix
 autopipeline
 kiro

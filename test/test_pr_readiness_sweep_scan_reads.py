@@ -2,18 +2,18 @@
 
 pr-readiness-sweep.yml classifies a pending by its status description and
 looks for a disposition record newer than a terminal verdict. Each was one REST
-read per pull request per sweep. The scan carries the description and the
-newest issue-comment time, and the sweep skips a read only on an ANSWER from
-it. These tests run the real run block and the real scanner twice over the
-same fixture state -- once with a GraphQL server that answers the two fields,
-once with one that does not -- and pin three things:
+read per pull request per sweep. The scan carries the description, the newest
+issue-comment time and the newest disposition record changed after the verdict,
+and the sweep skips a read only on an ANSWER from it. These tests run the real
+run block and the real scanner over the same fixture state with a GraphQL
+server that answers those facts, one that answers the comment time but fails
+the disposition batch, and one that answers none of them, and pin three things:
 
-- the dispatch decision is the same either way, on every case;
-- a disposition record created or edited after the verdict is always read and
-  always re-fires, whatever else sits on the pull request (the stale-green
-  rescue);
-- a read is skipped only when the scan's answer proves it can find nothing,
-  and anything short of an answer makes the read.
+- the dispatch decision is the same every way, on every case;
+- a disposition record created or edited after the verdict always re-fires,
+  whatever else sits on the pull request (the stale-green rescue);
+- a read is skipped only when the scan's answer proves it can find nothing or
+  carries the record itself, and anything short of an answer makes the read.
 
 Uses the same harness as test_pr_readiness_sweep.py. The run block's `jq` is
 supplied: every test runs with the stand-in in pr_readiness_sweep_jq_stand_in.py
@@ -107,24 +107,30 @@ def _sweep_comments(runner: Runner, state: str, record: int | None, other: int |
 
 
 @pytest.mark.parametrize(("state", "record", "other"), COMMENT_CASES)
-def test_the_comment_gate_never_changes_a_decision(
+def test_the_scans_answers_never_change_a_decision(
     runner: Runner, state: str, record: int | None, other: int | None
 ) -> None:
     without, read_without = _sweep_comments(runner, state, record, other)
     with_scan, read_with = _sweep_comments(runner, state, record, other, scan_reads=True)
+    fallback, read_fallback = _sweep_comments(
+        runner, state, record, other, scan_reads=True, scan_dispositions_fail=True
+    )
 
-    # Same inputs, same dispatches, whether or not the scan answered.
+    # Same inputs, same dispatches, whatever the scan answered.
     assert with_scan == without
+    assert fallback == without
     # Without an answer the read is made, as the `updatedAt` gate alone decides.
     assert read_without
-    # With one, the read is made exactly when some comment changed after the
-    # verdict -- the only time it can find a record that did.
+    # The scan's disposition answer replaces the read altogether.
+    assert not read_with
+    # With the newest comment but no disposition answer, the read is made
+    # exactly when some comment changed after the verdict, the only time it can
+    # find a record that did.
     newest = max((o for o in (record, other) if o is not None), default=None)
-    assert read_with == (newest is not None and newest > 0)
-    # The rescue: a record newer than the verdict is read and re-fires, in
-    # both directions, whatever else is on the pull request.
+    assert read_fallback == (newest is not None and newest > 0)
+    # The rescue: a record newer than the verdict re-fires, in both directions,
+    # whatever else is on the pull request.
     if record is not None and record > 0:
-        assert read_with
         assert len(with_scan) == 1 and "pr=2064" in with_scan[0]
     else:
         assert with_scan == []
@@ -155,20 +161,20 @@ def test_a_scan_older_than_a_record_delays_the_rescue_by_one_tick_only(
 
     A record posted after the scan read the comments is not seen on this tick:
     the scan's answer is older than the verdict and the read is skipped. The
-    next tick's scan carries it, and the read is made.
+    next tick's scan reads the record itself, and it re-fires.
     """
     dispatched, read = _sweep_comments(
         runner, state, 1200, None, scan_reads=True, scan_newest_comment_at=_at(-600)
     )
     assert not read and dispatched == []
     dispatched, read = _sweep_comments(runner, state, 1200, None, scan_reads=True)
-    assert read and len(dispatched) == 1
+    assert not read and len(dispatched) == 1
 
 
 def test_both_arms_ask_the_gate_before_the_comment_read(script: str) -> None:
     """Every call of the comment read sits behind both gates, in order."""
     lines = [line.strip() for line in script.splitlines()]
-    calls = [i for i, line in enumerate(lines) if 'newest_disposition_epoch "$number"' in line]
+    calls = [i for i, line in enumerate(lines) if 'disposition_record_epoch "$number"' in line]
     assert len(calls) >= 2
     for index in calls:
         before = [line for line in lines[:index] if line and not line.startswith("#")]

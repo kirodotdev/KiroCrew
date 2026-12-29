@@ -125,6 +125,7 @@ def _model_rejected_reason(
                 default_backend,
                 backend_override=pick,
                 crew_backend=crewmate_backend_pin(cfg, k) if pick is None else None,
+                required_pick=None,
             )
 
         try:
@@ -585,6 +586,13 @@ async def switch_slot_model(
         denied = _app_cancel_denied(caller.scope, slot, "chat.slot_model", session_key)
         if denied is not None:
             return denied
+        # The caller's own gates, as the agent switch checks them at its commit: the
+        # Crew API passes whether the chat is still the one asked for.
+        if caller.still_permitted is not None and not caller.still_permitted():
+            return web.json_response(
+                {"error": "the caller is no longer permitted", "code": "caller_not_permitted"},
+                status=403,
+            )
         # The routing flag is committed on each SUCCESS path and nowhere else -- see
         # the two writes below. Nothing is written here, because the busy check
         # between this line and the transaction answers 409 without a rollback: a
@@ -1266,6 +1274,12 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
                     # explicit choice: a pending session_set_model effort yields
                     # to it, as on the effort route's same-level fast path.
                     slot._effort_pick_gen += 1
+                if not fallback_serves_binding(state, slot):
+                    # Re-picking the model the slot already has is an explicit
+                    # choice too, as on the single-slot same-value shortcut: a
+                    # pending session_set_model model yields to it. Not while a
+                    # fallback serves the slot, whose restore reads the bump.
+                    slot._model_pick_gen += 1
                 # The MODEL is unchanged; the routing choice may not be. A slot
                 # already on this model but routed per turn is a slot whose turns
                 # would still be moved off it, so the flag is cleared here as well

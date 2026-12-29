@@ -15,8 +15,9 @@ which decides whether the bucket may be hardened at all:
    access block (all four settings), ownership controls (ACLs off), default encryption,
    then the tags, which make the bucket discoverable, so they land last.
 
-Every value in every argv is a constant here or in the engine; the only name that comes
-from the app is the bucket, and the SDK has already matched it to the create it ran. The
+Every value in every argv is a constant here or in the engine, except two: the bucket,
+the only name that comes from the app, which the SDK has already matched to the create
+it ran, and the ``--expected-bucket-owner`` account, the consent ticket's. The
 CLI's output is never handed back. Nothing here names an app.
 """
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
+from kiro_crew.apps.aws_cli_sdk import BUCKET_OWNER_REQUIRED
 from kiro_crew.deploy import engine
 
 #: The Security Event Log operation of every row the hardening writes.
@@ -87,10 +89,16 @@ def run_steps(
     profile: str,
     region: str,
     *,
+    account: str,
     refusal: Callable[[], str],
     audit: Callable[[str, str, str], None],
 ) -> tuple[str, ...]:
     """Harden *bucket* under *profile* in *region*; the steps run, in order. Blocking.
+
+    Every step carries ``--expected-bucket-owner`` *account*, the account the consent
+    ticket verified, so a bucket name that another account holds by the time a step runs
+    fails at S3 instead of taking the hardening config. An empty *account* refuses the
+    first step with :data:`BUCKET_OWNER_REQUIRED`, so nothing runs unpinned.
 
     Before each step *refusal* answers why it may not run now (``""`` when it may), and
     after each step *audit* writes its row as ``(outcome, resources, error)``: ``ok``,
@@ -101,11 +109,13 @@ def run_steps(
 
     def step(args: Sequence[str], step_profile: str, *, action: str) -> str:
         resources = f"step={action} bucket={bucket} profile={step_profile}"
-        refused = refusal()
+        refused = refusal() or ("" if account else BUCKET_OWNER_REQUIRED)
         if refused:
             audit("denied", resources, refused)
             raise BucketHardeningFailed(action, refused, done, f"{action} was refused: {refused}")
-        argv = [*args, "--region", region] if region else list(args)
+        argv = [*args, "--expected-bucket-owner", account]
+        if region:
+            argv += ["--region", region]
         try:
             rc, out, err = engine.run_aws(argv, step_profile, STEP_TIMEOUT_SECS)
             engine.checked_output(rc, out, err, action=action)

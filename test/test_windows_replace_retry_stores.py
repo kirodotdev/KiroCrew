@@ -51,7 +51,8 @@ def test_workflow_definition_survives_a_contended_rename(tmp_path: Path) -> None
 def test_workflow_run_snapshot_survives_a_contended_rename(tmp_path: Path) -> None:
     store = WorkflowRunStore(tmp_path)
 
-    with replace_sharing_violation(match=".json.tmp", times=2) as sim:
+    # The temp has a random name now; match the run file it replaces.
+    with replace_sharing_violation(match="run-1.json", times=2) as sim:
         store.save("run-1", {"run_id": "run-1", "status": "done"})
 
     assert sim["n"] == 3

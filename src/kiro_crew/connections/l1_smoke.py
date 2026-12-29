@@ -39,13 +39,15 @@ from yarl import URL
 from kiro_crew.connections.registry import Provider, get_all_registry_providers
 from kiro_crew.connections.tool_aliases import normalized_endpoint
 from kiro_crew.dashboard.urls import is_loopback
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 from kiro_crew.mcp_discovery import (
     MCP_CLIENT_PROTOCOL_VERSION,
     McpServerInfo,
     _needs_authorization,
     downgrade_protocol_version,
+    list_every_page,
     list_servers,
+    listed_tool_names,
     negotiated_protocol_version,
     redact_mcp_error,
 )
@@ -198,7 +200,10 @@ def _smoke_proxy(url: str) -> URL | None:
     """Keep local endpoints direct and omit proxy credentials from configuration errors."""
     if is_loopback(URL(url).host or ""):
         return None
-    proxy = resolve_proxy(url)
+    try:
+        proxy = resolve_proxy(url)
+    except ProxyUnavailable as exc:
+        raise ValueError(str(exc)) from None
     if proxy is None:
         return None
     try:
@@ -302,17 +307,14 @@ async def _list_tools(
     *,
     timeout_seconds: float,
 ) -> list[str]:
-    data, _ = await _post(
-        session,
-        url,
-        headers,
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-        timeout_seconds=timeout_seconds,
-    )
-    tools = _result_payload(data).get("tools", [])
+    async def ask(request: dict[str, Any]) -> dict[str, Any]:
+        return (await _post(session, url, headers, request, timeout_seconds=timeout_seconds))[0]
+
+    data = await list_every_page(ask, timeout_seconds)
+    tools = _result_payload(data).get("tools")
     if not isinstance(tools, list):
         raise _McpCallError("tools/list did not return a list")
-    return [name for tool in tools if isinstance(tool, dict) and (name := tool.get("name", ""))]
+    return listed_tool_names(tools)
 
 
 def _blank_result(provider: Provider, **overrides: Any) -> SmokeResult:

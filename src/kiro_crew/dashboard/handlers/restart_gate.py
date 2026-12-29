@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,9 +45,10 @@ from aiohttp import web
 
 from kiro_crew import platform_compat, restart_pending
 from kiro_crew.config.loader import launched_as_managed_service
-from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart
+from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now, _start_gateway_restart
 from kiro_crew.dashboard.handlers.updates_step_up import _loopback_peer
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.restart_admission import with_cron_claims
 from kiro_crew.service.gateway_identity import service_identity
 
 logger = logging.getLogger(__name__)
@@ -75,7 +77,11 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
     committed latch), present only while one is. The
     optional body ``{"commit": true}`` makes an idle answer a promise: admission
     stays closed (paused and fenced) for the restart that follows, and the answer is
-    ``idle: false`` when that could not be taken. ``{"release": true}`` reopens it.
+    ``idle: false`` when that could not be taken. A commit answer also carries
+    ``cron_claims``, the cron runs a stop would cut that ``idle`` leaves out
+    (claimed runs, one waiting out its jitter included, and unfinished cron
+    fires); while the hold stands no new cron run is claimed, so that count
+    cannot grow. ``{"release": true}`` reopens it.
     ``{"restart": true}`` restarts the gateway in place, from the host owner's CLI
     only (:func:`_restart_in_place`: ``403 restart_caller_not_cli`` for a caller
     that declares a session or an app, ``403 restart_in_place_unsupported`` off
@@ -178,13 +184,16 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         if admission.admitted:
             _arm_commit_hold(state)
         reason = admission.reason
-        census = admission.census or probe(quiet_window_secs=0.0)
+        census = admission.census or with_cron_claims(
+            probe(quiet_window_secs=0.0), _cron_claims_now(state)
+        )
         idle = admission.admitted
     else:
         # Same judgment as the commit ask and admit_restart: the explicit restart
         # is a person's act, so only running work refuses it. The typing window
-        # and the settle after busy work gate the unattended paths.
-        census = probe(quiet_window_secs=0.0)
+        # and the settle after busy work gate the unattended paths. A claimed cron
+        # run counts as background work, as admit_restart counts it.
+        census = with_cron_claims(probe(quiet_window_secs=0.0), _cron_claims_now(state))
         idle = census.busy == 0
     turns = census.turns
     background = census.background + census.queued_messages + census.pending_approvals
@@ -197,6 +206,15 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         # pid), so the CLI can tell that a service restart would reach it.
         "service_managed": service_managed,
     }
+    cron_claims = getattr(state, "_cron_claims", None)
+    if body.commit and callable(cron_claims):
+        # Claimed cron runs (one waiting out its jitter included) and unfinished
+        # cron fires: a stop cuts them and nothing reruns them, and `idle` does
+        # not count them. The desktop app stops an idle older gateway with no
+        # dialog only when this is 0. Read after the hold is taken: from then on
+        # no new run is claimed (_arm_commit_hold), so the count cannot grow
+        # while the hold stands.
+        answer["cron_claims"] = max(0, int(cron_claims()))
     named = getattr(census, "named_holders", None)
     if not idle and callable(named) and _is_host_cli_caller(request):
         answer["holders"], answer["holders_more"] = named()
@@ -233,8 +251,9 @@ async def _restart_in_place(request: web.Request) -> web.Response:
     the CLI's stop and spawn, which starts the new gateway with the calling shell's
     environment and install.
     A CLI this refuses falls back to its stop-and-spawn, except for a worktree removal
-    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``): the CLI
-    reports those and stops nothing. Every decision is one SEL record.
+    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``) or a policy
+    file that cannot be read (``restart_policy_unusable``): the CLI reports those and
+    stops nothing. Every decision is one SEL record.
     """
     if not _is_host_cli_caller(request):
         # The secret proves the call came from inside, not who made it: an
@@ -288,7 +307,7 @@ async def _restart_in_place(request: web.Request) -> web.Response:
         state,
         force=True,
         holds_admission=lambda: getattr(state, "_restart_commit_hold", None) is not None,
-        hand_over_admission=lambda: _cancel_commit_hold(state),
+        hand_over_admission=lambda: _hand_over_commit_hold(state),
         join_running=True,
     )
     _audit_restart_answer(answer, basis=provenance.basis)
@@ -299,13 +318,21 @@ def _unsupervised_reason() -> str | None:
     """Why this gateway is not a supervisor's child, or ``None`` when it is.
 
     ``service`` when a generated unit or plist launched it: the service manager
-    restarts it, and the CLI restarts the service. Otherwise the shape this
+    restarts it, and the CLI restarts the service. ``restore_pending`` after a restore
+    cleared the pointer this image booted from. Otherwise the shape this
     process runs in (:func:`kiro_crew.platform_compat.supervision_shape_failure`):
     ``terminal`` for a terminal on stdin, ``own_group`` for a gateway that leads
     its process group or whose parent is outside it.
     """
     if launched_as_managed_service():
         return "service"
+    # A restore cleared the pointer while this image still runs a worktree's
+    # interpreter, and an exec in place would start that interpreter again. The CLI's
+    # stop and spawn starts the build the caller's shell runs instead. Read off the
+    # loaded module only: a gateway that never restored has not imported it.
+    restore = sys.modules.get("kiro_crew.gateway_cutover.cutover")
+    if restore is not None and getattr(restore, "_RESTORE_RESTART_PENDING", False):
+        return "restore_pending"
     return platform_compat.supervision_shape_failure()
 
 
@@ -394,19 +421,59 @@ def _is_host_cli_caller(request: web.Request) -> bool:
         return False
 
 
+def _hold_cron_claims(state: DashboardState, held: bool) -> None:
+    """No new cron run is claimed while the committed hold stands (``hold_cron_claims``)."""
+    hold = getattr(state, "_hold_cron_claims", None)
+    if callable(hold):
+        hold(held)
+
+
 def _cancel_commit_hold(state: DashboardState) -> None:
     handle = getattr(state, "_restart_commit_hold", None)
     if handle is not None:
         handle.cancel()
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
+
+
+def _hand_over_commit_hold(state: DashboardState) -> None:
+    """Hand the committed hold to the restart task ``_start_gateway_restart`` just started.
+
+    Turn admission passes to that restart, which reopens it if it stops short.
+    Cron claims stay held until the task ends: a restart that execs never ends
+    it (its cron stop ran first), so no run is claimed and then cut between the
+    hand-over and that stop; one that stops short lets claims through again,
+    unless a new commit hold stands by then.
+    """
+    handle = getattr(state, "_restart_commit_hold", None)
+    if handle is None:
+        return
+    handle.cancel()
+    state._restart_commit_hold = None
+
+    def _restart_ended(_task: object = None) -> None:
+        if getattr(state, "_restart_commit_hold", None) is None:
+            _hold_cron_claims(state, False)
+
+    task = getattr(state, "_gateway_restart_task", None)
+    if task is None:
+        _restart_ended()
+    else:
+        task.add_done_callback(_restart_ended)
 
 
 def _arm_commit_hold(state: DashboardState) -> None:
-    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases."""
+    """Reopen admission after :data:`COMMIT_HOLD_SECS` if nobody restarts or releases.
+
+    New cron claims are held for as long as the hold stands, from before the
+    commit answer counts ``cron_claims``, so a 0 stays true until the hold ends.
+    """
     _cancel_commit_hold(state)
+    _hold_cron_claims(state, True)
 
     def _expire() -> None:
         state._restart_commit_hold = None
+        _hold_cron_claims(state, False)
         release = getattr(state, "_restart_release", None)
         if callable(release):
             task = asyncio.ensure_future(release())

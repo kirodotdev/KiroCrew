@@ -61,6 +61,24 @@ class TestSetupWorkspaceDir:
         output = capsys.readouterr().out
         assert "Default:" in output
 
+    def test_a_default_that_cannot_be_probed_offers_home_workplace(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The macOS /Volumes probe raises when /Volumes cannot be searched."""
+
+        def probe():
+            raise PermissionError(13, "Permission denied", "/Volumes/workplace")
+
+        ws_file = tmp_path / "no_such_file"
+        monkeypatch.setattr("kiro_crew.cli_setup._workspace_dir_file", lambda: ws_file)
+        monkeypatch.setattr("kiro_crew.cli_setup._default_workspace_base", probe)
+        with patch("builtins.input", return_value=str(tmp_path / "ws")):
+            from kiro_crew.cli_setup import _setup_workspace_dir
+
+            _setup_workspace_dir()
+        output = capsys.readouterr().out
+        assert str(Path.home() / "workplace" / "kirocrew-workspace") in output
+
     @staticmethod
     def _run_with_chat_config(
         tmp_path,
@@ -458,6 +476,16 @@ class TestGetAlias:
 
         assert _get_alias() == "testuser"
 
+    def test_a_domain_qualified_user_gives_the_plain_account_name(self, monkeypatch):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        from kiro_crew.cli_setup import _get_alias
+
+        assert _get_alias() == "tester"
+
     def test_falls_back_to_getlogin(self, monkeypatch):
         monkeypatch.delenv("USER", raising=False)
         with patch("os.getlogin", return_value="loginuser"):
@@ -528,7 +556,6 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
@@ -537,21 +564,10 @@ class TestManifest:
                 "users:read",
                 "users:read.email",
             ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
-            ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok
@@ -582,6 +598,19 @@ class TestManifest:
             _manifest(alias="bob", output=str(out_file))
         assert out_file.exists()
         assert "KiroCrew-bob" in out_file.read_text(encoding="utf-8")  # brand-ok
+
+    def test_no_alias_names_the_app_for_a_domain_qualified_user(self, monkeypatch, tmp_path):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        out_file = tmp_path / "out.yaml"
+        with self._patch_template("name: KiroCrew-{{ALIAS}}\n"):  # brand-ok
+            from kiro_crew.cli_setup import _manifest
+
+            _manifest(output=str(out_file))
+        assert "KiroCrew-tester" in out_file.read_text(encoding="utf-8")  # brand-ok
 
     def test_creates_parent_dirs(self, tmp_path):
         out_file = tmp_path / "deep" / "nested" / "out.yaml"
@@ -670,12 +699,12 @@ class TestEnsurePrerequisites:
 
     @pytest.mark.parametrize("bundle_route", [True, False])
     def test_node_advice_follows_the_kas_bundle_route(self, monkeypatch, capsys, bundle_route):
-        """On the bundle route the engine runs its bundle's own Node, as doctor says."""
+        """When every role runs on the bundle the engine runs its own Node, as doctor says."""
         from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.cli_setup import _ensure_prerequisites
 
         monkeypatch.setattr("kiro_crew.cli_setup.shutil.which", lambda name, **_kw: None)
-        monkeypatch.setattr(kas_bundle, "kas_bundle_route", lambda: bundle_route)
+        monkeypatch.setattr(kas_bundle, "kas_selected_for_every_role", lambda: bundle_route)
         monkeypatch.setattr(
             kas_bundle, "installed_bundle", lambda: SimpleNamespace(node_version="22.23.3")
         )
@@ -1017,6 +1046,20 @@ class TestSetupChannelGating:
         self._run_setup(monkeypatch, tmp_path, agent_only=True)
         assert "✅ Agent installed" in capsys.readouterr().out
 
+    def test_agents_kept_on_old_settings_are_named_with_the_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The default agent was written; the ones built with ``agent.json`` were not."""
+        from kiro_crew import agent
+
+        overrides = tmp_path / "agent.json"
+        overrides.write_text("", encoding="utf-8")
+        monkeypatch.setattr(agent, "_user_overrides_path", lambda: overrides)
+        self._run_setup(monkeypatch, tmp_path, agent_only=True)
+        out = capsys.readouterr().out
+        assert "✅ Agent installed" in out
+        assert f"Some agents keep their last settings: Kiro Crew cannot read {overrides}" in out
+
     def test_slack_flag_opts_into_slack_steps(self, tmp_path, monkeypatch):
         """--slack runs the guided Slack credential + slash-command steps in order."""
         calls = self._run_setup(monkeypatch, tmp_path, slack=True)
@@ -1116,7 +1159,10 @@ class TestSetupAbortNamesUnfinishedSteps:
         monkeypatch.setattr("builtins.input", _raise_eof)
         if step is not None:
             monkeypatch.setattr(cs, step, lambda *a, **k: cs._input_or_skip("? "))
-        cs._setup(**kwargs)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(**kwargs)
+        # A script reading the exit code must not see success for a setup that stopped.
+        assert exc.value.code == 1
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")

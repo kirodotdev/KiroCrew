@@ -185,6 +185,15 @@ export function CopyFailedNotice({ message }: { message: string }) {
   )
 }
 
+/** A chip's refusal wording, or a function that words it. A chip renders on
+ *  every re-render of its message and a refusal is rare, so a chip whose
+ *  wording interpolates a value passes the function: it runs only while the
+ *  refusal can show. */
+type FailureMessage = string | (() => string)
+function wordFailure(message: FailureMessage): string {
+  return typeof message === 'function' ? message() : message
+}
+
 /**
  * The copy path of a chip whose hint and confirmation are its native `title`
  * — the path chip's Ctrl/Cmd+click, the broken-image chip's click.
@@ -200,7 +209,7 @@ export function CopyFailedNotice({ message }: { message: string }) {
  * confirmation — so it exists for the refusal alone and is held only while one
  * shows. A chip whose bubble carries the hint too uses `useBubbleCuedCopy`.
  */
-export function useTitleCuedCopy(text: string, failureMessage: string): {
+export function useTitleCuedCopy(text: string, failureMessage: FailureMessage): {
   copied: boolean
   /** Write `text`, naming `el` as where the outcome's bubble opens. */
   press: (el: HTMLElement) => void
@@ -213,9 +222,10 @@ export function useTitleCuedCopy(text: string, failureMessage: string): {
     arm(el)
     copy(text)
   }
+  // Worded only while the bubble is open: `InstantTip` renders nothing without a tip.
   const failureBubble = (
     <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[calc(100vw-1rem)]">
-      <CopyFailedNotice message={failureMessage} />
+      {tip ? <CopyFailedNotice message={wordFailure(failureMessage)} /> : null}
     </InstantTip>
   )
   return { copied, press, failureBubble }
@@ -234,7 +244,7 @@ export function useTitleCuedCopy(text: string, failureMessage: string): {
  * children are presentational and a live region inside one is never read. The
  * refusal is announced by the notice's own `role="alert"` alone.
  */
-export function useBubbleCuedCopy(text: string, hint: React.ReactNode, failureMessage: string): {
+export function useBubbleCuedCopy(text: string, hint: React.ReactNode, failureMessage: FailureMessage): {
   press: (el: HTMLElement) => void
   tipHandlers: ReturnType<typeof useInstantTip>['tipHandlers']
   bubble: React.ReactNode
@@ -264,7 +274,7 @@ export function useBubbleCuedCopy(text: string, hint: React.ReactNode, failureMe
     copy(text)
   }
   const cue = failed
-    ? <CopyFailedNotice message={failureMessage} />
+    ? <CopyFailedNotice message={wordFailure(failureMessage)} />
     : copied ? i18nT('components.markdownRenderer.copied') : hint
   const bubble = (
     <>

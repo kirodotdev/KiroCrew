@@ -10,7 +10,7 @@ Kiro Crew connects to the remote GitHub MCP server at `https://api.githubcopilot
 - A running Kiro Crew gateway with the dashboard open, so you can copy the redirect URI from the card and paste credentials back in.
 - Decide who owns the registration. An OAuth app can be created under your personal account or under any organization where you have admin rights. A registration owned by the organization is automatically trusted when the organization enables OAuth app access restrictions.
 - Note the exact redirect URI you will register: `http://127.0.0.1:48101/callback`. It is plain HTTP on the loopback interface. The callback listener (kiro-cli's own, or the gateway's when the **MCP sign-in by Kiro Crew** feature preview runs the sign-in) binds `127.0.0.1` on that port over plain HTTP only; an https loopback is not possible.
-- Optional alternative: GitHub's MCP documentation also accepts a fine-grained Personal Access Token (PAT) in the `Authorization: Bearer` header for any host that supports remote MCP servers. This runbook covers the OAuth path; a PAT is not entered through the Connections card.
+- Optional alternative: GitHub's MCP documentation also accepts a fine-grained Personal Access Token (PAT) in the `Authorization: Bearer` header for any host that supports remote MCP servers. This runbook covers the OAuth path. A card connected with a PAT instead needs no app: see "Access token instead of a sign-in" in [connections](../../system-specs/modules/connections.md).
 
 ## 1. Create the app
 
@@ -50,13 +50,20 @@ The shipped Connections entry requests these scopes from
 
 | Scope | Why |
 |-------|-----|
-| `public_repo` | Access to public repositories. It is still read and write; GitHub has no read-only OAuth scope for repository content. |
+| `repo` | The scope GitHub's MCP server checks before it runs a repository tool, read-only ones such as `list_issues` included, even on a public repository. Without it those calls are answered with HTTP 403. |
 | `read:org` | Organization and team membership lookups. |
 | `read:user` | Resolving the signed-in user. |
 
-That scope set does **not** grant private-repository access. Private repositories
-need the coarser `repo` scope, which also grants write access; the current
-Connections card does not offer a scope editor.
+`repo` grants **read and write on every repository the signed-in person can
+reach, private ones included**. GitHub has no narrower OAuth scope that its MCP
+server accepts for these tools: `public_repo` is not in the list above, and a
+sign-in that holds only `public_repo` can call `get_me` but not `list_issues`.
+The current Connections card does not offer a scope editor.
+
+A connection made before the card asked for `repo` keeps its old grant. Press
+**Disconnect**, then **Connect**, so GitHub asks for the new access. **Reconnect**
+alone can ask for the old access again: it keeps the scopes stored with the
+existing entry.
 
 GitHub offers a read-only MCP endpoint at
 [`https://api.githubcopilot.com/mcp/readonly`](https://api.githubcopilot.com/mcp/readonly)
@@ -80,11 +87,11 @@ have the same shape, for example
 
 ## 5. Enter the credentials in Kiro Crew
 
-1. Open the Kiro Crew dashboard and go to **Settings → Connections → GitHub card**.
+1. Open **Settings → Connections & MCP** in the Kiro Crew dashboard, press **Connect** on the GitHub card, and pick **OAuth app**.
 2. Paste the value from step 1.12 into **Client ID**.
 3. Paste the generated secret into **Client secret**.
-4. Use the card's copy button for the redirect URI to double-check that GitHub holds exactly `http://127.0.0.1:48101/callback`.
-5. Save.
+4. Use the copy button beside **Callback URL** to double-check that GitHub holds exactly `http://127.0.0.1:48101/callback`.
+5. Press **Save and sign in**.
 
 Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID` and `KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET` on the gateway process. Environment variables override dashboard values.
 
@@ -92,18 +99,17 @@ GitHub's host guide warns that "end users will be able to discover your 'client 
 
 ## 6. Verify the connection
 
-1. Open **Settings → Connections**. The GitHub card should read **Connect** instead of **Needs configuration**.
-2. Click **Connect**. A github.com page opens listing the requested scopes and, if you belong to restricted organizations, a **Request** or **Grant** control per organization.
-3. Click **Authorize**. Local installs return to the dashboard automatically; remote installs show the paste box described in section 2.
-4. The card should now read **Connected**.
-5. Ask an agent something read-only, such as listing open issues in a repository you can see. If organization repositories are missing, the organization has not approved the app yet (section 4).
-6. To confirm the grant on the GitHub side, open **Settings → Applications → Authorized OAuth Apps**; your app should be listed with the granted scopes.
+1. Press **Save and sign in**. If environment variables hold the credentials, press **Connect** on the card instead. A github.com page opens listing the requested scopes and, if you belong to restricted organizations, a **Request** or **Grant** control per organization.
+2. Click **Authorize**. Local installs return to the dashboard automatically; remote installs show the paste box described in section 2.
+3. The card should now read **Connected**.
+4. Ask an agent something read-only, such as listing open issues in a repository you can see. If organization repositories are missing, the organization has not approved the app yet (section 4).
+5. To confirm the grant on the GitHub side, open **Settings → Applications → Authorized OAuth Apps**; your app should be listed with the granted scopes.
 
 Revoking: the user opens **Settings → Applications → Authorized OAuth Apps**, clicks the **⋯** menu next to the app, then **Revoke**. An organization owner can also remove access under **Third-party Access**. Deleting the OAuth App in Developer settings revokes every token it issued.
 
 ## Known limits
 
-- No read-only scope for repositories: both `public_repo` and `repo` permit writes. The `/readonly` endpoint constrains tools, but using it requires a separate custom MCP entry because the Connections card uses the full endpoint.
+- No read-only scope for repositories, and none limited to public ones that the MCP server accepts: the card asks for `repo`, which permits reads and writes on private repositories too. The `/readonly` endpoint constrains tools, but using it requires a separate custom MCP entry because the Connections card uses the full endpoint.
 - `client_secret` is required at token exchange ("Required" in GitHub's table) even when PKCE is used; the app is a confidential client, so the secret must live on the gateway.
 - Expiring tokens: with the default setting, access tokens last 8 hours and refresh tokens 6 months without use. If Kiro Crew is not run for six months, the user must reconnect.
 - GitHub limits a user/app/scope combination to ten live tokens and ten new tokens per hour; repeated reconnects can hit this.

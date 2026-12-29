@@ -188,6 +188,17 @@ _INSTALL_CASES = [
         "Skill content exceeds size limit",
         "skill_too_large",
     ),
+    (
+        "changed-since-preview",
+        {**_OK, "bundle_sha256": "0" * 64},
+        _Provider(),
+        409,
+        (
+            "This skill changed after its preview, and nothing was installed. "
+            "The preview has been reloaded; install the skill if it looks right."
+        ),
+        "bundle_changed",
+    ),
 ]
 
 
@@ -282,3 +293,32 @@ async def test_preview_unknown_provider_carries_provider_unavailable(
         "error": "Provider 'ghost' is not available",
         "code": "provider_unavailable",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["foo.", "bar..", "nul"])
+async def test_a_name_windows_stores_elsewhere_is_an_invalid_slug_there(
+    state: MagicMock, registry: ProviderRegistry, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Windows drops a trailing dot, and ``nul`` is a device that exists, not a folder."""
+    monkeypatch.setattr(h.platform_compat, "IS_WINDOWS", True)
+    provider_dir = h._skills_dir() / "codeprov"
+    provider_dir.mkdir()
+    (provider_dir / "nul").write_text("", encoding="utf-8")  # the device, as Windows answers it
+    registry.register(_Provider())
+    response = await h.api_skills_discover_install(
+        _request("POST", "/i", state, {**_OK, "name": name})
+    )
+    assert response.status == 400
+    assert _json(response)["code"] == "invalid_slug"
+    assert not (provider_dir / name.rstrip(".")).is_dir()
+
+
+def test_a_free_device_name_and_a_plain_name_pass_the_windows_check(state: MagicMock) -> None:
+    assert not h._windows_stores_elsewhere("codeprov", "ok-skill")
+    assert not h._windows_stores_elsewhere("codeprov", "v1.2")
+    # ``con`` installs as an ordinary folder on recent Windows builds and off Windows;
+    # an older Windows build still maps it to the device, which the probe below sees.
+    if (h._skills_dir() / "codeprov" / "con").exists():
+        pytest.skip("this host maps con to the device")
+    assert not h._windows_stores_elsewhere("codeprov", "con")

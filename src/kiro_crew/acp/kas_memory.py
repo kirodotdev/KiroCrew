@@ -43,15 +43,14 @@ def memory_plan(
     session_memory_mode: str,
     owning_app: str,
     recorded_mode: str,
-    cloud_session: bool = False,
     personal_session: bool = False,
 ) -> MemoryPlan:
-    """Choose native memory without granting it to existing or cloud chats.
+    """Choose native memory without granting it to existing chats.
 
     With the setting off every local KAS session states ``disabled``, and a
     saved reading session rotates.
     """
-    if not kas_backend or cloud_session:
+    if not kas_backend:
         return MemoryPlan(mode="", resume_mode="", rotate=False)
     mode = MODE_DISABLED
     if (
@@ -84,14 +83,33 @@ def _recalls_host_memories(*, session_key: str, session_memory_mode: str, owning
 
 
 def crew_reachable_by_others() -> bool:
-    """Withhold personal memories when sharing is configured or cannot be read."""
+    """Withhold personal memories when sharing is configured or cannot be read.
+
+    Shared when a network sharing path is on, when the tailnet login allowlist
+    could not be read (``access.tailnet_identity_config_unreadable``, which the
+    gateway notes at start with the Shared Crew preview on; without it no direct
+    tailnet listener runs and token auth already refuses forwarded tailnet peers
+    while that allowlist is unknown), when a team on
+    the Kiro relay can or might reach it (``relay_team_may_reach``: a team binding,
+    or the relay on and not bound yet), or when anyone but the local operator has
+    been seen. Reads in-memory state the gateway recorded at start, never the
+    config files, so it is safe on the event loop.
+    """
     try:
-        from kiro_crew.shared_crew.access import setup_paths_dict
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+        from kiro_crew.shared_crew.access import (
+            setup_paths_dict,
+            tailnet_identity_config_unreadable,
+        )
         from kiro_crew.shared_crew.contracts import PrincipalKind, Provenance
         from kiro_crew.shared_crew.crew_mode import network_configured
         from kiro_crew.shared_crew.people import registry as people_registry
 
         if network_configured(setup_paths_dict()):
+            return True
+        if tailnet_identity_config_unreadable():
+            return True
+        if relay_team_may_reach():
             return True
         return any(
             observation.principal.kind is PrincipalKind.HUMAN
@@ -110,9 +128,7 @@ def runtime_memory_mode(backend: str, requested: str | None) -> str:
     so a live reload re-sends exactly what its SID stated. ``None`` means the
     caller chose nothing: it is ``disabled``, so workers that bypass allocation
     and pooled sessions are excluded whatever ``agent.orchestrator_memory``
-    reads. Other engines get no mode. The Kiro Cloud harness removes the setting
-    from its own request (:func:`without_memory_settings`), so a cloud session
-    states no policy.
+    reads. Other engines get no mode.
     """
     if backend == ACP_BACKEND_KAS:
         if requested is not None:
@@ -136,18 +152,6 @@ def sent_memory_mode(params: dict[str, Any]) -> str:
     memory = settings.get("memory") if isinstance(settings, dict) else None
     mode = memory.get("mode") if isinstance(memory, dict) else None
     return mode if isinstance(mode, str) else ""
-
-
-def without_memory_settings(kiro: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a ``_meta.kiro`` envelope that states no native memory policy."""
-    settings = kiro.get("settings")
-    if not isinstance(settings, dict) or "memory" not in settings:
-        return dict(kiro)
-    rest = {key: value for key, value in settings.items() if key != "memory"}
-    out = {key: value for key, value in kiro.items() if key != "settings"}
-    if rest:
-        out["settings"] = rest
-    return out
 
 
 def require_memory_ack(response: dict[str, Any], mode: str) -> None:

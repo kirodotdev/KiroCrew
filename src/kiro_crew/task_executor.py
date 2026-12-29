@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import hashlib
 import logging
-import re
 import time as _time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
@@ -24,6 +23,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_RECOVERY_MAX_RETRIES,
+    AcpTimeoutError,
     RefusalHopText,
     classify_stop_reason,
     continue_timed_out_calls,
@@ -32,6 +32,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     missing_mcp_notice,
     session_mcp_problems,
+    session_mcp_report_blank,
     wait_for_declared_mcp,
 )
 from kiro_crew.agent_sdk.spec_hooks import (
@@ -47,6 +48,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
+from kiro_crew.credential_cut import cut_tail
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
     fire_tool_hooks,
@@ -54,6 +56,7 @@ from kiro_crew.hooks import (
     hook_gate_kwargs,
     permission_pre_tool_block,
 )
+from kiro_crew.late_approvals import LateApprovals
 from kiro_crew.llm_helpers import (
     provider_last_turn_usage,
     record_interaction_event,
@@ -70,6 +73,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
+from kiro_crew.platform import redact_log_via_context, redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -87,7 +91,9 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
     MAX_RECOVERIES,
     MAX_RETRIES,
@@ -100,14 +106,20 @@ from kiro_crew.task_models import (
     VerificationStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.task_review_verdict import (
+    no_diff_review_prompt,
+    read_review_verdict,
+    rejected_step_hint,
+)
 from kiro_crew.task_status_file import fail_on_declared_failure
-from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
@@ -115,6 +127,8 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
+# How long a step's open approval card is kept while the step goes on: a sub-agent's window.
+_CARD_SECS = 2 * 60 * 60.0
 
 
 class _ContextOverflow(Exception):
@@ -175,6 +189,11 @@ def _step_mcp_problems(provider: object) -> str:
     )
 
 
+def _held_mcp_reading(provider: object, held: str) -> str:
+    """The step's MCP line as its report reads now, or *held* once a reset blanked it."""
+    return held if session_mcp_report_blank(provider) else _step_mcp_problems(provider)
+
+
 async def _reset_session_quietly(sessions: "SessionManager", session_key: str) -> None:
     """Reset the ACP session for the next turn; a reset that fails is not fatal.
 
@@ -209,117 +228,6 @@ async def _end_stalled_step(
     return False
 
 
-#: Bound for the loop-detection fingerprint when the text is not a test run.
-_ERROR_FINGERPRINT_LINES = 20
-#: A normalized identity longer than this is stored as its digest: two
-#: summaries that share a long prefix but name different failing tests must
-#: still compare unequal, so the whole text counts, not its head.
-_ERROR_FINGERPRINT_LEN = 1000
-#: pytest's short summary names the failing tests. ``run_tests`` trims a failing
-#: run to its last 2000 chars, so the head of the text is not the stable part --
-#: these lines are.
-_TEST_SUMMARY_RE = re.compile(r"^[ \t]*(?:FAILED|ERROR)[ \t]+\S+.*$", re.MULTILINE)
-#: The short-summary names the failing test, but on a non-tty pytest truncates
-#: its ``FAILED <id> - <msg>`` line to the terminal width, so the assertion
-#: message is often cut off. Then a test that FAILS IN A DIFFERENT PLACE each
-#: attempt -- the agent fixes one assertion and the next one fails -- would share
-#: one summary line and read as a loop, the exact misfire this feature exists to
-#: avoid. So the failing LOCATION is folded into the identity too: pytest's
-#: traceback shows ``<path>:<line>: <ExcType>`` for each failure, and the ``E``
-#: assertion lines carry the failing expression. Both sit in the tail
-#: ``run_tests`` keeps, so a different failing line or assertion yields a
-#: different fingerprint while a genuinely stuck test (same location, same
-#: assertion) still collapses to one.
-_TEST_LOCATION_RE = re.compile(
-    r"^(?:[ \t]*E[ \t].*|\S.*?:\d+: \S.*)$",
-    re.MULTILINE,
-)
-#: Only a test-run error (see the ``task.error`` assignment after ``run_tests``)
-#: is reduced to its summary lines; a generic exception that happens to carry
-#: ``ERROR ...`` log lines keeps its own first lines as identity.
-_TEST_FAILURE_PREFIX = "Tests failed:"
-#: Volatile runs that legitimately differ between two attempts at the *same*
-#: failure. Bare digit runs and short hex literals are deliberately NOT masked:
-#: ``error variant 1`` vs ``error variant 2`` and ``case[0x1]`` vs ``case[0x2]``
-#: are the next parametrized case, and ``assert 3 == 0`` vs ``assert 1 == 0`` is
-#: a different assertion. Masking those makes steady progress look like a stuck
-#: loop; only address-length hex (6+ digits) is volatile.
-_VOLATILE_PATTERNS = (
-    re.compile(r"0x[0-9a-fA-F]{6,}"),
-    re.compile(r"\b\d+(?:\.\d+)?(?:ms|us|ns|s|m|h)\b"),
-    re.compile(r"\b(?i:port|pid)[ \t:=]+\d+\b"),
-    re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"),
-)
-_VOLATILE_WS_RE = re.compile(r"\s+")
-#: pytest parametrize ids are bracketed node-id spans (``test_x[2s]``,
-#: ``test_x[1h-cold]``). They are identity, not noise: ``[1s]`` and ``[2s]`` are
-#: the next case of a steadily-advancing run, and a duration/port/hex volatile
-#: pattern would otherwise collapse them so the third failure trips loop
-#: detection and overwrites the real error with "Loop detected". A node-id span
-#: is a ``[...]`` that is ATTACHED to an identifier (``(?<=\w)``); a bracketed
-#: log prefix like ``[2026-09-29T05:00:00Z]`` or ``[pid 9912]`` stands on its
-#: own and is NOT protected, so its volatile contents are still masked.
-#:
-#: One alternation masks volatile runs AND protects node-id spans in a single
-#: ``re.sub`` pass: the first branch is the node-id span (named ``nodeid``), the
-#: rest are the volatile patterns above. ``_mask`` returns a matched node-id span
-#: verbatim and replaces every other match with ``#``. The node-id branch is
-#: first, so an identifier-attached ``[...]`` wins the alternation and is never
-#: masked, while a volatile form outside a node id is. One pass with no
-#: lift/restore means nothing is ever rewritten into a sentinel, so there is no
-#: placeholder collision and no restore step to make total.
-_FINGERPRINT_MASK_RE = re.compile(
-    "|".join([r"(?P<nodeid>(?<=\w)\[[^\[\]]*\])", *(p.pattern for p in _VOLATILE_PATTERNS)])
-)
-
-
-def _error_fingerprint(error: str) -> str:
-    """Normalize *error* so a repeated failure compares equal across retries.
-
-    Exact equality misses real loops (timestamps, durations, ports, PIDs, temp
-    paths change every attempt) and never fires on test failures (the full
-    output is embedded). For a test run the identity is the ``FAILED`` /
-    ``ERROR`` summary lines PLUS each failure's location -- the ``E`` assertion
-    lines and the ``<path>:<line>: <ExcType>`` traceback lines -- so a test that
-    fails in a DIFFERENT place each attempt (the agent fixes one assertion and
-    the next fails) does not collapse into a false loop; otherwise it is the
-    first lines. Only genuinely volatile forms are masked, and whitespace is
-    collapsed. Distinct failures (different missing modules, different test
-    names, a different parametrized case, a different failing line) still differ;
-    only the volatile runs vary. Comparison-only: ``task.error`` keeps the raw
-    text.
-    """
-    if error.startswith(_TEST_FAILURE_PREFIX):
-        # The failing-test identity is its FAILED/ERROR summary lines (which name
-        # the test) together with its failure LOCATION (E lines + file:line
-        # traceback lines). The summary alone is width-truncated on a non-tty, so
-        # a test failing at two different assertions would otherwise share one
-        # fingerprint and read as a loop while the agent is still converging.
-        identity = _TEST_SUMMARY_RE.findall(error) + _TEST_LOCATION_RE.findall(error)
-    else:
-        identity = []
-    if identity:
-        text = "\n".join(identity)
-    else:
-        text = "\n".join(error.splitlines()[:_ERROR_FINGERPRINT_LINES])
-
-    # One pass masks volatile runs and leaves identifier-attached node-id spans
-    # (``test_x[1s]``) alone, so a volatile pattern cannot collapse the
-    # successive cases of a ``pytest -x`` run that steps through ``[1s]``,
-    # ``[2s]``, ``[30m]`` into one fingerprint. A bracketed log prefix that is
-    # NOT attached to an identifier (``[2026-09-29T05:00:00Z] ...``, ``[pid
-    # 9912]``, ``[120ms]``) is not a node id, so its volatile contents are still
-    # masked and the fingerprint stays equal across retries.
-    def _mask(match: re.Match[str]) -> str:
-        return match.group(0) if match.lastgroup == "nodeid" else "#"
-
-    text = _FINGERPRINT_MASK_RE.sub(_mask, text)
-    text = _VOLATILE_WS_RE.sub(" ", text).strip()
-    if len(text) > _ERROR_FINGERPRINT_LEN:
-        return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-    return text
-
-
 async def _check_error_loop(
     task: "Task",
     consecutive: int,
@@ -341,6 +249,9 @@ async def _check_error_loop(
 
 
 _ANSWER_HINT = "Edit this step with your answer, then Resume."
+# While Smart notification is on, the bell's card leads to the step: this names the Task
+# Runner page's own controls, the field, its Save and the run's Resume.
+_ANSWER_STEPS = "add your answer to the task description, save it, then press Resume."
 
 
 async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bool:
@@ -357,16 +268,21 @@ async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bo
         return False
     tail = body.rsplit("\n\n", 1)[-1].strip()[:240]
     question = f"{tail} [{' | '.join(choices)}]".strip()
+    from kiro_crew.notifications import inbox
+
+    smart = inbox.enabled()
+    on_step = f"To answer, {_ANSWER_STEPS}" if smart else _ANSWER_HINT
+    asked = (
+        f"{task.title}\n\n{question}\n\nIn Task Runner, {_ANSWER_STEPS}"
+        if smart
+        else f"{task.title}\n{question}\n{_ANSWER_HINT}"
+    )
     task.status = TaskStatus.PENDING
-    task.error = f"Waiting on input: {question}\n{_ANSWER_HINT}"
+    task.error = f"Waiting on input: {question}\n{on_step}"
     if run.status == "running":
         run.status = "paused"
         run.error = f"Task {task.index} is waiting on input — paused: {question}"
-    await on_notify(
-        f"Task {task.index} needs input",
-        f"{task.title}\n{question}\n{_ANSWER_HINT}",
-        run=run,
-    )
+    await on_notify(f"Task {task.index} needs input", asked, run=run)
     return True
 
 
@@ -388,13 +304,14 @@ async def execute_single_task(
     session_key: str = "",
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
+    stopping: Callable[[], bool] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path.
+    legacy path. ``stopping`` is the runner's ``_stopping``.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -511,6 +428,7 @@ async def execute_single_task(
     )
     run.last_task_time = _time.time()
 
+    review_unverified = False
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -532,17 +450,15 @@ async def execute_single_task(
             # push or CR the step made and pass without a review.
             task.status = TaskStatus.FAILED
             success = False
-            await on_notify(
-                f"Error: Task {task.index}/{len(run.tasks)} failed",
-                f"{task.title}\n{task.error}",
-                run=run,
-            )
+            review_unverified = True
         elif not review_ok:
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run)
+                    await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
+            else:  # what the step did is still there, so it must not be done twice
+                task.resume_hint = rejected_step_hint(task.error)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -564,23 +480,28 @@ async def execute_single_task(
                 except Exception:
                     pass
 
-        if success:
-            task.status = TaskStatus.PASSED
-            log_task_fn(history_key, run, task)
-            result_preview = (task.result or "")[:500]
-            await on_notify(
-                f"Done: Task {task.index}/{len(run.tasks)}",
-                f"{task.title}\n\n{result_preview}" if result_preview else task.title,
-                run=run,
-            )
-    elif task.status != TaskStatus.PENDING:
-        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
+    if success:
+        task.status = TaskStatus.PASSED
+        log_task_fn(history_key, run, task)
+        result_preview = (task.result or "")[:500]
+        await on_notify(
+            f"Done: Task {task.index}/{len(run.tasks)}",
+            f"{task.title}\n\n{result_preview}" if result_preview else task.title,
+            run=run,
+        )
+    elif task.status != TaskStatus.PENDING and not (
+        stopping is not None and run.status == "running" and stopping()
+    ):
+        # A first run, a review's re-run or an unverified review that failed. PENDING: an
+        # [OPTIONS:] ask paused the run (_pause_on_options). Once the gateway began to stop,
+        # a still ``running`` run is the restart's to run again (``begin_shutdown``).
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
             run=run,
         )
-        await extract_lesson_fn(task, run)
+        if not review_unverified:  # nothing was judged, so nothing to learn
+            await extract_lesson_fn(task, run)
 
     if task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
@@ -614,12 +535,12 @@ class _RunTrust:
         if not getattr(self._run, "auto_approve", False):
             return None
         scope = f"{SESSION_PREFIX}:{self._run.task_id}:autoapprove"
-        if safety_override().is_scope_active(scope):
-            # Slide the grant forward on activity so an actively progressing run
-            # does not lose trust at the base TTL; still hard-capped at the 24h
-            # ceiling from first grant, so an abandoned (idle) run lapses as
-            # intended.
-            safety_override().renew_scoped(scope, source="dashboard")
+        # Slide a live grant forward on activity so an actively progressing run does not
+        # lose trust at the base TTL; still hard-capped at the 24h ceiling from first
+        # grant, so an abandoned (idle) run lapses as intended. A grant that ended between
+        # the check and the slide is not renewed, and lapses below.
+        override = safety_override()
+        if override.is_scope_active(scope) and override.renew_scoped(scope, "dashboard").renewed:
             return tool_permission.Hit("run_auto_approve", tool_permission.Evidence.NONE)
         # Grant lapsed / absent -- clear BOTH trust representations together
         # (intent flag + scoped grant, idempotent) and fall through to interactive /
@@ -647,6 +568,23 @@ class _StepPrompt:
 
     def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         return None
+
+
+def _late_approvals_of(run: Project) -> LateApprovals:
+    """The open approval cards of one step attempt of *run*, which goes on without them."""
+
+    counted = False
+
+    def _waiting(waits: bool) -> None:
+        # A count, as for a usage limit's reset: parallel steps share the run.
+        nonlocal counted
+        if waits != counted:
+            waiting = run.__dict__.get("_approval_waiting", 0)
+            run.__dict__["_approval_waiting"] = waiting + (1 if waits else -1)
+            counted = waits
+        run.last_task_time = _time.time()
+
+    return LateApprovals(waiting=_waiting, authority=lambda: "", window=lambda: _CARD_SECS)
 
 
 class _StepNarrator(tool_permission.Narrator):
@@ -684,6 +622,7 @@ def _step_permission_policy(
     session_key: str,
     on_tool_approval: Callable | None,
     switched: str = "",
+    late: LateApprovals | None = None,
 ) -> tool_permission.Policy:
     """The task runner's permission ladder for one step attempt and its current agent.
 
@@ -749,6 +688,7 @@ def _step_permission_policy(
             ),
         ),
         narrator=_StepNarrator(run),
+        late=late,
     )
 
 
@@ -786,6 +726,10 @@ async def execute_task(
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
     recoveries = 0
+    # The shared-death streak stands in for ``recoveries`` and must share its
+    # lifecycle: a re-run or resume of this step reuses the session key, so a
+    # streak a given-up attempt left would otherwise spend the fresh budget.
+    runtime_death.clear_shared_deaths(session_key)
     compactions = 0
     stop_recoveries = 0
     dependency_waits = 0
@@ -843,8 +787,14 @@ async def execute_task(
     # the ceiling is too.
     # Counted across attempts: a retry after an abandoned turn may skip the refused call.
     unattended_refusals = 0
+    # The error this attempt's prompt renders: a death or a dependency wait
+    # re-runs the same attempt, which is still the retry of that error.
+    retry_error, retry_error_attempt = "", 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
+        if attempt != retry_error_attempt:
+            retry_error, retry_error_attempt = (task.error if attempt > 1 else ""), attempt
+        result_text = ""  # this attempt's own text; a death before the stream has none
 
         if shutdown_event.is_set():
             task.status = TaskStatus.FAILED
@@ -874,10 +824,11 @@ async def execute_task(
         # survives the loop, so reading it directly would attribute this
         # attempt's death to a runtime it never used.
         _turn_provider: object | None = None
-        # This attempt's MCP problem line as read when its session opened. The
-        # failure handlers reset the session before the finally runs, and a
-        # reset replaces the provider's report with an empty one.
-        _mcp_at_open = ""
+        _late = _late_approvals_of(run)
+        # This attempt's MCP problem line as last read from a live report: at
+        # the open, and again by each handler before its reset, which replaces
+        # the provider's report with a blank one before the finally runs.
+        _mcp_held = ""
         try:
             from kiro_crew.context import inherit_session_memory
 
@@ -910,7 +861,7 @@ async def execute_task(
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
                 own_switch = ""  # the grant stamp: a new session runs the step's own agent
-            _mcp_at_open = _step_mcp_problems(client)
+            _mcp_held = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
             if ctx:
@@ -972,11 +923,13 @@ async def execute_task(
                 # chat shows at session start.
                 spec_keys_noticed = True
                 try:
-                    await on_notify(
-                        f"Note: Task {task.index}: agent settings not applied",
-                        spec_keys_notice(_spec_agent, list(_spec.lost)),
-                        run=run,
-                    )
+                    _keys_text = spec_keys_notice(_spec_agent, list(_spec.lost))
+                    if _keys_text:
+                        await on_notify(
+                            f"Note: Task {task.index}: agent settings not applied",
+                            _keys_text,
+                            run=run,
+                        )
                 except Exception:
                     logger.debug("spec keys notice failed", exc_info=True)
             # The step's permission ladder, rebuilt when a mode switch changes
@@ -990,6 +943,7 @@ async def execute_task(
                 agent=agent,
                 session_key=session_key,
                 on_tool_approval=on_tool_approval,
+                late=_late,
             )
             _policy = _policy_for(spec=_spec, switched=own_switch)
 
@@ -1007,75 +961,77 @@ async def execute_task(
             # model on this session (``acp.timed_out_continuation``), so the step
             # goes on with what it already did instead of re-running from the top.
             # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
-            async for event in continue_timed_out_calls(
-                lambda prompt: drop_echo(client.stream(prompt)), full_prompt
-            ):
-                await _refuse_person_only(event)
-                result_text = refusal.fold(event, result_text)
-                if event.kind == EVENT_TEXT_CHUNK:
-                    _attempt_emitted = True
-                    result_text += event.text
-                    _chunk_count += 1
-                    if _chunk_count % 50 == 0:
-                        task.result = redact_credentials(
-                            redact_exfiltration_urls(result_prefix + result_text)[0]
-                        )[0]
-                    run.last_task_time = _time.time()
-                    run.tokens_used += max(1, len(event.text) // 4)
-                elif event.kind == EVENT_PERMISSION_REQUEST:
-                    settled = await tool_permission.settle(
-                        tool_permission.Ask(
-                            event, tool_permission.AcpWire(client), session_key, agent
-                        ),
-                        _policy,
-                    )
-                    if settled.outcome == "bailed":
-                        # Not a verdict on the call: the turn is abandoned and
-                        # re-run after compaction.
-                        raise _ContextOverflow(settled.meta["pct"])
-                    if settled.rung == HEADLESS_RUNG:
-                        unattended_refusals += 1
-                elif event.kind == EVENT_AGENT_SWITCHED:
-                    # The new agent's spec hooks gate what follows (unnamed: the session's).
-                    switched_agent = event.text or switched_agent
-                    if not event.runtime_global:  # a bound grant follows only this session's own
-                        own_switch = event.text or own_switch
-                    _spec = await turn_spec_hooks(client, event.text or "")
-                    _policy = _policy_for(spec=_spec, switched=own_switch)
-                    await refuse_stale_switch(client, event.text or "")
-                elif event.kind == CONTEXT_EVENT_COMPACTION:
-                    # The backend compacted the session on its own: the
-                    # session-start context is gone from its window, and the
-                    # finally arms the flag.
-                    if event.text == "completed":
-                        _turn_compacted = True
-                elif event.kind == EVENT_TOOL_CALL:
-                    _attempt_emitted = True
-                    # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # On a gated turn this frame precedes the call's permission request,
-                    # so nothing has approved it yet.
-                    sel().log_tool_invocation(
-                        session_key=session_key,
-                        agent=agent or "kirocrew",
-                        source="taskrunner",
-                        tool_name=event.title,
-                        tool_kind=event.tool_kind,
-                        outcome="invoked" if _spec.gated else "auto_approved",
-                        metadata={"task": task.index, "task_id": run.task_id},
-                    )
-                    # A gated turn runs them on the permission request instead.
-                    if not _spec.gated:
-                        await fire_tool_hooks(
-                            get_global_hook_store(),
-                            event.title,
-                            event.tool_input,
-                            parent_session_key=session_key or None,
-                            agent_role=(agent or "kirocrew"),
-                            raw_tool_params=getattr(event, "raw_tool_params", None),
+            with closing(_late):  # no later attempt uses an answer to this one's card
+                async for event in continue_timed_out_calls(
+                    lambda prompt: drop_echo(client.stream(prompt)), full_prompt, late=_late
+                ):
+                    await _refuse_person_only(event)
+                    result_text = refusal.fold(event, result_text)
+                    if event.kind == EVENT_TEXT_CHUNK:
+                        _attempt_emitted = True
+                        result_text += event.text
+                        _chunk_count += 1
+                        if _chunk_count % 50 == 0:
+                            task.result = redact_credentials(
+                                redact_exfiltration_urls(result_prefix + result_text)[0]
+                            )[0]
+                        run.last_task_time = _time.time()
+                        run.tokens_used += max(1, len(event.text) // 4)
+                    elif event.kind == EVENT_PERMISSION_REQUEST:
+                        settled = await tool_permission.settle(
+                            tool_permission.Ask(
+                                event, tool_permission.AcpWire(client), session_key, agent
+                            ),
+                            _policy,
                         )
-                elif event.kind == EVENT_COMPLETE:
-                    _complete_event = event
-                    break
+                        if settled.outcome == "bailed":
+                            # Not a verdict on the call: the turn is abandoned and
+                            # re-run after compaction.
+                            raise _ContextOverflow(settled.meta["pct"])
+                        if settled.rung == HEADLESS_RUNG:
+                            unattended_refusals += 1
+                    elif event.kind == EVENT_AGENT_SWITCHED:
+                        # The new agent's spec hooks gate what follows (unnamed: the session's).
+                        switched_agent = event.text or switched_agent
+                        # A bound grant follows only this session's own.
+                        if not event.runtime_global:
+                            own_switch = event.text or own_switch
+                        _spec = await turn_spec_hooks(client, event.text or "")
+                        _policy = _policy_for(spec=_spec, switched=own_switch)
+                        await refuse_stale_switch(client, event.text or "")
+                    elif event.kind == CONTEXT_EVENT_COMPACTION:
+                        # The backend compacted the session on its own: the
+                        # session-start context is gone from its window, and the
+                        # finally arms the flag.
+                        if event.text == "completed":
+                            _turn_compacted = True
+                    elif event.kind == EVENT_TOOL_CALL:
+                        _attempt_emitted = True
+                        # Fire PreToolUse hooks for auto-approved tools (informational only).
+                        # This frame precedes the call's permission request on every turn, so
+                        # it records the call, not a decision; the permission path logs the verdict.
+                        sel().log_tool_invocation(
+                            session_key=session_key,
+                            agent=agent or "kirocrew",
+                            source="taskrunner",
+                            tool_name=event.title,
+                            tool_kind=event.tool_kind,
+                            outcome="invoked",
+                            metadata={"task": task.index, "task_id": run.task_id},
+                        )
+                        # A gated turn runs them on the permission request instead.
+                        if not _spec.gated:
+                            await fire_tool_hooks(
+                                get_global_hook_store(),
+                                event.title,
+                                event.tool_input,
+                                parent_session_key=session_key or None,
+                                agent_role=(agent or "kirocrew"),
+                                raw_tool_params=getattr(event, "raw_tool_params", None),
+                            )
+                    elif event.kind == EVENT_COMPLETE:
+                        _complete_event = event
+                        break
 
             # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are
             # protocol, not the step's result.
@@ -1104,7 +1060,9 @@ async def execute_task(
                 )
             sessions.record_success(session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
-            record_interaction_event(client, session_key, "task")
+            record_interaction_event(
+                client, session_key, "task", usage=getattr(_complete_event, "usage", None)
+            )
             # The prompt (with any re-injected context) reached the model and
             # the turn completed, so the finally must NOT restore the flag. A
             # cancelled or stalled stream, or one that ended without any
@@ -1112,9 +1070,6 @@ async def execute_task(
             # retry ladder, and the finally re-arms.
             _turn_landed = True
             note_turn_landed(sessions, session_key)
-            # The ONE place the resume hint is cleared: an attempt completed
-            # normally, so nothing it steered is left undone. See Task.resume_hint.
-            task.resume_hint = ""
             # A landed turn proves recovery worked, so the next shared death
             # starts its own count instead of inheriting one -- the same reason
             # the chat runner clears it on a landed turn.
@@ -1148,7 +1103,7 @@ async def execute_task(
                     agent=read_effective_agent(client) or agent or "",
                     context_used=_used,
                     context_window=_window,
-                    elapsed_ms=int((_time.monotonic() - _turn_t0) * 1000),
+                    elapsed_ms=int((_time.monotonic() - _turn_t0 - _late.waited) * 1000),
                     model_source=client,
                     trigger="workflow",
                 )
@@ -1156,6 +1111,7 @@ async def execute_task(
                 logger.debug("usage row (taskrunner) persist failed", exc_info=True)
 
         except AcpProcessDied as _died_exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # Whose failure was this? A task runs its sub-agents on its own
             # runtime, so a death here can be a process event several accounts
             # witnessed rather than this task's fault -- and MAX_RECOVERIES then
@@ -1183,7 +1139,9 @@ async def execute_task(
                     task.index,
                     runtime_death.shared_deaths(session_key),
                 )
-            partial = task.result or ""
+            # Not ``task.result``: refreshed every 50 chunks, it can still hold
+            # the previous attempt's reply.
+            partial = redact_log_via_context(result_text) if result_text else ""
             task.error = f"Process died (recovery {_death_attempts}/{MAX_RECOVERIES})"
             logger.warning(
                 "Task %d: process died (recovery %d/%d), partial: %.200s",
@@ -1204,7 +1162,7 @@ async def execute_task(
                 # task.error renders only at attempt > 1. Set before the reset's
                 # await, so a cancel landing there cannot drop it. See
                 # Task.resume_hint.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             await sessions.reset(session_key)
 
             if _death_attempts > MAX_RECOVERIES:
@@ -1214,6 +1172,9 @@ async def execute_task(
                     if _own_fault
                     else f"The runtime this task shares died {_death_attempts} times — giving up"
                 )
+                # The death that ends the step is sent like the ones before it, so
+                # the run's chat does not last read "Recovering" for a failed step.
+                await on_notify(f"Error: Task {task.index}: process died", task.error, run=run)
                 return False
 
             if partial:
@@ -1221,6 +1182,8 @@ async def execute_task(
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."
                 )
+            if retry_error:
+                task.error = f"{retry_error}\n\n{task.error}"
             await on_notify(
                 f"Error: Task {task.index}: process died",
                 f"Recovering ({_death_attempts}/{MAX_RECOVERIES})…",
@@ -1231,11 +1194,12 @@ async def execute_task(
             continue
 
         except _ContextOverflow as cof:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             if _attempt_emitted:
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
                 # death after output or a tool call.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             compactions += 1
             pct = cof.args[0] if cof.args else 0
             logger.warning("Task %d: context at %.0f%%, compacting mid-stream", task.index, pct)
@@ -1288,6 +1252,7 @@ async def execute_task(
         except asyncio.CancelledError:
             raise
         except _TurnNotCompleted as tnc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             # ``task.result`` already carries the flagged partial (set before
             # the classifier ran); every branch below preserves it.
             task.error = str(tnc)
@@ -1418,6 +1383,7 @@ async def execute_task(
             task.status = TaskStatus.FAILED
             return False
         except Exception as exc:
+            _mcp_held = _held_mcp_reading(_turn_provider, _mcp_held)
             task.error = str(exc)
             logger.warning("Task %d attempt %d failed: %s", task.index, attempt, exc)
             await sessions.record_failure(session_key)
@@ -1439,7 +1405,10 @@ async def execute_task(
                 from kiro_crew.taskq.dependency import (
                     classify_exception,
                 )
+                from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
+                from kiro_crew.usage_limit_pause import resolve_reset
 
+                await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
                 signal = classify_exception(exc)
             if signal is not None and taskq is not None:
                 dependency_waits += 1
@@ -1454,7 +1423,20 @@ async def execute_task(
                     f"{signal.kind}: {signal.detail or exc}",
                     run=run,
                 )
-                resumed = await taskq.admission.yield_dependency(taskq, signal)
+                # A wait for a usage limit's reset is no stall: the watchdog skips the run
+                # while any of its steps waits, re-admission included (parallel steps
+                # share the run, so it is a count), and its clock restarts after.
+                limit_wait = signal.dependency_scope == USAGE_LIMIT_SCOPE
+                if limit_wait:
+                    run.__dict__["_usage_limit_waiting"] = (
+                        run.__dict__.get("_usage_limit_waiting", 0) + 1
+                    )
+                try:
+                    resumed = await taskq.admission.yield_dependency(taskq, signal)
+                finally:
+                    if limit_wait:
+                        run.last_task_time = _time.time()
+                        run.__dict__["_usage_limit_waiting"] -= 1
                 if not resumed:
                     task.status = TaskStatus.FAILED
                     task.error = (
@@ -1466,6 +1448,8 @@ async def execute_task(
                 # wait returns True -- a wake that re-claimed it wrote the mark,
                 # and a wait that never persisted left the row running.
                 run.last_task_time = _time.time()
+                # The wait was not this attempt's failure.
+                task.error = retry_error or task.error
                 attempt -= 1
                 continue
             # Reset session between retries to avoid StreamReader corruption
@@ -1508,10 +1492,11 @@ async def execute_task(
             rollback_skill_bodies(ctx, session_key, landed=_turn_landed)
             # Read before release: the report lives on this attempt's session,
             # and a frame that landed mid-turn makes this reading the fuller
-            # one. A failure handler that already reset the session leaves it
-            # empty, so the reading taken at open stands in. Operator-only (log
+            # one, clean when a server came up during the step. A handler's
+            # reset (a failure's or a compaction's) leaves the report blank, and
+            # then the reading it took just before stands in. Operator-only (log
             # + dashboard notification), never fed back into a prompt.
-            mcp_problems = _step_mcp_problems(_turn_provider) or _mcp_at_open
+            mcp_problems = _held_mcp_reading(_turn_provider, _mcp_held)
             if _acquired:
                 sessions.release(session_key)
             if mcp_problems and mcp_problems != mcp_noticed:
@@ -1586,6 +1571,9 @@ async def execute_task(
 
         task.status = TaskStatus.PASSED
         task.error = ""
+        # The ONE place the resume hint is cleared: a question to the person or a failed
+        # test ends an attempt, not the step. See Task.resume_hint.
+        task.resume_hint = ""
         await _consume_applied_answers()
         return True
 
@@ -1611,7 +1599,7 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
     if run.branch_name:
         role += (
             f"Your changes are tracked on git branch `{run.branch_name}`.\n"
-            "A separate review agent will verify your work against the actual diff.\n"
+            "A fresh session of this run's agent will review your work against the actual diff.\n"
             "Check what already exists before creating files — prior tasks may have created them.\n"
         )
     if attempt > 1:
@@ -1633,7 +1621,10 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
 
     # Full execution plan with grouping
     completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    groups = group_parallel_tasks(run.tasks, completed_indices)
+    # A step a revised plan replaced (Task.superseded) never runs again, so it is
+    # not listed as work to do.
+    live_tasks = [t for t in run.tasks if not t.superseded]
+    groups = group_parallel_tasks(live_tasks, completed_indices)
     parts.append("## Full Execution Plan (follow strictly)\n")
     parts.append(
         "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"
@@ -1740,10 +1731,10 @@ async def self_review(
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
-    Fails closed: a review error, or a git run whose step has no diff to show,
-    returns False with ``task.error`` starting ``_REVIEW_UNVERIFIED``. A step
-    whose commit failed (non-fatal by design) has no diff for that reason, so it
-    keeps the generic review instead.
+    Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
+    run whose step has no diff to show, returns False with ``task.error`` starting
+    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
+    diff for that reason, so it keeps the generic review instead.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1753,7 +1744,7 @@ async def self_review(
         diff = ""
         if run.branch_name:
             try:
-                diff = await git_coord.get_step_diff(run)
+                diff = await git_coord.get_step_diff(run, task)
             except Exception:
                 pass
 
@@ -1776,15 +1767,7 @@ async def self_review(
                 'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
             )
         else:
-            prompt = (
-                "You are a review agent verifying the execution agent's work.\n"
-                f"Task {task.index}: {task.title}\n\n"
-                "Review the changes. Check:\n"
-                "1. Did it modify the correct files?\n"
-                "2. Any obvious bugs or typos?\n"
-                "3. Anything missing from the task description?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
+            prompt = no_diff_review_prompt(task)
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1801,12 +1784,20 @@ async def self_review(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         # The agent spec's own PreToolUse hooks first, as on the step's own turn.
-        result = await stream_and_collect_json(
-            client,
-            prompt,
-            on_event=person_only_directive_refuser(review_key, []),
-            spec_hooks=SessionSpecGate(client, review_key),
-        )
+        result: dict | None = None
+        unfinished: AcpTimeoutError | None = None
+        try:
+            result = await stream_and_collect_json(
+                client,
+                prompt,
+                on_event=person_only_directive_refuser(review_key, []),
+                spec_hooks=SessionSpecGate(client, review_key),
+                parse=read_review_verdict,
+            )
+        except AcpTimeoutError as exc:
+            # A review cut before it finished gives no verdict, but it was billed:
+            # raised once its usage row is written.
+            unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
         try:
@@ -1839,13 +1830,31 @@ async def self_review(
         except Exception:
             logger.debug("usage row (self_review) persist failed", exc_info=True)
 
-        if result and not result.get("ok", True):
-            issue = result.get("issue", "Review found issues")
+        if unfinished is not None:
+            raise unfinished
+        verdict = result or {}
+        ok = verdict.get("ok", True)
+        # The reviewer can quote a secret from the diff, and task.error is shown and saved.
+        issue = redact_via_context(str(verdict.get("issue", "Review found issues")))
+        if ok and ok is not True:
+            # Neither a pass nor a rejection: only a real rejection reverts and
+            # re-runs the step, so this fails it as a review that did not judge it.
+            reason = "the review's ok is neither true nor false"
+            if verdict.get("issue"):
+                reason = f"{reason}: {issue}"
+            task.error = f"{_REVIEW_UNVERIFIED}: {reason}"
+            logger.warning("Self-review verdict unreadable for task %d", task.index)
+            return False
+        if not ok:
             task.error = f"Self-review: {issue}"
             logger.info("Self-review failed for task %d: %s", task.index, issue)
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
@@ -1870,16 +1879,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)
@@ -1920,9 +1932,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
     """
     # The test command and its working directory are both agent-influenced, so
     # route the spawn through the sandbox chokepoint: OS-level isolation plus a
-    # credential-scrubbed environment.
+    # credential-scrubbed environment, at the operator's tier (the test command
+    # loads files the agent wrote).
+    tier = await asyncio.to_thread(git_coord.operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        list(test_cmd), _prepare=sandboxed_spawn_argv
+        list(test_cmd), mode=tier, _prepare=sandboxed_spawn_argv
     )
     proc: asyncio.subprocess.Process | None = None
     try:
@@ -1954,7 +1968,11 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         else:
             logger.warning("TaskRunner: tests failed (rc=%d)", proc.returncode)
             if len(output) > 2000:
-                output = "...\n" + output[-2000:]
+                # The kept end holds no part of a credential, so the step's error is
+                # redacted whole when it is read.
+                # shortcut: cut_tail reads the whole output (about 2 s for 10 MB), off the
+                # loop and only on a failed run; a bounded read can follow.
+                output = "...\n" + await asyncio.to_thread(cut_tail, output, 2000)
         return success, output
     except asyncio.TimeoutError:
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)

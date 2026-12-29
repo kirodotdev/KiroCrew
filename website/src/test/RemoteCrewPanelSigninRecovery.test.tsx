@@ -502,9 +502,10 @@ describe('My Crews — an unsigned cloud crew', () => {
     // The user can sign in on the crew itself once connected, so the missing
     // sign-in is shown but never holds Connect back.
     renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
-    expect(await screen.findByRole('button', { name: /^Connect$/i })).toBeEnabled()
+    // The badge waits on the box's answer, which can land after the row renders.
+    expect(await screen.findByText(/Needs sign-in/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Connect$/i })).toBeEnabled()
     expect(screen.queryByRole('button', { name: /Connect after sign-in/i })).not.toBeInTheDocument()
-    expect(screen.getByText(/Needs sign-in/i)).toBeInTheDocument()
   })
 
   it('names its crew and sits under the row header, not above every row', async () => {
@@ -867,6 +868,24 @@ describe('a preserved code the user has already approved', () => {
     const u = await renderStale()
     await u.click(await screen.findByTestId('signin-get-new-code'))
     await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
+  })
+
+  it('offers a new code instead of a recheck on a lane the gateway cannot recheck', async () => {
+    // Only a built-in crew is re-probed. On another lane the recheck asked nothing:
+    // "Couldn't check the sign-in" on every retry, or a "Not signed in yet" from a
+    // check that never ran (the 409 the beforeEach mocks).
+    useJob({ ...STALE, provider_id: 'kiro_managed_env' })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+
+    const actionRow = await screen.findByTestId('signin-action-row')
+    expect(within(actionRow).getByRole('button')).toHaveAccessibleName(/Start over with a new code/i)
+    expect(screen.queryByRole('button', { name: /I approved it/i })).not.toBeInTheDocument()
+    expect(screen.getByTestId('signin-recovery-hint')).not.toHaveTextContent(/keeping the code above/i)
+    await u.click(within(actionRow).getByRole('button'))
+    await waitFor(() => expect(api.cloudLaunchSigninRestart).toHaveBeenCalledWith(STALE.id))
+    expect(api.cloudLaunchSignin).not.toHaveBeenCalled()
   })
 
   it('still offers only the fetch when a job is awaiting with no code', async () => {

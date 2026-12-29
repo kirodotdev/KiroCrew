@@ -57,7 +57,15 @@ from aiohttp import web
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.control_chars import _named_dropped
+from kiro_crew.dashboard.crew_api_owner_remote import admitted
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    EXTERNAL_TURN_ERROR,
+    external_turn_active,
+)
 from kiro_crew.dashboard.guide_runs import GuideError
+from kiro_crew.dashboard.handlers import change_cards_goal_guard
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -93,6 +101,8 @@ def _deny(status: int, code: str, message: str) -> web.Response:
 _GOAL_ERROR_STATUS = {
     "changed_meanwhile": 409,
     "stale_undo": 409,
+    change_cards_goal_guard.GOAL_HAS_MILESTONES: 409,
+    "goals_unreadable": 500,
     "undo_unavailable": 410,
     "slug_collision": 409,
     "no_goal": 409,
@@ -260,7 +270,7 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
     An app token gets its own trimmed view instead (``members_app.app_bot_goals``,
     behind ``permissions.bots: read`` and the owner's ticked Bots), or a 404.
     """
-    if request.get("app", ""):
+    if request.get("app", "") and admitted(request) is None:
         from kiro_crew.dashboard.handlers.members import app_bot_goals
 
         return await app_bot_goals(request)
@@ -281,6 +291,57 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
     return web.json_response({"slug": slug, "member": member, **view, "spend": spend})
 
 
+def _dropped_characters(texts: Any) -> dict[str, list[str]]:
+    """``dropped_characters``: each control character, joiner or bidi control the save
+    takes out of *texts* as sent, once, by code point; nothing when it takes none out."""
+    named = dict.fromkeys(c for t in texts if isinstance(t, str) for c in _named_dropped(t))
+    return {"dropped_characters": list(named)} if named else {}
+
+
+class ScheduleFailed(Exception):
+    """The record was written but its check-ins could not be scheduled.
+
+    The switches that write turned on are off again (:func:`_sync_or_turn_off`).
+    """
+
+
+async def locked_goal_write(
+    state: Any,
+    slug: str,
+    member: str,
+    cfg: KiroCrewConfig,
+    fn: Any,
+    *,
+    turned_on: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run the goal-record write *fn* ``(slug, member) -> record`` and return the record.
+
+    The one writer the owner's goal routes and a Bot's own applied change
+    (:mod:`handlers.member_self_apply`) share: *fn* runs off the loop under
+    :func:`_schedule_lock`, and the check-in schedules are kept in step with the
+    record it leaves under the same lock. *fn*'s own compare-and-set (``expected``)
+    is what refuses a newer edit. Raises :class:`member_goals.GoalError`,
+    :class:`member_goals.GoalsUnreadable`, :class:`OSError` or
+    :class:`ScheduleFailed`.
+    """
+    async with _schedule_lock(slug):
+        rec = await asyncio.to_thread(fn, slug, member)
+        if turned_on:
+            # An Undo of the last goal's removal turned these check-ins back on.
+            if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on):
+                raise ScheduleFailed(slug)
+        elif not member_goals.has_goal(rec):
+            # Removing the last goal turns every check-in off; keep the schedules
+            # in step with the record as stored, under the same lock as a save.
+            # The record is already saved, so a schedule that cannot be removed
+            # is logged, not answered as a failed write.
+            try:
+                await _sync_reminder(state, slug, member, cfg)
+            except OSError:
+                logger.warning("check-ins of %r could not be turned off", slug, exc_info=True)
+    return rec
+
+
 async def _owner_write(
     request: web.Request,
     operation: str,
@@ -288,25 +349,28 @@ async def _owner_write(
     fn: Any,
     *,
     extra: Any = None,
+    turned_on: list[str] | None = None,
 ) -> web.Response:
     who = await _owner_member(request, operation, member, write=True)
     if isinstance(who, web.Response):
         return who
     slug, member, cfg = who
-    async with _schedule_lock(slug):
-        try:
-            rec = await asyncio.to_thread(fn, slug, member)
-        except member_goals.GoalError as exc:
-            return _goal_refusal(exc)
-        except member_goals.GoalsUnreadable:
-            return _unreadable()
-        except OSError:
-            logger.warning("goal write failed for %r", slug, exc_info=True)
-            return _deny(500, "goals_write_failed", "could not save the goal")
-        if not member_goals.has_goal(rec):
-            # Removing the last goal turns every check-in off; keep the schedules
-            # in step with the record as stored, under the same lock as a save.
-            await _sync_reminder(request, slug, member, cfg)
+    from kiro_crew.dashboard.handlers.member_self_apply import undo_keeps_readings
+
+    try:
+        with undo_keeps_readings(request):
+            rec = await locked_goal_write(
+                request.app.get("state"), slug, member, cfg, fn, turned_on=turned_on
+            )
+    except member_goals.GoalError as exc:
+        return _goal_refusal(exc)
+    except member_goals.GoalsUnreadable:
+        return _unreadable()
+    except OSError:
+        logger.warning("goal write failed for %r", slug, exc_info=True)
+        return _deny(500, "goals_write_failed", "could not save the goal")
+    except ScheduleFailed:
+        return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     more = extra() if callable(extra) else {}
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **more, **(await _view(request, slug, rec))}
@@ -319,7 +383,8 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
     ``long_term`` is one goal's text. Without ``goal_id`` it is added as a new
     goal (``expected`` may then only be ``""``: "no goal yet"); with one it
     replaces that goal's text, an empty text removing it. The answer names the
-    goal written as ``goal_id``.
+    goal written as ``goal_id``, and what the cleaning took out of the text as
+    ``dropped_characters`` (:func:`_dropped_characters`).
     """
     body = await _body(request)
     if isinstance(body, web.Response):
@@ -346,6 +411,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
     saved: list[dict[str, Any]] = []
 
     def fn(slug: str, member: str) -> dict[str, Any]:
+        change_cards_goal_guard.check(request, slug, member)
         result = member_goals.set_goal(
             slug,
             member,
@@ -356,6 +422,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
             restore_from=restore_from,
             heartbeat_offer=heartbeat_offer,
         )
+        change_cards_goal_guard.keep_left(request, member)
         saved.append({"slug": slug, "member": member, **result})
         return result["record"]
 
@@ -364,7 +431,11 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
         "members.goals.write",
         body.get("member"),
         fn,
-        extra=lambda: {"goal_id": saved[0]["goal_id"]} if saved else {},
+        extra=lambda: (
+            {"goal_id": saved[0]["goal_id"], **_dropped_characters([body["long_term"]])}
+            if saved
+            else {}
+        ),
     )
     # A new goal or a real change to one (not an Undo putting an old one back,
     # not a small edit) sends the crewmate its goal-setup nudge: understand it,
@@ -418,14 +489,24 @@ async def api_member_goals_goal_restore(request: web.Request) -> web.Response:
         return body
     goal_id = request.match_info["goal_id"]
 
-    def fn(slug: str, member: str) -> dict[str, Any]:
-        return member_goals.restore_goal(slug, member, goal_id)["record"]
+    turned_on: list[str] = []
 
-    return await _owner_write(request, "members.goals.write", body.get("member"), fn)
+    def fn(slug: str, member: str) -> dict[str, Any]:
+        result = member_goals.restore_goal(slug, member, goal_id)
+        turned_on.extend(result["check_ins"])
+        return result["record"]
+
+    return await _owner_write(
+        request, "members.goals.write", body.get("member"), fn, turned_on=turned_on
+    )
 
 
 async def api_member_goals_key_results(request: web.Request) -> web.Response:
-    """PUT /api/members/{slug}/goals/key-results — ``{member, items, expected?}``."""
+    """PUT /api/members/{slug}/goals/key-results — ``{member, items, expected?}``.
+
+    The answer names what the cleaning took out of the items' text as
+    ``dropped_characters`` (:func:`_dropped_characters`).
+    """
     body = await _body(request)
     if isinstance(body, web.Response):
         return body
@@ -466,6 +547,7 @@ async def api_member_goals_key_results(request: web.Request) -> web.Response:
     written: list[tuple[str, str]] = []
 
     def fn(slug: str, member: str) -> dict[str, Any]:
+        change_cards_goal_guard.check(request, slug, member)
         if restore is not None:
             # A key-results card's Undo: what the card removed comes back from
             # the pre-change records; what it kept stays as it is now. An empty
@@ -488,11 +570,21 @@ async def api_member_goals_key_results(request: web.Request) -> web.Response:
             expected_ids=expected_ids,
             expected_links=expected_links,
         )
+        change_cards_goal_guard.keep_left(request, member)
         replaced.append(result["before"])
         written.append((slug, member))
         return result["record"]
 
-    resp = await _owner_write(request, "members.goals.write", body.get("member"), fn)
+    items = body["items"] if isinstance(body["items"], list) else []
+    resp = await _owner_write(
+        request,
+        "members.goals.write",
+        body.get("member"),
+        fn,
+        extra=lambda: _dropped_characters(
+            i.get(k) for i in items if isinstance(i, dict) for k in ("text", "target", "current")
+        ),
+    )
     if replaced and 200 <= resp.status < 300:
         from kiro_crew.dashboard.handlers.change_cards import (
             REQ_CARD_KEY_RESULTS_APPLY,
@@ -545,7 +637,7 @@ def _label(cfg: KiroCrewConfig, member: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else member
 
 
-async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: KiroCrewConfig) -> None:
+async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig) -> None:
     """Make the check-in schedules match the record as it is stored NOW.
 
     Called with :func:`_schedule_lock` held, and reads the record again rather
@@ -554,11 +646,46 @@ async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: Kiro
     """
     from kiro_crew.dashboard import goal_reminder
 
-    crons = getattr(request.app.get("state"), "crons", None)
+    crons = getattr(state, "crons", None)
     if crons is None:
         return
     rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
     await goal_reminder.sync_schedule(crons, slug, _label(cfg, member), rec["schedules"])
+
+
+async def _sync_or_turn_off(
+    state: Any,
+    slug: str,
+    member: str,
+    cfg: KiroCrewConfig,
+    rec: dict[str, Any],
+    turned_on: list[str],
+) -> bool:
+    """Sync the schedules; True (the caller answers 503) once the switches
+    *turned_on* are off again because they could not be scheduled.
+
+    Called with :func:`_schedule_lock` held, right after the write that turned
+    them on stored *rec*, so no switch shows a check-in nothing will send.
+    """
+    try:
+        await _sync_reminder(state, slug, member, cfg)
+    except Exception:
+        logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
+        if turned_on:
+            try:
+                await asyncio.to_thread(
+                    member_goals.set_schedules,
+                    slug,
+                    member,
+                    dict.fromkeys(turned_on, False),
+                    expected=rec["schedules"],
+                )
+            except member_goals.GoalError as exc:
+                if exc.code != "changed_meanwhile":
+                    raise
+                # A later schedule write owns these switches now.
+        return True
+    return False
 
 
 async def api_member_goals_schedules(request: web.Request) -> web.Response:
@@ -606,24 +733,8 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
             return _goal_refusal(exc)
         except member_goals.GoalsUnreadable:
             return _unreadable()
-        try:
-            await _sync_reminder(request, slug, member, cfg)
-        except Exception:
-            logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
-            turned_on = {c: False for c in member_goals.CADENCES if changes.get(c) is True}
-            if turned_on:
-                try:
-                    await asyncio.to_thread(
-                        member_goals.set_schedules,
-                        slug,
-                        member,
-                        turned_on,
-                        expected=rec["schedules"],
-                    )
-                except member_goals.GoalError as exc:
-                    if exc.code != "changed_meanwhile":
-                        raise
-                    # A later schedule write owns these switches now.
+        turned_on = [c for c in member_goals.CADENCES if changes.get(c) is True]
+        if await _sync_or_turn_off(request.app.get("state"), slug, member, cfg, rec, turned_on):
             return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **(await _view(request, slug, rec))}
@@ -811,6 +922,10 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     if isinstance(who, web.Response):
         return who
     sk, slug, _member = who
+    if external_turn_active(request.app["state"], sk):
+        # The notes ride every later prompt, so they are memory by another name.
+        _audit(sk, OP_GOAL_WRITE, "denied", EXTERNAL_TURN_CODE)
+        return _deny(403, EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     body = await _agent_body(request)
     try:
         written = await asyncio.to_thread(

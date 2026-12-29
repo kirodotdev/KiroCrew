@@ -79,6 +79,7 @@ from urllib.parse import urlencode
 from kiro_crew import mcp_work_once, work_preview, work_verify
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_reply_limit import length, limited, page_limit, reply_limit
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.mcp_work_tool_list import (  # noqa: F401 - served as this module's own
     _CHECK_TOOL_DEFINITIONS,
@@ -141,8 +142,9 @@ _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 
-#: The ``_READ_PATH`` GET's ceiling. ``_get``'s 10s default is sized for a
-#: telemetry read, and this route does real work behind it: it waits on the board
+#: The ceiling of the GETs that wait on the board lock: the ``_READ_PATH`` ledger
+#: read and the ``_BRIEF_PATH`` brief. ``_get``'s 10s default is sized for a
+#: telemetry read, and the ledger read does real work behind it: it waits on the board
 #: lock the Crew board's build also takes, pulls remote items when remote dispatch
 #: is on, and reads every shown item's event tail. The value is the write path's
 #: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
@@ -201,7 +203,8 @@ _ASK_FIELDS: tuple[str, ...] = ("item_id", "what", "why", "options", "pick", "pi
 #: the model receives (:func:`_render`). kiro-cli cuts a tool result at 100,000
 #: chars and ``MAX_RESPONSE_LEN`` truncates at the same length; a cut tears the
 #: JSON and loses whatever was serialized last, which on a board is the newest
-#: item. The margin leaves room for the runtime's own framing.
+#: item. The margin leaves room for the runtime's own framing. An engine
+#: whose cut is smaller gets a smaller one (``mcp_reply_limit.page_limit``).
 _READ_BUDGET_CHARS = 90_000
 
 #: An acceptance larger than this, serialized, is replaced by an elision marker
@@ -268,12 +271,24 @@ def _drop_rank(row: dict[str, Any]) -> tuple[bool, bool, datetime, str]:
     )
 
 
-def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
+def _room() -> tuple[int, int]:
+    """How long a trimmed reply, and one nothing is trimmed from, may be for the caller.
+
+    An engine that names its limit takes a reply up to it whole. With none named both
+    are the read budget.
+    """
+    budget = page_limit()
+    return budget, reply_limit() if limited() else budget
+
+
+def fit_ledger(
+    doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS, whole: int | None = None
+) -> str:
     """Render the ledger read under *budget* chars, always as valid JSON.
 
-    Each stage runs only while the text is still over budget, and a trimmed reply
-    says what went (``truncated``, ``dropped_events_for``,
-    ``elided_acceptance_for``, ``omitted_items``):
+    A reply of up to *whole* chars (*budget* when not given) is not trimmed. Each stage
+    runs only while the text is still over budget, and a trimmed reply says what went
+    (``truncated``, ``dropped_events_for``, ``elided_acceptance_for``, ``omitted_items``):
 
     1. empty every event tail;
     2. elide each acceptance (row ``acceptance``, batch ``accept``) larger than
@@ -286,7 +301,7 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     and when even that does not fit, one minimal envelope that names the ids.
     """
     text = _render(doc)
-    if len(text) <= budget:
+    if length(text) <= (budget if whole is None else whole):
         return text
     rows: list[dict[str, Any]] = [r for r in doc.get("items") or [] if isinstance(r, dict)]
     batch_doc = doc.get("accept_batch")
@@ -305,11 +320,13 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     for row in rows:
         if row.get("events"):
             row["events"] = []
+    # With no tail emptied the doc only gained ``truncated`` and its hint, so it
+    # cannot fit where it did not: render again only when a tail went.
     if emptied:
         doc["dropped_events_for"] = emptied
-    text = _render(doc)
-    if len(text) <= budget:
-        return text
+        text = _render(doc)
+        if length(text) <= budget:
+            return text
 
     # 2. Oversized acceptances, before any row is dropped.
     elided: list[str] = []
@@ -328,7 +345,7 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     if elided:
         doc["elided_acceptance_for"] = elided
         text = _render(doc)
-        if len(text) <= budget:
+        if length(text) <= budget:
             return text
 
     # 3. Rows, with their batch entries. Batch entries for ids not among the rows
@@ -337,26 +354,42 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     victims = [str(e.get("id", "")) for e in batch if str(e.get("id", "")) not in row_ids]
     victims += [str(r.get("item_id", "")) for r in sorted(rows, key=_drop_rank)][:-1]
 
-    def _drop(count: int) -> str:
-        # Render with the first ``count`` victims dropped. Fewer rows never
-        # renders larger, so the smallest fitting count is found by bisection:
-        # O(log n) renders instead of one per dropped row.
-        gone = set(victims[:count])
-        doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
-        if isinstance(batch_doc, dict) and batch:
-            batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
-        doc["omitted_items"] = victims[:count]
-        return _render(doc)
+    rendered: dict[int, str] = {}
 
-    if victims and len(fitted := _drop(len(victims))) <= budget:
-        low, high = 1, len(victims)
-        while low < high:
-            mid = (low + high) // 2
-            if len(_drop(mid)) <= budget:
-                high = mid
+    def _drop(count: int) -> str:
+        # Render with the first ``count`` victims dropped, once per count: each
+        # render redacts and sanitises the whole reply.
+        if count not in rendered:
+            gone = set(victims[:count])
+            doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
+            if isinstance(batch_doc, dict) and batch:
+                batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
+            doc["omitted_items"] = victims[:count]
+            rendered[count] = _render(doc)
+        return rendered[count]
+
+    if victims and length(fitted := _drop(len(victims))) <= budget:
+        # Fewer rows never renders larger, so the smallest fitting count lies in
+        # (low, high]. Rows are alike in size, so the next count is interpolated on
+        # the rendered lengths; a step that does not halve the range is followed by
+        # a plain bisection step, which keeps the worst case O(log n) renders.
+        low, high = 0, len(victims)
+        over, under = length(text), length(fitted)
+        bisect = False
+        while high - low > 1:
+            span = high - low
+            if bisect:
+                mid = (low + high) // 2
             else:
-                low = mid + 1
-        return fitted if low == len(victims) else _drop(low)
+                mid = low + (over - budget) * span // max(over - under, 1)
+                mid = min(max(mid, low + 1), high - 1)
+            size = length(_drop(mid))
+            if size <= budget:
+                high, under = mid, size
+            else:
+                low, over = mid, size
+            bisect = not bisect and (high - low) * 2 > span
+        return _drop(high)
 
     # Nothing left to trim that fits: a minimal envelope, ids as many as fit.
     ids = all_ids
@@ -372,7 +405,7 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
             ),
         }
         text = _render(envelope)
-        if len(text) <= budget or not ids:
+        if length(text) <= budget or not ids:
             return text
         ids = ids[: len(ids) // 2]
 
@@ -463,8 +496,12 @@ _ANSWERS_HINT = (
 )
 
 
-def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
+def _fit_answers(
+    document: dict[str, Any], budget: int = _READ_BUDGET_CHARS, whole: int | None = None
+) -> str:
     """Render a ledger-fed evaluator reply under *budget* chars, as valid JSON.
+
+    A reply of up to *whole* chars (*budget* when not given) is not trimmed.
 
     What rides beside an answer comes from the ledger, where a stored bar can be
     tens of thousands of characters and a board can hold hundreds of items, so the
@@ -481,7 +518,7 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
        they are a fraction of the budget.
     """
     text = _render(document)
-    if len(text) <= budget:
+    if length(text) <= (budget if whole is None else whole):
         return text
     answers = [*document["results"], *document.get("skipped", [])]
     document["truncated"] = True
@@ -492,14 +529,14 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     if elided:
         document["elided_acceptance_for"] = elided
         text = _render(document)
-        if len(text) <= budget:
+        if length(text) <= budget:
             return text
     for answer in answers:
         for key in work_verify.ROW_FACT_KEYS:
             answer.pop(key, None)
     document["row_facts_omitted"] = True
     text = _render(document)
-    if len(text) <= budget:
+    if length(text) <= budget:
         return text
     results = document["results"]
 
@@ -512,14 +549,19 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
     kept, upper = 0, len(results)
     while kept < upper:
         middle = (kept + upper + 1) // 2
-        if len(_keep(middle)) <= budget:
+        if length(_keep(middle)) <= budget:
             kept = middle
         else:
             upper = middle - 1
     return _keep(kept)
 
 
-def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> str:
+def _accept_eval(
+    args: dict[str, Any],
+    board: dict[str, Any] | None = None,
+    budget: int = _READ_BUDGET_CHARS,
+    whole: int | None = None,
+) -> str:
     """Evaluate ``args["items"]``, or with none the ``done`` items of *board*.
 
     *board* is the caller's own full ledger read. Which of its items are evaluated
@@ -527,7 +569,7 @@ def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> s
     ride back under ``skipped`` beside the evaluator's ``results``. Each answer about
     a board item also carries :func:`kiro_crew.work_verify.row_facts` for it, so a
     caller that made no read of its own still sees what the worker reported, and
-    that reply is fitted to the read budget (:func:`_fit_answers`).
+    that reply is fitted to *budget* and *whole* (:func:`_fit_answers`).
     """
     skipped: list[dict[str, Any]] = []
     if board is None:
@@ -551,7 +593,7 @@ def _accept_eval(args: dict[str, Any], board: dict[str, Any] | None = None) -> s
             facts = work_verify.row_facts(board)
             for answer in (*document["results"], *skipped):
                 answer.update(facts.get(str(answer.get("id")), {}))
-            return _fit_answers(document)
+            return _fit_answers(document, budget, whole)
     # Evidence quotes gh / edition output, so it is redacted like every reply here.
     return redact(json.dumps(document, indent=2, ensure_ascii=False))
 
@@ -649,10 +691,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             if resp.get("error"):
                 return _refusal("could not evaluate your work ledger", resp)
             return _render(resp)
-        return _accept_eval(args, resp if from_ledger else None)
+        return _accept_eval(args, resp if from_ledger else None, *_room())
 
     if name == "work_brief":
-        resp = _get(_BRIEF_PATH, session_key=caller_key)
+        # The brief route reads under the board lock the writes and the ledger read
+        # take, so it waits as long as they do.
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}
@@ -665,7 +709,17 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         payload = {
             k: v
             for k, v in args.items()
-            if k in ("status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion")
+            if k
+            in (
+                "status",
+                "summary",
+                "artifacts",
+                "pr",
+                "reason",
+                "wake_at",
+                "discussion",
+                "deliverables",
+            )
         }
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),
@@ -682,6 +736,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "are not this report's",
                 tries=sent.tries,
             )
+        if resp.get("dropped") is True:
+            # A background job's turn on an item already closed: nothing was recorded.
+            return str(resp.get("message") or "Not recorded: your item is already closed.")
         # A summary over the cap is clamped rather than refused, so the only place
         # the worker can learn its text was cut is this reply: the success frame
         # carries no summary to read it off. Reported here with both lengths so
@@ -718,7 +775,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # The ledger holds worker-authored prose written from untrusted work, and a
         # patrol cycle re-reads it into context every round: redacted, and fitted
         # under the runtime's tool-result cut so a cut never tears the JSON.
-        return fit_ledger(resp)
+        return fit_ledger(resp, *_room())
 
     if name == "work_ledger_rebuild":
         resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
@@ -885,8 +942,9 @@ def _write_refusal(
     is already on the item and the conductor is woken for it twice. *subject* names
     what may have landed and *check* says which read shows it, as ``learn_add`` and
     the cron tools answer the same failure. *tries* is how many posts went out under
-    the write's one request id (``mcp_work_once``). A refused connection never sets
-    the flag, because nothing was sent.
+    the write's one request id (``mcp_work_once``), which also sets the flag for a
+    route that raised instead of answering. A refused connection never sets the flag,
+    because nothing was sent.
     """
     if not resp.get("transport_error"):
         return _refusal(what, resp)

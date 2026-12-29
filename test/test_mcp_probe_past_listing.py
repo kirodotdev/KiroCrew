@@ -24,6 +24,7 @@ from test_mcp_listing_import_budget import gateway_port  # noqa: F401 -- a fixtu
 from test_mcp_slim_entry import _child_env
 
 from kiro_crew import mcp_entry
+from kiro_crew import mcp_listing_relay as relay
 from kiro_crew.mcp_discovery import McpServerInfo, probe_server
 
 _INIT = b'{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}\n'
@@ -265,3 +266,23 @@ async def test_a_real_server_whose_handler_import_fails_turns_the_probe_red(
     assert result.error.startswith("the server listed its tools and then stopped")
     assert "No module named 'a_handler_dependency'" in result.error
     assert "part-0" not in result.error  # the start-up text ahead of the reason
+
+
+@pytest.mark.asyncio
+async def test_the_probe_never_hands_a_server_the_token_that_lets_it_relay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A relayed server answers ``ping`` before its handlers load, so a probe that let it
+    relay would read a broken handler import as healthy. A gateway started from a chat's
+    shell carries that chat's token; the probe drops it."""
+    monkeypatch.setenv(relay.SESSION_TOKEN_ENV, "a-chat-token")
+    handed: list[dict] = []
+
+    def spawn(argv: list[str], *_args: object, **kwargs: object) -> tuple:
+        handed.append(dict(kwargs["env"]))  # type: ignore[arg-type]
+        raise OSError("not started: the env is what this test reads")
+
+    monkeypatch.setattr("kiro_crew.mcp_discovery.sandboxed_spawn_argv", spawn)
+    server = McpServerInfo(name="kirocrew-cron", command=sys.executable, args=["mcp-cron"])
+    await probe_server(server)
+    assert handed and relay.SESSION_TOKEN_ENV not in handed[0]

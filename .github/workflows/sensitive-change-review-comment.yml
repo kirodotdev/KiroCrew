@@ -65,6 +65,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          AGENT_SIGNOFF: ${{ runner.temp }}/agent_signoff.py
         run: |
           set -euo pipefail
           pr_json="$(gh api "repos/$REPO/pulls/$PR")"
@@ -107,7 +111,7 @@ jobs:
           # GitHub leaves `pull_requests` empty on these runs, so an empty array
           # falls back to the PR's own head branch (same repo, checked above).
           head_ref="$(jq -r '.head.ref' <<<"$pr_json")"
-          read -r run_id status < <(jq -r --argjson pr "$PR" --arg head "$head" --arg ref "$head_ref" '
+          read -r run_id status created_at < <(jq -r --argjson pr "$PR" --arg head "$head" --arg ref "$head_ref" '
             [.workflow_runs[]
              | select(.head_sha == $head
                       and .event == "pull_request_target"
@@ -115,7 +119,7 @@ jobs:
                            or ((.pull_requests | length) == 0
                                and .head_branch == $ref)))]
             | max_by(.id) // empty
-            | "\(.id) \(.status)"' <<<"$runs") || true
+            | "\(.id) \(.status) \(.created_at // "")"' <<<"$runs") || true
           if [[ ! "${run_id:-}" =~ ^[0-9]+$ ]]; then
             echo "::error::No Sensitive Change Review run found for PR #$PR at $head; push, or edit the PR title or body, to start one."
             exit 1
@@ -132,5 +136,56 @@ jobs:
             echo "::error::Sensitive Change Review run $run_id is still running; once it completes, re-run this job."
             exit 1
           fi
-          gh api --method POST "repos/$REPO/actions/runs/$run_id/rerun" >/dev/null
-          echo "Re-ran Sensitive Change Review run $run_id for $head."
+          rerun_ok=1
+          if gh api --method POST "repos/$REPO/actions/runs/$run_id/rerun" >/dev/null; then
+            echo "Re-ran Sensitive Change Review run $run_id for $head."
+          else
+            rerun_ok=""
+            echo "::error::Sensitive Change Review run $run_id could not be re-run."
+          fi
+          # A re-run repeats the run at its own revision. A run created before
+          # agent sign-off reached the default branch cannot read the grant, so
+          # it refuses a valid agent sign-off for the wrong reason. The re-run
+          # above already happened, so the check reflects the comment as it now
+          # reads (an edit can withdraw a record that passed); this job then
+          # fails naming the fix: only a fresh run can judge the sign-off, and
+          # only a person can start one. A created_at that cannot be read counts
+          # as old. A review is never judged here. agent_signoff.py is read from
+          # the default branch through the contents API (no checkout); it only
+          # shapes this guidance, so nothing here can stop the re-run.
+          old_signoff=""
+          if [ "${EVENT_NAME:-}" = "issue_comment" ]; then
+            if [ ! -s "$AGENT_SIGNOFF" ]; then
+              for attempt in 1 2 3; do
+                if timeout 30 gh api -H "Accept: application/vnd.github.raw" \
+                  "repos/$REPO/contents/.github/scripts/agent_signoff.py?ref=$DEFAULT_BRANCH" \
+                  > "$AGENT_SIGNOFF" && [ -s "$AGENT_SIGNOFF" ]; then
+                  break
+                fi
+                : > "$AGENT_SIGNOFF"
+                echo "Loading agent_signoff.py failed on attempt $attempt."
+              done
+            fi
+            if [ -s "$AGENT_SIGNOFF" ]; then
+              # The body is read from the event file on stdin: a comment can be
+              # larger than one environment entry may be. Only a well-formed
+              # marker gets this guidance: the fresh run would name a malformed
+              # one instead, so a fresh run is the wrong fix for it.
+              well_formed="$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH" \
+                | env AUTHOR="${AUTHOR:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}" \
+                  python3 "$AGENT_SIGNOFF" marker | jq -r '.ok')" || well_formed="unknown"
+              if [ "$well_formed" = "true" ]; then
+                age="$(env CREATED_AT="${created_at:-}" python3 "$AGENT_SIGNOFF" run-age)" || age="old"
+                if [ "$age" != "current" ]; then
+                  old_signoff=1
+                fi
+              fi
+            else
+              echo "::warning::Could not load .github/scripts/agent_signoff.py from $DEFAULT_BRANCH (a GitHub read failed); the check was re-run without the old-run guidance."
+            fi
+          fi
+          if [ -n "$old_signoff" ]; then
+            echo "::error::Sensitive Change Review run $run_id started before agent sign-off was supported, so a re-run cannot read this agent sign-off. Edit the PR title or body to start a fresh run that can, or push and post the record again for the new head."
+            exit 1
+          fi
+          [ -n "$rerun_ok" ] || exit 1

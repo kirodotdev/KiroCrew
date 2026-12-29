@@ -52,10 +52,8 @@ from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     register_app,
     register_app_crons_with_service,
+    retire_app_crons_for_reload,
 )
-from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
-from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
 from kiro_crew.apps.dependency_ledger import (
@@ -63,6 +61,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.event_bus import build_broadcast_fn
@@ -109,17 +108,16 @@ from kiro_crew.apps.official_category_order import forget_cache as forget_catego
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_AGENT_TOOL,
     PRINCIPAL_APP_TOKEN,
     PRINCIPAL_NONE,
     PRINCIPAL_OWNER_SESSION,
-    PROXY_NONCE_HEADER,
     PROXY_PRINCIPAL_HEADER,
-    PROXY_V2_HEADER,
-    new_proxy_nonce,
     sign_proxy_principal_claim,
-    sign_proxy_request_v2,
+    signed_proxy_headers,
 )
 from kiro_crew.apps.registry import (
     _ART_IMAGE_EXTENSIONS,
@@ -164,11 +162,7 @@ from kiro_crew.apps.registry import (
     resolve_installed_trust_repository,
 )
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
-from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
-from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_step_env,
-    _proxy_env_has_credentials,
-)
+from kiro_crew.apps.registry_pipeline.subprocess_env import _proxy_env_has_credentials
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
@@ -377,12 +371,15 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.apps import permissions_waiting_note  # noqa: F401
+    from kiro_crew.apps import boot_start, permissions_waiting_note  # noqa: F401
     from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS  # noqa: F401
     from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots  # noqa: F401
     from kiro_crew.apps.bridges import (  # noqa: F401
         _prune_stale_app_resources,
         _registration_source,
+    )
+    from kiro_crew.apps.host_exec_grants import (  # noqa: F401
+        host_exec_granted,
     )
     from kiro_crew.apps.kiro_calls import (  # noqa: F401
         MAX_REQUEST_BYTES,
@@ -411,7 +408,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         write_added_ids,
     )
     from kiro_crew.apps.point_grants import point_grant_families  # noqa: F401
-    from kiro_crew.apps.registry_pipeline.checkout import _mkdtemp_settled  # noqa: F401
+    from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
+        _local_checkout,
+        _mkdtemp_settled,
+        _transfer_env,
+        _trusted_git,
+    )
+    from kiro_crew.apps.registry_pipeline.gh_credential import (  # noqa: F401
+        _gh_access,
+        _github_https_repo,
+        _private_github_shaped,
+    )
+    from kiro_crew.apps.registry_pipeline.subprocess_env import transfer_home  # noqa: F401
     from kiro_crew.apps.routes_art import (  # noqa: F401
         _BLOB_FETCH_SEMAPHORE,
         _BLOB_FETCH_TIMEOUT,
@@ -434,11 +442,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OPEN_COMMAND_DESKTOP_ENV_KEYS,
         MAX_AGENT_TOOLS_REVOKE,
         _announce_app_state,
+        _announce_app_state_to,
         _app_state_last_seq,
         _end_turned_off_app_views,
         _next_app_state_seq,
         _notify_builtin_service,
         _revoke_agent_tools,
+        _stop_crew_api_turns,
         _sync_builtin_config,
     )
     from kiro_crew.apps.routes_install import (  # noqa: F401
@@ -468,10 +478,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_min_version,
         _client_install_manifest,
         _deregister_app_off_loop,
+        _deregister_app_that_may_not_run,
+        _get_app_or_refuse,
         _note_on_enable_failed_after_update,
         _note_on_enable_failed_after_update_to,
         _prune_dropped_resources,
         _read_app_record,
+        _record_damaged_error,
+        _record_damaged_refusal,
         _redact_warning,
         _refuse_while_startup_hook_runs,
         _register_app_off_loop,
@@ -545,9 +559,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.routes_proxy import (  # noqa: F401
         _PROXY_HOP_HEADERS,
         _PROXY_IDLE_TIMEOUT,
+        _PROXY_RESPONSE_DROPPED,
         _PROXY_STRIP_HEADERS,
         _PROXY_STRIP_QUERY_PARAMS,
         _PROXY_TIMEOUT,
+        APP_RESPONSE_HEADERS_DROPPED,
         _app_secret_cache,
         _app_secret_generation,
         _app_secret_lock,
@@ -557,6 +573,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_event_stream,
         _is_memory_provider_route,
         _proxy_principal,
+        _proxy_refusal,
         _resolve_app_backend_url,
         invalidate_app_secret_cache,
     )
@@ -601,6 +618,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_CLEANUP_BACKOFF_SECS,
         _deregister_crons_with_retry,
         _InProcessRequest,
+        _leave_attached_hosts,
         _run_uninstall,
         _run_uninstall_fenced,
         uninstall_app_in_process,

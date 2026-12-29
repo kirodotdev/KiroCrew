@@ -19,16 +19,29 @@ const { Item, Separator } = vi.hoisted(() => ({
   ),
   Separator: () => <hr data-testid="zzq-sep" />,
 }))
+/** Second-level menus render their rows in place, so a row inside one is
+ *  reached the same way as a top-level row. */
+const { Sub, SubTrigger, SubContent } = vi.hoisted(() => ({
+  Sub: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubTrigger: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  SubContent: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+}))
 
 vi.mock('./ui/dropdown-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   DropdownMenuItem: Item,
   DropdownMenuSeparator: Separator,
+  DropdownMenuSub: Sub,
+  DropdownMenuSubTrigger: SubTrigger,
+  DropdownMenuSubContent: SubContent,
 }))
 vi.mock('./ui/context-menu', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ContextMenuItem: Item,
   ContextMenuSeparator: Separator,
+  ContextMenuSub: Sub,
+  ContextMenuSubTrigger: SubTrigger,
+  ContextMenuSubContent: SubContent,
 }))
 
 // Child sections are covered by their own suites; stub them so this file's

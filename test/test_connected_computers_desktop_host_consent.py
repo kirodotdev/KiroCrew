@@ -255,11 +255,6 @@ async def test_b13_consent_only_must_be_a_boolean(consent_host, value):
     assert reply["ok"] is False and reply["code"] == "invalid_request"
 
 
-async def test_b13_a_consent_only_host_revokes_nothing_at_hello(consent_host):
-    reply = await _hello(consent_host, revoke_saved=True)
-    assert reply["ok"] is False and reply["code"] == "invalid_request"
-
-
 async def test_g2_stdin_eof_ends_a_consent_only_host(consent_host):
     reader, out = _pipe([{"id": 1, "op": "hello", "instances": [], "consent_only": True}])
     assert await consent_host.serve(reader, out.write) == host_mod.EXIT_OK

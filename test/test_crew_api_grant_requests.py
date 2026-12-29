@@ -4,9 +4,10 @@ made through local authorization, and an app cannot answer its own."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -24,6 +25,7 @@ from kiro_crew.dashboard import crew_api_grant_requests as grant_requests
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import crew_api
 from kiro_crew.dashboard.routes import local_authorization as oauth_routes
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 CONTRACT = json.loads(
     (Path(__file__).parent / "fixtures" / "crew_api_owner_openapi.json").read_text(encoding="utf-8")
@@ -137,14 +139,16 @@ async def test_the_decision_row_names_the_host_owner_who_answered(client, decisi
         _decision(request_id), json={"decision": decision}, headers=AS_OWNER
     )
     assert answered.status == 200
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.decide",
-        outcome="approved" if decision == "approve" else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="approved" if decision == "approve" else "denied", critical=False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -243,6 +247,29 @@ async def test_a_denial_and_a_second_answer(client, clock):
             {"decision": "approve", "scopes": "all"}, 400, "invalid_request", id="bad-scopes"
         ),
         pytest.param(["approve"], 400, "invalid_request", id="not-an-object"),
+        # A null must not read as "left out", which would turn titles on.
+        pytest.param(
+            {"decision": "approve", "chat_titles": None}, 400, "invalid_request", id="null-titles"
+        ),
+        pytest.param(
+            {"decision": "approve", "chat_titles": "no"}, 400, "invalid_request", id="text-titles"
+        ),
+        # The Global memory switch: a boolean, and on only with what it needs.
+        pytest.param(
+            {"decision": "approve", "memory_global": None}, 400, "invalid_request", id="null-switch"
+        ),
+        pytest.param(
+            {"decision": "approve", "memory_global": "yes"},
+            400,
+            "invalid_request",
+            id="text-switch",
+        ),
+        pytest.param(
+            {"decision": "approve", "memory_global": True},
+            400,
+            "invalid_request",
+            id="switch-without-memory-read",
+        ),
     ],
 )
 async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, body, status, code):
@@ -251,6 +278,45 @@ async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, bod
     error = (await answered.json())["error"]
     assert (answered.status, error["code"]) == (status, code)
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+MEMORY_ASK = {**ASK, "scope": "memory:read", "entitlements": "memory.read memory.global"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [True, False, None], ids=["on", "off", "left-out"])
+async def test_the_owner_turns_the_global_memory_switch_on_only_by_saying_so(client, clock, switch):
+    asked = await client.get(
+        "/oauth/authorize", params=MEMORY_ASK, headers={"Accept": "application/json"}
+    )
+    assert asked.status == 202
+    request_id = str((await asked.json())["request_id"])
+    decision = {"decision": "approve", "entitlements": ["memory.read", "memory.global"]}
+    if switch is not None:
+        decision["memory_global"] = switch
+    answered = await client.post(_decision(request_id), json=decision, headers=AS_OWNER)
+    body = await answered.json()
+    assert answered.status == 200, body
+    _valid("GrantRequest", body)
+    assert body["granted_memory_global"] is (switch is True)
+    clock.now += la.POLL_INTERVAL_SECS
+    sent = await client.get(
+        "/oauth/authorize", params={**MEMORY_ASK, "request_id": request_id}, allow_redirects=False
+    )
+    code = parse_qs(urlsplit(sent.headers["Location"]).query)["code"][0]
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": ASK["client_id"],
+        "code": code,
+        "redirect_uri": REDIRECT,
+        "code_verifier": VERIFIER,
+    }
+    tokens = await (await client.post("/oauth/token", data=form)).json()
+    listed = await (await client.get(GRANTS, headers=AS_OWNER)).json()
+    (row,) = [g for g in listed["data"] if g["id"] == tokens["grant_id"]]
+    _valid("Grant", row)
+    assert row["memory_global"] is (switch is True)
+    assert client.store.memory_global(tokens["grant_id"]) is (switch is True)
 
 
 @pytest.mark.asyncio
@@ -412,14 +478,16 @@ async def test_the_owner_revokes_a_grant_and_its_tokens_stop_working(client, clo
     _valid("Deleted", body)
     assert body == {"id": tokens["grant_id"], "object": "grant", "deleted": True}
     assert revoked.headers["X-Request-Id"].startswith("req_")
-    client.audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=OWNER,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert client.audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert client.store.verify(tokens["access_token"]) is None
     with pytest.raises(la.AuthError):
         client.store.refresh(ASK["client_id"], tokens["refresh_token"], "", ISSUER)
@@ -478,7 +546,7 @@ async def test_only_the_host_owner_reads_a_request_or_revokes_a_grant(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", ["record", "audit"])
-async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
+async def test_a_revoke_that_cannot_be_recorded_is_503_and_the_grant_stays_refused(
     client, clock, monkeypatch, fails
 ):
     request_id, tokens = await _approved_tokens(client, clock)
@@ -494,7 +562,8 @@ async def test_a_revoke_that_cannot_be_recorded_is_503_and_revokes_nothing(
         "server_error",
         "instance_unavailable",
     )
-    assert client.store.verify(tokens["access_token"]) is not None
+    assert client.store._load()["grants"][tokens["grant_id"]]["status"] == la.ACTIVE
+    assert client.store.verify(tokens["access_token"]) is None
 
     monkeypatch.setattr(client.store, "_load", Mock(side_effect=OSError("disk")))
     unreadable = await client.get(_one(request_id), headers=AS_OWNER)
@@ -549,10 +618,15 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "client_id": ASK["client_id"],
         "app": {"name": row["app"]["name"], "icon_url": None},
         "scopes": ["conversations:read"],
+        "entitlements": [],
         "bots": {"mode": "selected", "ids": []},
         "memory": None,
+        "chat_titles": None,
+        "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
+        "rate_limit_per_minute": 600,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -801,10 +875,25 @@ async def test_a_decision_exceeding_the_body_limit_is_refused(client, bots):
     padded = {"decision": "approve", "bots": ["scout"] * 1000}
     answered = await client.post(_decision(request_id), json=padded, headers=AS_OWNER)
     assert answered.status == 400
-    assert (await answered.json())["error"]["message"] == (
-        "the body is missing its length or too large"
-    )
+    assert (await answered.json())["error"]["message"] == "the body is too large"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_decision_is_read_and_capped_on_the_bytes_received(client, bots):
+    request_id = await _ask_for_bots(client)
+
+    async def chunked(body: bytes):
+        yield body
+
+    headers = {**AS_OWNER, "Content-Type": "application/json"}
+    over = json.dumps({"decision": "approve", "bots": ["scout"] * 1000}).encode()
+    answered = await client.post(_decision(request_id), data=chunked(over), headers=headers)
+    assert (await answered.json())["error"]["message"] == "the body is too large"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]
+    denied = chunked(json.dumps({"decision": "deny"}).encode())
+    answered = await client.post(_decision(request_id), data=denied, headers=headers)
+    assert answered.status == 200
 
 
 @pytest.mark.asyncio
@@ -843,7 +932,7 @@ async def test_a_denial_reads_no_roster_and_gives_no_bot(client, monkeypatch):
     "given",
     [
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )
@@ -1096,3 +1185,31 @@ async def test_a_memory_setting_nobody_knows_answers_nothing(client, memory):
     _valid("Error", body)
     assert body["error"]["code"] == "invalid_request"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_gives_a_work_folder_the_app_asked_for(client, tmp_path_factory):
+    folder = os.path.realpath(tmp_path_factory.mktemp("work-folder"))
+    asked = await client.get(
+        "/oauth/authorize",
+        params=[*ASK.items(), ("workspace_roots", folder)],
+        headers={"Accept": "application/json"},
+    )
+    request_id = str((await asked.json())["request_id"])
+    shown = await (await client.get(f"{LIST}/{request_id}", headers=AS_OWNER)).json()
+    assert shown["requested_workspace_roots"] == [folder]
+    other = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder + "-other"]},
+        headers=AS_OWNER,
+    )
+    assert (other.status, (await other.json())["error"]["code"]) == (400, "invalid_request")
+    given = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder]},
+        headers=AS_OWNER,
+    )
+    body = await given.json()
+    assert given.status == 200, body
+    _valid("GrantRequest", body)
+    assert body["granted_workspace_roots"] == [folder]

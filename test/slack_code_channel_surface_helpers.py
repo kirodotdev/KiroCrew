@@ -26,6 +26,7 @@ from kiro_crew.slack.code_channels.surface_store import set_store as set_surface
 from kiro_crew.slack.code_channels.surface_store import store as surface_store
 from kiro_crew.slack.code_channels.workspace import git_ops, service
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord, WorkspaceStore
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CH = "C0CODE"
 
@@ -214,7 +215,13 @@ def _wrap(env: Any) -> tuple[list[dict[str, Any]], str]:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

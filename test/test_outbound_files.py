@@ -16,7 +16,6 @@ import ast
 import hashlib
 import importlib.util
 import os
-import sys
 import tempfile
 from pathlib import Path
 
@@ -549,7 +548,7 @@ class TestRejections:
         assert result.files == []
         assert result.rejections[0].reason == REASON_SENSITIVE
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need elevation on Windows")
+    @requires_symlinks
     @pytest.mark.parametrize("exists", [True, False])
     def test_sensitive_parent_alias_is_denied_before_metadata(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exists: bool
@@ -569,9 +568,7 @@ class TestRejections:
         assert result.files == []
         assert result.rejections[0].reason == REASON_SENSITIVE
 
-    @pytest.mark.skipif(
-        sys.platform == "win32", reason="symlink creation needs elevation on Windows"
-    )
+    @requires_symlinks
     def test_a_symlink_is_rejected_rather_than_resolved(self, tmp_path: Path) -> None:
         """The path handed to a transport must name the file that was validated."""
         real = _png(tmp_path, "real.png")
@@ -1532,17 +1529,26 @@ class TestOneEgressScanOnEveryOutboundPath:
             }
             for name, node in defs.items():
                 direct = self._called_names(node)
-                if not ("OutboundFile" in direct and "safe_read_file_bytes_nolink" in direct):
+                if "OutboundFile" not in direct:
                     continue
-                reachable, seen = set(direct), {name}
-                while frontier := {n for n in reachable if n in defs and n not in seen}:
-                    seen |= frontier
-                    for helper in frontier:
-                        reachable |= self._called_names(defs[helper])
+                reachable = self._reachable(defs, name)
+                # The read may sit in a module helper (``read_admitted_file``), so it
+                # is looked for through the same helpers the scan is.
+                if "safe_read_file_bytes_nolink" not in reachable:
+                    continue
                 assert "binary_content_is_flagged" in reachable, (
                     f"{path.name}:{node.lineno} {name} reads file bytes into an "
                     "OutboundFile without reaching the shared binary egress scan"
                 )
+
+    def _reachable(self, defs: dict[str, ast.AST], name: str) -> set[str]:
+        """Names *name* calls, directly or through the module's own helpers."""
+        reachable, seen = set(self._called_names(defs[name])), {name}
+        while frontier := {n for n in reachable if n in defs and n not in seen}:
+            seen |= frontier
+            for helper in frontier:
+                reachable |= self._called_names(defs[helper])
+        return reachable
 
     def test_this_leg_is_in_the_population_the_upload_gate_polices(self) -> None:
         """A guard on the gate above, which asserts over a population it derives.
@@ -1553,11 +1559,16 @@ class TestOneEgressScanOnEveryOutboundPath:
         from kiro_crew.messaging import outbound_files as module
 
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-        matched = [
-            node.name
+        defs = {
+            node.name: node
             for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and {"OutboundFile", "safe_read_file_bytes_nolink"} <= self._called_names(node)
+        }
+        matched = [
+            name
+            for name, node in defs.items()
+            if "OutboundFile" in self._called_names(node)
+            and "safe_read_file_bytes_nolink" in self._reachable(defs, name)
         ]
         assert matched == ["_inspect"], matched
 

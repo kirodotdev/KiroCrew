@@ -79,7 +79,7 @@ def seeded_home(fixture_name: str) -> Iterator[Path]:
     tmpdir = Path(tempfile.mkdtemp(prefix="kirocrew-seeded-home-"))
     try:
         # ``mkdtemp`` returns an empty dir, so seed's non-empty guardrail
-        # cannot fire; seed rmdirs it and lets ``copytree`` recreate it.
+        # cannot fire; seed copies the fixture into it.
         os.environ["KIROCREW_HOME"] = str(tmpdir)
         seed(fixture_name)
         yield tmpdir

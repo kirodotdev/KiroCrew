@@ -86,8 +86,8 @@ describe('DiscordPanel invite links', () => {
     expect(dm).toHaveAttribute('rel', 'noopener noreferrer')
     // The two choices are told apart by when to pick each, and the copy does not
     // promise the invite limits where the bot answers: the allow-lists decide that.
-    const body = screen.getByText(/Pick DMs only if you talk to the bot only in direct messages/)
-    expect(body).toHaveTextContent(/answers only where the allow-lists below let it/)
+    const body = screen.getByTitle(/Pick DMs only if you talk to the bot only in direct messages/)
+    expect(body.getAttribute('title')).toMatch(/answers only where the allow-lists below let it/)
   })
 
   it('says when the links will appear while the bot is not connected', async () => {

@@ -634,6 +634,8 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         # The KAS ``toolsSettings`` translation: three ``deniedCommands`` entries
         # travel as kiro-cli sends them while the preview is on.
         "acp/kas_deny_cli_forms.py",
+        # The KAS spawn's deferral gate: the preview on keeps every MCP tool loaded.
+        "acp/kas_engine_loader.py",
         "acp/kas_native_batch.py",
         # A spawn_run run approved as its founding chat is, with the preview on.
         "acp/kas_parent_grants.py",
@@ -671,7 +673,7 @@ def test_the_never_defer_row_is_the_same_for_both_values(value, setting):
 
 def test_no_settings_row_change_card_or_schema_names_agent_subagents():
     from kiro_crew.change_card_catalog_kinds import _SETTING_ORDER
-    from kiro_crew.dashboard.handlers import config_all_settings, core_config_schema
+    from kiro_crew.dashboard import config_all_settings, core_config_schema
 
     assert "agent.subagents" not in config_all_settings._OWNING_PAGES
     assert "agent.subagents" not in core_config_schema._EDITABLE_CONFIG

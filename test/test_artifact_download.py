@@ -231,7 +231,9 @@ def test_the_stash_is_bounded_and_entries_expire(monkeypatch: pytest.MonkeyPatch
 
 
 def test_both_routes_are_behind_dashboard_auth() -> None:
-    artifact_download._stash["known"] = (10**12, "text/plain", "a.txt", b"secret body")
+    artifact_download._stash["known"] = artifact_download._Stashed(
+        10**12, "text/plain", "a.txt", b"secret body"
+    )
 
     async def _run() -> tuple[int, int, bytes]:
         async with TestClient(TestServer(_app(auth=True))) as client:

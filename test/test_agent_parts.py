@@ -121,7 +121,7 @@ _BASE_IMPORTS = frozenset("""
     first_crewmate fork_refresh functools governance_permits guide_platform importlib
     is_markdown_spec is_registered_agent_name is_sensitive_path isolated_agents_dir
     iter_agent_spec_files Iterator json kiro_agents_dir kiro_hooks Literal loads_user_json
-    logging managed_mcp mcp_aliases mcp_search_path mcp_sources mkdirs_owner_only ModuleType
+    logging managed_mcp mcp_aliases mcp_pin mcp_search_path mcp_sources mkdirs_owner_only ModuleType
     MutableMapping os OWNED_KIRO_AGENT_FILES Path platform_compat PlatformCompositionError
     project_agent_files
     project_agent_name project_agent_names read_json_or redact redact_log replace_with_retry

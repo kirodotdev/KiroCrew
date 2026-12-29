@@ -1,9 +1,10 @@
 """The turn-in-flight marker a restart reads back.
 
-``_save_slot_to_history`` writes ``turn_in_flight_generation`` (and a copy of the
-turn's opening row, ``turn_in_flight_prompt``) while a local turn sits between
-admission and teardown, and clears both otherwise -- by omitting them from a full
-save, and as ``0`` / ``None`` in an empty-window merge. This module owns what a restore
+``_save_slot_to_history`` records ``turn_in_flight_generation`` and the rows the turn
+is anchored to beside the transcript (``history_turn_state``) while a local turn sits
+between admission and teardown, and removes both otherwise. An earlier release kept the
+generation and a copy of the turn's opening row (``turn_in_flight_prompt``) on the
+metadata line, and a restore still reads those. This module owns what a restore
 makes of a marker that outlived its process: the bounded, field-by-field
 validation of the stored copy, and the reconcile that re-appends a lost opener and
 lands one interruption row at the tail. Every restore path calls the reconcile
@@ -21,12 +22,14 @@ from typing import TYPE_CHECKING
 from kiro_crew.dashboard.chat_delivery import (
     ATTACHMENT_LIST_MAX_ITEMS,
     ATTACHMENT_PATH_MAX_LEN,
+    DELAYED_DELIVERY_META_KEY,
     normalize_send_id,
 )
 from kiro_crew.dashboard.state import (
     is_model_unavailable_row,
     is_stop_event_row,
     is_turn_interrupted,
+    newest_first_past_file_changes_row,
 )
 
 if TYPE_CHECKING:
@@ -93,7 +96,9 @@ def _local_turn_generation(meta: Mapping[str, object]) -> int:
 
 _LOCAL_TURN_PROMPT_ROLES = frozenset({"user", "nudge", "subagent", "inject"})
 #: The row's identity (``mid``, the client's ``sendId``), its attachment lists, the
-#: inject kind, and the marks that say whose text the row is. Each mark only ever
+#: inject kind, the marks that say whose text the row is, and the inbox deliveries it
+#: took (``session_deliver.DELIVERY_ID_META_KEY``: one id, or the list of a turn that took
+#: several), which stop the inbox from delivering them again. Each mark only ever
 #: narrows what a later reader does with the row (Regenerate sends a marked row as
 #: context, a card's Continue keeps the card's limits), so a planted one can cost
 #: a row something but never gain it anything.
@@ -103,17 +108,33 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "dirs",
     "injectKind",
     "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
+    "webhookLabel",
+    "outOfMemory",
     "author",
+    "inboxDeliveryId",
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
-_LOCAL_TURN_PROMPT_TRUE_MARKS = ("textInjected", "cardOrigin", "slackText")
+_LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
+    "outOfMemory",
+)
 #: Marks kept as a non-empty string, bounded like the identity fields.
-_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
+_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel", "webhookLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are
 #: the send path's own (``chat_delivery.ATTACHMENT_LIST_MAX_ITEMS`` entries of
 #: ``ATTACHMENT_PATH_MAX_LEN`` chars), so every row the send path accepts fits
@@ -138,19 +159,19 @@ def local_turn_prompt_within_bounds(prompt: Mapping[str, object]) -> bool:
     never written, and again at restore (:func:`_local_turn_prompt`) because
     the metadata line is a writable file. ``content`` and ``author`` are bounded
     only through the serialized total; ``ts``, ``mid``, ``injectKind``, the label
-    marks and each attachment path are bounded per field, and the attachment
-    lists per count. ``sendId`` has its own shape bound (``normalize_send_id``).
+    marks, each inbox delivery id and each attachment path are bounded per field, and
+    those lists per count. ``sendId`` has its own shape bound (``normalize_send_id``).
     """
     ts = prompt.get("ts")
     if isinstance(ts, str) and len(ts) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
         return False
     meta = prompt.get("meta")
     if isinstance(meta, Mapping):
-        for key in ("mid", "injectKind", *_LOCAL_TURN_PROMPT_LABEL_MARKS):
+        for key in ("mid", "injectKind", "inboxDeliveryId", *_LOCAL_TURN_PROMPT_LABEL_MARKS):
             value = meta.get(key)
             if isinstance(value, str) and len(value) > _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS:
                 return False
-        for key in ("files", "dirs"):
+        for key in ("files", "dirs", "inboxDeliveryId"):
             value = meta.get(key)
             if isinstance(value, list):
                 if len(value) > _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS:
@@ -174,9 +195,9 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
     ordinary writable file, so every field is re-checked rather than trusted.
     A copy that is not a dict, names a role that never opens a turn, or has
     no content is dropped. ``meta`` is reduced to the row's identity, its
-    attachment lists, the inject kind and the marks that say whose text it is
-    (:data:`_LOCAL_TURN_PROMPT_META_KEYS`); a restored row must not arrive
-    wearing a flag that grants a later reader anything, so the person-typed
+    attachment lists, the inject kind, the marks that say whose text it is and the
+    inbox deliveries it took (:data:`_LOCAL_TURN_PROMPT_META_KEYS`); a restored
+    row must not arrive wearing a flag that grants a later reader anything, so the person-typed
     mark and every directive flag stay off it. The send id comes back so a
     writer that puts an accepted send's row back after a restart finds this one.
     """
@@ -210,13 +231,18 @@ def _local_turn_prompt(meta: Mapping[str, object]) -> dict | None:
             label = raw_meta.get(key)
             if isinstance(label, str) and label:
                 kept_meta[key] = label
+        took = raw_meta.get("inboxDeliveryId")
+        ids = took if isinstance(took, list) else [took]
+        if ids and all(isinstance(item, str) and item for item in ids):
+            kept_meta["inboxDeliveryId"] = took
         author = raw_meta.get("author")
         if isinstance(author, dict):
             # Lazy import: the persistence facade's owner-import contract forbids a
             # module-level import this facade does not already carry.
+            from kiro_crew.shared_crew.attribution import author_stamp
             from kiro_crew.shared_crew.contracts import principal_or_unknown
 
-            kept_meta["author"] = principal_or_unknown(author).to_public_dict()
+            kept_meta["author"] = author_stamp(principal_or_unknown(author))
     ts = stored.get("ts")
     # No ``cls`` is read: the transcript never persists one for these roles,
     # and a JSON ``cls`` on the re-appended row would be parsed into ``meta``
@@ -277,7 +303,7 @@ def _latest_turn_shows_an_error(messages: list[dict]) -> bool:
     shows the person nothing, so a chat cut after a tool call read as silent,
     with no reply and no error.
     """
-    for message in reversed(messages):
+    for message in newest_first_past_file_changes_row(messages):
         if message.get("role") == "error":
             return True
         if message.get("role") in ("user", "assistant", "nudge", "subagent", "inject", "tool"):
@@ -310,8 +336,14 @@ def _reconcile_local_turn_marker(
     prompt: Mapping[str, object] | None = None,
     *,
     persisted: Iterable[Mapping[str, object]] | None = None,
+    anchor: object = None,
 ) -> bool:
     """Turn a local-turn marker that outlived its process into the interruption row.
+
+    *anchor* names the rows a turn kept in ``history_turn_state`` belongs to. When
+    they say the turn is over, or ran in another copy of this transcript, nothing
+    is added and only the marker is cleared. A marker an earlier release left on the
+    metadata line has no anchor; it may carry *prompt* instead.
 
     Returns whether a marker was present, so the startup restore can avoid
     layering the remote-relay notice on top of metadata that claims both kinds
@@ -345,14 +377,27 @@ def _reconcile_local_turn_marker(
     """
     if generation <= 0:
         return False
+    named: Mapping[str, object] = anchor if isinstance(anchor, Mapping) else {}
+    if named:
+        # Lazy import, as below.
+        from kiro_crew import history_turn_state
+
+        if not history_turn_state.anchor_holds(
+            named, slot.messages if persisted is None else persisted
+        ):
+            # The next save removes it.
+            slot._dirty = True
+            return False
+    elif prompt is not None:
+        meta = prompt.get("meta")
+        named = {"ts": prompt.get("ts"), "mid": meta.get("mid") if isinstance(meta, dict) else ""}
     # The dispatcher's evidence, kept past the clear below for a reader that runs
     # later (a code channel's restart resume): the cut turn's generation and the
-    # identity of the row the turn was started from, when the copy names one.
-    prompt_meta_in = prompt.get("meta") if prompt is not None else None
+    # identity of the row the turn was started from, when the marker names one.
     slot._restored_turn_marker = {
         "generation": generation,
-        "ts": str(prompt.get("ts") or "") if prompt is not None else "",
-        "mid": str(prompt_meta_in.get("mid") or "") if isinstance(prompt_meta_in, dict) else "",
+        "ts": str(named.get("ts") or ""),
+        "mid": str(named.get("mid") or ""),
     }
     if prompt is not None and not _window_holds_row(
         slot.messages if persisted is None else persisted, prompt
@@ -392,5 +437,6 @@ def _reconcile_local_turn_marker(
         )
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None
+    slot._turn_in_flight_anchor = None
     slot._dirty = True
     return True

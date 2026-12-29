@@ -67,6 +67,39 @@ def test_a_line_with_a_letter_or_digit_in_any_script_is_still_a_fact() -> None:
     assert skipped == 0
 
 
+#: Every list marker the parser takes off: its bullets, then the two numbered forms.
+_MARKS = tuple(mark.strip() for mark in memory_import_text._BULLETS) + ("1.", "2)")
+_FACTS = [f"Likes item {number}" for number in range(1, len(_MARKS) + 1)]
+
+
+def _marked_list(gap: str) -> str:
+    """One line per fact in ``_FACTS``, each after its own marker, with *gap* between them."""
+    return "".join(f"{mark}{gap}{fact}\n" for mark, fact in zip(_MARKS, _FACTS, strict=True))
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", "\u00a0", "\u3000"])
+def test_a_list_marker_comes_off_whatever_space_follows_it(gap: str) -> None:
+    assert memory_import_text.parse_facts(_marked_list(gap)) == (_FACTS, 0)
+
+
+def test_a_line_with_no_list_marker_keeps_its_text() -> None:
+    text = "Drinks\toat milk\n\u2013\tWalks to work\n1984\twas a good year\n"
+    facts = ["Drinks oat milk", "\u2013 Walks to work", "1984 was a good year"]
+    assert memory_import_text.parse_facts(text) == (facts, 0)
+
+
+def test_a_list_imported_with_spaces_adds_nothing_when_imported_with_tabs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cc._memory_cmd(_args(_write(tmp_path, _marked_list(" ")), yes=True))
+    assert f"Saved {len(_FACTS)} fact(s)" in capsys.readouterr().out
+    cc._memory_cmd(_args(_write(tmp_path, _marked_list("\t")), yes=True))
+    out = capsys.readouterr().out
+    assert f"0 new fact(s) in about-me.md; {len(_FACTS)} already known," in out
+    assert "Nothing saved." in out
+    assert sorted(json.loads(row["value_json"]) for row in _rows().values()) == sorted(_FACTS)
+
+
 def test_a_long_file_is_offered_in_runs_after_known_facts_are_left_out(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -128,6 +161,54 @@ def test_a_fact_the_store_holds_or_the_owner_forgot_is_not_offered(
     assert "1 new fact(s)" in out and "1 already known, 2 previously forgotten" in out
     assert "Central time" not in out and "Saved 1 fact(s); 0 already present." in out
     assert len(_rows()) == 2
+
+
+def test_an_imported_fact_the_owner_edited_is_not_offered_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    notes = "- Works in Central time\n- Drinks tea\n"
+    cc._memory_cmd(_args(_write(tmp_path, notes), yes=True))
+    assert "Saved 2 fact(s)" in capsys.readouterr().out
+    key = memory_import_text.fact_key("Works in Central time")
+    store = VectorMemoryStore(db_path=resolve_store_path(DEFAULT_MEMORY_STORE))
+    try:
+        store.init()
+        # What the Memory page's edit of that row does: the same key, a new value.
+        assert store.set_semantic(key, "Works in Eastern time", 1.0, "user_explicit") is None
+    finally:
+        store.close()
+    cc._memory_cmd(_args(_write(tmp_path, notes), yes=True))
+    out = capsys.readouterr().out
+    assert "0 new fact(s) in about-me.md; 2 already known," in out and "Nothing saved." in out
+    cc._memory_cmd(_args(_write(tmp_path, notes + "- Uses a standing desk\n"), yes=True))
+    out = capsys.readouterr().out
+    assert "1 new fact(s) in about-me.md; 2 already known," in out and "Central time" not in out
+    assert "Saved 1 fact(s); 0 already present." in out
+    rows = _rows()
+    assert len(rows) == 3 and json.loads(rows[key]["value_json"]) == "Works in Eastern time"
+
+
+def test_a_fact_saved_while_the_owner_chooses_counts_as_already_present(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def answer(_prompt: str) -> str:
+        # Another import of the same notes lands while the owner reads the list.
+        store = VectorMemoryStore(db_path=resolve_store_path(DEFAULT_MEMORY_STORE))
+        try:
+            store.init()
+            key = memory_import_text.fact_key("Works in Central time")
+            written = store.set_semantic_if_absent(key, "Works in Central time", 1.0, "import")
+            assert written == "imported"
+        finally:
+            store.close()
+        return "all"
+
+    monkeypatch.setattr(cli_commands_memory, "_interactive_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", answer)
+    cc._memory_cmd(_args(_write(tmp_path)))
+    out = capsys.readouterr().out
+    assert "3 new fact(s)" in out and "Saved 2 fact(s); 1 already present." in out
+    assert len(_rows()) == 3
 
 
 def test_only_the_numbers_the_owner_confirms_are_saved(

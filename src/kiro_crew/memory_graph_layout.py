@@ -38,7 +38,6 @@ import math
 import os
 import re
 import subprocess
-import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -74,7 +73,7 @@ from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 16
+LAYOUT_VERSION = 17
 #: The meta key of a build's own time in seconds, filed by the build child.
 BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
@@ -105,6 +104,12 @@ REBUILD_DRIFT = 0.2
 #: it was in; a file without it is rebuilt once, since a name there may still be
 #: a forgotten memory's.
 FORGET_CLEARS_NAMES = "forget_clears_names"
+#: Meta key a build writes once it records, in ``name_parts`` and ``name_rows``,
+#: the rows each topic's name came from: one part per term of the name (the
+#: rows that carry it) or the one row whose title it is. A forget or a move
+#: then clears a name only when a part has no row left. A file without it
+#: clears the name of every topic a forget touches.
+NAME_ROWS = "name_rows"
 
 PLACED_VECTOR = "vector"
 PLACED_TOKENS = "tokens"
@@ -134,7 +139,16 @@ CREATE TABLE redacted (
     PRIMARY KEY (node, part)
 ) WITHOUT ROWID;
 CREATE INDEX idx_redacted_k ON redacted(k);
+CREATE TABLE name_parts (cluster INTEGER NOT NULL, part INTEGER NOT NULL, PRIMARY KEY (cluster, part)) WITHOUT ROWID;
+CREATE TABLE name_rows (
+    cluster INTEGER NOT NULL, part INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (cluster, part, id)
+) WITHOUT ROWID;
+CREATE INDEX idx_name_rows_id ON name_rows(id);
 """
+#: The index a box select by disc reads (``LayoutSidecar.ids_in_discs``); made
+#: on a file built without it by the background pass (``ensure_disc_index``).
+DISC_INDEX = "CREATE INDEX IF NOT EXISTS idx_nodes_cluster_x ON nodes(cluster, x)"
+SCHEMA += DISC_INDEX + ";\n"
 
 #: ``(rows query, table kind)``: each query yields ``(id, embedding, tags)``.
 #: A bot store answers both through views over ``memory_items``.
@@ -184,6 +198,14 @@ def vector_fingerprint(blob: bytes | None) -> str:
     return blob[:16].hex().upper() if blob else ""
 
 
+def usable_vector(blob: bytes | None, dim: int) -> np.ndarray | None:
+    """*blob* as *dim* floats, or None: a vector of another width cannot be projected, and
+    one holding a NaN or an infinity has no direction (the store index reads it as none,
+    memory_index.store_index._unit), so it cannot turn a build's covariance NaN."""
+    vec = np.frombuffer(blob, np.float32) if dim and blob and len(blob) == dim * 4 else None
+    return vec if vec is not None and np.isfinite(vec).all() else None
+
+
 def band_group(row_id: str, kind: str) -> str:
     """The band arc a row with nothing to place it by goes on."""
     if kind == "fact" and "." in row_id:
@@ -225,11 +247,13 @@ class StoreRows:
     """What :func:`read_store` read."""
 
     proj: Projection | None
+    #: The store's vector width (:func:`_store_width`), also when no vector was usable.
+    dim: int = 0
     #: Rows with a usable vector, in the order of :attr:`vectors`.
     ids: list[str] = field(default_factory=list)
     kinds: list[str] = field(default_factory=list)
     vectors: np.ndarray = field(default_factory=lambda: np.empty((0, PROJ_DIM), np.float32))
-    #: ``(id, kind)`` of rows with no vector, or one of another width.
+    #: ``(id, kind)`` of rows with no usable vector (:func:`usable_vector`).
     unembedded: list[tuple[str, str]] = field(default_factory=list)
     #: Tokens of every row, embedded or not.
     tokens: dict[str, list[str]] = field(default_factory=dict)
@@ -327,7 +351,7 @@ def read_store(db_path: Path, progress: BuildProgress = NO_PROGRESS) -> StoreRow
         cov = np.zeros((dim, dim))
         total = np.zeros(dim)
         count = 0
-        out = StoreRows(proj=None)
+        out = StoreRows(proj=None, dim=dim)
         batch: list[np.ndarray] = []
 
         def flush_cov() -> None:
@@ -345,16 +369,17 @@ def read_store(db_path: Path, progress: BuildProgress = NO_PROGRESS) -> StoreRow
         for rid, kind, blob, tags in _iter_rows(db):
             read_one()
             out.tokens[rid] = row_tokens(rid, kind, tags)
-            if dim and blob and len(blob) == dim * 4:
+            vec = usable_vector(blob, dim)
+            if vec is not None:
                 out.ids.append(rid)
                 out.kinds.append(kind)
                 out.fps[rid] = vector_fingerprint(blob)
-                batch.append(np.frombuffer(blob, np.float32))
+                batch.append(vec)
                 if len(batch) >= READ_CHUNK:
                     flush_cov()
             else:
                 if blob:
-                    # A vector of another width cannot be projected, but its
+                    # A vector of another width, or a non-finite one, cannot be projected, but its
                     # fingerprint is filed so the reconcile does not place it again.
                     out.fps[rid] = vector_fingerprint(blob)
                 out.unembedded.append((rid, kind))
@@ -466,6 +491,8 @@ class Cluster:
     r: float
     count: int
     label: str | None = None
+    #: The rows the label came from, one list per part (see :data:`NAME_ROWS`).
+    label_rows: list[list[str]] = field(default_factory=list)
     #: The cluster's linear map for a vector row; None on a band arc.
     centre: np.ndarray | None = None  # (PROJ_DIM,)
     axes: np.ndarray | None = None  # (2, PROJ_DIM)
@@ -535,6 +562,8 @@ class Layout:
     token_sums: dict[str, tuple[int, float, float]]
     #: ``(a, b, cosine)`` with ``a < b``: see :func:`memory_links`.
     links: list[tuple[str, str, float]] = field(default_factory=list)
+    #: :attr:`StoreRows.dim`, which :attr:`proj` lacks when no vector was usable.
+    dim: int = 0
 
 
 #: The golden ratio: the client's zoom levels step by it (graphView.ts PHI),
@@ -807,6 +836,7 @@ def compute_layout(rows: StoreRows, progress: BuildProgress = NO_PROGRESS) -> La
         proj=rows.proj,
         token_sums=sums,
         links=links,
+        dim=rows.dim,
     )
 
 
@@ -919,24 +949,33 @@ def _label_clusters(
         progress.advance(len(nodes) + len(nodes) * i // len(ordered))
         terms = scored.get(c.id) or []
         rows = members.get(c.id) or []
-        candidates: list[str] = []
+        # Each candidate with the rows it comes from: per term, the rows that carry it.
+        carrying = lambda t: [r for r in rows if t in row_terms.get(r, {})]  # noqa: E731
+        candidates: list[tuple[str, list[list[str]]]] = []
         if not is_weak(terms):
-            candidates.append(topic_name(name_terms(terms, rows, row_terms)))
+            picked = name_terms(terms, rows, row_terms)
+            name, made_of = _topic_name_from(picked)
+            candidates.append((name, [carrying(t) for t in made_of]))
             # The next terms alone, for when the first name is already taken.
-            candidates += [topic_name([t]) for t, score in terms[1:4] if not is_weak([(t, score)])]
+            candidates += [
+                (topic_name([t]), [carrying(t)])
+                for t, score in terms[1:4]
+                if not is_weak([(t, score)])
+            ]
         # Nearest the centre first: the rows whose text gives a title.
         near = sorted(rows, key=lambda r: (nodes[r].x - c.x) ** 2 + (nodes[r].y - c.y) ** 2)
-        candidates += [
-            topic_name([t])
-            for t in (memory_title(texts.get(r, ""), names or set()) for r in near[:TITLE_TRIES])
-            if t
-        ]
-        name = next(
-            (n for n in candidates if n and n not in used), candidates[0] if candidates else ""
+        for r in near[:TITLE_TRIES]:
+            title = memory_title(texts.get(r, ""), names or set())
+            if title:
+                candidates.append((topic_name([title]), [[r]]))
+        name, parts = next(
+            (cand for cand in candidates if cand[0] and cand[0] not in used),
+            candidates[0] if candidates else ("", []),
         )
         if name:
             used.add(name)
             c.label = name
+            c.label_rows = parts
 
 
 #: Words in a topic's name, not counting the "&" between two tags.
@@ -974,22 +1013,28 @@ def topic_name(tokens: Sequence[str]) -> str:
     names the topic alone; a one-word best token takes the next token after an
     "&" ("Git & Rebase") when the words and :data:`TOPIC_CHARS` fit. A word another token already gave
     (``review`` after ``pr-review``) is not repeated."""
+    return _topic_name_from(tokens)[0]
+
+
+def _topic_name_from(tokens: Sequence[str]) -> tuple[str, list[str]]:
+    """:func:`topic_name` and the tokens the name is made of, in order: only
+    those are its sources (a token the name leaves out gives it nothing)."""
     seen: set[str] = set()
-    parts: list[list[str]] = []
+    parts: list[tuple[str, list[str]]] = []
     for t in tokens:
         words = [w for w in _WORD_SPLIT.split(t) if w and w.lower().rstrip("s") not in seen]
         if not words:
             continue
         seen.update(w.lower().rstrip("s") for w in words)
-        parts.append([_title(w, inner=j > 0) for j, w in enumerate(words[:TOPIC_WORDS])])
+        parts.append((t, [_title(w, inner=j > 0) for j, w in enumerate(words[:TOPIC_WORDS])]))
     if not parts:
-        return ""
-    first = parts[0]
-    if len(first) == 1 and len(parts) > 1 and 1 + len(parts[1]) <= TOPIC_WORDS:
-        both = f"{first[0]} & {' '.join(parts[1])}"
+        return "", []
+    t0, first = parts[0]
+    if len(first) == 1 and len(parts) > 1 and 1 + len(parts[1][1]) <= TOPIC_WORDS:
+        both = f"{first[0]} & {' '.join(parts[1][1])}"
         if len(both) <= TOPIC_CHARS:
-            return both
-    return " ".join(first)
+            return both, [t0, parts[1][0]]
+    return " ".join(first), [t0]
 
 
 def _token_key(token: str) -> str:
@@ -1129,6 +1174,20 @@ def write_layout(layout: Layout, path: Path, progress: BuildProgress = NO_PROGRE
             ),
         )
         db.executemany(
+            "INSERT INTO name_parts VALUES (?, ?)",
+            ((c.id, i) for c in layout.clusters if c.label for i in range(len(c.label_rows))),
+        )
+        db.executemany(
+            "INSERT INTO name_rows VALUES (?, ?, ?)",
+            (
+                (c.id, i, rid)
+                for c in layout.clusters
+                if c.label
+                for i, part in enumerate(c.label_rows)
+                for rid in part
+            ),
+        )
+        db.executemany(
             "INSERT INTO tokens VALUES (?, ?, ?, ?)",
             ((t, n, sx, sy) for t, (n, sx, sy) in layout.token_sums.items()),
         )
@@ -1143,11 +1202,13 @@ def write_layout(layout: Layout, path: Path, progress: BuildProgress = NO_PROGRE
             "built_at": time.time(),
             "positions": 0,
             "n": len(layout.nodes),
-            "embed_dim": layout.proj.dim if layout.proj else 0,
+            # The width read, usable or not, which needs_rebuild compares the store's width with.
+            "embed_dim": layout.dim,
             "incr_count": 0,
             # Each disc's sunflower has a slot per row the build gave it.
             "slots": {str(c.id): c.count for c in layout.clusters},
             FORGET_CLEARS_NAMES: 1,
+            NAME_ROWS: 1,
         }
         db.executemany(
             "INSERT INTO meta VALUES (?, ?)", ((k, json.dumps(v)) for k, v in meta.items())
@@ -1183,8 +1244,8 @@ def build_sidecar(db_path: Path, out_path: Path, progress: BuildProgress = NO_PR
 
 def file_build_seconds(out_path: Path, seconds: float) -> None:
     """Keep a build's own time in the new file's meta, where the gateway reads it
-    on adoption for its log line: the child's output goes nowhere. Only the child
-    tied to the gateway (:mod:`kiro_crew.memory_graph_build_child`) files it."""
+    on adoption for its log line: the child's output goes nowhere. The build child
+    (:mod:`kiro_crew.memory_graph_build_child`) files it."""
     db = sqlite3.connect(out_path)
     try:
         db.execute(
@@ -1263,38 +1324,26 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
     Returns at once; the caller polls the process and, once it exits 0, hands
     *out_path* to :meth:`kiro_crew.memory_graph_sidecar.LayoutSidecar.adopt`.
 
-    Where :func:`~kiro_crew.memory_graph_files.child_tied_to_gateway` holds, the
-    child's stdin is a pipe whose write end the caller holds (``proc.stdin``), and
-    the child is given the caller's pid: it exits with ``OWNER_GONE_EXIT`` once the
-    last holder of that end closes it or that pid is gone, on Windows once that
-    pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
+    The child's stdin is a pipe whose write end the caller holds (``proc.stdin``),
+    and the child is given the caller's pid and creation token
+    (:func:`kiro_crew.embeddings_child.parent_identity_argv`): it exits with
+    ``OWNER_GONE_EXIT`` once the last holder of that end closes it or that pid is
+    gone, on Windows once that pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
     case). The caller keeps ``proc.stdin`` open for as long as it wants the build.
-    That child keeps its progress in the status file beside *out_path*
+
+    The pipe is opened on Windows too, where no thread in the child reads it and
+    the pid alone ties the child: so the spawn, and the caller's close of
+    ``proc.stdin``, are one path on every platform. Nothing on Windows waits on
+    the pipe, so it costs one idle handle there.
+
+    The child keeps its progress in the status file beside *out_path*
     (:func:`kiro_crew.memory_graph_progress.progress_path`), which the caller
     removes with *out_path*.
-
-    Where it does not hold, the child is the plain one, this module's own
-    :func:`main`, with no tie to the gateway: if the gateway stops or dies during
-    a build, the child finishes that one build and exits, nobody adopts its output, and
-    the next build's start removes its work file. It writes no status file, so
-    the tab then keeps its loading line for the whole build.
     """
-    from kiro_crew.embeddings_child import _child_creationflags
-    from kiro_crew.memory_graph_files import child_tied_to_gateway
+    from kiro_crew.embeddings_child import _child_creationflags, parent_identity_argv
     from kiro_crew.platform_compat import isolated_python_argv
 
     env = {**os.environ, **ONE_THREAD_ENV}
-    if not child_tied_to_gateway():
-        return subprocess.Popen(
-            isolated_python_argv(
-                "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db_path), str(out_path)
-            ),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=_child_creationflags(),
-        )
     return subprocess.Popen(
         isolated_python_argv(
             "-P",
@@ -1303,7 +1352,7 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
             "build",
             str(db_path),
             str(out_path),
-            str(os.getpid()),
+            *parent_identity_argv(),
         ),
         env=env,
         # Python creates the caller's end close-on-exec and not inheritable, so
@@ -1316,17 +1365,6 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
         # and below-normal priority, as the other background children do.
         creationflags=_child_creationflags(),
     )
-
-
-def main(argv: Sequence[str]) -> int:
-    if len(argv) == 3 and argv[0] == "build":
-        build_sidecar(Path(argv[1]), Path(argv[2]))
-        return 0
-    return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
 
 
 __all__ = [

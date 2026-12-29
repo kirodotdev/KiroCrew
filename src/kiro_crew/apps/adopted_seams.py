@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import inspect
 import logging
 import sys
 from pathlib import Path
@@ -52,7 +53,12 @@ def namespace_root(name: str) -> str:
     """
     from kiro_crew.apps.module_loader import _app_namespace_root
 
-    return _app_namespace_root(f"_seams_{name}")
+    return _app_namespace_root(_loader_app_name(name))
+
+
+def _loader_app_name(name: str) -> str:
+    """The name the module loader's per-app helpers know *name*'s adopted providers by."""
+    return f"_seams_{name}"
 
 
 class OwnIdRegistry:
@@ -112,6 +118,10 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     sys.modules[key] = module
     try:
         spec.loader.exec_module(module)
+    except (Exception, SystemExit):
+        # Left to register_adopted_seams: it rolls the load back, or keeps this module
+        # when a provider it registered imports from it at call time.
+        raise
     except BaseException:
         sys.modules.pop(key, None)
         raise
@@ -121,25 +131,33 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     return found
 
 
+def _takes_registry(hook: Callable[..., Any]) -> bool:
+    """Whether *hook* accepts the registry as a positional argument.
+
+    A tree adopted at an earlier pin ships ``register()`` with no parameter, which
+    registers through ``kiro_crew.apps.seams`` itself; it is called with none.
+    """
+    parameters = inspect.signature(hook).parameters.values()
+    return any(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL) for p in parameters
+    )
+
+
 def _activation_refusal(name: str) -> str:
     """Why governance or admission keeps *name*'s code from running, or ``""``.
 
-    The same two ceilings boot and enable apply: the governance ``apps`` scope,
-    evaluated fail-closed, and the admission policy for a boot, whose kill-switch
-    wins in every mode. An adopted record is not a wheel copy, so no built-in
-    carve-out applies. A decision that cannot be read refuses. Blocking: it reads the
-    policy files.
+    The questions boot and enable ask (:func:`kiro_crew.apps.verdict.app_refusal`), with
+    governance evaluated fail-closed. An adopted record is not a wheel copy, so it is
+    asked as no built-in. Its execution trust is the caller's, which knows the tree.
     """
-    from kiro_crew.apps.admission import app_admission_denied
-    from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest
+    from kiro_crew.apps.verdict import app_refusal
 
-    try:
-        denied = _app_activation_denied(name, fail_closed=True)
-        if not denied:
-            denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
-    except Exception as exc:  # noqa: BLE001 - an unreadable ceiling is a refusal
-        return f"the activation decision could not be read: {type(exc).__name__}"
-    return denied or ""
+    refusal = app_refusal(name, action="boot", origin="", strict=True)
+    if refusal is None:
+        return ""
+    if refusal.error is not None:
+        return f"the activation decision could not be read: {type(refusal.error).__name__}"
+    return refusal.reason
 
 
 def _audit_refusal(name: str, reason: str) -> None:
@@ -164,8 +182,9 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
     trust, when the central execution decision refuses it, when governance or the
     admission policy refuses its activation (:func:`_activation_refusal`, with a
     denial row), or when its tree has no hook. The hook's own return value, when it is a list of strings, is what it could
-    not register, and each is logged. Raises what the import raises, for the caller
-    to log.
+    not register, and each is logged. A tree whose import or hook raises or exits raises
+    ``ImportError``, for the caller to log, and is rolled back unless a provider was
+    registered first.
     """
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
     from kiro_crew.apps.execution import app_execution_denied
@@ -183,11 +202,31 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
         logger.warning("app %s: its seam providers were not loaded: %s", name, refused)
         _audit_refusal(name, refused)
         return []
+    from kiro_crew.apps.module_loader import _app_module_snapshot, _rollback_app_modules
+
     try:
-        register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
+        _hook_file(tree, registry.ADOPTED_SEAMS_HOOK.partition(":")[0])
     except FileNotFoundError:
         return []
-    answer = register(OwnIdRegistry(name, registry))
+    before = _app_module_snapshot(_loader_app_name(name))
+    registered = dict(registry._builtin_providers)
+    try:
+        register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
+        answer = (
+            register(OwnIdRegistry(name, registry)) if _takes_registry(register) else register()
+        )
+    except (Exception, SystemExit) as exc:
+        # A module or hook that exits fails this app's load; it does not end the
+        # gateway, as in ``module_loader.load_app_module``. KeyboardInterrupt still
+        # propagates. The synthetic packages it left behind go with the failed load,
+        # unless a provider it registered first still imports from them at call time.
+        if registry._builtin_providers == registered:
+            _rollback_app_modules(_loader_app_name(name), before)
+        # The message names the exception type only: its arguments can hold the
+        # bytes a decode read or an exit's own text. An exit carries no cause,
+        # since the traceback would print that text as the hook wrote it.
+        error = ImportError(f"the seam providers of {name!r} failed to load: {type(exc).__name__}")
+        raise error from (None if isinstance(exc, SystemExit) else exc)
     problems = (
         [p for p in answer if isinstance(p, str)] if isinstance(answer, (list, tuple)) else []
     )

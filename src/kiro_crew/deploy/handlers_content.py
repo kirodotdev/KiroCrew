@@ -34,12 +34,28 @@ except ImportError:  # pragma: no cover - defensive
 
 
 # --- local_dir input validation (security-controls) ------------
-# local_dir is request-supplied and LLM-influenceable via the chat-native skill,
-# and flows to the filesystem + the `aws s3 sync` subprocess. Validate it with a
-# validation.py schema (type/length/charset) and confine the resolved real path
-# to an allow-listed root before any filesystem/subprocess use.
-_LOCAL_DIR_RE = re.compile(r"^[A-Za-z0-9 _\-./~]+$")
-_LOCAL_DIR_SPEC = FieldSpec(name="local_dir", type=str, max_len=4096, pattern=_LOCAL_DIR_RE)
+# local_dir is request-supplied and LLM-influenceable via the chat-native skill.
+# No reader puts it into a shell, a URL or unescaped HTML: `_do_deploy` resolves
+# it, confines the real path to an allow-listed root and refuses a sensitive path,
+# then copies the tree into a staging folder, and only that copy's path reaches
+# `aws s3 sync`, as an argv element. local_dir names a real directory, so it is
+# validated byte-for-byte (`item_no_sanitize`): the default string pass
+# NFC-normalises and strips hidden characters, which would rewrite a decomposed
+# (NFD) non-ASCII folder name to NFC and stop it matching the directory on disk.
+# The charset refuses control characters (C0, DEL, C1, category Cc) and Unicode
+# surrogates (category Cs). The dashboard file routes' `_FS_PATH_PATTERN` also
+# refuses controls: one truncates at NUL, splits a log line or injects a terminal
+# escape. A format character (category Cf: a bidi override, a zero-width joiner,
+# the BOM) is refused in `_do_deploy` rather than stripped, since stripping would
+# likewise change which folder the path names. Any real folder name passes,
+# `c++-site`, `site (1)`, `café` (NFC or NFD) or `@scope` included, and so does a
+# Windows drive path (`C:\...`), which is not UNC. A UNC-shaped path
+# (`\\host\share`, `//host/share`) is refused on the string before any Path,
+# since resolving it would reach a remote host (SMB) before the containment check.
+_LOCAL_DIR_RE = re.compile(r"^[^\x00-\x1f\x7f-\x9f\ud800-\udfff]+$")
+_LOCAL_DIR_SPEC = FieldSpec(
+    name="local_dir", type=str, max_len=4096, pattern=_LOCAL_DIR_RE, item_no_sanitize=True
+)
 
 
 # artifact_slug is LLM-influenceable (chat-native skill) and is used in a store
@@ -446,6 +462,7 @@ def _dir_contains_sensitive(src: Path, resolved: Path) -> bool:
 def _scan_tree(src: Path) -> tuple[list, int]:
     """Recursive content scan + size sum. Blocking -- call via asyncio.to_thread."""
     from kiro_crew.hooks import safe_read_file_bytes
+    from kiro_crew.user_json import wide_text_codec
 
     findings: list = []
     resolved_root = _safe_resolve(src)
@@ -515,6 +532,15 @@ def _scan_tree(src: Path) -> tuple[list, int]:
         content = raw_bytes.decode("utf-8", errors="replace")
         cred_findings = [f for f in scan_content(content) if is_credential_finding(f)]
         findings.extend(cred_findings)
+        # UTF-16/UTF-32 text read as UTF-8 keeps a NUL beside every character, so no
+        # credential pattern matches it: read it again as the wide text it is.
+        # shortcut: wide text without a byte-order mark is found only by the short
+        # test in wide_text_codec, so some of it is still read as UTF-8 only; widen
+        # that test when such files reach a publish.
+        wide_codec = wide_text_codec(raw_bytes)
+        if wide_codec is not None:
+            wide = raw_bytes.decode(wide_codec, errors="replace")
+            findings.extend(f for f in scan_content(wide) if is_credential_finding(f))
 
         # Binary detection: null byte in first 8KiB -> skip non-credential
         # content scanning (internal-host, ARN, account-id heuristics produce

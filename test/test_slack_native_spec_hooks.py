@@ -54,7 +54,7 @@ def _fresh_cache():
 def runs(monkeypatch) -> list[str]:
     """The command of every spec hook run; ``guard`` exits 2."""
     seen: list[str] = []
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
 
     async def run(hook, context="", hook_event=None, **_kwargs):
         seen.append(hook.command)
@@ -126,7 +126,7 @@ async def _answer(
         session_key="slack:spec-hooks",
         _agent=f"{agent}-record",
         spec_agent=agent,
-        answer=SimpleNamespace(accumulated=""),
+        answer=SimpleNamespace(accumulated="", on_notice=AsyncMock()),
         task=MagicMock(),
     )
     event = LLMEvent(
@@ -219,7 +219,7 @@ async def test_a_backend_crew_does_not_gate_reads_no_spec(
 async def test_an_unreadable_spec_refuses_every_request(tmp_path, runs, sel_rows, monkeypatch):
     steered: list[tuple[str, str]] = []
 
-    async def steer(_provider, _event, reason, *, cause, audited):
+    async def steer(_provider, _event, reason, *, cause, audited, reason_sent=False):
         steered.append((reason, cause))
 
     monkeypatch.setattr(handler, "_steer_host_deny", steer)

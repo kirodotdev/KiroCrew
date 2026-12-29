@@ -48,7 +48,11 @@ from compaction_stop_declined_helpers import (
 
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
-from kiro_crew.session_compaction import COMPACT_OUTCOME_CANCELLED, COMPACT_OUTCOME_RECYCLED
+from kiro_crew.session_compaction import (
+    COMPACT_OUTCOME_CANCELLED,
+    COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+)
 from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -404,7 +408,10 @@ async def test_a_stop_recorded_during_the_recycle_window_does_not_strand_a_claim
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     woke = asyncio.Event()
 
@@ -479,7 +486,10 @@ async def test_a_hard_stop_during_the_cotenant_wait_settles_cancelled_and_leaves
     await await_until(compact.started, what="the compaction starting")
     compact.fail_with = RuntimeError("compaction reported no result")
     compact.release.set()
-    await asyncio.sleep(0.05)  # inside _await_cotenants now
+    await async_wait_until(  # inside _await_cotenants now
+        lambda: notices[-1:] == [(False, COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS)],
+        describe=lambda: notices,
+    )
 
     async def _claimant():
         await session.semaphore.acquire()

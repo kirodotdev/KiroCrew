@@ -19,7 +19,11 @@ import re
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.chat_names import ClearedName
+from kiro_crew.credential_cut import MARK, cut_head
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+from kiro_crew.dashboard.external_turns import child_report_mark
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -31,8 +35,13 @@ from kiro_crew.dashboard.state import (
 )
 from kiro_crew.history import append_if_absent_off_loop
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_surface import dashboard_tab_name
 
 logger = logging.getLogger(__name__)
+
+
+#: The name of the task that delivers a result, before the session key it goes to.
+DELIVERY_TASK = "workflow-delivery:"
 
 
 def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
@@ -58,8 +67,15 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
 # have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
-# a temp dir or a `C++` folder holds it.
-_PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b")
+# a temp dir or a `C++` folder holds it. A path right after `~`, `}`, `)` or `%` is
+# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`,
+# `%USERPROFILE%/r.md`): the first branch takes it with no group up to a space,
+# quote, bracket, `,`, `;` or `|`, so the caller skips it and the scan never starts
+# again inside it (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
+_PATH_RE = re.compile(
+    r"(?:[~})%]/[^\s'\"`()\[\]{}<>,;|]*"
+    r"|(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b)"
+)
 # The Windows spelling, read on a Windows gateway only: a drive-letter path
 # (`C:\work\Q3 plans\report.md`, `C:/Program Files (x86)/app/r.md`). Folder names
 # may hold a space between words and parentheses; `~` is a short name (`RUNNER~1`).
@@ -86,8 +102,8 @@ def _collect_artifact_paths(value: object, out: list[str]) -> None:
     if isinstance(value, str):
         pattern = _WINDOWS_PATH_RE if platform_compat.IS_WINDOWS else _PATH_RE
         for m in pattern.finditer(value):
-            path = m.group(1) or m.group(2)
-            if path not in out:
+            path = next((g for g in m.groups() if g), None)
+            if path and path not in out:
                 out.append(path)
     elif isinstance(value, dict):
         for v in value.values():
@@ -120,14 +136,25 @@ def _summarize(snapshot: dict) -> str:
             body, fence = json.dumps(result, indent=2, default=str), "json"
         except Exception:  # noqa: BLE001
             body, fence = str(result), "text"
+        if fence == "json":
+            try:
+                # Non-ASCII text reads as written and counts once against the cap.
+                shown = json.dumps(result, indent=2, default=str, ensure_ascii=False)
+                # A lone surrogate is not valid UTF-8, so that result keeps its \u escapes.
+                shown.encode("utf-8")
+                body = shown
+            except Exception:  # noqa: BLE001
+                pass
         if len(body) <= _MAX_RESULT_CHARS:
             lines.append(f"\nResult:\n```{fence}\n{body}\n```")
         else:
             # A cut JSON document is not JSON, so the preview is never labelled json.
+            preview = cut_head(body, _MAX_RESULT_CHARS)
+            kept = len(preview.removesuffix(MARK))
             lines.append(
-                f"\nResult (truncated: first {_MAX_RESULT_CHARS} of {len(body)} characters;"
+                f"\nResult (truncated: first {kept} of {len(body)} characters;"
                 f" the complete value is the `result` field of workflow_result('{run_id}')):"
-                f"\n```text\n{body[:_MAX_RESULT_CHARS]}\n```"
+                f"\n```text\n{preview}\n```"
             )
         # Surface any artifact file paths the run produced, so the chat agent can
         # open/act on them directly instead of digging through the result blob.
@@ -175,13 +202,21 @@ def _slot_key_from_session(session_key: str) -> str:
     A chat-launched run carries the session key of the chat that launched it,
     which for a channel-born tab is the channel's own key — so the slot name
     comes from the live tab rather than from stripping a ``dashboard:`` prefix
-    such a key never had.
+    such a key never had. An open Task Runner result chat is named apart from
+    the key's fold, so its published tab name (``dashboard_tab_name``) is used.
+    A ``workflow-<run>`` result tab is never an originating chat: it shows one
+    closed chat's run result, so the lookup keeps the fold for its key and a
+    second run mints its own ``workflow-<run_id>`` tab.
 
     A key that names no tab (a cron/legacy session, an already-bare slot key) is
     returned as-is: the caller looks it up and routes to the ``workflow-<id>``
     fallback slot on a miss.
     """
-    return dashboard_slot_key(session_key) or session_key
+    fold = dashboard_slot_key(session_key) or session_key
+    published = dashboard_tab_name(session_key)
+    if published and not (published.startswith("workflow-") and published != fold):
+        return published
+    return fold
 
 
 def inject_workflow_result(
@@ -244,7 +279,7 @@ def inject_workflow_result(
             minted = state.get_slot(f"workflow-{run_id}") is None
             if minted and _fallback_slot_at_cap(state, run_id):
                 return False
-            slot = state.get_or_create_slot(name=f"workflow-{run_id}")
+            slot = state.get_or_create_slot(name=ClearedName(f"workflow-{run_id}"))
             if not getattr(slot, "linked_session_key", ""):
                 slot.linked_session_key = session_key
                 # A reused ``workflow-<run_id>`` slot object can still hold the
@@ -284,6 +319,9 @@ def inject_workflow_result(
             # exactly one identity-carrying door — an unconditional explicit
             # frame here carries no ``meta.mid``, so the client renders the same
             # result twice whenever append's own broadcast also fires.
+            # A run a webhook's turn started reports what that turn asked for, so its
+            # result stays out of memory too.
+            unsaved = child_report_mark(snapshot)
             window_mid = row_mid(
                 append_and_surface(
                     state,
@@ -291,7 +329,7 @@ def inject_workflow_result(
                     "assistant",
                     msg,
                     "msg msg-a",
-                    meta={"kind": "workflow_result"},
+                    meta={"kind": "workflow_result", **unsaved},
                 )
             )
             # Persist so a follow-up chat turn has the result as context.
@@ -317,7 +355,12 @@ def inject_workflow_result(
                     # under the SAME per-session lock the slot save takes, so the
                     # write collapses to a no-op when the save already landed it.
                     append_if_absent_off_loop(
-                        state.conversation_log, session_key, "assistant", msg, mid=window_mid
+                        state.conversation_log,
+                        session_key,
+                        "assistant",
+                        msg,
+                        mid=window_mid,
+                        extra_meta=unsaved,
                     )
             except Exception:  # noqa: BLE001
                 pass
@@ -474,6 +517,7 @@ def _mint_result_tab(
         agent_holders,
         joined_agent_holder,
         live_model_outranks_disk,
+        seed_project_line,
     )
 
     held = agent_holders(state)
@@ -487,10 +531,12 @@ def _mint_result_tab(
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
     # The chips-off switch comes from the same read, or stays on disk; the pin,
-    # tags and colour are the line's, which a new tab starts from.
+    # tags, colour and project directory are the line's, which a new tab starts
+    # from and its saves write back.
     if line is not None:
         _restore_source_links_off(slot, line)
         seed_tab_marks(state, slot, line)
+        seed_project_line(state, slot, line)
     else:
         _mark_source_links_off_unread(slot)
     return slot
@@ -518,6 +564,15 @@ async def inject_bound_workflow_result(
         origin = snapshot.get("session_key", "")
         getter = getattr(state, "get_slot", None)
         if isinstance(origin, str) and origin and callable(getter):
+            # Right after a restart either tab may still be on its way back.
+            for name in (_slot_key_from_session(origin), f"workflow-{run_id}"):
+                if not await owed_tabs.until_settled(state, name):
+                    logger.warning(
+                        "workflow %s: the gateway stops before its chat is back; read the result"
+                        " with workflow_result",
+                        run_id,
+                    )
+                    return False
             live = getter(_slot_key_from_session(origin))
             if live is not None:
                 await load_window_off_loop(live)
@@ -553,7 +608,7 @@ async def inject_bound_workflow_result(
                 config = await asyncio.to_thread(KiroCrewConfig.load)
                 agent, _ = member_config_for_id(config, execution.member_id)
                 agent_kind = "member"
-            fallback_name = f"workflow-{run_id}"
+            fallback_name = ClearedName(f"workflow-{run_id}")
             slot = state.get_slot(fallback_name)
             if slot is not None and (
                 getattr(slot, "linked_session_key", "") != origin

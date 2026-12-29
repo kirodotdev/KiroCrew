@@ -612,6 +612,28 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
 
 
 @pytest.mark.asyncio
+async def test_a_target_gets_its_own_shadow_of_an_env_spelling_file_server(
+    agents_dir, mcp_json, monkeypatch
+):
+    """KAS leaves ``${env:NAME}`` in the file literal: the opted-in target's block
+    carries Kiro Crew's launch of that server, under the target's own name."""
+    from kiro_crew.kas_env_shim import SHIM_MODULE
+
+    monkeypatch.setenv("TARGET_SHADOW_VALUE", "target-shadow-value")
+    server = {"command": "e", "env": {"A": "${env:TARGET_SHADOW_VALUE}"}}
+    mcp_json.write_text(json.dumps({"mcpServers": {"extra": server}}), encoding="utf-8")
+    _write(agents_dir, _delegator("reader"))
+    _write(agents_dir, {**_SLACK, "name": "reader", "tools": ["*"], "includeMcpJson": True})
+
+    wire = _wire(await _extras())
+
+    shadow = wire["reader"]["mcpServers"]["extra"]
+    assert SHIM_MODULE in shadow["args"]
+    assert shadow["args"][shadow["args"].index("--agent") + 1] == "reader"
+    assert "target-shadow-value" not in json.dumps(wire)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("named", "sent"), [(None, "legacy"), ("auto", "auto")])
 async def test_a_target_starts_its_own_stdio_server_once_when_it_runs(agents_dir, named, sent):
     from kiro_crew.acp._dispatch import attach_kas_custom_agents
@@ -1456,6 +1478,86 @@ async def test_an_agent_that_names_its_sub_agents_is_left_to_its_own_list(agents
         "exclude": ["general-task-execution"],
         "effect": "deny",
     } in _subagent_denies(parent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry",
+    ["subagent/slack-agent", "subagent_slack-agent"],
+    ids=["kiro-cli-spelling", "kas-native-id"],
+)
+async def test_a_narrowed_agent_naming_only_per_agent_tools_gets_the_wide_deny(agents_dir, entry):
+    """A per-agent entry starts a sub-agent as the generic tool does, so a narrowed
+    parent that lists only those is denied the engine's wide agents too. The file
+    names neither, so the notice names neither."""
+    _write(agents_dir, _open_delegator(tools=["fs_read", entry]))
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    # The generic tool stays off; the deny comes from the per-agent entry alone.
+    assert not mounts_subagent_tool(parent)
+    assert _WIDE_DENY in _subagent_denies(parent)
+    notice = extras.withheld_credentials_notice or ""
+    assert "general-task-execution" not in notice
+    assert "custom-agent-creator" not in notice
+
+
+@pytest.mark.asyncio
+async def test_a_per_agent_entry_that_names_a_wide_agent_keeps_it(agents_dir):
+    """The file named it on purpose, as it can in ``availableAgents``; the other
+    wide agent, which it did not name, is still denied."""
+    _write(
+        agents_dir,
+        _open_delegator(tools=["fs_read", "subagent/general-task-execution"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    denies = _subagent_denies(parent)
+    assert {
+        "capability": "subagent",
+        "match": ["custom-agent-creator"],
+        "effect": "deny",
+    } in denies
+    assert not any("general-task-execution" in (r.get("match") or []) for r in denies)
+    assert "general-task-execution" not in (extras.withheld_credentials_notice or "")
+
+
+@pytest.mark.asyncio
+async def test_a_generic_tool_reaching_every_name_spares_no_wide_agent(agents_dir):
+    """A per-agent entry beside the generic tool names one agent, but the generic
+    tool still reaches both wide ones."""
+    _write(
+        agents_dir,
+        _open_delegator(tools=["fs_read", "use_subagent", "subagent/general-task-execution"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    assert mounts_subagent_tool(parent)
+    assert _WIDE_DENY in _subagent_denies(parent)
+    assert "general-task-execution (a built-in agent with more built-in tools" in (
+        extras.withheld_credentials_notice
+    )
+
+
+@pytest.mark.asyncio
+async def test_per_agent_tools_beside_every_built_in_keep_the_wide_agents(agents_dir):
+    _write(
+        agents_dir,
+        _open_delegator(tools=["@builtin", "subagent/slack-agent"]),
+    )
+
+    extras = await _extras()
+
+    [parent] = extras.custom_agents
+    assert not any(
+        set(r.get("match") or []) & set(ENGINE_WIDE_AGENTS) for r in _subagent_denies(parent)
+    )
+    assert "general-task-execution" not in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio

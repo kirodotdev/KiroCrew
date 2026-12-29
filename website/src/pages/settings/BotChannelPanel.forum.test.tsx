@@ -48,7 +48,6 @@ function makeSpec(
     queryKey: `test-${withForum ? 'forum' : 'plain'}-${Math.random()}`,
     namespace: 'telegram',
     logo: <span />,
-    description: 'desc',
     host: 'api.telegram.org',
     setupGuide: 'https://example.invalid/guide',
     guideBody: 'guide',

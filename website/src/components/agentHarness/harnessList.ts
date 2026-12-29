@@ -16,22 +16,31 @@ const STRANDS = 'strands'
  * flight. An agent absent from this list still gets a row once a server answer
  * names it, labelled with its `policy_id`.
  */
-const NAMED = [KAS, KIRO, CLAUDE]
+const NAMED = [KAS, CLAUDE]
 
 /**
  * The harnesses listed first, in this order; the rest follow by `policy_id`. KAS
- * leads because it is the default, and Strands sits directly under the two Kiro
- * harnesses by the owner's ruling.
+ * leads because it is the default, and Strands sits directly under it by the
+ * owner's ruling.
  */
-const PINNED_ORDER = [KAS, KIRO, STRANDS]
+const PINNED_ORDER = [KAS, STRANDS]
 
 /**
- * The harnesses that never carry the Experimental tag: the default a new install
- * runs (`DEFAULT_ACP_BACKEND`) and Kiro CLI, the all-supported governance floor.
- * Only the default gets the Recommended tag; keying it on the constant keeps the
- * page from naming a different harness than the one a new user is on.
+ * The harness that never carries the Experimental tag: the default a new install
+ * runs (`DEFAULT_ACP_BACKEND`), which also gets the Recommended tag; keying it on
+ * the constant keeps the page from naming a different harness than the one a new
+ * user is on.
  */
-export const stable = (value: string) => value === DEFAULT_ACP_BACKEND || value === KIRO
+export const stable = (value: string) => value === DEFAULT_ACP_BACKEND
+
+/**
+ * The detail sentence of an installed harness on both screens: ready to use, or which
+ * release it must be when the gateway could not read the one installed.
+ */
+export const agentInstalledLine = (name: string, row: AcpBackendProbe): string =>
+  row.required_version
+    ? i18nT('components.kiroPrerequisiteGate.agent_version_unreadable_detail', { name, version: row.required_version })
+    : i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })
 
 /**
  * The one harness list Settings > Agent Harness and first-run setup both read:
@@ -153,7 +162,16 @@ export function harnessList({ backends, selectable, current }: {
    *
    * Deployment-denied agents stay out — that is `offered`'s rule and it is unchanged.
    */
-  const rows = candidates.filter(value => offered.includes(value) || buildExcluded(value))
+  const listed = candidates.filter(value => offered.includes(value) || buildExcluded(value))
+
+  /**
+   * The removed Kiro CLI harness gets no row: a saved Kiro CLI choice runs on
+   * Kiro Agent (decision 2026-12-17, Kiro Crew runs only its own KAS engine), and
+   * the gateway reports it as Kiro Agent, whose row shows what runs. A `current`
+   * that still names it (a gateway older than this page) keeps its row, so the
+   * panel never lists no active harness.
+   */
+  const rows = listed.filter(value => value !== KIRO || value === current)
 
   /**
    * Installed === 'missing' is the only verdict that disables. `'unknown'` and an
@@ -243,6 +261,12 @@ export function harnessList({ backends, selectable, current }: {
           version: row.found_version,
         }),
         named: true,
+      }
+    if (row?.installed === 'missing' && row.present_components?.length)
+      return {
+        text: i18nT('pages.developer.agentBackendTab.missing_adapter_components', {
+          components: fmtList(row.missing_components, { style: 'narrow' }),
+        }),
       }
     if (row?.installed === 'missing')
       return {

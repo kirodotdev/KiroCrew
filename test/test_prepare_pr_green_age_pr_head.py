@@ -17,12 +17,11 @@ script's runner.
 
 from __future__ import annotations
 
-import re
-import subprocess
 from types import ModuleType
 
 import pytest
 import test_prepare_pr_green_age as green_age_tests
+from git_version_helpers import git_version
 from test_prepare_pr_green_age import Pair, _commit, _git, _git_runs_in, _run_main, _seed, _write
 
 # The fixtures, bound for this module.
@@ -35,15 +34,8 @@ _STORE_LINES = "".join(f"LINE_{n} = {n}\n" for n in range(20))
 _KINDS = {"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"}
 
 
-def _git_version() -> tuple[int, int]:
-    out = subprocess.run(["git", "--version"], capture_output=True, check=True).stdout.decode()
-    m = re.search(r"(\d+)\.(\d+)", out)
-    assert m, out
-    return int(m.group(1)), int(m.group(2))
-
-
 needs_merge_tree_write_tree = pytest.mark.skipif(
-    _git_version() < (2, 38),
+    git_version() < (2, 38),
     reason="git < 2.38 has no merge-tree --write-tree, so a clean re-check reads as the PR head",
 )
 

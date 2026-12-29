@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * In-memory scroll-position memory for side-panel document tabs.
@@ -49,6 +50,7 @@ function remember(key: string, top: number): void {
 export function _resetScrollMemory(): void {
   positions.clear()
 }
+registerModuleStateReset(_resetScrollMemory)
 
 /**
  * Remember and restore a scroll container's `scrollTop` across remounts.

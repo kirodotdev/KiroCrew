@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from itertools import chain
 from typing import Any
 
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
+from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
@@ -27,6 +29,64 @@ def _admission_queued(slot_key: str) -> bool:
     from kiro_crew.shared_crew.admission_entry import admission_pending
 
     return admission_pending(slot_key)
+
+
+def _admission_work_id(slot_key: str) -> str:
+    """The waiting turn's work id, which Start now names (``admission_entry``)."""
+    from kiro_crew.shared_crew.admission_entry import pending_work_id
+
+    return pending_work_id(slot_key)
+
+
+def _admission_queue_ids(slot_key: str) -> list[str]:
+    """The drained sends the waiting turn runs, so the transcript finds their rows."""
+    from kiro_crew.shared_crew.admission_entry import pending_queue_ids
+
+    return pending_queue_ids(slot_key)
+
+
+#: What a deny-rule override card draws beside its tool: the rule, what it protects, the
+#: refused command, and how far a yes reaches.
+_OVERRIDE_CARD_FIELDS = (
+    "deny_override_rule",
+    "deny_override_family",
+    "deny_override_detail",
+    "deny_override_command",
+    "deny_override_irreversible",
+    "deny_override_session_only",
+    "deny_override_once_only",
+)
+
+
+def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[str, str]:
+    """What a card that relays a waiting approval must say, beyond the tool and its input.
+
+    *marks* is the request's permission row meta or its coordinator record: both carry
+    the same fields.
+    """
+    out: dict[str, str] = {}
+    # A first-use AWS card (``person_ask.aws_card_mark``): a form that relays it shows
+    # its text beside the approving choice, or offers none.
+    if marks.get("aws_first_use") == "1":
+        out["aws_first_use"] = "1"
+    # A held irreversible cloud command (``security.soft_confirm``) and its reason.
+    if marks.get("soft_confirm"):
+        out["soft_confirm"] = redact(str(marks["soft_confirm"]))
+        out["soft_confirm_why"] = redact(str(marks.get("soft_confirm_why") or ""))
+    # The card stays open after its turn goes on (``deferred_approvals``).
+    if marks.get("outlives_turn") == "1":
+        out["outlives_turn"] = "1"
+    # A yes covers its kind for the session (``session_approvals``).
+    if marks.get("session_allow"):
+        out["session_allow"] = redact(str(marks["session_allow"]))
+    # A deny-rule override (``deny_override``): a plain approve never answers it, so a
+    # surface that cannot send its own decisions offers Reject alone.
+    if marks.get("deny_override_rule"):
+        out["deny_override"] = "1"
+        for field in _OVERRIDE_CARD_FIELDS:
+            if marks.get(field):
+                out[field] = redact(str(marks[field]))
+    return out
 
 
 def turn_in_flight(slot: Any) -> bool:
@@ -50,6 +110,15 @@ def _run_started_ts(slot: Any) -> float | None:
     if not isinstance(getattr(slot, "_run_started_at", None), (int, float)):
         return None
     started_wall = getattr(slot, "_run_started_wall", None)
+    if not isinstance(started_wall, (int, float)):
+        return None
+    return round(started_wall, 3)
+
+
+def _turn_started_ts(slot: Any) -> float | None:
+    """The epoch second *slot*'s running turn started at, or None when no turn task holds it."""
+    read = getattr(slot, "turn_started_wall", None)
+    started_wall = read() if callable(read) else None
     if not isinstance(started_wall, (int, float)):
         return None
     return round(started_wall, 3)
@@ -134,6 +203,67 @@ def _running_turn_pin(slot: Any) -> tuple[str, bool] | None:
     return pin[1], bool(pin[2]) and slot.project == pin[2]
 
 
+def kas_slot_needs_person(slot_key: str) -> bool:
+    """Whether a KAS-native workflow run reporting into *slot_key* waits on a person.
+
+    Gap 8: the sidebar's ``needs_input`` flag only ever read the chat's OWN
+    ``ask_question`` hold (``slot._question_pending``), so a chat whose Kiro
+    Agent workflow is parked on a step approval, a question or any non-user park
+    looked merely busy — its "Needs your answer" line and the needs-you filter
+    never fired. This folds the workflow hold into that same flag.
+
+    Read-only and side-effect free, for a hot per-slot poll:
+
+    * it reads the router singleton that is ALREADY running, through the module
+      global, and never calls ``get_router()`` — which would construct one, so a
+      gateway with KAS off (or no run yet) must pay nothing and build nothing;
+    * ``None`` singleton (KAS never used this process) answers ``False`` at once;
+    * any error reading the rows answers ``False`` — a sidebar flag must never
+      raise on the slots poll.
+
+    A run "needs a person" exactly when its row carries ``controls.needsAttention``
+    (the one rule ``wire.run_controls`` already derives: a step approval / question
+    wait, or a non-user park) or a ``blocking`` step — the same predicate the
+    frontend row uses (``kasModel.needsAttention``).
+    """
+    if not slot_key:
+        return False
+    try:
+        from kiro_crew.kas_workflows import router as _kas_router
+
+        router = getattr(_kas_router, "_ROUTER", None)
+        if router is None:
+            return False
+        return any(_run_needs_person(row, slot_key) for row in router.rows())
+    except Exception:
+        return False
+
+
+def _run_needs_person(row: Any, slot_key: str) -> bool:
+    """Whether one run row of *slot_key*'s chat waits on a person (:func:`kas_slot_needs_person`)."""
+    if not isinstance(row, dict) or row.get("slotKey") != slot_key:
+        return False
+    controls = row.get("controls")
+    attention = isinstance(controls, dict) and controls.get("needsAttention")
+    return bool(attention or row.get("blocking"))
+
+
+def kas_slots_needing_person() -> frozenset[str]:
+    """The slot keys :func:`kas_slot_needs_person` answers True for, from one read of the rows.
+
+    Empty with no router; an error reading the rows raises, for a caller that logs it.
+    """
+    from kiro_crew.kas_workflows import router as _kas_router
+
+    router = getattr(_kas_router, "_ROUTER", None)
+    needing: set[str] = set()
+    for row in router.rows() if router is not None else ():
+        key = row.get("slotKey") if isinstance(row, dict) else None
+        if isinstance(key, str) and key and _run_needs_person(row, key):
+            needing.add(key)
+    return frozenset(needing)
+
+
 def resolved_row_identity(slot: Any) -> str:
     """The identity the sidebar renders this slot under: its own local key.
 
@@ -188,6 +318,7 @@ class SlotProjection:
             source_link_path_markers,
             source_ref_label,
         )
+        from kiro_crew.dashboard.source_providers import hosts
         from kiro_crew.dashboard.source_providers.contract import (
             canonical_source_identity_key,
             source_ref_identity_key,
@@ -315,6 +446,11 @@ class SlotProjection:
                     # backend suppresses.
                     "identity": source_ref_identity_key(identity),
                 }
+                # A self-managed GitLab's relative URL root is in ``url`` but not
+                # in the project path, so the chip strip is told which part it is.
+                url_root = hosts._gitlab_url_root(ref.host) if ref.provider == "gitlab" else ""
+                if url_root:
+                    found[identity]["urlRoot"] = url_root.strip("/")
 
         links = list(found.values())
         slot._source_links_cache = (cache_key, links)
@@ -333,6 +469,7 @@ class SlotProjection:
         strip_options: Callable[[str], str],
         parse_cls_meta: Callable[[str], dict | None],
         is_turn_interrupted: Callable[[list[dict]], bool],
+        holds_conversation: Callable[..., bool],
         is_interruption_stale: Callable[[list[dict], float], bool],
         newest_error_is_sign_in: Callable[[list[dict]], bool],
         is_system_notice: Callable[[str, dict], bool],
@@ -354,7 +491,7 @@ class SlotProjection:
         approval raised inside a running sub-agent. Their futures live on the
         state-level registry, not on ``slot._approval_futures``, so without this
         input the slot reads as idle while its owner is parked on an approval.
-        Oldest first; the projection reads only the first one for the card.
+        Oldest first.
 
         ``needs_full_chat`` is the slot's answer from ``full_chat_waits``: a change
         card, guide offer or browser ask waits on the person, read from the stores
@@ -455,7 +592,12 @@ class SlotProjection:
             and bool(rows)
             and last_conv_role == "assistant"
         )
-        needs_input = bool(slot._question_pending)
+        # Gap 8: a workflow parked on a person counts as needs-input too, so the
+        # chat's sidebar line, status and the needs-you filter fire for it — not
+        # only for the chat's own ``ask_question`` hold.
+        needs_input = bool(slot._question_pending) or kas_slot_needs_person(
+            str(getattr(slot, "key", "") or "")
+        )
         interrupted = not in_flight and is_turn_interrupted(rows)
         # Still `interrupted` for the row and the composer; only the bulk Resume
         # leaves it out (the sidebar's count and `collect_interrupted_idle`).
@@ -463,74 +605,20 @@ class SlotProjection:
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 
-        pending_approval_info: dict[str, str] | None = None
-        if slot_pending:
-            # The transcript row is consulted only for a SLOT-registry future:
-            # a coordinator approval writes no row, and a stale unresolved row
-            # from an earlier turn must not describe it.
-            for message in reversed(rows):
-                if message.get("role") != "permission":
-                    continue
-                meta = parse_cls_meta(message.get("cls") or "") or {}
-                if meta.get("resolved"):
-                    continue
-                request_id = meta.get("approval_id", meta.get("request_id", ""))
-                if not isinstance(request_id, str):
-                    continue
-                future = slot._approval_futures.get(request_id)
-                if future is None or future.done():
-                    continue
-                request_mid = slot.approval_instance(request_id, message)
-                if not request_mid:
-                    continue
-                pending_approval_info = {
-                    "origin": "native",
-                    "tool": redact(message.get("content") or ""),
-                    "tool_input": redact(meta.get("tool_input", "")),
-                    "tool_kind": redact(meta.get("tool_kind", "")),
-                    "request_id": redact(request_id),
-                    "request_mid": request_mid,
-                }
-                if meta.get("tool_purpose"):
-                    pending_approval_info["tool_purpose"] = redact(meta["tool_purpose"])
-                # Whether the card's "trust" decision is grantable for this request
-                # (the slot approve route's own proof), so a card that relays it
-                # (the Crew Mode conductor's approval card) offers Trust only then.
-                if str(meta.get("trust_grantable") or "") == "1":
-                    pending_approval_info["trust_grantable"] = "1"
-                # A first-use AWS card (``person_ask.aws_card_mark``): a form that
-                # relays it shows its text beside the approving choice, or offers none.
-                if meta.get("aws_first_use") == "1":
-                    pending_approval_info["aws_first_use"] = "1"
-                break
-        if pending_approval_info is None and coordinator_pending:
-            # No unresolved permission row supplied the card: the pending
-            # approval is a coordinator one, whose record never reaches the
-            # transcript. Its fields were redacted at registration; the redact
-            # here keeps this branch on the same wire contract as the row above.
-            record = coordinator_pending[0]
-            approval_id = str(record.get("id") or "")
-            pending_approval_info = {
-                "origin": "coordinator",
-                "tool": redact(str(record.get("tool") or "")),
-                "tool_input": redact(str(record.get("tool_input") or "")),
-                "tool_kind": "spawn" if approval_id.startswith("spawn:") else "",
-                "request_id": redact(approval_id),
-                # Names THIS record (the id can recur), so a card that relays it
-                # (the Crew Mode conductor's approval card) pins its decision.
-                "request_instance": str(record.get("instance") or ""),
-            }
-            if record.get("aws_first_use") == "1":
-                pending_approval_info["aws_first_use"] = "1"
-            if record.get("tool_purpose"):
-                # Import after state initialization: chat_utils itself imports state.
-                from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
-
-                # Redact the full source before the display cap. Native metadata
-                # is already capped upstream; recapping would split its notice.
-                pending_approval_info["tool_purpose"] = _redact_tool_field(
-                    redact(str(record["tool_purpose"])), limit=_MAX_TOOL_PURPOSE
-                )
+        # A slot-registry future's fields come from its transcript row; a coordinator
+        # approval writes no row, so its record is read instead. Native cards first, and
+        # each kind oldest first: the first one stays the one a single-card surface shows
+        # until it is answered, so no later request takes its place under a pointer.
+        open_cards = _open_native_cards(slot, rows, redact, parse_cls_meta) if slot_pending else []
+        open_cards += [_coordinator_card(record, redact) for record in coordinator_pending]
+        pending_approval_info: dict[str, Any] | None = open_cards[0] if open_cards else None
+        if pending_approval_info is not None and len(open_cards) > 1:
+            # Inside the first one, so a slot frame replaces them together. ``card`` is
+            # for the slot's own page, which draws only the first from here.
+            pending_approval_info["more"] = [
+                {name: value for name, value in card.items() if name != "card"}
+                for card in open_cards[1:]
+            ]
 
         durable_rows = sum(1 for message in rows if message.get("role") not in transient_roles)
         title, crew_mode_agent = memo_redacted(
@@ -603,10 +691,20 @@ class SlotProjection:
             # stays available; ``admission_queued`` says it has not started.
             "running": in_flight,
             "admission_queued": _admission_queued(slot.key),
+            "admission_work_id": _admission_work_id(slot.key),
+            "admission_queue_ids": _admission_queue_ids(slot.key),
+            # The same for a turn waiting for a background-turn permit
+            # (``DashboardState.run_background_turn``).
+            "background_queued": bool(getattr(slot, "_background_waits", 0)),
             # Epoch seconds the running run started (the stamp its final
-            # ``chat_done`` measures ``run_seconds`` from), for the chat's live
-            # clock; null while no turn is in flight or the run has no stamp.
+            # ``chat_done`` measures ``run_seconds`` from); null while no turn is
+            # in flight or the run has no stamp.
             "run_started_ts": _run_started_ts(slot) if in_flight else None,
+            # Epoch seconds the running turn started, for the chat's live clock: a
+            # loop's wake turn counts from its own start, not its run's. Null while
+            # no turn task runs here: a send's reservation, or a finished task the
+            # slot still holds.
+            "turn_started_ts": _turn_started_ts(slot) if slot.turn_running else None,
             # A loop wake is opening this running turn and its row is not in the
             # transcript yet: a structured monitor writes that row only once the
             # runner accepts the turn. Rides the same frame as `running`, so a
@@ -658,10 +756,22 @@ class SlotProjection:
             ),
             "unread_failed": slot.mode != "member" and summary.unread_failed,
             "waiting_for_input": waiting_for_input,
+            # Who wrote the newest message of the chat's conversation: ``user``,
+            # ``assistant`` or ``""`` before either did. The Crew API chat list reads it.
+            "last_conv_role": last_conv_role,
             "needs_input": needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
             "interrupted": interrupted,
+            # ``_has_conversation``'s answer on the rows this row reads: the
+            # composer offers Continue from it when the rows it loaded hold no floor.
+            "has_conversation": holds_conversation(
+                rows,
+                older_rows=bool(
+                    getattr(slot, "_disk_older_count", 0)
+                    or getattr(slot, "_disk_older_durable_count", 0)
+                ),
+            ),
             "interrupted_stale": interrupted_stale,
             "interrupted_by_sign_in": interrupted_by_sign_in,
             "stop_state": slot._stop_state,
@@ -693,6 +803,9 @@ class SlotProjection:
             "trust": slot._trust,
             "trust_scope": live_trust_scope(slot),
             "trust_reads": slot._trust_reads,
+            # The chat's own YOLO (``chat_yolo``): -1 until shutdown, 0 when off.
+            "chat_yolo_remaining_secs": chat_yolo_remaining(slot),
+            "mode_own_pick": slot._mode_own_pick,
             "trusted_patterns_count": len(slot._trusted_patterns),
             "slack_linked": slot._slack_linked,
             "slack_channel": slot._slack_channel,
@@ -741,6 +854,11 @@ class SlotProjection:
             # a join that trusted the claim alone would nest a session under
             # whoever a transcript happened to name.
             "lineage_minted": bool(getattr(slot, "_lineage_minted", False)),
+            # The open tab the host owner named as this one's parent, only when THIS
+            # process set it at mint (``_nest_minted``); "" otherwise, including for a
+            # value read back from the metadata line. The lineage join nests the row
+            # there for display (``nest_parent``).
+            "nest_parent": witnessed_nest_parent(slot),
             # Shared Crew creator (``shared_crew.attribution``), public shape:
             # no issuer or subject. Legacy and unstamped slots read as Unknown.
             "attribution": public_attribution_of_slot(slot),
@@ -754,3 +872,106 @@ class SlotProjection:
             # or ``None`` for every other session. Counts and fixed words only.
             "work_aggregate": getattr(slot, "_work_aggregate", None),
         }
+
+
+def _open_native_cards(
+    slot: Any,
+    rows: Sequence[dict],
+    redact: Callable[[str], str],
+    parse_cls_meta: Callable[[str], dict | None],
+) -> list[dict[str, Any]]:
+    """The slot's own approval cards that still wait, oldest first, in the wire shape.
+
+    Only a row whose future is live counts: a stale unresolved row from an earlier turn
+    describes nothing. A request id can recur, so its newest row is the one read.
+    """
+    from kiro_crew.dashboard.deferred_approvals import open_card_rows  # circular
+
+    cards: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # An open card's own row answers for one that has left the window.
+    for message in chain(reversed(rows), reversed(open_card_rows(slot))):
+        if message.get("role") != "permission":
+            continue
+        meta = parse_cls_meta(message.get("cls") or "") or {}
+        if meta.get("resolved"):
+            continue
+        request_id = meta.get("approval_id", meta.get("request_id", ""))
+        if not isinstance(request_id, str) or request_id in seen:
+            continue
+        future = slot._approval_futures.get(request_id)
+        if future is None or future.done():
+            continue
+        request_mid = slot.approval_instance(request_id, message)
+        if not request_mid:
+            continue
+        seen.add(request_id)
+        card: dict[str, Any] = {
+            "origin": "native",
+            "tool": redact(message.get("content") or ""),
+            "tool_input": redact(meta.get("tool_input", "")),
+            "tool_kind": redact(meta.get("tool_kind", "")),
+            "request_id": redact(request_id),
+            "request_mid": request_mid,
+        }
+        if meta.get("tool_purpose"):
+            card["tool_purpose"] = redact(meta["tool_purpose"])
+        # Whether the card's "trust" decision is grantable for this request
+        # (the slot approve route's own proof), so a card that relays it
+        # (the Crew Mode conductor's approval card) offers Trust only then.
+        if str(meta.get("trust_grantable") or "") == "1":
+            card["trust_grantable"] = "1"
+        card.update(_card_marks(meta, redact))
+        if meta.get("outlives_turn") == "1":
+            # Its row can be older than the page a client loads: the composer then
+            # draws the card from here, so it needs every field the row has.
+            card["card"] = {
+                name: redact(value) for name, value in meta.items() if isinstance(value, str)
+            }
+        cards.append(card)
+    cards.reverse()
+    return cards
+
+
+def _coordinator_card(record: Mapping[str, Any], redact: Callable[[str], str]) -> dict[str, Any]:
+    """One ``ApprovalCoordinator`` record in the same wire shape.
+
+    Its fields were redacted at registration; the redact here keeps both kinds on one
+    contract.
+    """
+    approval_id = str(record.get("id") or "")
+    card: dict[str, Any] = {
+        "origin": "coordinator",
+        "tool": redact(str(record.get("tool") or "")),
+        "tool_input": redact(str(record.get("tool_input") or "")),
+        "tool_kind": "spawn" if approval_id.startswith("spawn:") else "",
+        "request_id": redact(approval_id),
+        # Names THIS record (the id can recur), so a card that relays it
+        # (the Crew Mode conductor's approval card) pins its decision.
+        "request_instance": str(record.get("instance") or ""),
+    }
+    card.update(_card_marks(record, redact))
+    if record.get("tool_purpose"):
+        # Import after state initialization: chat_utils itself imports state.
+        from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
+
+        # Redact the full source before the display cap. Native metadata
+        # is already capped upstream; recapping would split its notice.
+        card["tool_purpose"] = _redact_tool_field(
+            redact(str(record["tool_purpose"])), limit=_MAX_TOOL_PURPOSE
+        )
+    return card
+
+
+def chat_yolo_remaining(slot: Any) -> int:
+    """Seconds left on *slot*'s own YOLO where it reaches the chat; 0 when it does not."""
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import slot_takes_chat_mode
+
+    try:
+        if not slot_takes_chat_mode(slot):
+            return 0
+        return chat_yolo.remaining_secs(effective_session_key(slot))
+    except Exception:
+        return 0

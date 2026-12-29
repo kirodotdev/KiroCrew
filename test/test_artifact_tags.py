@@ -160,6 +160,30 @@ class TestNormalizeTag:
         assert {0x200C, 0x200D} <= set(rules._DEFAULT_IGNORABLE)
         assert 0x0301 not in rules._DEFAULT_IGNORABLE
 
+    def test_the_range_table_answers_as_the_set_of_its_code_points(self) -> None:
+        # The table is held as its ranges; it must answer exactly as the frozenset of
+        # every code point in them, for every code point there is (and a few past it).
+        from kiro_crew.default_ignorable import DEFAULT_IGNORABLE, DEFAULT_IGNORABLE_RANGES
+
+        spelled = frozenset(cp for lo, hi in DEFAULT_IGNORABLE_RANGES for cp in range(lo, hi + 1))
+        assert [cp for cp in range(0x110005) if (cp in DEFAULT_IGNORABLE) != (cp in spelled)] == []
+        assert -1 not in DEFAULT_IGNORABLE and "\u200b" not in DEFAULT_IGNORABLE
+        assert DEFAULT_IGNORABLE == spelled and spelled == DEFAULT_IGNORABLE
+        assert set(DEFAULT_IGNORABLE) == spelled and len(DEFAULT_IGNORABLE) == len(spelled)
+        assert list(DEFAULT_IGNORABLE) == sorted(spelled)
+        assert hash(DEFAULT_IGNORABLE) == hash(spelled)
+        other = frozenset({0x00AD, 0x0041, 0x200B, 0xE0FFF, 0x10FFFF})
+        for op in (
+            lambda a, b: a | b,
+            lambda a, b: a & b,
+            lambda a, b: a - b,
+            lambda a, b: a ^ b,
+        ):
+            assert op(DEFAULT_IGNORABLE, other) == op(spelled, other)
+            assert op(other, DEFAULT_IGNORABLE) == op(other, spelled)
+        for value in (173.0, 173.5, float("nan"), float("inf"), True, "\u00ad", None, 0x200B):
+            assert (value in DEFAULT_IGNORABLE) == (value in spelled), value
+
     def test_the_invisible_table_matches_the_runtime_unicode_version(self) -> None:
         # The table is hand-derived from one Unicode version's DerivedCoreProperties.txt;
         # ``unicodedata`` cannot check it against another. On a runtime whose Unicode is

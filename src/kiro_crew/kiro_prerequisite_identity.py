@@ -1,7 +1,8 @@
 """Which account the credential sources name, as one fingerprint.
 
 :func:`identity_fingerprint` digests the stable claims of kiro-cli's store, audited and
-failing closed; the API-key and Crew-vault components join it as separate components
+failing closed, and :func:`store_identity_fingerprint` reuses its answer while the
+store's files are unchanged; the API-key and Crew-vault components join it as separate components
 (:func:`_combine_identity_fingerprints`) so a lost component drops out rather than
 turning into a different value.
 """
@@ -13,6 +14,8 @@ import hashlib
 import json
 import logging
 import os
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -177,6 +180,79 @@ def identity_fingerprint(path: Path, *, definitive: list[bool] | None = None) ->
         logger.warning("Kiro identity fingerprint discarded: terminal audit unavailable")
         return _done(False)
     return _done(not unidentified, hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest())
+
+
+#: The store files whose stat says the store is unchanged: the database and the
+#: sidecars a commit lands in (``-wal`` in WAL mode, ``-journal`` in rollback mode).
+#: ``-shm`` is mapped shared memory, not a write record.
+_STORE_STAT_SUFFIXES = ("", "-wal", "-journal")
+#: Longest a definitive answer is reused while the store's stat is unchanged.
+_STORE_READ_MAX_AGE_SECS = 60.0
+# Per store path: (stat key, when the read began, fingerprint). Process-wide, so the
+# readiness service and the KAS route check reuse one another's reads.
+_store_reads: dict[str, tuple[tuple[object, ...], float, str]] = {}
+_store_reads_lock = threading.Lock()
+
+
+def _store_stat_key(path: Path) -> tuple[object, ...] | None:
+    """``(st_ino, st_size, st_mtime_ns, st_ctime_ns)`` of each store file, ``None`` per missing file.
+
+    ``None`` overall when a file cannot be stat'ed for any other reason: a store whose
+    stat is unknown is read, never reused.
+    """
+    key: list[object] = []
+    for suffix in _STORE_STAT_SUFFIXES:
+        try:
+            st = os.stat(f"{path}{suffix}")
+        except FileNotFoundError:
+            key.append(None)
+            continue
+        except (OSError, ValueError):
+            return None
+        key.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    return tuple(key)
+
+
+def store_identity_fingerprint(
+    path: Path, *, definitive: list[bool] | None = None, fresh: bool = False
+) -> str:
+    """:func:`identity_fingerprint`, reused while the store's files are unchanged.
+
+    The status polls ask every few seconds while the store changes rarely, and each
+    read writes two SEL rows. A definitive answer is reused while the stat of
+    :data:`_STORE_STAT_SUFFIXES` is unchanged and it is younger than
+    :data:`_STORE_READ_MAX_AGE_SECS`; otherwise the store is read and audited as
+    always. *fresh* always reads (a caller acting on the answer), and its answer is
+    kept for the next caller. An answer that is not definitive (an unauditable or
+    unreadable store, a login no claim identifies) is never reused.
+
+    The stat is taken before the read, so a write landing during the read changes
+    the key the next caller sees and is read then. shortcut: a rewrite that keeps
+    all four stat fields of every file (same size, inode and timestamps: two writes
+    inside one tick of the filesystem clock, a filesystem that defers its timestamp
+    update, or a cached network-filesystem stat) is seen at the max age.
+    """
+    key = _store_stat_key(path)
+    now = time.monotonic()
+    slot = str(path)
+    if not fresh and key is not None:
+        with _store_reads_lock:
+            kept = _store_reads.get(slot)
+        if kept is not None and kept[0] == key and now - kept[1] < _STORE_READ_MAX_AGE_SECS:
+            if definitive is not None:
+                definitive.append(True)
+            return kept[2]
+    seen: list[bool] = []
+    fingerprint = identity_fingerprint(path, definitive=seen)
+    is_definitive = bool(seen) and seen[-1]
+    if definitive is not None:
+        definitive.append(is_definitive)
+    with _store_reads_lock:
+        if key is not None and is_definitive:
+            _store_reads[slot] = (key, now, fingerprint)
+        else:
+            _store_reads.pop(slot, None)
+    return fingerprint
 
 
 #: Separator between the kiro-cli store's fingerprint and the Crew vault's in the

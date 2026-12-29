@@ -100,6 +100,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
   sessions,
   activeSession,
   messageTs,
+  peekSlot,
   disclosureKey,
   onOpenPanel,
 }: {
@@ -117,6 +118,11 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
    *  slot numbers are reused, so without a write time no short name resolves. */
   messageTs?: string
   activeSession?: string
+  /** The local chat this row belongs to, for a file link's hover peek alone
+   *  (`MarkdownRenderer`'s `peekSlot`): the peek reads on its behalf, so a chat
+   *  on a remote environment is refused this machine's copy. Omitted by a host
+   *  whose rows are not this gateway's chat. */
+  peekSlot?: string
   disclosureKey?: string
   /** Opens the Subagents side panel. Omitted by hosts that have no side panel
    *  (the embed SDK), which then render the card without the button. */
@@ -144,6 +150,7 @@ const SubagentCompletionCard = memo(function SubagentCompletionCard({
           sessions={sessions}
           activeSession={activeSession}
           messageTs={messageTs}
+          peekSlot={peekSlot}
           softBreaks
           // The row's blocked-link records: a link the server blocked is its chip
           // here too, never a live anchor.
@@ -189,12 +196,15 @@ export function CompletionCardFrame({
   // A run a gateway restart cut off mid-turn: a fragment of its output is on
   // disk, so it warns rather than alarming (failure) or reassuring (success).
   const interrupted = parsed.kind === 'single' && parsed.outcome === 'interrupted'
+  // A run (or, in a wave, at least one) that completed without a final reply:
+  // its result may be incomplete, so it warns too.
+  const noFinalReply = parsed.kind === 'single' ? parsed.partial === true : (parsed.partial ?? 0) > 0
   // Anything that did not simply succeed opens expanded. The header can only say
   // THAT it failed or was cut short; the reason — an error, or where the orphaned
   // result was saved — is the reader's next question, and a digest already orders
   // failures first for the same reason. Successes stay folded: their payload is a
   // result path, not something to read.
-  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted)
+  const [expanded, setExpanded] = useRowDisclosure(disclosureKey, failed || interrupted || noFinalReply)
   // Names the expanded body's scroll region after the headline. useId keeps it
   // unique when a transcript renders many cards.
   const headlineId = useId()
@@ -241,6 +251,8 @@ export function CompletionCardFrame({
             <AlertCircle size={15} className="text-danger" />
           ) : interrupted ? (
             <AlertCircle size={15} className="text-warn" data-testid="glyph-interrupted" />
+          ) : noFinalReply ? (
+            <AlertCircle size={15} className="text-warn" data-testid="glyph-no-final-reply" />
           ) : partial ? (
             <CircleDashed size={15} className="text-muted" data-testid="glyph-partial" />
           ) : stopped ? (
@@ -259,7 +271,9 @@ export function CompletionCardFrame({
                 ? i18nT('pages.chat.subagentCompletionCard.state_some_failed')
                 : partial
                   ? i18nT('pages.chat.subagentCompletionCard.state_partial')
-                  : i18nT('pages.chat.subagentCompletionCard.completed')}
+                  : noFinalReply
+                    ? i18nT('pages.chat.subagentCompletionCard.state_some_no_final_reply')
+                    : i18nT('pages.chat.subagentCompletionCard.completed')}
             </span>
           )}
         </span>
@@ -272,14 +286,16 @@ export function CompletionCardFrame({
             className={`${CHIP} ${
               failed
                 ? 'bg-danger-subtle border-danger/20 text-danger-text'
-                : interrupted
+                : interrupted || noFinalReply
                   ? 'bg-warn-subtle border-warn/20 text-warn-text'
                   : stopped
                     ? 'bg-bg-hover border-border text-muted'
                     : 'bg-ok-subtle border-ok/20 text-ok-text'
             }`}
           >
-            {outcomeLabel(parsed.outcome)}
+            {noFinalReply
+              ? i18nT('pages.chat.subagentCompletionCard.no_final_reply')
+              : outcomeLabel(parsed.outcome)}
           </span>
         ) : (
           <>
@@ -287,6 +303,14 @@ export function CompletionCardFrame({
               <span className={`${CHIP} bg-ok-subtle border-ok/20 text-ok-text`} data-testid="chip-ok">
                 <CheckCircle2 size={10} aria-hidden /> <span aria-hidden="true">{parsed.ok}</span>
                 <span className="sr-only">{i18nT('pages.chat.subagentCompletionCard.chip_ok', { count: parsed.ok })}</span>
+              </span>
+            )}
+            {!!parsed.partial && (
+              <span className={`${CHIP} bg-warn-subtle border-warn/20 text-warn-text`} data-testid="chip-no-final-reply">
+                <AlertCircle size={10} aria-hidden /> <span aria-hidden="true">{parsed.partial}</span>
+                <span className="sr-only">
+                  {i18nT('pages.chat.subagentCompletionCard.chip_no_final_reply', { count: parsed.partial })}
+                </span>
               </span>
             )}
             {parsed.failed > 0 && (
@@ -348,13 +372,15 @@ export function CompletionCardFrame({
           <span className="text-[10px] leading-4 text-muted font-mono truncate hidden sm:inline">
             {parsed.agentId}
           </span>
-        ) : parsed.chunks > 1 ? (
-          // A one-chunk wave's "1/1" is noise; a multi-chunk one tells the
-          // reader this card is a slice of a bigger wave, which the headline
-          // alone does not. The label is spelled out rather than left as a bare
-          // fraction: beside "10 of 18 results delivered" a second, smaller
-          // "1/2" reads as a competing ratio, and a tooltip-only explanation is
-          // invisible to touch and keyboard.
+        ) : parsed.final && parsed.chunks > 1 ? (
+          // A one-chunk wave's "1/1" is noise; on a multi-chunk wave's last
+          // card it tells the reader the card is a slice, which "18 of 18
+          // subagents finished" alone does not. Only that last chunk knows the
+          // count: a mid-wave total is a forecast an early partial delivery
+          // outgrows ("Part 1 of 4" ... "Part 5 of 6"), and the mid-wave
+          // headline's "10 of 18 results delivered" already marks a slice.
+          // Spelled out, not a bare fraction: a second "2/2" beside the
+          // headline reads as a competing ratio.
           <span className="text-[10px] leading-4 text-muted truncate hidden sm:inline">
             {i18nT('pages.chat.subagentCompletionCard.digest_chunk_n_of_n', {
               chunk: parsed.chunk,

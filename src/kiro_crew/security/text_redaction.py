@@ -24,10 +24,9 @@ New redaction entry points belong here.
 
 from __future__ import annotations
 
-import functools
 import re
 import string
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from kiro_crew.jwt_header import is_jwt_header
 from kiro_crew.security import _submodule
@@ -62,9 +61,29 @@ def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
     return pass_compose.compose(text)
 
 
-def redact(text: str) -> str:
-    """Apply all redaction passes (exfiltration URLs + credentials)."""
-    return redact_with_findings(text)[0]
+def redact(text: str, *, escaped_quotes: bool = False) -> str:
+    """Apply all redaction passes (exfiltration URLs + credentials).
+
+    ``escaped_quotes`` is for a cron's run text: a script or command cron's output, failure
+    reason and ``notify()`` text, which its Last Error, run history and notifications show,
+    and the job name and reason ``cron_failure._scrubbed`` reads for a failure, auto-pause or
+    interrupted-run notice (an agent turn's exception alert keeps its own redaction, job name
+    included).
+    There a quoted value after a credential label is read on past a quote its own quoting
+    escapes, so the value is masked whole
+    (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
+    caller reads a quoted value to its first quote, and a JSON member's to its closing one.
+    """
+    if not escaped_quotes:
+        return redact_with_findings(text)[0]
+    # Lazy: the structured detectors load on first use, as redaction.py loads them.
+    from .redaction_structured.known_key import ESCAPED_QUOTES
+
+    reading = ESCAPED_QUOTES.set(True)
+    try:
+        return redact_with_findings(text)[0]
+    finally:
+        ESCAPED_QUOTES.reset(reading)
 
 
 #: The letters of one short plain word closing a sentence ("settled.", "they've.").
@@ -234,8 +253,14 @@ def _complete_token_match_crossing(
 
 
 def _batch_spans(buf: str) -> list[tuple[int, int]]:
-    """The spans the batch credential plan replaces in ``buf``, in text order."""
-    spans, _warnings, _rules = _submodule("redaction")._credential_redaction_plan(buf)
+    """The spans the batch credential plan replaces in ``buf``, in text order, read as the
+    stream reads its window (:meth:`StreamRedactor._redact_window`) at any length."""
+    redaction = _submodule("redaction")
+    suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+    try:
+        spans, _warnings, _rules = redaction._credential_redaction_plan(buf)
+    finally:
+        redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
     return [(start, end) for start, end, _tag in spans]
 
 
@@ -320,22 +345,6 @@ def _token_start(buf: str, pos: int) -> int:
     while pos > 0 and not buf[pos - 1].isspace():
         pos -= 1
     return pos
-
-
-def _stream_window(method: Callable[..., str]) -> Callable[..., str]:
-    """Run a :class:`StreamRedactor` method as a stream's window
-    (``redaction._STREAM_WINDOW``): everything it asks of the credential plan is read
-    as written and without default-ignorable characters, with no control-code reading."""
-
-    @functools.wraps(method)
-    def run(self: StreamRedactor, *args: Any, **kwargs: Any) -> str:
-        token = redaction._STREAM_WINDOW.set(True)
-        try:
-            return method(self, *args, **kwargs)
-        finally:
-            redaction._STREAM_WINDOW.reset(token)
-
-    return run
 
 
 class StreamRedactor:
@@ -450,7 +459,6 @@ class StreamRedactor:
         self._engine_pad = 0
         return None
 
-    @_stream_window
     def feed(self, chunk: str) -> str:
         """Accept a chunk; return the redacted prefix that is safe to emit now."""
         if credential_pass_bypassed():
@@ -617,10 +625,13 @@ class StreamRedactor:
         )
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
-            self._buf = ""
+            # What follows the dropped run stays buffered, as in the drop's continuation.
+            dropped, _, done = _submodule(_SEAM).discard_run(engine.tail, 0, raw)
+            raw, self._buf = raw[:dropped], raw[dropped:]
             out = self._redact_window(commit, raw) if commit else ""
             self._left(raw, engine.tail)
-            self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
+            self._engine_tail = "" if done else engine.tail
+            self._engine_pad, self._engine_seen = 0, engine.seen
             return out + engine.tag
         if engine is not None:
             # Snapped back like the natural cut, and out of any span the plan replaces,
@@ -830,10 +841,15 @@ class StreamRedactor:
         finally:
             self._boundary = False
 
-    @_stream_window
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
-        if self._discarding or self._engine_tail:
+        # What a dropped unit's continuation still holds is a stretch read past after it
+        # (``compat.discard_run``), which no chunk went on from, or the end of the JSON
+        # string a held value's drop drops (``model.HELD_TAILS``), which goes with it.
+        held_drops = _submodule("redaction_structured.model").HELD_TAILS
+        if self._discarding or (
+            self._engine_tail and (not self._buf or self._engine_tail in held_drops)
+        ):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None
@@ -844,7 +860,6 @@ class StreamRedactor:
         self._end_engine_segment()
         return out
 
-    @_stream_window
     def release_sentence_end(self) -> str:
         """Release the withheld run when it is one plain word ending a sentence.
 

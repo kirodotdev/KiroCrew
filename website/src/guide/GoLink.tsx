@@ -23,6 +23,8 @@ import { requestGuideLinkOpen } from './guideLinkEvents'
 type GoLinkProps = ({ href: string; kind?: never; id?: never } | { kind: GuideLinkKind; id: string; href?: never }) & {
   children: ReactNode
   className?: string
+  dir?: string
+  lang?: string
   /** Called once a plain press was handled here (a notice may close itself). */
   onOpen?: () => void
 }
@@ -38,7 +40,7 @@ export default function GoLink(props: GoLinkProps) {
     if (!requestGuideLinkOpen(href)) window.location.assign(href)
   }
   return (
-    <a href={href} onClick={onClick} className={props.className}>
+    <a href={href} onClick={onClick} className={props.className} dir={props.dir} lang={props.lang}>
       {props.children}
     </a>
   )

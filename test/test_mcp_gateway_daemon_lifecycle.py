@@ -41,7 +41,7 @@ from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until, finished
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="/proc and unix sockets")
 
@@ -115,6 +115,7 @@ class TestCodeFingerprint:
                 cwd=tmp_path,
                 env=env,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         git("init", "-q")
@@ -127,6 +128,7 @@ class TestCodeFingerprint:
             cwd=tmp_path,
             env=env,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
         assert cf.fingerprint_of(pkg) == head
@@ -174,10 +176,15 @@ class TestCodeFingerprint:
                     capture_output=True,
                     cwd=tmp_path,
                     env=env,
+                    timeout=FALLBACK_TIMEOUT_SECS,
                 )
 
         subprocess.run(
-            ["git", "-C", str(tmp_path), "init", "-q"], check=True, capture_output=True, env=env
+            ["git", "-C", str(tmp_path), "init", "-q"],
+            check=True,
+            capture_output=True,
+            env=env,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         commit("init")
         base = cf.fingerprint_of(pkg)
@@ -355,7 +362,7 @@ class TestOwnerLivenessSweeper:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: "1000")
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: "1000")
         alive = {"v": True}
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: alive["v"])
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
@@ -370,7 +377,7 @@ class TestOwnerLivenessSweeper:
         """``pid_exists`` alone would keep serving whoever inherited the number."""
         stop = asyncio.Event()
         start = {"v": "1000"}
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: start["v"])
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: start["v"])
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
@@ -386,7 +393,7 @@ class TestOwnerLivenessSweeper:
         """One EACCES between two good reads must not end a serving daemon."""
         stop = asyncio.Event()
         seq = iter([None, None, None, "1000", "1000"])
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: next(seq, "1000"))
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: next(seq, "1000"))
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.15)
@@ -562,7 +569,7 @@ async def test_the_owner_is_classified_before_the_daemon_serves(
     """
     owner = os.getppid()
     events: list[str] = []
-    real_start_time = gw._process_start_time
+    real_start_time = gw._get_process_start_id
     real_pid_exists = gw._pid_exists
     real_serve = gw.transport.serve
 
@@ -591,7 +598,7 @@ async def test_the_owner_is_classified_before_the_daemon_serves(
     # ``run_gatewayd`` publishes these for the life of the process; put them back.
     monkeypatch.setattr(gw, "_OWNER_PID", gw._OWNER_PID)
     monkeypatch.setattr(gw, "_OWN_START_TIME", gw._OWN_START_TIME)
-    monkeypatch.setattr(gw, "_process_start_time", _start_time)
+    monkeypatch.setattr(gw, "_get_process_start_id", _start_time)
     monkeypatch.setattr(gw, "_pid_exists", _pid_exists)
     monkeypatch.setattr(gw.transport, "serve", _serve)
     monkeypatch.setattr(gw, "_owner_liveness_sweeper", _watch)
@@ -639,10 +646,10 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_a_fit_but_stale_incumbent_is_asked_to_stand_down(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Targets cover everything; only the code differs. That alone must act."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -685,7 +692,10 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_a_daemon_owned_by_a_live_gateway_is_never_adopted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        short_sock_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Targets fit, code matches -- and it still belongs to someone else.
 
@@ -693,7 +703,7 @@ class TestCodeDriftGate:
         restart racing the old gateway's exit, adopt a daemon whose owner
         sweeper is about to shut it down mid-traffic. The start refuses the
         broker instead; stubs fall back to per-session exec."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(mgr.platform_compat, "pid_exists", lambda pid: pid == 4242)
         monkeypatch.setattr(
             manager,
@@ -720,14 +730,14 @@ class TestCodeDriftGate:
 
     @pytest.mark.asyncio
     async def test_an_orphan_is_replaced_not_adopted(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Owner dead, same code, same stems: still not adopted.
 
         Its owner sweeper will end it within two probes; adopting hands every
         session a broker that exits under them. It is asked to stand down on
         the orphan ground and replaced with a daemon this process owns."""
-        manager = _manager(tmp_path)
+        manager = _manager(short_sock_dir)
         monkeypatch.setattr(mgr.platform_compat, "pid_exists", lambda pid: False)
         monkeypatch.setattr(
             manager,

@@ -1,17 +1,21 @@
 """A cancelled voice model download does not leave its status stuck at downloading.
 
-The download itself is pinned in ``test_stt_engine_download.py``.
+A later call for the same model follows the transfer the cancelled one left
+running instead of starting a second one. The download itself is pinned in
+``test_stt_engine_download.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
 from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew.stt import models
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 
 @pytest.mark.asyncio
@@ -297,3 +301,143 @@ async def test_a_non_download_write_does_not_cut_off_a_live_download(monkeypatch
     assert path == "/models/ggml-large.bin"
     assert store.status["step"] == "ready"
     assert store.status["model"] == "large"
+
+
+_MODEL = SimpleNamespace(name="base", size_bytes=100)
+
+
+def _gated_store(monkeypatch, *, fail_first: bool = False):
+    """A store whose transfer threads each wait for ``gate.release``, then land.
+
+    ``gate.progress`` holds each thread's progress hook, so its length is the
+    number of transfers started; ``gate.seen`` holds the bytes the status showed
+    right after a thread's last tick; ``gate.fetches`` counts the decoder fetches
+    started. With *fail_first* the first thread fails instead of landing.
+    """
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    loop = asyncio.get_running_loop()
+    bound = default_timeout()
+    store = models.ModelStore()
+    gate = SimpleNamespace(
+        started=asyncio.Event(), release=threading.Event(), progress=[], seen=[], fetches=0
+    )
+
+    def _blocking_download(_model, on_progress, on_complete=None):
+        gate.progress.append(on_progress)
+        first = len(gate.progress) == 1
+        on_progress(10, 100)
+        loop.call_soon_threadsafe(gate.started.set)
+        gate.release.wait(bound)
+        if first and fail_first:
+            raise RuntimeError("stopped by the test")
+        on_progress(60, 100)
+        gate.seen.append(store.status["downloaded_bytes"])
+        if on_complete is not None:
+            on_complete()
+        return "/models/ggml-base.bin"
+
+    async def _absent(_model):
+        return None, False
+
+    def _fetch():
+        gate.fetches += 1
+
+    monkeypatch.setattr(store, "_accept_existing_or_refuse", _absent)
+    monkeypatch.setattr(store, "_start_decoder_autofetch", _fetch)
+    monkeypatch.setattr(models, "_download_blocking", _blocking_download)
+    return store, gate
+
+
+async def _cancel_while_reading(store, gate) -> None:
+    """Start a download of the model, then cancel its caller while its thread reads."""
+    first = asyncio.create_task(store.ensure(_MODEL))
+    await await_until(gate.started, what="the first transfer thread")
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert store.status["error"] == "download cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_cancel_follows_the_running_transfer(monkeypatch) -> None:
+    # The cancelled caller's thread is still reading. A retry of the same model
+    # waits for that transfer instead of starting a second one, shows its
+    # progress, and ends with its file.
+    store, gate = _gated_store(monkeypatch)
+    await _cancel_while_reading(store, gate)
+
+    retry = asyncio.create_task(store.ensure(_MODEL))
+    await async_wait_until(
+        lambda: store.status["step"] == "downloading", describe=lambda: store.status
+    )
+    gate.release.set()
+    assert await await_until(retry, what="the retry") == "/models/ggml-base.bin"
+
+    assert len(gate.progress) == 1
+    assert gate.seen == [60]
+    assert store.status["step"] == "ready"
+    assert gate.fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_running_transfer_fails_starts_one_more(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch, fail_first=True)
+    await _cancel_while_reading(store, gate)
+
+    retry = asyncio.create_task(store.ensure(_MODEL))
+    await async_wait_until(
+        lambda: store.status["step"] == "downloading", describe=lambda: store.status
+    )
+    gate.release.set()
+    assert await await_until(retry, what="the retry") == "/models/ggml-base.bin"
+
+    assert len(gate.progress) == 2
+    assert store.status["step"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_retry_still_reports_ready_when_the_transfer_lands(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch)
+    await _cancel_while_reading(store, gate)
+
+    retry = asyncio.create_task(store.ensure(_MODEL))
+    await async_wait_until(
+        lambda: store.status["step"] == "downloading", describe=lambda: store.status
+    )
+    retry.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
+    assert store.status["error"] == "download cancelled"
+
+    gate.release.set()
+    await async_wait_until(lambda: store.status["step"] == "ready", describe=lambda: store.status)
+    assert len(gate.progress) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_that_fails_after_its_caller_is_cancelled_is_not_a_crash(
+    monkeypatch,
+) -> None:
+    # Nobody awaits the cancelled caller's transfer when it fails, so the store
+    # reads the failure itself rather than leaving it to the loop's handler.
+    store, gate = _gated_store(monkeypatch, fail_first=True)
+    loop = asyncio.get_running_loop()
+    reported: list[dict] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+    try:
+        await _cancel_while_reading(store, gate)
+        gate.release.set()
+        # prove.py's reverted tree keeps no transfer record, so the test is a
+        # control there rather than an error.
+        await async_wait_until(
+            lambda: not getattr(store, "_transfers", None),
+            describe=lambda: getattr(store, "_transfers", None),
+        )
+        gate.progress.clear()  # its hook is the last reference to the transfer
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+    assert [context.get("message") for context in reported] == []
+    assert store.status["error"] == "download cancelled"

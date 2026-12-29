@@ -24,6 +24,7 @@ function makeDeps({ externallyManaged = null } = {}) {
     quit: 0,
     installFailed: 0,
     notifications: [],
+    logs: [],
     states: [],
   };
   const handlers = {};
@@ -61,7 +62,7 @@ function makeDeps({ externallyManaged = null } = {}) {
     feedBase: "https://cdn.example.dev/feed",
     nativeAutoUpdater: { once: () => {} },
     onUpdateState: (state) => calls.states.push(state),
-    log: { info: () => {}, warn: () => {}, error: () => {} },
+    log: { info: (m) => calls.logs.push(String(m)), warn: () => {}, error: () => {} },
   };
   const emit = (event, payload) => handlers[event] && handlers[event](payload);
   return { deps, calls, emit, quitHooks };
@@ -102,17 +103,10 @@ test("the feed lane's deferred install quits without installing while a bundled 
 
   assert.strictEqual(calls.quitAndInstall, 0, "the bundle must not be handed to the installer");
   assert.strictEqual(calls.quit, 1, "the quit the user asked for still proceeds");
-  assert.strictEqual(calls.notifications.length, 1, "the user is told the update did not install");
-  assert.strictEqual(calls.notifications[0].title, "Update not installed");
-  assert.match(
-    calls.notifications[0].body,
-    /run “kirocrew stop --port 5476” in Terminal, then reopen Kiro Crew/,
-    "the notification names the step that lets the next install through",
-  );
-  assert.match(
-    calls.notifications[0].body,
-    /your chats and settings are kept/,
-    "the notification says running the command loses nothing",
+  assert.strictEqual(calls.notifications.length, 0, "updates are silent: no OS notification");
+  assert.ok(
+    calls.logs.some((m) => m.includes("kirocrew stop --port 5476")),
+    "the log names the step that lets the next install through",
   );
 });
 

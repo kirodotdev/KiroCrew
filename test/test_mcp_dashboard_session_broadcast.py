@@ -18,7 +18,10 @@ the other seven.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
+from session_once_helpers import without_once_fields
 
 from kiro_crew import mcp_dashboard as md
 from kiro_crew import validation
@@ -42,7 +45,8 @@ def _frame(tool: str, args: dict, route: str, resp: dict) -> tuple[str, Dashboar
 
 
 def _bc(args: dict, resp: dict) -> tuple[str, DashboardRequest]:
-    return _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    out, sent = _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    return out, dataclasses.replace(sent, body=without_once_fields(sent.body))
 
 
 def _st(resp: dict) -> tuple[str, DashboardRequest]:
@@ -178,6 +182,20 @@ class TestBroadcastReports:
         assert "chat-2" in out and "chat-3" in out
         assert "queued until its turn ends" in out
         assert "started a turn on it" in out
+
+    def test_a_target_whose_fence_lift_was_not_saved_says_the_save_is_unconfirmed(self) -> None:
+        out, _ = _bc(
+            {"message": "rebase", "mode": "queue", "all": True},
+            {
+                "ok": True,
+                "mode": "queue",
+                "requested": 2,
+                "delivered": 2,
+                "results": [_row("chat-2", fence_lift_unconfirmed=True), _row("chat-3")],
+            },
+        )
+        assert "`chat-2`: Note: this worker's fence lift save was not confirmed" in out
+        assert "`chat-3`: Note" not in out
 
     def test_a_steer_broadcast_says_it_cut_into_the_running_turns(self) -> None:
         out, _ = _bc(

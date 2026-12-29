@@ -17,14 +17,15 @@ through the relay with the capability.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from typing import Any
 
 import pytest
+from node_vm_child import require_node
 from test_app_frame import MINT, PID, _client, _mint  # noqa: F401  (shared fixtures)
 
 from kiro_crew.apps import app_frame as lp
+from kiro_crew.apps.frame_script_hashes import app_module_hash, script_hash
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # One worker for this module's node children, not several at once.
@@ -123,11 +124,13 @@ globalThis.window = {
 };
 globalThis.location = globalThis.LOCATION || { pathname: 'srcdoc', href: 'about:srcdoc' };
 globalThis.inlineRuns = [];
+globalThis.inlineTexts = [];
 globalThis.document = {
   activeElement: null,
   body: {},
   head: { appendChild: (s) => {
     globalThis.inlineRuns.push({ type: s.type, nonce: s.nonce });
+    globalThis.inlineTexts.push(s.textContent);
     import('data:text/javascript,' + encodeURIComponent(s.textContent)).catch((e) => (listeners.error || []).forEach((f) => f({ error: e })));
   } },
   createElement: () => ({}),
@@ -163,6 +166,7 @@ clearInterval(pump);
 console.log(JSON.stringify({
   posted: posted.map(({ answered, body, ...m }) => ({ ...m, body: typeof body === 'string' ? body : body ? '<bytes>' : null })),
   inlineRuns: globalThis.inlineRuns,
+  inlineTexts: globalThis.inlineTexts,
   activations: globalThis.activations || 0,
   fetched,
 }));
@@ -183,9 +187,7 @@ _ACTIVATE_ONLY = (
 def _run(
     config: dict[str, Any], answer_js: str, fetch_path: str = "", base: str = "/mnt"
 ) -> dict[str, Any]:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     prelude = (
         f"globalThis.CONFIG = {json.dumps(config)};\n"
         f"globalThis.RELAY_ANSWER = {answer_js};\n"
@@ -242,6 +244,10 @@ def test_a_registering_module_loads_through_the_relay_when_its_import_is_refused
     assert relay["nonce"] == "nonce-1"
     # Run as an inline module carrying the document's nonce.
     assert result["inlineRuns"] == [{"type": "module", "nonce": "N1"}]
+    # The module's bytes plus the fixed suffix, nothing per frame, so its hash is the
+    # one the gateway computes.
+    assert result["inlineTexts"] == [lp.inline_module_text(_REGISTERS)]
+    assert script_hash(result["inlineTexts"][0]) == app_module_hash(_REGISTERS.encode("utf-8"))
 
 
 def test_a_module_that_only_exports_activate_still_fails_behind_the_proxy() -> None:
@@ -285,9 +291,7 @@ def test_a_refused_relay_answer_is_a_network_error_as_a_refused_cors_read_was() 
         + _serving(_REGISTERS).split("? ", 1)[1].split(" : ", 1)[0]
         + " : { ok: false }"
     )
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     driver = _DRIVER.replace(
         "  fetched = { status: res.status, text: await res.text() };",
         "  fetched = { status: res.status };",
@@ -336,9 +340,7 @@ def test_a_refused_relay_answer_is_a_network_error_as_a_refused_cors_read_was() 
 
 def _run_script(config: dict[str, Any], answer_js: str, script: str) -> dict[str, Any]:
     """Run the bootstrap, then *script* (an async body with ``ctx`` = the module's ctx)."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     driver = _DRIVER.split("let fetched = null;", 1)[0] + (
         "let out = null;\n"
         "if (posted.some((m) => m.type === 'ready')) { const ctx = globalThis.kirocrewCtx; "
@@ -449,9 +451,7 @@ def test_a_url_loaded_frame_whose_import_is_refused_falls_back_to_the_relay() ->
     fetches go through the relay too."""
     config = {k: v for k, v in _config(_REFUSED).items() if k != "srcdoc"}
     script = "const r = await ctx.fetch('kv'); return { status: r.status };"
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     loc = (
         "globalThis.LOCATION = { pathname: '/app-frame/cards-app/linkPreviews/cards/f/t',"
         " href: 'https://gw.example/app-frame/cards-app/linkPreviews/cards/f/t' };\n"

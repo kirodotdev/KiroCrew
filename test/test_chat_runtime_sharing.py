@@ -10,6 +10,7 @@ places where a JOINING session must behave differently from a founding one.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
@@ -480,7 +481,7 @@ class TestPerHarnessSwitches:
         assert _chat_runtime_sharing_harnesses("x") == defaults
 
     def test_only_table_harnesses_are_writable_from_the_dashboard(self):
-        from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         prefix = "agent.chat_runtime_sharing_harnesses."
         writable = {k[len(prefix) :] for k in _EDITABLE_CONFIG if k.startswith(prefix)}
@@ -567,6 +568,16 @@ class TestTheRefusalNamesItsBranch:
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
         assert self._ask(**overrides) == reason
+
+    def test_a_desktop_agent_chat_is_refused(self, monkeypatch):
+        """Its KAS process keeps the desktop tools loaded for every session on it."""
+        from kiro_crew.computer_use.desktop_agent import identity
+
+        monkeypatch.setattr(identity, "is_desktop_chat_key", lambda key: key == "dashboard:orb")
+        kas = {"backend": ACP_BACKEND_KAS}
+        assert self._ask(session_key="dashboard:orb", **kas) == "desktop_agent_chat"
+        assert self._ask(**kas) == ""
+        assert self._ask(session_key="dashboard:orb", backend=ACP_BACKEND_CLAUDE) == ""
 
     def test_a_member_session_is_refused(self):
         """A crew-member session keeps its own process: member memory and
@@ -1285,6 +1296,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
             "pre_spawn_identity(self._identity_reader)",
             "_forward_ssh_auth_sock, self._sandbox_mode",
             "effective_sandbox_mode, self._sandbox_mode",
+            "asyncio.to_thread(self._read_backend_settings)",
         ):
             assert reread in read, f"the placement no longer re-reads {reread!r} after acquiring"
         # The comparison and its fail-closed era rule live in ``place``; their
@@ -1882,8 +1894,10 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     """codex adds env at spawn that ``extra_env`` does not carry; none of it varies
     between two chats that share a key.
 
-    ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
-    ``CODEX_CONFIG`` (every configured MCP server disabled) is set only for the
+    ``DISABLE_MCP_CONFIG_FILTERING`` is a constant. ``CODEX_ACP_EXTERNAL_SANDBOX``, with
+    the terminal switch in ``CODEX_CONFIG``, follows a setting that is a field of the key.
+    ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
+    ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
     ``spec_generation`` are key fields on codex, so neither spawn can be one process
     with a chat. ``CODEX_HOME`` reaches the child from the
@@ -1899,7 +1913,7 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
         CodexHarness().apply_spawn_env(second)
         assert first == second
         assert first["DISABLE_MCP_CONFIG_FILTERING"] == "true"
-        assert "CODEX_CONFIG" not in first
+        assert json.loads(first["CODEX_CONFIG"]) == {"tools": {"update_plan": {"enabled": True}}}
 
     def test_the_background_override_cannot_reach_a_chat_key(self):
         from kiro_crew.session_parts.policy import BACKGROUND_AGENT
@@ -1941,7 +1955,7 @@ class FakeHandle:
     async def destroy(self) -> None:
         self.destroyed += 1
 
-    async def cancel(self) -> None:
+    async def cancel(self, *, recovery: bool = False) -> None:
         self.cancelled += 1
 
 

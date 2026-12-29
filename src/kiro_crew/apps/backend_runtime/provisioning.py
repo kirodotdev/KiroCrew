@@ -33,9 +33,10 @@ from kiro_crew.apps.interpreter import app_deps_dir
 from kiro_crew.apps.manager import _DEPS_STAGING_SWEEP_RE
 from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, requirements_in_tree
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
+from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.sandbox import (
-    app_backend_secret_mask_targets,
     cgroup_scope_argv,
     run_limited,
     wrap_argv,
@@ -81,10 +82,15 @@ def _bundled_pip_wheel() -> Path | None:
     pip". pip runs straight from its wheel on ``PYTHONPATH`` (what ``ensurepip``
     itself does), so nothing is written into the interpreter tree and no
     network is needed. None when pip is already importable or no wheel ships.
+    A pip only in the user site counts as absent: a volatile install's child runs
+    with no user site (``isolated_user_config``), so it cannot see it.
     """
     import importlib.util  # local: a module-level name would leak into the facade
+    import site
 
-    if importlib.util.find_spec("pip") is not None:
+    pip = importlib.util.find_spec("pip")
+    user_site = os.path.join(site.getusersitepackages(), "")
+    if pip is not None and not (pip.origin or "").startswith(user_site):
         return None
     spec = importlib.util.find_spec("ensurepip")
     if spec is None or not spec.origin:
@@ -394,19 +400,18 @@ class _PinnedDir:
         if self._win_id is not None and (st_now.st_dev, st_now.st_ino) != self._win_id:
             raise OSError(f"{self.what} was replaced mid-{self.during}; refusing")
 
-    def rename(self, src_name: str, dst_name: str) -> None:
+    def rename(self, src_name: str, dst_name: str, also: _PinnedDir | None = None) -> None:
         """Rename WITHIN the pinned dir, immune to a swapped path.
 
         POSIX renames are dir_fd-relative (cannot be redirected at all);
         on Windows the identity is revalidated immediately before the
         path-based rename, shrinking the swap window to the single rename
-        syscall.
+        syscall. See :meth:`_rename_by_path` for the Windows retry.
         """
         if self.fd is not None:
             os.rename(src_name, dst_name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         else:
-            self.verify()
-            os.rename(str(self.path / src_name), str(self.path / dst_name))
+            self._rename_by_path(self.path / src_name, self.path / dst_name, also)
 
     def rename_out(self, src_name: str, dst: Path) -> None:
         """Move an entry OUT of the pinned dir to a path destination.
@@ -420,8 +425,21 @@ class _PinnedDir:
         if self.fd is not None:
             os.rename(src_name, str(dst), src_dir_fd=self.fd)
         else:
+            self._rename_by_path(self.path / src_name, dst)
+
+    def _rename_by_path(self, src: Path, dst: Path, also: _PinnedDir | None = None) -> None:
+        """Windows rename with ``rename_with_retry``'s budget; :meth:`verify` (and *also*'s,
+        the moved tree's pin) runs before EVERY attempt, so a swap is never renamed."""
+
+        from kiro_crew.atomic_write import _retry_sharing_window
+
+        def _checked_rename(source: str, target: str) -> None:
             self.verify()
-            os.rename(str(self.path / src_name), str(dst))
+            if also is not None:
+                also.verify()
+            os.rename(source, target)
+
+        _retry_sharing_window(_checked_rename, src, dst)
 
 
 def _pinned_remove_entry(pin: "_PinnedDir", parent: Path, name: str) -> None:
@@ -918,7 +936,14 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                     ),
                     mode="standard",
                     # A source build runs third-party setup code.
-                    extra_hidden_dirs=app_backend_secret_mask_targets(),
+                    extra_hidden_dirs=app_setup_mask_targets(),
+                    # A local-path requirement (``./lib``, ``-e ./lib``) builds in its
+                    # own folder; every app folder is otherwise read-only to a spawn.
+                    # SECURITY: only volatile requirements can name one, and they read
+                    # the sealed live file. A non-volatile install reads the snapshot
+                    # in writable data/, so it keeps the app folder sealed: a rewrite
+                    # of that snapshot cannot reach the app's code.
+                    extra_writable_dirs=(str(root),) if volatile else (),
                 )
                 pip_cmd = cgroup_scope_argv(pip_cmd)  # cgroup DoS ceiling
                 # check=True: a non-zero pip exit IS a provisioning failure. It
@@ -935,6 +960,11 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 with (
                     tempfile.TemporaryFile() as _pipbuf,
                     _capped_spill(_pipbuf, _DEPS_SPILL_HARD_CAP),
+                    # Only a volatile pip writes the app folder: it gets no user
+                    # config a shell wrote. A pinned one keeps the operator's.
+                    (
+                        isolated_user_config(str(root)) if volatile else contextlib.nullcontext({})
+                    ) as _user_cfg,
                 ):
                     try:
                         run_limited(
@@ -943,7 +973,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                             stdout=subprocess.DEVNULL,
                             stderr=_pipbuf,
                             timeout=60,
-                            env=_env,
+                            env={**_env, **_user_cfg},
                             cwd=str(root),
                         )
                     except subprocess.CalledProcessError as _pip_exc:
@@ -1000,8 +1030,27 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 staging_pin.verify()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
                 if deps_dir.exists():
+                    # A file a running process holds (on Windows, a loaded .pyd)
+                    # survives that removal, and the live tree cannot be renamed
+                    # onto the prior name while that name is taken. So what is left
+                    # moves to a fresh staging name. The stale-staging sweep above
+                    # removes it on a later provision that runs pip, once the file
+                    # is free. Uninstall removes staging names as well, and the
+                    # copy filters skip them.
+                    retired = f"{_DEPS_STAGING_NAME}-{os.getpid()}-{os.urandom(4).hex()}"
+                    try:
+                        pin.rename(prior.name, retired)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        logger.warning(
+                            "App %s: could not remove all of its old dependency tree; "
+                            "moved what is left to %s",
+                            app_name,
+                            retired,
+                        )
                     pin.rename(deps_dir.name, prior.name)
-                pin.rename(staging.name, deps_dir.name)
+                pin.rename(staging.name, deps_dir.name, also=staging_pin)
                 staging_pin.close()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
             except Exception as exc:

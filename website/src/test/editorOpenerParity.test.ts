@@ -8,11 +8,12 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { EDITOR_OPENABLE_EXTS, editorAcceptsPath } from '../lib/electron'
 
-const REGISTRAR = readFileSync(resolve(process.cwd(), 'electron/ipc-registrar.js'), 'utf8')
+// The shell's channel bodies live in their owner module (ipc-registrar.js is the facade).
+const REGISTRAR = readFileSync(resolve(process.cwd(), 'electron/runtime/ipc/shell.js'), 'utf8')
 
 function shellAllowlist(): string[] {
   const m = REGISTRAR.match(/const OPENABLE_EXTS = new Set\(\[([\s\S]*?)\]\)/)
-  if (!m) throw new Error('OPENABLE_EXTS not found in electron/ipc-registrar.js')
+  if (!m) throw new Error('OPENABLE_EXTS not found in electron/runtime/ipc/shell.js')
   return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]).sort()
 }
 

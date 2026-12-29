@@ -75,6 +75,49 @@ def test_a_weak_topic_is_named_by_its_typical_memory() -> None:
     )
 
 
+def test_a_title_stops_at_a_sentence_end_in_any_script() -> None:
+    # "Deploy finished." ends the first clause, and so does a sentence that ends
+    # at a CJK full stop or a danda: the next sentence's words stay out.
+    for text in (
+        "Deploy finished. Rollback owner is Priya",
+        "Deploy 完了しました。Rollback owner is Priya",
+        "Deploy पूरा हुआ। Rollback owner is Priya",
+    ):
+        assert names.memory_title(text).split()[0] == "Deploy", text
+        assert "Rollback" not in names.memory_title(text), text
+
+
+def test_a_title_comes_from_the_first_sentence_in_its_own_script() -> None:
+    cases = {
+        "完了しました。Rollback owner is Priya": "完了しました",
+        "完了。Rollback owner is Priya": "完了",
+        "Откат выполнен. Rollback owner is Priya": "Откат выполнен",
+        "تم التراجع عن النشر. Rollback owner is Priya": "تم التراجع عن",
+        "काम पूरा हुआ। Rollback owner is Priya": "काम पूरा हुआ",
+        "Deploy 完了しました。Rollback owner is Priya": "Deploy 完了しました",
+        "ロールバックの担当は、来週から": "ロールバックの担当は",
+        "Réunion budget approved": "Réunion budget",
+    }
+    for text, title in cases.items():
+        assert names.memory_title(text) == title, text
+
+
+def test_a_long_spaceless_sentence_is_cut_and_a_wordless_one_gives_way() -> None:
+    assert names.memory_title("回滚负责人是普丽娅" * 20) == "回滚负责人是普丽娅回"
+    # A first sentence with no word to title it: the next sentence names the memory.
+    for text in ("OK. Rollback owner is Priya", "🎉🎉. Rollback owner is Priya"):
+        assert names.memory_title(text) == "Rollback owner Priya", text
+    # A keycap's marks sit on a digit, not a letter: no word of the title.
+    for text in ("1\ufe0f\u20e3 Deploy finished", "1\ufe0f\u20e3Deploy finished"):
+        assert names.memory_title(text) == "Deploy", text
+    # A variation selector stays on its Han letter, inside the word.
+    assert names.memory_title("葛\U000e0100城 デプロイ") == "葛\U000e0100城 デプロイ"
+    # Han outside the Basic Multilingual Plane is as spaceless as the rest.
+    assert names.memory_title("部長に\U00020b9fられた") == "部長に\U00020b9fられた"
+    for text in ("", "   ", "🎉🚀"):
+        assert names.memory_title(text) == "", text
+
+
 def test_a_name_never_ends_in_a_function_word_or_verb_fragment() -> None:
     assert names.clean_term("check runs per") == "check runs"
     assert names.clean_term("findings reasons rather") == "findings reasons"

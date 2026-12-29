@@ -110,6 +110,14 @@ class TestPiResolutionLadder:
         resolved, _searched = _resolve_pi_bin()
         assert resolved == (acp_client._normalize_exe_casing(str(binary)) or str(binary))
 
+    def test_a_relative_override_resolves_to_an_absolute_path(self, monkeypatch, tmp_path):
+        (tmp_path / "my-pi").write_text("#!/bin/sh\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: True)
+        monkeypatch.setenv(_ENV_PI_COMMAND, "my-pi")
+        resolved, _searched = _resolve_pi_bin()
+        assert Path(resolved).is_absolute() and Path(resolved).samefile(tmp_path / "my-pi")
+
     def test_a_bare_override_name_is_looked_up_on_path(self, monkeypatch, tmp_path):
         """The adapter accepts a bare command name there, so this resolver does too."""
         monkeypatch.setattr(acp_client.platform_compat, "is_executable_file", lambda _p: False)
@@ -396,7 +404,11 @@ class TestGateLauncher:
         """cmd.exe expands ``%OS%`` even inside quotes, so pi would not be found."""
         monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
         body = _pi_gate_launcher_body(r"C:\a%OS%b\pi.cmd", r"C:\x%y\g.ts")
-        assert body == '@echo off\r\n"C:\\a%%OS%%b\\pi.cmd" %* --extension "C:\\x%%y\\g.ts"\r\n'
+        assert body == (
+            "@echo off\r\n"
+            'if defined KIROCREW_PI_LAUNCH_DIR cd /d "%KIROCREW_PI_LAUNCH_DIR%"\r\n'
+            '"C:\\a%%OS%%b\\pi.cmd" %* --extension "C:\\x%%y\\g.ts"\r\n'
+        )
         quoted = 'C:\\q"\\pi.cmd'
         with pytest.raises(AcpError, match=re.escape(repr(quoted))):
             _pi_gate_launcher_body(quoted, r"C:\x\g.ts")
@@ -443,7 +455,7 @@ class TestGateLauncher:
         assert data == _pi_gate_launcher_body(pi_bin, gate).encode("cp437")
         assert "José".encode("cp437") in data
         assert "José".encode("utf-8") not in data
-        assert data.count(b"\r\n") == 2, "line endings must be written exactly"
+        assert data.count(b"\r\n") == 3, "line endings must be written exactly"
 
     def test_the_windows_launcher_refuses_a_path_the_code_page_cannot_spell(
         self, monkeypatch, tmp_path

@@ -35,7 +35,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     InstanceLog,
 )
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, ResponseStore
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 client = _sse_client  # the route fixture of the SSE tests
 
@@ -55,7 +55,11 @@ def clock() -> _Clock:
 
 
 @pytest.fixture
-def log(tmp_path, clock) -> InstanceLog:
+def log(tmp_path, clock, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     return InstanceLog(directory=tmp_path / "instance", clock=clock)
 
 
@@ -272,8 +276,8 @@ def test_a_revocation_cut_by_the_shutdown_step_is_not_forgotten(
     mark = log.events_after(OWNER_STREAM, None, 10)["latest_seq"]
     write = grants._write
 
-    def _written_then_cut(serialized: str) -> None:
-        write(serialized)
+    def _written_then_cut(*args) -> None:
+        write(*args)
         log.closed_cleanly()
         raise _Died
 
@@ -450,7 +454,7 @@ def test_a_revocation_whose_record_was_not_written_is_not_announced(
 ) -> None:
     by_owner, by_app = _tokens(grants, clock), _tokens(grants, clock)
 
-    def _full(_serialized: str) -> None:
+    def _full(*_args) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(grants, "_write", _full)
@@ -458,7 +462,8 @@ def test_a_revocation_whose_record_was_not_written_is_not_announced(
         grants.revoke_grant(by_owner["grant_id"], caller=SUBJECT)
     with pytest.raises(OSError):
         grants.revoke_token(by_app["refresh_token"])
-    assert grants.verify(by_owner["access_token"]) is not None
+    # Neither is stored. Only the owner's revoke is in effect all the same.
+    assert grants.verify(by_owner["access_token"]) is None
     assert grants.verify(by_app["access_token"]) is not None
     with pytest.raises(Resync):
         log.events_after(OWNER_STREAM, 0, 10)
@@ -488,8 +493,8 @@ def test_a_revocation_written_before_an_io_error_leaves_a_gap(
     write, break_stream = grants._write, log._break
     broken: list[str] = []
 
-    def _written_then_failed(serialized: str) -> None:
-        write(serialized)
+    def _written_then_failed(*args) -> None:
+        write(*args)
         raise OSError("directory sync failed")
 
     def _break_unlocked(key: str) -> None:
@@ -510,7 +515,9 @@ def test_a_revocation_written_before_an_io_error_leaves_a_gap(
         else:
             grants.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
     assert grants.verify(tokens["access_token"]) is None
-    assert broken == [OWNER_STREAM]
+    # A revoke of the owner's that failed marks the grant's own stream too.
+    own = [tokens["grant_id"]] if revocation == "owner" else []
+    assert broken == [OWNER_STREAM, *own]
     with pytest.raises(Resync):
         log.events_after(OWNER_STREAM, mark, 10)
     log.closed_cleanly()
@@ -904,7 +911,7 @@ async def test_instance_and_conversation_streams_count_against_one_ceiling(
     ]
 
     async def _both() -> bool:
-        return counter.waits == 2
+        return counter.waits == {"owner": 2}
 
     await async_wait_until(_both)
     response, body = await _get(client, since=1, wait=30)
@@ -917,7 +924,7 @@ async def test_instance_and_conversation_streams_count_against_one_ceiling(
         response, page = await await_until(request, what="a held request's answer")
         assert (response.status, page["events"]) == (200, [])
     assert not (_route_log(client).directory / "owner.open").exists()
-    assert counter.waits == 0
+    assert counter.waits == {}
 
 
 @pytest.mark.asyncio
@@ -936,7 +943,7 @@ async def test_only_the_machine_owner_reads_the_instance_stream(
     for headers in ({}, SSE):
         response, body = await _get(client, headers={**caller, **headers}, since=0, wait=30)
         _refusal(response, body, 403, "owner_only")
-    assert _conversations(client).events.waits == 0
+    assert _conversations(client).events.waits == {}
 
 
 def test_the_spec_names_every_type_the_instance_stream_writes() -> None:
@@ -944,4 +951,5 @@ def test_the_spec_names_every_type_the_instance_stream_writes() -> None:
 
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(instance_events.TYPES) <= set(named)
+    assert not set(OPERATION["x-crew-not-served-yet"]["events"]) & set(instance_events.TYPES)
     assert "422" in OPERATION["responses"]  # still answered for the other parts

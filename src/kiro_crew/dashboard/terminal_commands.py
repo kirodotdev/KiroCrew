@@ -294,6 +294,10 @@ def parse_argv(raw: object) -> list[str] | None:
     must answer with no command entries — never "guess". Every rejection below
     is a shape a genuine command line cannot have, so refusing costs nothing
     real and keeps unvalidated text away from ``execve``.
+
+    The dashboard applies the same rules before it asks (``isProbeArgv`` in
+    ``terminalCompletion.ts``), so a change here goes there too;
+    ``TestClientMirrorsParseArgv`` fails until both agree.
     """
     if not isinstance(raw, list) or not raw:
         return None

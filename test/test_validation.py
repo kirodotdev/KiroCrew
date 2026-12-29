@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from named_cases_helpers import named_cases
 
@@ -895,6 +897,16 @@ class TestDeployArtifactSchema:
         result = validate_tool_args(args, DEPLOY_ARTIFACT_SCHEMA)
         assert result["local_dir"] == "/home/user/app/public"
 
+    def test_schema_preserves_an_nfd_local_dir_byte_for_byte(self):
+        from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
+
+        # local_dir names a real directory, so the tool boundary must not
+        # NFC-normalise it: a decomposed (NFD) non-ASCII name has to reach the
+        # deploy handler unchanged to match the folder on disk.
+        nfd = "/home/user/cafe\u0301/public"
+        result = validate_tool_args({"site_id": "my-app", "local_dir": nfd}, DEPLOY_ARTIFACT_SCHEMA)
+        assert result["local_dir"] == nfd
+
     def test_schema_rejects_missing_site_id(self):
         from kiro_crew.validation import DEPLOY_ARTIFACT_SCHEMA
         with pytest.raises(ValidationError, match="site_id"):
@@ -1035,10 +1047,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),
@@ -1362,6 +1373,27 @@ class TestFilePathShape:
     def test_refuses(self, path):
         assert not self._accepts(path)
 
+    @pytest.mark.skipif(os.name == "nt", reason="':' is a stream marker on Windows")
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/home/user/proj/results/2026-12-27T22:18:05.372Z_1798409885_user/log.jsonl",
+            "~/runs/12:30/notes.md",
+            "/tmp/a:b",
+        ],
+    )
+    def test_accepts_a_colon_in_a_posix_path_on_posix(self, path):
+        # ':' is an ordinary name character on POSIX: an ISO-timestamp folder
+        # must not answer HTTP 400. Drive and stream paths stay refused.
+        assert self._accepts(path)
+        assert not self._accepts(r"C:\Users\me\notes.md:hidden")
+
+    @pytest.mark.skipif(os.name != "nt", reason="the stream rule for '/' paths is Windows-only")
+    def test_refuses_a_colon_in_a_posix_shaped_path_on_windows(self):
+        # On Windows '/x/file.txt:hidden' is a stream of a file on the current drive.
+        assert not self._accepts("/work/notes.md:hidden")
+        assert not self._accepts("~/notes.md:hidden")
+
     @pytest.mark.parametrize(
         "raw",
         [
@@ -1405,3 +1437,12 @@ class TestFilePathShape:
         # The plain spelling is not verbatim-only, so its trailing space is
         # trimmed and admitted as before.
         validate_tool_args({"path": "C:\\Users\\me\\name ", "content": "x"}, FILE_WRITE_SCHEMA)
+
+
+def test_numeric_field_with_bounds_rejects_nan():
+    from kiro_crew.validation import validate_field
+
+    spec = FieldSpec("delay", (int, float), min_val=1, max_val=10)
+    with pytest.raises(ValidationError):
+        validate_field(float("nan"), spec)
+    assert validate_field(5, spec) == 5

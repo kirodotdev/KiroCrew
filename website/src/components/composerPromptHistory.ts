@@ -53,6 +53,8 @@ export interface PromptHistoryStep {
   text: string
   /** The entry's paste blocks, installed with `text` so its tokens still expand. */
   pastes?: PasteBlock[]
+  /** A replay sets this when at least one of its keys writes the composer. */
+  writes?: boolean
 }
 
 function promptHistoryText(item: PromptHistoryItem): string {
@@ -185,6 +187,59 @@ export function stepPromptHistory(
   return { cursor: null, text: cursor.draft, pastes: cursor.draftPastes }
 }
 
+/**
+ * Whether ↑ from `cursor` (`null`: not browsing) finds no older entry in
+ * `items`. The read of the chat's server prompts puts the older ones in front
+ * of the loaded rows' prompts, so this is the ↑ that waits for that read.
+ */
+export function promptHistoryAtOldest(items: readonly PromptHistoryItem[], cursor: PromptHistoryCursor | null): boolean {
+  return !items.length || (cursor !== null && resolvePromptHistoryCursor(items, cursor) === 0)
+}
+
+/**
+ * Several ↑/↓ steps in a row, as keys pressed one after another take them.
+ * Each key is tested at the caret the person left (`caret`, collapsed, when
+ * the first key was pressed). A step that writes the composer leaves the
+ * caret at the end of the prompt; a step that leaves the text unchanged
+ * leaves the caret there. A key that would move the caret ends the walk. A ↓
+ * outside browsing moves nothing there, so the walk passes over it. `null`
+ * when no key steps.
+ */
+export function replayPromptHistory(
+  items: readonly PromptHistoryItem[],
+  cursor: PromptHistoryCursor | null,
+  keys: readonly ('older' | 'newer')[],
+  composerText: string,
+  caret: number,
+  composerPastes?: PasteBlock[],
+): PromptHistoryStep | null {
+  let last: PromptHistoryStep | null = null
+  let at = cursor
+  let text = composerText
+  let pastes = composerPastes
+  let caretAt = caret
+  let writes = false
+  for (const [i, direction] of keys.entries()) {
+    if (i > 0 && !promptHistoryKeyEngages(direction, text, caretAt, at !== null)) {
+      if (direction === 'newer' && at === null) continue
+      break
+    }
+    const step = stepPromptHistory(items, at, direction, text, pastes)
+    if (!step) break
+    // The same rule both composers' `applyRecall` use to write the step.
+    const stepWrites = step.cursor === null || step.text !== text || at === null
+    if (stepWrites) {
+      caretAt = step.text.length
+      pastes = step.pastes
+      writes = true
+    }
+    last = step
+    at = step.cursor
+    text = step.text
+  }
+  return last ? { ...last, pastes, writes } : null
+}
+
 function metaId(message: ChatMessage): string | undefined {
   // `sendId` is minted by the client before the optimistic bubble exists and
   // the server keeps it on the row it echoes, so it names the same prompt on
@@ -234,12 +289,15 @@ export function promptHistoryFromMessages(messages: readonly ChatMessage[]): Pro
  * returns the prompt that just vanished. Presence is
  * decided by `sendId` alone (the server keeps it on the row it persists), not
  * by text, because the persisted row is often spelled differently.
+ * `rowPrompts` is `promptHistoryFromMessages(messages)`, for a caller that
+ * already has it.
  */
 export function promptHistoryWithAttempts(
   messages: readonly ChatMessage[],
   attempts: readonly { text: string; sendId: string; pastes?: PasteBlock[] }[],
+  rowPrompts: readonly PromptHistoryItem[] = promptHistoryFromMessages(messages),
 ): PromptHistoryItem[] {
-  const out = promptHistoryFromMessages(messages)
+  const out = [...rowPrompts]
   if (!attempts.length) return out
   const onRows = new Set<string>()
   // A merged queued row stands for every send in its `sendIds`.
@@ -258,6 +316,51 @@ export function promptHistoryWithAttempts(
     out.push({ text: a.text, id: a.sendId, ...(a.pastes ? { pastes: a.pastes } : {}) })
   }
   return out
+}
+
+/**
+ * `history`, preceded by the entries of the chat's last prompts read from the
+ * server (`tail`, oldest first) that are older than every loaded prompt.
+ * `rowPrompts` is `promptHistoryFromMessages` of the loaded rows.
+ *
+ * When the tail holds a row prompt by id, the first such row anchors the cut:
+ * the row prompts before it stand for the same number of tail entries before
+ * its tail entry, whatever ids they carry (a row re-stamped with `clientTs`
+ * while the server entry carries its `mid`). When it holds none by id, the
+ * row prompts are newer than the read, re-stamped, or the tail has no ids:
+ * the longest run at the end of the tail that equals, by text, the run the
+ * row prompts start with is dropped. Text matches nowhere else, so a sent
+ * prompt repeating an older one never cuts the tail.
+ *
+ * With no prompt on a loaded row, `tail` comes first and `history` adds only
+ * the entries whose id `tail` lacks.
+ */
+export function withPromptTail(
+  tail: readonly PromptHistoryItem[],
+  rowPrompts: readonly PromptHistoryItem[],
+  history: PromptHistoryItem[],
+): PromptHistoryItem[] {
+  if (!tail.length) return history
+  const tailIds = new Set(tail.map(promptHistoryId).filter(Boolean))
+  if (!rowPrompts.length) {
+    return [...tail, ...history.filter(item => !tailIds.has(promptHistoryId(item)))]
+  }
+  const firstHeld = rowPrompts.findIndex(item => tailIds.has(promptHistoryId(item)))
+  let cut: number
+  if (firstHeld !== -1) {
+    const anchor = tail.findIndex(item => promptHistoryId(item) === promptHistoryId(rowPrompts[firstHeld]))
+    cut = anchor - firstHeld
+  } else {
+    let overlap = Math.min(tail.length, rowPrompts.length)
+    while (overlap > 0 && !sameTexts(tail.slice(tail.length - overlap), rowPrompts.slice(0, overlap))) overlap--
+    cut = tail.length - overlap
+  }
+  if (cut <= 0) return history
+  return [...tail.slice(0, cut), ...history]
+}
+
+function sameTexts(a: readonly PromptHistoryItem[], b: readonly PromptHistoryItem[]): boolean {
+  return a.every((item, i) => promptHistoryText(item) === promptHistoryText(b[i]))
 }
 
 /** Element-wise equality of two prompt-history lists (text and id). The paste

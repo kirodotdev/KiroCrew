@@ -488,7 +488,8 @@ class TestResultReachesOriginChannel:
         job = _job(silent=True)
         await _run_result_leg(orch, job, result="quiet")
         tr.send_message.assert_not_awaited()
-        assert job.last_posted_hash == ""
+        # No post is recorded: only the hash the next run's changed-result check reads.
+        assert job.last_posted_hash and job.last_posted_at == 0.0
 
     @pytest.mark.asyncio
     async def test_an_escaping_delivery_error_never_fails_the_run(self):

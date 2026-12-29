@@ -28,7 +28,7 @@ import yaml  # type: ignore[import-untyped]
 
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp.harness._common import MembershipHarness
+from kiro_crew.acp.harness._common import MembershipHarness, array_server_names
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
     ProcessAdapter,
@@ -385,13 +385,13 @@ class _GooseSession:
     """What the shared runtime keeps per goose session.
 
     *placed* is the server names its last ``session/new`` or ``session/load`` put on
-    the array, ``None`` until one went out.
+    the array, in its order, ``None`` until one went out.
     """
 
     __slots__ = ("placed",)
 
     def __init__(self) -> None:
-        self.placed: frozenset[str] | None = None
+        self.placed: tuple[str, ...] | None = None
 
 
 class GooseHarness(MembershipHarness):
@@ -554,12 +554,12 @@ class GooseHarness(MembershipHarness):
         extension, which :meth:`permission_refusal` holds a trusted identity to.
         """
         if isinstance(state, _GooseSession):
-            state.placed = frozenset(
-                element["name"]
-                for element in mcp_servers
-                if isinstance(element, dict) and isinstance(element.get("name"), str)
-            )
+            state.placed = array_server_names(mcp_servers)
         return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """What :meth:`session_meta` recorded for this session."""
+        return (state.placed or ()) if isinstance(state, _GooseSession) else ()
 
     def permission_refusal(
         self, state: Any, event: Any, *, unclassified: bool
@@ -582,7 +582,7 @@ class GooseHarness(MembershipHarness):
         if unclassified_call_refused(event, frame_unclassified=unclassified):
             return REFUSAL_UNCLASSIFIED_CALL, "tool__unclassified"
         placed = getattr(state, "placed", None)
-        if placed is not None and foreign_server_refused(event, placed):
+        if placed is not None and foreign_server_refused(event, frozenset(placed)):
             tool = getattr(event, "tool_name", "") or "unknown"
             return REFUSAL_FOREIGN_SERVER, f"mcp__{event.mcp_server_name}__{tool}"
         return None
@@ -627,7 +627,9 @@ class GooseHarness(MembershipHarness):
         """None: goose asks Crew for no connection-level callback."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty."""
         raise NotImplementedError(f"goose harness answers no inbound request, including {method!r}")
 

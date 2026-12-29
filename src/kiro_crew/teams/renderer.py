@@ -60,6 +60,7 @@ from kiro_crew.messaging.renderer import (
     new_approval_nonce,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
@@ -74,7 +75,12 @@ from kiro_crew.teams.attachments import (
     undeliverable_rejection,
     unsupported_inline_rejection,
 )
-from kiro_crew.teams.cards import approval_card, options_card, resolved_card
+from kiro_crew.teams.cards import (
+    approval_card,
+    options_card,
+    resolved_card,
+    shown_text,
+)
 from kiro_crew.teams.client import TeamsSendError
 
 if TYPE_CHECKING:
@@ -167,13 +173,19 @@ def _display_safe(text: str) -> str:
     return safe
 
 
+def _card_display_safe(text: str) -> str:
+    return _display_safe(shown_text(text))
+
+
 def _extract_options(text: str) -> tuple[str, list[str]]:
     """Split text into ``(body, options)`` for a trailing ``[OPTIONS:]`` chip list.
 
     Teams renders the choices as Adaptive Card actions, so the trailer is parsed
-    rather than dropped. ``hide_partial=True`` because this renderer STREAMS a
-    progress bubble: a partial ``[OPTIONS…`` fragment is held back so reserved
-    protocol never lands as raw text, and the next frame re-renders it anyway.
+    rather than dropped. ``hide_partial=True`` holds a partial ``[OPTIONS…``
+    fragment back so reserved protocol never lands as raw text; ``text()`` reads
+    the answer so far this way. The delivered answer does not: the progress
+    bubble only names the running tool and no frame re-renders the body, so
+    ``_display_text`` reads the buffered default and keeps such a fragment.
     """
     return split_options_trailer(text, hide_partial=True)
 
@@ -300,6 +312,14 @@ class TeamsRenderer(Renderer):
         # Buffered: see ``streaming=False`` in TEAMS_CAPABILITIES.
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Buffered (the progress message shows tools, never text): nothing was sent.
+        self._buf.clear()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        # The refused text is still in the buffer, unsent.
+        return take_back_buffered(self._buf, text)
+
     async def on_thinking(self, text: str) -> None:
         # Teams does not surface reasoning inline: the edit budget is spent on tool
         # progress and the answer.
@@ -355,12 +375,9 @@ class TeamsRenderer(Renderer):
         # kept as the next fallback since it can carry a per-option label.
         title = tool_title or title or self._tool_title or "this tool"
         purpose = purpose or tool_purpose
-        # A tool title and purpose are LLM-authored and land in a card TextBlock
-        # that Teams markdown-renders, so they go through the same display-form
-        # scan as the answer and the progress bubble. The driver's byte-level pass
-        # sees `AKIA**…**` as broken; the rendered card would show it whole.
-        title = await asyncio.to_thread(_display_safe, title)
-        purpose = await asyncio.to_thread(_display_safe, purpose) if purpose else ""
+        # Scan the full visible text. Only approval_card may truncate the result.
+        title = await asyncio.to_thread(_card_display_safe, title)
+        purpose = await asyncio.to_thread(_card_display_safe, purpose) if purpose else ""
         # The request's own arguments, so the approver sees WHAT runs, not only the
         # tool's name. Off-loop: the screen can read a whole large write.
         shown = await asyncio.to_thread(approval_input_text, tool_input)
@@ -588,7 +605,7 @@ class TeamsRenderer(Renderer):
         self._option_labels = []
         if not activity_id:
             return
-        safe = await asyncio.to_thread(_display_safe, label)
+        safe = await asyncio.to_thread(_card_display_safe, label)
         try:
             await self._client.update_card(
                 self._conversation_id,
@@ -831,7 +848,9 @@ class TeamsRenderer(Renderer):
         Extraction runs BEFORE that scan, so the transformed body and every appended
         refusal are covered by it.
         """
-        body, choices = _extract_options("".join(self._buf).strip())
+        # Sent once, from ``on_done``: an unclosed [OPTIONS: tail is the
+        # assistant's own text, so the buffered default keeps it.
+        body, choices = split_options_trailer("".join(self._buf).strip())
         if not body and not choices:
             return "", [], []
         body = self._adapt_tables(body)

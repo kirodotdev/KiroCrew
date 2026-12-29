@@ -144,9 +144,7 @@ describe('dropping a space-named folder (#30416)', () => {
     // to the hint surface, not the danger error banner.
     expect(setUploadHint).toHaveBeenCalledWith(i18nT('components.chatInput.tree_drop_folder_refused'))
     expect(setUploadError).not.toHaveBeenCalledWith(i18nT('components.chatInput.tree_drop_folder_refused'))
-    expect(setUploadError).not.toHaveBeenCalledWith(
-      i18nT('pages.chatPage.upload_failed_check_file_type_and_size_max_50_mb'),
-    )
+    expect(setUploadError.mock.calls.filter(([m]) => m !== '')).toEqual([])
     // Nothing added: no upload started, no composer text inserted.
     expect(uploadSpy).not.toHaveBeenCalled()
     expect(setInput).not.toHaveBeenCalled()
@@ -359,6 +357,26 @@ describe('a failed upload reports to the chat it started in', () => {
     await act(async () => { await result.current.uploadFiles([new File(['x'], 'a.txt', { type: 'text/plain' })]) })
     expect(setUploadError).toHaveBeenCalledWith(expect.stringContaining('disk full'))
     expect(takeSlotUploadFailure('slot-a')).toBe('')
+  })
+
+  it('reports a transport reject as a connection failure, not as the file type or size', async () => {
+    vi.spyOn(api, 'uploadFiles').mockRejectedValue(new TypeError('Failed to fetch'))
+    const setUploadError = vi.fn()
+    const { result } = render(ref<string | null>('slot-a'), setUploadError, vi.fn())
+    await act(async () => { await result.current.uploadFiles([new File(['x'], 'a.png', { type: 'image/png' })]) })
+    expect(setUploadError).toHaveBeenLastCalledWith(
+      i18nT('pages.chatPage.upload_failed_error', { error: i18nT('pages.chatPage.connection_error') }),
+    )
+  })
+
+  it('shows the message of a thrown error that carries one', async () => {
+    vi.spyOn(api, 'uploadFiles').mockRejectedValue(new Error('Your session expired. Sign in again.'))
+    const setUploadError = vi.fn()
+    const { result } = render(ref<string | null>('slot-a'), setUploadError, vi.fn())
+    await act(async () => { await result.current.uploadFiles([new File(['x'], 'a.png', { type: 'image/png' })]) })
+    expect(setUploadError).toHaveBeenLastCalledWith(
+      i18nT('pages.chatPage.upload_failed_error', { error: 'Your session expired. Sign in again.' }),
+    )
   })
 })
 

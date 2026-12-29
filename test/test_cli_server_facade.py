@@ -2,8 +2,8 @@
 
 ``kiro_crew.cli_server`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners
 in its ``_OWNERS``, lowest layer first: ``cli_server_peer``, ``cli_server_requests``,
-``cli_server_stop``, ``cli_server_restart`` and ``cli_server_update``. It keeps the
-status, gateway, run, service, sandbox and logs commands itself, and
+``cli_server_status``, ``cli_server_stop``, ``cli_server_restart``, ``cli_server_update`` and
+``cli_server_service``. It keeps the gateway and run commands itself, and
 every name an owner defines still resolves as ``kiro_crew.cli_server.<name>``.
 
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules. These
@@ -49,13 +49,7 @@ SHARED_FACADE_CHECKS = (
 )
 
 FACADE = "kiro_crew.cli_server"
-OWNERS = (
-    "kiro_crew.cli_server_peer",
-    "kiro_crew.cli_server_requests",
-    "kiro_crew.cli_server_stop",
-    "kiro_crew.cli_server_restart",
-    "kiro_crew.cli_server_update",
-)
+OWNERS: tuple[str, ...] = tuple(cli_server._OWNERS)
 
 #: Names the test trees are known to patch through the facade, one or more per kind of
 #: seam: a helper each owner reads, a module constant an owner reads, a helper the facade's
@@ -258,7 +252,8 @@ def test_a_facade_write_of_the_time_module_reaches_every_reader() -> None:
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
     index = _index()
-    assert index.owners == OWNERS == cli_server._OWNERS
+    assert OWNERS
+    assert index.owners == OWNERS
     assert index.excluded == ()
     assert index.forward_reads == "sys_modules_first"
     assert dict(index.forwards) == {}
@@ -304,7 +299,7 @@ def test_the_layering_check_can_fail() -> None:
     trees[OWNERS[0]] = ast.parse("from kiro_crew.cli_server_update import _update\n")
     trees[OWNERS[1]] = ast.parse("import kiro_crew.cli_server\n")
     assert _layering_gaps(trees) == {
-        OWNERS[0]: [OWNERS[4]],
+        OWNERS[0]: ["kiro_crew.cli_server_update"],
         OWNERS[1]: [FACADE],
     }
 

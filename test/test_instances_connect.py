@@ -578,8 +578,9 @@ class TestStatusForRetainedError:
 
 class TestStartupRevive:
     """_revive_intended_instances: reconnect every was_connected instance on
-    startup and isolate per-instance failures. No credential-staleness gate —
-    a failed reconnect simply leaves a sticky error tab to retry."""
+    startup, isolate per-instance failures and retry them within the self-heal
+    budget. No credential-staleness gate — a reconnect that still fails leaves
+    a sticky error tab to retry."""
 
     @pytest.fixture(autouse=True)
     # flake-ok: pre-existing autouse port-probe stub on the shared monkeypatch, moved verbatim; tracked for a de-flake pass
@@ -665,6 +666,53 @@ class TestStartupRevive:
         await mgr.shutdown()
 
     @pytest.mark.asyncio
+    async def test_a_disconnect_during_another_crews_retry_is_not_undone(self, tmp_path):
+        """The revive read its list before B was disconnected, and a successful
+        connect writes ``was_connected`` back, so only the intent check under the
+        manager lock keeps B down."""
+        import kiro_crew.dashboard.server as server
+        from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+        from kiro_crew.instances.token_mint import TokenMintError
+        from kiro_crew.testing.wait import until_parked
+
+        mints: list[str] = []
+        disconnects: list[asyncio.Future] = []
+
+        async def mint(
+            host,
+            *,
+            remote_bin="",
+            ttl="20h",
+            remote_port=None,
+            embed_parent_port=None,
+            embed_forward_port=None,
+            timeout_secs=None,
+        ):
+            crew = "a" if "host-a" in host else "b"
+            mints.append(crew)
+            if mints.count(crew) == 1:
+                raise TokenMintError("Permission denied (publickey).")
+            # A's retry holds the manager lock here: the user disconnects B now.
+            disconnects.append(asyncio.ensure_future(mgr.disconnect("b")))
+            await until_parked(mgr._lock)
+            return "SECRET_TOK"
+
+        reg, mgr = self._mgr(tmp_path, mint=mint)
+        reg.add(name="A", ssh_host="host-a", instance_id="a", remote_port=7777)
+        reg.add(name="B", ssh_host="host-b", instance_id="b", remote_port=7778)
+        reg.update("a", was_connected=True)
+        reg.update("b", was_connected=True)
+
+        await server._revive_intended_instances(reg, mgr, max_attempts=3, backoff_max_secs=0.0)
+        await await_until(disconnects[0], what="B's disconnect")
+
+        assert mints == ["a", "b", "a"]
+        assert mgr.status("a").state == TunnelState.CONNECTED
+        assert mgr.status("b") is None
+        assert reg.get("b").was_connected is False
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
     async def test_noop_when_none_intended(self, tmp_path):
         import kiro_crew.dashboard.server as server
 
@@ -720,8 +768,10 @@ class TestStartupRevive:
 
         started = asyncio.Event()
         release = asyncio.Event()
+        budgets: list[dict] = []
 
-        async def _blocking_revive(registry, manager, state=None):
+        async def _blocking_revive(registry, manager, state=None, **budget):
+            budgets.append(budget)
             started.set()
             # flake-ok: pre-existing park on the test's own release event, set before the bounded task drain, moved verbatim
             await release.wait()  # simulate a hung SSH connect that never returns
@@ -765,6 +815,8 @@ class TestStartupRevive:
         # reconnects instances that allocate ports, and a lease whose hold is not yet
         # taken is a port the allocator avoids and nothing owns.
         assert armed == ["armed"], "revive started before the hop holds were re-taken"
+        # The retry budget is the configured self-heal budget, passed in explicitly.
+        assert budgets == [{"max_attempts": 8, "backoff_max_secs": 30.0}]
 
         # Cleanup: release the hung revive and drain the task.
         release.set()

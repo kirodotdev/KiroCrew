@@ -273,6 +273,38 @@ def test_a_name_with_no_dns_record_gets_its_later_answer_on_the_first_check(
     assert _denied_by("ss* README.md") == first
 
 
+def test_a_route_proof_slower_than_the_dns_wait_still_answers_the_first_check(dns, monkeypatch):
+    # A proxy-only host (``Host *.corp.example`` with a ProxyCommand): DNS says no
+    # such name, and the route proof (ssh -G in the sandbox) takes longer than the
+    # DNS wait. The first check waits for the proof from its own budget, so it gets
+    # the answer the retries get. The proof is held until the check is in its
+    # second wait; without that wait the check refuses.
+    monkeypatch.setattr(
+        _argv_floor_hosts, "_HOST_ROUTE_PROOF_WAIT_SECS", FALLBACK_TIMEOUT_SECS, raising=False
+    )
+    dns["answers"]["desk.corp.example"] = socket.gaierror(socket.EAI_NONAME, "no such name")
+    in_proof_wait = threading.Event()
+    settled = _argv_floor_hosts._HOST_VERDICT_SETTLED
+    real_wait_for = settled.wait_for
+    waits: "list[float]" = []
+
+    def _wait_for(predicate, timeout=None):
+        waits.append(timeout)
+        if len(waits) == 2:
+            in_proof_wait.set()
+        return real_wait_for(predicate, timeout)
+
+    def _slow_route_proof(host: str) -> bool:
+        # Held past the fixture's DNS wait, until the check is in its second wait.
+        in_proof_wait.wait(2 * FALLBACK_TIMEOUT_SECS)
+        return True
+
+    monkeypatch.setattr(settled, "wait_for", _wait_for)
+    monkeypatch.setattr(_ssh_config_route, "route_is_not_self", _slow_route_proof)
+    assert _denied_by("ssh desk.corp.example id") is None
+    assert _denied_by("ssh desk.corp.example id") is None
+
+
 @pytest.mark.parametrize(
     "cmd",
     [

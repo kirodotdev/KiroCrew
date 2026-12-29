@@ -6,7 +6,7 @@ import type { AppContributor } from '../types'
 import { isRegistrySourced, type InstalledApp, type RegistryApp, type StagedGrantRows } from '../components/appstore/types'
 import type { BrowserVerb } from '../components/appstore/browserVerbs'
 import type { DesktopCapability } from '../components/appstore/desktopCapabilities'
-import { appDescription, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
+import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
@@ -16,18 +16,20 @@ import { fmtDateNumeric, fmtNumber, fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { findReport } from '../utils/errorReport'
 import AppDetailBotGrants from './AppDetailBotGrants'
+import AppDetailUnattendedTools from './AppDetailUnattendedTools'
 import AppDetailOwnerCeilings from './AppDetailOwnerCeilings'
+import AppDetailOwnerActionGrants from './AppDetailOwnerActionGrants'
 import AppDetailBrowserSites from './AppDetailBrowserSites'
 import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
-  DesktopCapabilitiesBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
-  WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
+  DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
+  WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -152,10 +154,14 @@ interface AppDetailContentProps {
   screenshots: ReactNode
   mcpServers: ReactNode
   originDetails: ReactNode
+  /** This page has no Disable button for the App. */
+  offInLibrary?: boolean
+  /** The approval notice already says the approval could not be read. */
+  unreadableSaidAbove?: boolean
 }
 
 export default function AppDetailContent({
-  app, state, canUpdate, staged, onGrantsChanged, screenshots, mcpServers, originDetails,
+  app, state, canUpdate, staged, onGrantsChanged, screenshots, mcpServers, originDetails, offInLibrary, unreadableSaidAbove,
 }: AppDetailContentProps) {
   const { repoUrl, contributors, contribLoading, contribError, retryContributors } = state
   const { stagedApi, stagedEvents, stagedWorkerAutoApprove, stagedUserSessionReach, stagedDesktopCapabilities, stagedBrowser } = staged
@@ -307,6 +313,7 @@ export default function AppDetailContent({
                 </div>
               )}
               {app.manifest.permissions.workerAutoApprove && <WorkerAutoApproveBox staged={stagedWorkerAutoApprove} />}
+              <FlagGrantBoxes app={app} />
               {app.manifest.permissions.chatSlots === true && <ChatSlotsBox />}
               {app.manifest.permissions.hiddenSessions === true && <HiddenSessionsBox />}
               <ChatLaunchBox declared={app.manifest.permissions.chatLaunch} />
@@ -314,8 +321,10 @@ export default function AppDetailContent({
               <DesktopCapabilitiesBox declared={knownDesktopCapabilities(app.manifest.permissions.desktopCapabilities)} staged={stagedDesktopCapabilities} />
               <BrowserVerbsBox declared={knownBrowserVerbs(app.manifest.permissions.browser)} staged={stagedBrowser} preview={app.browserGrant?.preview} />
               <KiroOperationsBox grant={app.kiroOperationsGrant} />
+              <HarnessRequirementsBox grant={app.harnessRequirementsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}
+              {app.manifest.permissions.webhookConnections === true && <WebhookConnectionsBox />}
               <div className="flex flex-wrap gap-3 text-[12px] text-muted mt-1">
                 {app.manifest.permissions.storage && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.storage_yes')}</span>}
                 {app.manifest.permissions.cron && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.cron_yes')}</span>}
@@ -326,7 +335,7 @@ export default function AppDetailContent({
           </Card>
         )}
 
-        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
+        {app.installed && <><AppDetailBotGrants appName={app.name} declared={app.manifest?.permissions?.bots} crewApi={app.manifest?.permissions?.crewApi} /><AppDetailBrowserSites appName={app.name} onChanged={onGrantsChanged} /><AppDetailOwnerCeilings appName={app.name} declared={app.manifest?.ownerCeilings} /><AppDetailUnattendedTools label={appDisplayName(app)} enabled={!!app.enabled} approved={app.crewApiGrant?.approved} unknown={app.crewApiGrant?.unknown} declared={app.manifest?.permissions} ownBots={app.crewApiGrant?.ownBots} offInLibrary={offInLibrary} unreadableSaidAbove={unreadableSaidAbove} /><AppDetailOwnerActionGrants appName={app.name} declared={!!app.ownerActionsGrant} /><AppDetailAgentTools appName={app.name} enabled={!!app.enabled} grant={app.agentToolsGrant} onChanged={onGrantsChanged} /></>}
 
         {mcpServers}
 

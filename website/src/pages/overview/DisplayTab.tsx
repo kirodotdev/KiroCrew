@@ -8,6 +8,7 @@ import InfoTip from '../../components/InfoTip'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import { FONT_FAMILY_OPTIONS } from '../../utils/fontFamilyOptions'
 import type { FontFamily } from '../../hooks/useZoom'
+import { VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../../utils/viewportScale'
 
 import { i18nT } from '../../i18n/t'
 const BTN = 'px-3 py-1 rounded-full text-[13px] cursor-pointer border transition-all'
@@ -27,13 +28,14 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
   mono: 'pages.overview.displayTab.mono',
   system: 'pages.overview.displayTab.system',
   opendyslexic: 'pages.settings.displayPanel.font_family_option_opendyslexic',
+  atkinson: 'pages.settings.displayPanel.font_family_option_atkinson',
   // Labelled for the compile-time proof, but not offered as a quick-toggle here:
   // 'custom' needs the installed-font picker, which lives in Settings → Display.
   custom: 'pages.settings.displayPanel.font_family_option_custom',
 }
 
 export default function DisplayTab() {
-  const { zoom, zoomSupported, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
   const { preference, setTheme, colorTheme, setColorTheme, allThemes, prewarmThemeSheets } = useTheme()
   // The colour theme buttons are on this tab: ready the installed packs once it is idle.
   useThemeSheetsPrewarm(prewarmThemeSheets)
@@ -44,12 +46,16 @@ export default function DisplayTab() {
   return (
     <div className="grid grid-cols-2 gap-4 max-[900px]:grid-cols-1">
       <Card>
-        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} /></CardTitle>
+        {/* A touch browser's page scale has no keyboard shortcut to explain. */}
+        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} {!pageZoom && <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} />}</CardTitle>
         {zoomSupported ? (
           <div className="flex items-center gap-2">
-            <button className={BTN + ' ' + active(false)} onClick={zoomOut}>−</button>
+            {/* A touch browser's page scale stops at 100% and 200%: a button past
+                the limit would do nothing, so it is off there. Native zoom keeps
+                its own range. */}
+            <button className={BTN + ' ' + active(false) + ' disabled:opacity-40 disabled:cursor-not-allowed'} onClick={zoomOut} disabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN}>−</button>
             <button className={BTN + ' ' + active(false)} onClick={reset}>{zoom}%</button>
-            <button className={BTN + ' ' + active(false)} onClick={zoomIn}>+</button>
+            <button className={BTN + ' ' + active(false) + ' disabled:opacity-40 disabled:cursor-not-allowed'} onClick={zoomIn} disabled={pageZoom && zoom >= VIEWPORT_SCALE_MAX}>+</button>
           </div>
         ) : (
           <div className="text-[13px] text-muted">{i18nT('pages.overview.displayTab.zoom_with')} {modKey} + / {modKey} −</div>
@@ -72,7 +78,7 @@ export default function DisplayTab() {
           {family === 'custom' && (
             <button
               className={BTN + ' ' + active(true)}
-              onClick={() => navigate('/settings/display/zoom')}
+              onClick={() => navigate('/settings/display/appearance')}
               title={i18nT('pages.overview.displayTab.custom_font_configure_in_settings')}
             >
               <Pencil className="lucide-inline" /> {i18nT(FONT_FAMILY_LABEL_KEY.custom)}
@@ -95,7 +101,9 @@ export default function DisplayTab() {
         <div className="flex flex-wrap items-center gap-2">
           {allThemes.map(t => (
             <div key={t.value} className="relative group">
-              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}>
+              <button className={BTN + ' ' + active(colorTheme === t.value)} onClick={() => setColorTheme(t.value)}
+                translate={t.translated ? undefined : 'no'}
+                data-i18n-opaque={t.translated ? undefined : ''}>
                 {t.label}
               </button>
               {t.custom && (

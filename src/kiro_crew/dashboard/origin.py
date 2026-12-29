@@ -30,7 +30,7 @@ import re
 # helpers in ``urls``.
 import socket  # noqa: F401
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 # Re-exported so every name this module owns stays importable from it.
 from kiro_crew.dashboard.urls import (  # noqa: F401
@@ -57,6 +57,7 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     origin_permitted,
     parse_dashboard_url,
     resolve_dashboard_host,
+    served_pod_link_tag,
     should_canonicalize_host,
 )
 from kiro_crew.shared_crew import access
@@ -134,6 +135,36 @@ def is_entry_request(request: web.Request) -> bool:
     return read is not None and read(ENTRY_REQUEST_KEY) is True
 
 
+#: Request key the trusted-front layer sets on a request that arrived on the
+#: trusted-front port (``dashboard.trusted_front``). The front connects from an
+#: address this machine may also use, so that layer also replaces ``request.remote``
+#: with a value that is no address, and every peer-address test reads the request as
+#: remote. A copy of the request reads the socket's peer again but keeps this key, so
+#: the tests that decide "this machine's own user" read it through
+#: :func:`is_trusted_front_request` as well.
+TRUSTED_FRONT_REQUEST_KEY = "auth_trusted_front"
+#: aiohttp app key holding the trusted-front port's gate holder
+#: (``dashboard/trusted_front.py``). Set only when a mode is configured, so its
+#: absence is how the chain knows the feature is off.
+TRUSTED_FRONT_APP_KEY = "trusted_front"
+#: The setting that names the trusted front's mode. The gateway's start reads it
+#: before it imports ``dashboard/trusted_front.py``: unset, empty or ``off`` loads
+#: nothing of the feature.
+TRUSTED_FRONT_MODE_ENV = "KIROCREW_TRUSTED_FRONT_MODE"
+#: The name audit rows file a request admitted on the trusted-front port under.
+TRUSTED_FRONT_AUDIT_LABEL = "trusted-front"
+
+
+def is_trusted_front_request(request: web.Request) -> bool:
+    """Whether *request* arrived on the trusted-front port.
+
+    Decided by the socket the request arrived on, never by a header. Such a request
+    is never direct local and always forwarded.
+    """
+    read = getattr(request, "get", None)
+    return read is not None and read(TRUSTED_FRONT_REQUEST_KEY) is True
+
+
 def is_direct_local_request(request: web.Request) -> bool:
     """Return ``True`` only for a request made directly from this machine.
 
@@ -146,7 +177,8 @@ def is_direct_local_request(request: web.Request) -> bool:
     headers ⇒ direct local. Anything else is treated as remote (fail-closed
     for the secret-reveal and config-write gates). A request the SSM listener
     admitted is never direct local (:func:`is_ssm_request`), nor is one that
-    arrived on the entry port (:func:`is_entry_request`).
+    arrived on the entry port (:func:`is_entry_request`) or on the trusted-front
+    port (:func:`is_trusted_front_request`).
 
     Known limits: an SSH port-forward (``ssh -L``), socat relay, or a proxy
     that strips all forwarding headers is indistinguishable from a local
@@ -159,11 +191,30 @@ def is_direct_local_request(request: web.Request) -> bool:
     headers. Hosted/multi-user deployments should force read-only via a
     server-side policy regardless of request origin.
     """
-    if is_ssm_request(request) or is_entry_request(request):
+    if is_ssm_request(request) or is_entry_request(request) or is_trusted_front_request(request):
         return False
     if not is_loopback(request.remote or ""):
         return False
     return not any(h in request.headers for h in _PROXY_FORWARD_HEADERS)
+
+
+def names_its_own_port(request: web.Request) -> bool:
+    """Whether *request*'s ``Host`` names the port its TCP connection arrived on.
+
+    A browser writes in ``Host`` the port it connected to (none for HTTP's 80). A relay
+    from another computer to this one (``kirocrew cloud connect``, an ``ssh -L`` from
+    another port) delivers the browser's own port instead, so the two differ. A relay
+    that keeps the port number reads as this machine still, as
+    :func:`is_direct_local_request` documents.
+    """
+    transport = request.transport
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, tuple) or len(sockname) < 2:
+        return False
+    parts = _split_authority(request.headers.get("Host", ""))
+    if parts is None or not parts[0]:
+        return False
+    return (parts[1][1:] or "80") == str(sockname[1])
 
 
 def is_host_forwarded_request(request: web.Request) -> bool:
@@ -187,7 +238,7 @@ def is_host_forwarded_request(request: web.Request) -> bool:
     For app web origins only. The secret-reveal and config-write gates keep
     :func:`is_direct_local_request`.
     """
-    if is_ssm_request(request) or is_entry_request(request):
+    if is_ssm_request(request) or is_entry_request(request) or is_trusted_front_request(request):
         return False
     if any(h in request.headers for h in _PROXY_FORWARD_HEADERS):
         return False
@@ -239,9 +290,10 @@ def is_proxied_request(request: web.Request) -> bool:
     A request the Kiro relay delivered is proxied by construction: every person
     on the relay reaches this gateway through the one relay client, so it answers
     ``True`` whatever headers the person's client sent. So is a request that arrived
-    on the entry port: every caller behind the proxy presents the proxy's address.
+    on the entry port or the trusted-front port: every caller behind the proxy
+    presents the proxy's address.
     """
-    if is_entry_request(request):
+    if is_entry_request(request) or is_trusted_front_request(request):
         return True
     # Imported here, not at module level: the relay package reads the prefix from
     # ``relay_headers``, which imports aiohttp, and this module is on the slim MCP
@@ -279,7 +331,22 @@ def is_https_request(request: web.Request) -> bool:
     proto = xfp.split(",")[0].strip().lower()
     if proto == "https" and is_loopback(request.remote or ""):
         return True
-    return False
+    # The trusted front terminates TLS the same way, and its peer is no address.
+    return proto == "https" and is_trusted_front_request(request)
+
+
+def caller_origin(request: web.Request) -> str:
+    """The gateway's ``scheme://host[:port]`` as the client that sent *request* reaches it.
+
+    For an address shown to a person. ``https`` when :func:`is_https_request` says so, which
+    alone decides whether a forwarded header counts. A proxy that rewrites ``Host`` to this
+    listener's own loopback address leaves the address that works here, plain HTTP, as it is.
+    """
+    origin = request.url.origin()
+    own = is_loopback(origin.host or "") and names_its_own_port(request)
+    if is_https_request(request) and not own:
+        origin = origin.with_scheme("https")
+    return str(origin)
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +394,14 @@ def request_is_unix_socket(request: web.Request) -> bool:
 #: ``server`` from a handler is a cycle. Same reason ``check_origin`` itself
 #: lives here.
 AUDIT_CLAIMED_KEY = "_kc_audit_claimed"
+
+#: Request key meaning "this response is a refusal its handler counted into a
+#: summary row instead of writing a row for it". Read by both chains'
+#: ``sel_audit_middleware``, which then writes no request row for it either: the
+#: summary row is the record, and one request row per refusal would bring back
+#: the log volume the count removes. Only server code sets it, after the
+#: handler has decided; nothing a client sends can.
+AUDIT_COUNTED_KEY = "_kc_audit_counted"
 
 
 def _split_authority(authority: str) -> tuple[str, str] | None:
@@ -404,6 +479,16 @@ def mark_audit_claimed(request: web.Request) -> None:
     reason, which is the whole point of the guarantee being positional.
     """
     request[AUDIT_CLAIMED_KEY] = True
+
+
+def mark_audit_counted(request: web.Request) -> None:
+    """Declare that this request's refusal is counted in a summary row.
+
+    Call it only where a module writes that summary itself
+    (``app_token_denials``). The request audit then skips its own row for this
+    request; a raised error is still recorded.
+    """
+    request[AUDIT_COUNTED_KEY] = True
 
 
 #: Seconds during which a repeat refusal for the same (reason, origin) pair is
@@ -500,6 +585,122 @@ def _ssm_origins_for(request: web.Request) -> set[str]:
     return ssm_gate.origins(gate.port)
 
 
+def _own_pod_link_tag(request: web.Request, origin: str) -> bool:
+    """Whether *origin* is a tag of the pod link this gateway serves (``urls.served_pod_link_tag``)."""
+    port = request.app.get("served_port") or request.app.get("port")
+    return isinstance(port, int) and served_pod_link_tag(origin, port)
+
+
+class _PeerKeyword(TypedDict, total=False):
+    """The one ``request.clone`` keyword :func:`trusted_front_peer` may pass."""
+
+    remote: str
+
+
+def trusted_front_peer(request: web.Request) -> _PeerKeyword:
+    """``request.clone`` keywords that keep the peer of a request on the trusted-front port.
+
+    aiohttp reads the peer address off the socket again when a request is copied,
+    which for this port is the front's loopback address, so a test of
+    ``request.remote`` alone would take the copy for this machine's own. Every copy
+    made inside the trusted-front layer passes these. Empty for any other request,
+    whose copy is made as before.
+    """
+    if not is_trusted_front_request(request):
+        return {}
+    from kiro_crew.dashboard.trusted_front import TRUSTED_FRONT_REMOTE
+
+    return {"remote": TRUSTED_FRONT_REMOTE}
+
+
+def trusted_front_origins(app: web.Application) -> frozenset[str]:
+    """Every browser origin the trusted front is configured to serve the dashboard on.
+
+    Empty when the feature is off. These are names of this dashboard whichever
+    listener asks and whatever the origin policy says of them, so the managed browser
+    refuses them as it refuses the gateway's own; :func:`_trusted_front_origins_for`
+    says which of them are trusted, and for which requests.
+    """
+    settings = getattr(app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
+    listed = getattr(settings, "listed_origins", ())
+    return frozenset(getattr(settings, "origins", ())) | frozenset(listed)
+
+
+def _trusted_front_origins_for(request: web.Request) -> set[str]:
+    """The configured front origins the origin policy permits, only for a request
+    that arrived on that port.
+
+    Never in the shared ``allowed_origins``, for the reason the SSM origins are not:
+    every listener reads that set, and a front's public origin is trusted only for
+    what the front itself delivered.
+    """
+    if not is_trusted_front_request(request):
+        return set()
+    settings = getattr(request.app.get(TRUSTED_FRONT_APP_KEY), "settings", None)
+    return set(getattr(settings, "origins", ()))
+
+
+def withdraw_trusted_front_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
+    """Withdraw each trusted-front origin ``dashboard_origins`` now refuses.
+
+    It leaves the set the port trusts for ``Host`` and ``Origin`` and stays a name of
+    this dashboard for the managed browser. Asked on the refresher thread and changed
+    on *loop*, as :func:`withdraw_refused_origins` does for the gateway's own. With
+    the feature off nothing is asked and its module is not loaded. A widened policy
+    adds nothing until a restart.
+    """
+    ref = app.get(TRUSTED_FRONT_APP_KEY)
+    current = getattr(getattr(ref, "settings", None), "origins", None)
+    if not current:
+        return
+    refused = {
+        o
+        for o in current
+        if not origin_permitted(o) and not origin_permitted(o, audit_tool="trusted_front_origin")
+    }
+    if not refused:
+        return
+    logger.warning(
+        "trusted-front origins no longer permitted by governance (dashboard_origins), "
+        "withdrawn: %s",
+        ", ".join(sorted(refused)),
+    )
+
+    def _narrow() -> None:
+        from dataclasses import replace
+
+        ref.settings = replace(ref.settings, origins=ref.settings.origins - refused)
+
+    loop.call_soon_threadsafe(_narrow)
+
+
+def trusted_front_host_allowed(request: web.Request) -> bool:
+    """Whether ``Host`` is one the trusted-front port serves *request* under.
+
+    The address the connection arrived on (``localhost`` too when that address is
+    loopback), or the host of a configured front origin. The port in ``Host`` is
+    not compared. A missing or malformed ``Host`` is refused. So no app web origin,
+    relay browser origin or other name the gateway serves is reachable on the port.
+    """
+    parts = _split_authority(request.headers.get("Host", ""))
+    if parts is None or not parts[0]:
+        return False
+    named = _canonical_host(parts[0])
+    for origin in _trusted_front_origins_for(request):
+        canon = _canonical_origin(origin)
+        if canon is not None and canon[1] == named:
+            return True
+    transport = getattr(request, "transport", None)
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, (tuple, list)) or not sockname:
+        return False
+    try:
+        local = ipaddress.ip_address(str(sockname[0]).split("%", 1)[0])
+    except ValueError:
+        return False
+    return named == str(local) or (local.is_loopback and named == "localhost")
+
+
 def check_origin(
     request: web.Request,
     *,
@@ -518,6 +719,11 @@ def check_origin(
     """
     allowed: set[str] = request.app["allowed_origins"]
     allowed = allowed | _ssm_origins_for(request) if "ssm_gate_ref" in request.app else allowed
+    fronted = is_trusted_front_request(request)
+    if fronted:
+        # The front's own origins and nothing else: the gateway's origins are not
+        # served on that port.
+        allowed = _trusted_front_origins_for(request)
     origin = request.headers.get("Origin") or ""
     if not origin and fallback_header:
         origin = request.headers.get(fallback_header, "")
@@ -534,6 +740,9 @@ def check_origin(
         return not require
     origin_base = "/".join(origin.split("/")[:3]) if "://" in origin else ""
     if origin_base in allowed:
+        return True
+    if not fronted and _own_pod_link_tag(request, origin_base):
+        # A pod's own link names the gateway's own port, which is not served here.
         return True
     # Same-origin loopback fallback: allow a loopback Origin when it
     # matches the request's own Host, i.e. a genuine same-origin request. This
@@ -561,7 +770,9 @@ def check_origin(
         exact_only = edition.is_lts() and not is_loopback(canon_host)
         if not exact_only and any(_canonical_origin(a) == canon for a in allowed):
             return True
-        if is_loopback(canon_host):
+        # Not on the trusted-front port: there ``Host`` is what the front sends, so
+        # an ``Origin`` equal to it is no proof of a same-origin page.
+        if is_loopback(canon_host) and not fronted:
             req = _split_authority(request.headers.get("Host", ""))
             if req is not None and req[0]:
                 if (_canonical_host(req[0]), req[1]) == (canon_host, canon_port):
@@ -635,6 +846,9 @@ def check_host(request: web.Request) -> bool:
         # missing/None (unset key, race) or empty. The allowlist is populated at
         # startup before this middleware runs, so this only fires on a bug.
         return False
+    if is_trusted_front_request(request):
+        # That port serves its own address and the front's origins, not this set.
+        return trusted_front_host_allowed(request)
     raw_host = request.headers.get("Host", "")
     if not raw_host:
         # No Host header: positively confirm a loopback origin (local IPC) rather
@@ -655,7 +869,8 @@ def check_host(request: web.Request) -> bool:
     if not host:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
-    return host in allowed
+    # A tag of this pod's own link names its port too.
+    return host in allowed or _own_pod_link_tag(request, f"http://{host}{parts[1]}")
 
 
 def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
@@ -683,7 +898,9 @@ def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLo
         served = app.get("served_port")
         if served and served != app["port"]:
             floor |= origin_floor(served, tailnet_origin, https_port)
-        return floor | {dashboard_origin(url) for url in access.tailnet_direct().urls}
+        # The bound listeners' origins, not the shown links: the plain MagicDNS link is
+        # not shown while the HTTPS sites run, and its listener still serves.
+        return floor | access.tailnet_direct().origins
 
     allowed: set[str] = app["allowed_origins"]
     refused = {
@@ -701,6 +918,7 @@ def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLo
         # before it records the host, so the read above can trail the set.
         loop.call_soon_threadsafe(lambda: allowed.difference_update(refused - kept()))
     _withdraw_ssm_origins(app, loop)
+    withdraw_trusted_front_origins(app, loop)
 
 
 def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
@@ -752,7 +970,7 @@ def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop)
 # directive 'frame-ancestors' does not support the source expression" and the entry
 # is dropped (verified in Chrome 152) — so there is no valid spelling for an
 # IPv6-loopback ancestor and emitting one only adds console noise.
-_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$")
+_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?\Z")
 
 
 def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
@@ -786,6 +1004,10 @@ def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
     """
     origins = ["'self'"]
     for candidate in extra:
-        if candidate and _FRAME_ANCESTOR_ORIGIN_RE.match(candidate) and candidate not in origins:
+        if (
+            candidate
+            and _FRAME_ANCESTOR_ORIGIN_RE.fullmatch(candidate)
+            and candidate not in origins
+        ):
             origins.append(candidate)
     return " ".join(origins)

@@ -704,6 +704,20 @@ def test_a_relative_row_is_never_unlinked():
     assert mint._is_reapable_spec("kirocrew-mint-notion-4242-abcdef01.json") is False
 
 
+def test_a_trailing_newline_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
+    # On POSIX a newline is a valid filename byte, so is_link_or_junction
+    # returns False and only _MINT_NAME_RE governs the trailing-newline check.
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(mint._agent, "kiro_agents_dir_path", lambda: agents_dir)
+    monkeypatch.setattr(mint.platform_compat, "is_link_or_junction", lambda _p: False)
+
+    clean = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json"
+    trailing_nl = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json\n"
+    assert mint._is_reapable_spec(str(clean)) is True
+    assert mint._is_reapable_spec(str(trailing_nl)) is False
+
+
 def test_a_junction_at_a_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
     # A directory JUNCTION is the only directory link an unprivileged Windows
     # writer can plant, and it answers is_symlink() False while is_dir() True, so
@@ -813,6 +827,69 @@ async def test_a_mint_with_no_entry_left_fails_instead_of_reporting_granted(monk
     await mint.start_oauth_mint("notion", "https://example.test/mcp")
     assert mint._mints["notion"]["state"] == "granted"
     mint._mints.pop("notion", None)
+
+
+@pytest.mark.asyncio
+async def test_a_preregistered_provider_that_asks_no_sign_in_is_not_granted(monkeypatch):
+    # Gmail needs an operator-registered OAuth client, so a server that reports
+    # ready without asking for a sign-in (it challenges only at its first tool
+    # call) has granted nothing: Connect must not end on a connected card.
+    from kiro_crew.connections import mint_kas
+
+    class _NoChallenge:
+        def __init__(self, **kwargs):
+            self._pid = 0
+            self.report = McpSessionReport()
+            self.report.record_frame(
+                JsonRpcMessage(
+                    method=METHOD_MCP_SERVER_INITIALIZED, params={"serverName": "gmail"}
+                ),
+                owned=True,
+            )
+
+        async def ensure_ready(self):
+            return None
+
+        def pop_pending_oauth_requests(self):
+            return []
+
+        def mcp_session_report(self):
+            return self.report
+
+        async def wait_for_declared_mcp(self, timeout):
+            return ()
+
+    async def _fake_dispose(holdings):
+        return None
+
+    assert registry.is_preregistered(registry.get_provider("gmail"))
+    monkeypatch.setattr(mint, "_dispose_mint", _fake_dispose)
+    monkeypatch.setattr(mcp_grant, "grant_presence", lambda url: False)
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: _NoChallenge)
+    monkeypatch.setattr(
+        mint, "_write_mint_agent_spec", lambda slug, pinned=None: ("agent", "/tmp/spec.json")
+    )
+    monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
+    monkeypatch.setattr(mint_kas, "kas_connect_entry", lambda slug, pinned=None: None)
+    logged: list[str] = []
+    monkeypatch.setattr(
+        mint,
+        "_log_mint_outcome",
+        lambda slug, outcome, detail: logged.append(f"{outcome} {detail}"),
+    )
+    url = "https://gmailmcp.googleapis.com/mcp/v1"
+    await mint.start_oauth_mint("gmail", url)
+    assert mint._mints["gmail"]["state"] == "failed"
+    assert mint._mints["gmail"]["reason"] == "mint_no_sign_in_request"
+    assert logged == ["error reason=mint_no_sign_in_request"]
+    mint._mints.pop("gmail", None)
+
+    # An owner-added server under the same name keeps the open-endpoint reading.
+    logged.clear()
+    await mint.start_oauth_mint("gmail", url, pinned={"url": url})
+    assert mint._mints["gmail"]["state"] == "granted"
+    assert logged == ["ok url_minted=False"]
+    mint._mints.pop("gmail", None)
 
 
 @pytest.mark.asyncio
@@ -1006,13 +1083,13 @@ async def test_post_refuses_anything_that_is_not_a_shipped_provider(
         await client.close()
 
 
-@pytest.mark.parametrize("slug", ["figma", "sentry"])
+@pytest.mark.parametrize("slug", ["canva", "sentry"])
 @pytest.mark.parametrize("route", ["/api/connections/mint", "/api/connections/test"])
 @pytest.mark.asyncio
 async def test_a_provider_the_gallery_hides_is_never_started(
     monkeypatch: pytest.MonkeyPatch, route: str, slug: str
 ):
-    # figma is vendor-blocked and sentry launch-gated: registry entries the gallery
+    # canva is vendor-blocked and sentry launch-gated: registry entries the gallery
     # never shows, so a stale tab or a hand-built request must not start a sign-in
     # or a Test session for either.
     assert registry.get_provider(slug) is not None

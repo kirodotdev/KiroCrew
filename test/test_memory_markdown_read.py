@@ -65,6 +65,9 @@ def _show_args(**overrides: object) -> argparse.Namespace:
 class _EmptyVectorStore:
     """Stub with exactly the surface ``_memory_cmd`` export uses."""
 
+    def attach_export_facets(self, semantic: list, episodic: list) -> None:
+        """The default store's rows have no facet columns to copy."""
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         pass
 
@@ -1171,6 +1174,23 @@ class TestLiteralFtsQuery:
     def test_a_genuine_miss_is_still_a_miss(self, tmp_path: Path) -> None:
         assert self._indexed(tmp_path).search("zzzznevermentioned") == []
 
+    def test_a_word_inside_an_unspaced_sentence_is_found_in_the_text(self, tmp_path: Path) -> None:
+        """``unicode61`` takes a run of Chinese or Japanese for one word."""
+        ms = _store(tmp_path)
+        ms.init()
+        ms.write_projects(
+            "# Active Projects\n\n- 我们下周要部署新版本\n- 会議は木曜日です\n- done — PROJ-123\n"
+        )
+        ms.rebuild_index()
+        for query in ("部署", "木曜日", "部署 PROJ-123"):
+            assert query.split()[0] in ms.search(query)[0]["snippet"], f"{query!r} found nothing"
+        for query in ("删除", "部署 delete", "PROJ-12", "PROJ-12\u00a0", "— PROJ-12"):
+            assert ms.search(query) == [], f"{query!r} was found"
+        # The piece shown holds the word inside the sentence, not the English one far above it.
+        ms.write_projects(f"# Active Projects\n\n- release {'x' * 200}\n- 我们下周要部署新版本\n")
+        for query in ("release 部署", "部署 release"):
+            assert "部署" in ms.search(query)[0]["snippet"], f"{query!r} shows another line"
+
     def test_a_bare_operator_is_matched_as_a_word_not_parsed(self, tmp_path: Path) -> None:
         """``shipped AND`` is invalid FTS5; as literal tokens it is simply absent."""
         assert self._indexed(tmp_path).search("shipped AND") == []
@@ -1512,9 +1532,16 @@ async def test_member_index_database_failure_rolls_back_and_is_explicit(env, mon
             return original.__exit__(*args)
 
         def execute(self, sql, *args):
+            self._fail_insert(sql)
+            return original.execute(sql, *args)
+
+        def executemany(self, sql, *args):
+            self._fail_insert(sql)
+            return original.executemany(sql, *args)
+
+        def _fail_insert(self, sql):
             if sql.startswith("INSERT INTO memory_fts"):
                 raise sqlite3.OperationalError("injected disk write failure")
-            return original.execute(sql, *args)
 
     with monkeypatch.context() as database_guard:
         database_guard.setattr(store, "_db", FailingInsert())
@@ -1549,7 +1576,12 @@ async def test_member_index_readers_keep_previous_index_until_commit(env, monkey
             return original.__exit__(*args)
 
         def execute(self, sql, *args):
-            result = original.execute(sql, *args)
+            return self._observe(sql, original.execute(sql, *args))
+
+        def executemany(self, sql, *args):
+            return self._observe(sql, original.executemany(sql, *args))
+
+        def _observe(self, sql, result):
             if sql.startswith("INSERT INTO memory_fts"):
                 checked.append(sql)
                 assert reader.search_memory("sentinel") == previous

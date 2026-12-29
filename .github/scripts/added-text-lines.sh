@@ -35,7 +35,10 @@ while IFS= read -r -d '' path; do
   if [ "$(git cat-file -t "$blob" 2>/dev/null)" != blob ]; then
     continue
   fi
-  nul_bytes=$(git cat-file blob "$blob" | head -c "$first_few_bytes" | tr -cd '\000' | wc -c) || true
+  # macOS's tr reads its input as the locale's charset and stops at the first
+  # byte that is not valid in it, such as a PNG's leading 0x89, so the NUL
+  # count is read in the C locale, where every byte is a character.
+  nul_bytes=$(git cat-file blob "$blob" | head -c "$first_few_bytes" | LC_ALL=C tr -cd '\000' | wc -c) || true
   if [ "${nul_bytes// /}" != 0 ]; then
     pathspecs+=(":(exclude,literal)$path")
   fi

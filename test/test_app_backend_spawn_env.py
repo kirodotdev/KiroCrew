@@ -12,7 +12,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
@@ -62,13 +61,21 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        result = bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        result = bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert "evil-app" not in result
         assert "evil-app" not in started
 
-    def test_builtin_still_boots_under_require_signature(self, tmp_path, app_env, monkeypatch):
+    @pytest.mark.parametrize("ships", [True, False])
+    def test_builtin_still_boots_under_require_signature(
+        self, tmp_path, app_env, monkeypatch, ships
+    ):
+        """One whose copy ships here; an install record that says so is not enough."""
         bmod, started = self._boot_env(monkeypatch)
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root",
+            lambda _name: tmp_path if ships else None,
+        )
         (app_env / "app_admission.json").write_text(
             json.dumps(
                 {
@@ -87,15 +94,10 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        monkeypatch.setattr(
-            bmod,
-            "_read_installed",
-            lambda _name: SimpleNamespace(origin="builtin"),
-        )
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         # Builtin is exempt from the gate — start_app_backend was invoked for it.
-        assert "core-builtin" in started
+        assert ("core-builtin" in started) is ships
 
     def test_backends_spawn_in_one_wave_with_the_bound_port_set(
         self, tmp_path, app_env, monkeypatch
@@ -127,8 +129,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             },
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert sorted(started) == ["dev-fleet", "md-notebook"]
         assert seen_port["dev-fleet"] == "5476"
         assert not hasattr(bmod, "start_deferred_app_backends")
@@ -150,11 +152,11 @@ class TestBootAdmissionRevet:
             }
             for name in ("dev-fleet", "md-notebook")
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
         monkeypatch.setattr(
             bmod, "_app_enabled_state", lambda name: True if name == "md-notebook" else state
         )
-        bmod.start_enabled_app_backends()
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert started == ["md-notebook"]
 
     def test_a_disabled_builtin_app_is_not_spawned(self, tmp_path, app_env, monkeypatch):
@@ -167,8 +169,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert started == []
 
     def test_spawn_exception_isolated_and_boot_continues(self, tmp_path, app_env, monkeypatch):
@@ -209,9 +211,9 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             },
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
         # Must not raise despite boom-app's spawn raising.
-        result = bmod.start_enabled_app_backends()
+        result = bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         # boom-app was skipped; ok-app still got its spawn attempt.
         assert "boom-app" not in started
         assert "ok-app" in started
@@ -238,34 +240,20 @@ def test_devfleet_repo_survives_the_app_backend_env_allowlist(monkeypatch):
     # The generic allowlist does NOT carry it — that is the trap this guards.
     assert "KIROCREW_DEVFLEET_REPO" not in minimal_env()
 
-    # The app's host grants must therefore name it, and apps/backend.py must forward
-    # what they name (the mechanism that also carries the KIROCREW_DEVFLEET_BIN_*
-    # trusted-binary overrides).
-    from kiro_crew.apps import builtin_host_grants
+    # The app's pin row must therefore name it, and apps/backend.py must forward
+    # what it names (the mechanism that also carries the KIROCREW_DEVFLEET_BIN_*
+    # trusted-binary overrides). The row's grants apply to a record adopted under
+    # pin trust.
+    from kiro_crew.apps import builtin_adoption_gate, builtin_host_grants
 
+    monkeypatch.setattr(
+        builtin_adoption_gate, "adopted_under_pin_trust", lambda name: name == "dev-fleet"
+    )
     assert "KIROCREW_DEVFLEET_REPO" in builtin_host_grants.backend_env_names()
     body = Path(bmod.__file__).read_text(encoding="utf-8")
     assert (
         "_host_grants.backend_env_names()" in body
     ), "the KIROCREW_DEVFLEET_REPO override no longer reaches app backends"
-
-
-def test_devfleet_repo_env_wins_repo_discovery(monkeypatch, tmp_path):
-    """dev-fleet honors the forwarded override ahead of every other hint."""
-    from kiro_crew.apps.builtins.dev_fleet import server as dfmod
-
-    proj = tmp_path / "proj"
-    (proj / ".git").mkdir(parents=True)
-    (proj / "src" / "kiro_crew").mkdir(parents=True)
-    (proj / "pyproject.toml").write_text("[project]\nname = 'kiro-crew'\n")
-    monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/checkouts/kirocrew")
-    monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(proj))
-    assert dfmod._default_main_repo() == "/opt/checkouts/kirocrew"
-
-    # Without the override the chain falls through to PROJECT_DIR, which is
-    # adopted only because it carries the Kiro Crew checkout markers.
-    monkeypatch.delenv("KIROCREW_DEVFLEET_REPO")
-    assert dfmod._default_main_repo() == str(proj)
 
 
 class TestGatewayOriginInjection:
@@ -278,6 +266,96 @@ class TestGatewayOriginInjection:
     """
 
     _SECRET = "test-app-secret-0123456789abcdef"
+
+    @pytest.fixture(autouse=True)
+    def _owner_marker(self, _floor_monkeypatch):
+        """An installed, enabled app holds the owner-enable marker the app token needs."""
+        _floor_monkeypatch.setattr(
+            "kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True
+        )
+
+    def test_an_app_without_the_owner_marker_gets_the_origin_and_proof_but_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """No marker: the origin and proof stay as on main, only the audit route is off.
+
+        An app outside this repository reads the gateway's port from the origin and signs in
+        with the gateway's local secret, which needs no app token. The audit route and the
+        key mask need the app token, so they rest on ``KIROCREW_SEL_ROUTE`` alone.
+        """
+        import hashlib
+        import hmac
+
+        monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: False)
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env is not None, "the spawn never reached the Popen boundary"
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert (
+            env["KIROCREW_GATEWAY_ORIGIN_PROOF"]
+            == hmac.new(self._SECRET.encode(), b"http://127.0.0.1:8123", hashlib.sha256).hexdigest()
+        )
+        assert env["KIROCREW_PROXY_SECRET"] == self._SECRET
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_an_app_with_a_local_owner_subject_name_gets_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """The token mint refuses ``local-app`` and ``local-startup``: a route would 403 every row.
+
+        Those names are reserved now, so a test app stands in for one installed before.
+        """
+        monkeypatch.setattr("kiro_crew.shared_crew.owner.LOCAL_BOOTSTRAP_SUBJECTS", ("origin-app",))
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert env["KIROCREW_PROXY_SECRET"] == self._SECRET
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_an_app_named_like_a_shared_route_gets_no_audit_route(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """The scope check refuses ``/api/apps/<name>/_sel`` to an app named like a shared route.
+
+        The list is the scope check's own (``RESERVED_APP_PATH_SEGMENTS``), so the test names
+        its app in that list instead of installing one of the reserved names.
+        """
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_app_scope.RESERVED_APP_PATH_SEGMENTS",
+            frozenset({"origin-app"}),
+        )
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert "KIROCREW_SEL_ROUTE" not in env
+
+    def test_the_audit_route_signal_needs_the_marker_the_origin_and_the_secret(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        """One signal, set only when all three are there, and never inherited."""
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")  # a gateway env must not leak into a spawn
+        name = self._install_backend_app(tmp_path)
+        self._write_secret(name)
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_SEL_ROUTE"] == "1"  # marker + origin + secret
+        monkeypatch.delenv("KIROCREW_BOUND_PORT")
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert "KIROCREW_GATEWAY_ORIGIN" not in env
+        assert "KIROCREW_SEL_ROUTE" not in env  # no origin
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
+        from kiro_crew.apps import protected_app_state
+
+        protected_app_state.secret_path(name).unlink()
+        _result, env = self._capture_child_env(monkeypatch, name)
+        assert env["KIROCREW_GATEWAY_ORIGIN"] == "http://127.0.0.1:8123"
+        assert "KIROCREW_SEL_ROUTE" not in env  # no secret
 
     def _install_backend_app(self, tmp_path, name="origin-app"):
         src = _make_app_with_backend(tmp_path, name=name)

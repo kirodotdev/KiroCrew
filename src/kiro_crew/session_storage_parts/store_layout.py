@@ -77,7 +77,7 @@ MUTATION_LOCK_NAME = "session-storage.lock"
 # sanitized session key, so word characters, dot and dash). Both are joined onto
 # a directory, so a separator or a parent reference would address a file outside
 # the stores; the shape is enforced rather than trusted.
-_UNIT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$")
+_UNIT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}\Z")
 
 # The two files a kiro-cli session is made of: metadata and event log. The
 # metadata file is also kiro-cli's index entry, so moving it is what makes the
@@ -249,7 +249,7 @@ def _crew_archive_dir() -> Path:
 
 def _validate_unit_id(uid: str) -> str:
     """Return *uid* unchanged, or raise if it could address a file outside the stores."""
-    if not _UNIT_ID_RE.match(uid):
+    if not _UNIT_ID_RE.fullmatch(uid):
         raise SessionStorageError(f"not a valid session id: {uid!r}")
     return uid
 

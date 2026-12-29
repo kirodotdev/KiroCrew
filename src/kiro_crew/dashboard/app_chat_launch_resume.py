@@ -57,11 +57,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from kiro_crew.session_line_delete import delete_own_metadata_line
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -467,7 +468,7 @@ async def _roll_back(state: Any, pending: _Resume, slot: Any) -> None:
                 return
         try:
             await asyncio.to_thread(
-                _delete_own_line,
+                delete_own_metadata_line,
                 log,
                 history_key,
                 lambda meta: _is_this_creates_line(meta, slot, pending.app),
@@ -477,30 +478,6 @@ async def _roll_back(state: Any, pending: _Resume, slot: Any) -> None:
                 "app %s: a withdrawn chat's record line could not be removed", pending.app
             )
         await _put_back(pending)
-
-
-#: How many times the rollback deletes a record line the platform refused to remove.
-_DELETE_ATTEMPTS = 3
-#: Seconds between those attempts (a Windows sharing violation ends with the other handle).
-_DELETE_RETRY_SECS = 0.25
-
-
-def _delete_own_line(log: Any, history_key: str, guard: Any) -> bool:
-    """Delete the create's lone record line, again while a refused delete left it so. Blocking.
-
-    ``delete_if_metadata_only`` answers False both for a file it must keep and for an
-    unlink the platform refused; only the second leaves the file still the one line
-    *guard* accepts, so only that is tried again, at most :data:`_DELETE_ATTEMPTS` times.
-    """
-    for attempt in range(_DELETE_ATTEMPTS):
-        if log.delete_if_metadata_only(history_key, guard):
-            return True
-        meta, readable = log.get_metadata_status(history_key)
-        still_ours = log.has_log(history_key) and readable and guard(meta)
-        if not still_ours or log.has_messages(history_key) or attempt + 1 == _DELETE_ATTEMPTS:
-            return False
-        time.sleep(_DELETE_RETRY_SECS)
-    return False
 
 
 __all__ = [

@@ -32,6 +32,7 @@ vi.mock('../store/chatSlice', async () => {
 })
 
 // Stub settings panels (heavy, not under test)
+vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/NotificationsPanel', () => ({ NotificationsPanel: () => <div data-testid="notifications-panel" /> }))
@@ -280,14 +281,23 @@ describe('EmbedSettingsPage', () => {
 
   it('renders the tab buttons (no Provider tab — KiroACP is the only provider)', () => {
     wrap(<EmbedSettingsPage />)
+    expect(screen.getByText('General')).toBeTruthy()
     expect(screen.getByText('Display')).toBeTruthy()
     expect(screen.getByText('Chat')).toBeTruthy()
     expect(screen.getByText('Notifications')).toBeTruthy()
     expect(screen.queryByText('Provider')).toBeNull()
   })
 
-  it('shows DisplayPanel by default', () => {
+  // General is first, as in the full settings rail: it holds the language
+  // picker and the Controls rows, which no other embedded tab shows.
+  it('shows General by default', () => {
     wrap(<EmbedSettingsPage />)
+    expect(screen.getByTestId('general-panel')).toBeTruthy()
+  })
+
+  it('switches to Display panel on tab press', () => {
+    wrap(<EmbedSettingsPage />)
+    pressMouse(screen.getByRole('tab', { name: 'Display' }))
     expect(screen.getByTestId('display-panel')).toBeTruthy()
   })
 
@@ -304,27 +314,27 @@ describe('EmbedSettingsPage', () => {
     wrap(<EmbedSettingsPage />)
     const list = screen.getByRole('tablist', { name: 'Settings' })
     const tabs = within(list).getAllByRole('tab')
-    expect(tabs.map(t => t.textContent)).toEqual(['Display', 'Chat', 'Notifications'])
-    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false'])
+    expect(tabs.map(t => t.textContent)).toEqual(['General', 'Display', 'Chat', 'Notifications'])
+    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false'])
     // The selected tab names the panel it controls, and that panel exists.
     const panelId = tabs[0].getAttribute('aria-controls')
     expect(panelId).toBeTruthy()
     const panel = document.getElementById(panelId!)
     expect(panel?.getAttribute('role')).toBe('tabpanel')
-    expect(panel?.contains(screen.getByTestId('display-panel'))).toBe(true)
+    expect(panel?.contains(screen.getByTestId('general-panel'))).toBe(true)
   })
 
   it('moves the selection with the arrow keys', async () => {
     wrap(<EmbedSettingsPage />)
+    const general = screen.getByRole('tab', { name: 'General' })
+    act(() => { general.focus() })
+    fireEvent.keyDown(general, { key: 'ArrowRight' })
     const display = screen.getByRole('tab', { name: 'Display' })
-    act(() => { display.focus() })
-    fireEvent.keyDown(display, { key: 'ArrowRight' })
-    const chat = screen.getByRole('tab', { name: 'Chat' })
     // Radix moves roving focus on the next task, then selects on focus.
-    await waitFor(() => expect(document.activeElement).toBe(chat))
-    expect(chat.getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByTestId('chat-panel')).toBeTruthy()
-    expect(screen.queryByTestId('display-panel')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(display))
+    expect(display.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('display-panel')).toBeTruthy()
+    expect(screen.queryByTestId('general-panel')).toBeNull()
   })
 
   it('back button navigates to active chat when slot exists', () => {

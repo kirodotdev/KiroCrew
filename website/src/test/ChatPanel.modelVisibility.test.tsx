@@ -33,6 +33,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { createTestStore } from './helpers'
 
 type DashboardConfigMock = {
@@ -87,7 +88,7 @@ function mount(sub = 'models') {
   return Object.assign(render(
     <MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}>
     <Provider store={createTestStore()}>
-      <QueryClientProvider client={client}><ChatPanel /></QueryClientProvider>
+      <QueryClientProvider client={client}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider>
     </Provider>
     </MemoryRouter>,
   ), { client })

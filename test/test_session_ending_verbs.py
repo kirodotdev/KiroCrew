@@ -14,6 +14,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     _mock_provider_factory,
     _raw_sid,
@@ -346,9 +347,9 @@ class TestResetWithPid:
         # Await points allow unrelated liveness probes in this process. Keep
         # every mocked probe successful instead of consuming a finite list.
         with (
-            patch("os.kill", return_value=None),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpgid", return_value=12345),
+            patch_on_this_thread("os.kill", return_value=None),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpgid", return_value=12345),
             patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
             patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
         ):
@@ -830,6 +831,21 @@ class TestReplaySuppression:
             "one-shot: a later cold start (idle expiry, gateway restart) must "
             "re-anchor rather than stay silently amnesiac"
         )
+
+    @pytest.mark.parametrize("replay", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_reset_that_replays_nothing_forgets_an_idle_trims_owed_seed(self, cfg, replay):
+        """The suppression is in memory; the seed's copy is on disk and must go with it."""
+        from kiro_crew.session_map import CONTEXT_CAP_SEED_FLAG
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("k1")
+        mgr.release("k1")
+        mgr._session_map.set_flag("k1", CONTEXT_CAP_SEED_FLAG, True)
+
+        await mgr.discard_conversation("k1", replay=replay)
+
+        assert mgr._session_map.get_flag("k1", CONTEXT_CAP_SEED_FLAG) is replay
 
     @pytest.mark.asyncio
     async def test_a_later_replay_true_reset_clears_a_pending_suppression(self, cfg):

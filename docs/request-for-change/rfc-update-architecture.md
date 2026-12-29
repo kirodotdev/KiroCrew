@@ -542,7 +542,9 @@ capability check it never had.
   (`KIROCREW_DESKTOP_GATEWAY` unset) has no electron-updater running, so its
   gateway reads the same feed, verifies the same signed installer against the
   publisher the app pins, and hands it to a helper at a restart or stop a person
-  causes. An app-hosted gateway keeps deferring.
+  causes, or at the overnight update's one restart (decision entry
+  `2026-12-13-a-headless-windows-desktop-install-updates-overnight.md`). An
+  app-hosted gateway keeps deferring.
 - **wheel** — new. Resolve the channel feed, **verify the wheel's signed build
   provenance against a trust root pinned in the client** (not merely its
   checksum), then perform the pipx replacement **from an external helper

@@ -106,6 +106,38 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
     assert _resolved([clean_leaf, "src/kiro_crew/agent.py"]) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "printed"),
+    [
+        ("test/test_cr\rname.py", '"test/test_cr\\rname.py"'),
+        ("test/test_nl\nname.py", '"test/test_nl\\nname.py"'),
+        ("scripts/tab\tname.py", '"scripts/tab\\tname.py"'),
+        (".github/workflows/cr\r.yml", '".github/workflows/cr\\r.yml"'),
+        ("scripts/plain name.py", "scripts/plain name.py"),
+    ],
+)
+def test_a_name_in_the_verdict_is_one_line_of_output(path: str, printed: str) -> None:
+    """A control character in a changed name is printed C-quoted, as git quotes it, so a
+    CR cannot send the cursor back over the name; any other name is printed as it is."""
+    reason = _reason([path])
+    assert printed in reason, reason
+    assert not any(ord(c) < 0x20 for c in reason), repr(reason)
+
+
+def test_plan_prints_a_name_holding_a_cr_quoted() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--plan", "--files", "test/test_cr\rname.py"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == mod.NOT_ELIGIBLE, proc.stderr
+    # Windows text-mode stdout ends each line with CRLF; only a CR inside a name is a defect.
+    stdout = proc.stdout.replace(b"\r\n", b"\n")
+    assert b'"test/test_cr\\rname.py"' in stdout, stdout
+    assert b"\r" not in stdout, stdout
+
+
 # ── shared test input is never a leaf ─────────────────────────────────────────
 
 
@@ -125,6 +157,19 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
 )
 def test_shared_test_input_escalates(path: str) -> None:
     assert _resolved([path]) is None, f"{path} is shared input and must escalate"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids a newline in a file name")
+def test_a_name_ending_in_a_newline_is_not_a_leaf(tmp_path: Path) -> None:
+    """Such a name, taken as a leaf, reaches the one-path-per-line targets list."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    gate = "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n"
+    test_dir.joinpath("test_gate.py").write_text(gate, encoding="utf-8")
+    test_dir.joinpath("test_x.py\n").write_text("", encoding="utf-8")
+    resolved, reason = mod.classify({"test/test_x.py\n": "M"}, tmp_path)
+    assert resolved is None, reason
+    assert reason.startswith('full suite: "test/test_x.py\\n" is shared test input'), reason
 
 
 def test_every_named_shared_helper_still_exists() -> None:

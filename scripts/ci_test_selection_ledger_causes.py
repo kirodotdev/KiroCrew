@@ -348,13 +348,14 @@ def retried_notes(rows: Iterable[Row], repo: str) -> list[Row]:
     """A `retried` note for each of `rows`, the `retries.jsonl` rows that passed their retry.
 
     Only a row of a branch of `repo` gives one, not a fork's, and only when its node id
-    names a test path.
+    names a test path. A Linux shard's row gives none: a note clears a Windows failure,
+    and a Linux pass says nothing of Windows.
     """
     notes = []
     for one in rows:
         branch = one.get("branch")
         owner, _, name = branch.partition(":") if isinstance(branch, str) else ("", "", "")
-        if owner != repo:
+        if owner != repo or str(one.get("shard") or "").startswith("linux-"):
             continue
         note = {
             "kind": "retried",

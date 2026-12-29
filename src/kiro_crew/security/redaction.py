@@ -31,7 +31,7 @@ import re
 import secrets
 import sys as _sys
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.credential_patterns import (  # noqa: F401
     _HTML_REF_AMP,
@@ -155,13 +155,16 @@ _TOKEN_PARAM_EXEMPT_SUSPENDED: contextvars.ContextVar[bool] = contextvars.Contex
     "token_param_exempt_suspended", default=False
 )
 
-# Set while a stream redacts (``text_redaction.StreamRedactor``). The plan reads a
-# stream's windows as written and without default-ignorable characters only: the
-# control-code readings are for a whole text, and what a stream holds back is not
-# computed from them.
-_STREAM_WINDOW: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "credential_plan_stream_window", default=False
-)
+#: The readers of control codes: a terminal, a renderer that knows only the marked codes,
+#: and a page. The plan and a stream's hold (``compat.stream_read``) read with each.
+_CONTROL_READERS = (_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE)
+
+
+def _fold_readers() -> tuple[Callable[[str], tuple], ...]:
+    """The plan's other readings of a text, as functions (``redaction_structured.readings``)."""
+    from kiro_crew.security.redaction_structured import readings
+
+    return readings.nfkc_reading, readings.joined_reading
 
 
 def _token_param_exempt_prefixes() -> tuple[str, ...]:
@@ -522,6 +525,29 @@ def redact_credentials_with_records(
     return _splice(text, spans), warnings, matches
 
 
+#: The longest whole text also read as its JSON strings decode on an event loop: many
+#: callers redact there while the gateway's loop waits, and that reading costs several
+#: times the one as written. Off a loop it has no bound.
+_DECODED_TEXT_MAX = 256 * 1024
+
+
+def reads_as_written_here(text: object) -> bool:
+    """Whether the credential plan reads *text* as written only on this thread, as main
+    reads it: a whole text longer than :data:`_DECODED_TEXT_MAX` on an event loop. A
+    stream's window (``_TOKEN_PARAM_EXEMPT_SUSPENDED``) is not: the windows of one value
+    must be read alike, however long each is. A cache of the plan's answers keys on this,
+    so an answer made on one side of a loop is not served on the other."""
+    if not isinstance(text, str) or len(text) <= _DECODED_TEXT_MAX:
+        return False
+    # Lazy: the detectors' seam imports this module's tags.
+    from kiro_crew.atomic_write import on_event_loop
+    from kiro_crew.security.redaction_structured import readings
+
+    return (
+        readings.JSON_READING.get() and not _TOKEN_PARAM_EXEMPT_SUSPENDED.get() and on_event_loop()
+    )
+
+
 def _credential_redaction_plan(
     text: str,
     *,
@@ -542,12 +568,19 @@ def _credential_redaction_plan(
     (:func:`_exempt_token_values`). Every span is positioned against the IMMUTABLE
     input and the string is rewritten exactly once at the end.
 
-    The text is read as written and, where it holds them, without what a reader does
-    not see: its default-ignorable characters, and its terminal control codes as each
-    of three readers takes them (:mod:`kiro_crew.terminal_safe`). A value found in one
-    of those readings is mapped back onto the input, so its span covers the characters
-    read past inside it and nothing outside it. A stream's window (``_STREAM_WINDOW``)
-    gets no control-code reading.
+    The text is read as written and, where it holds them, without what a reader does not see: its
+    default-ignorable characters, and its terminal control codes as each of three readers takes
+    them (:mod:`kiro_crew.terminal_safe`). A value found in one of those readings is mapped back
+    onto the input, so its span covers the characters read past inside it and nothing outside it.
+    A stream's window is read with its look-behind as one text, before its look-ahead; in the
+    code readings, when the window or its look-behind holds a control character.
+    A whole text longer than :data:`_DECODED_TEXT_MAX` is not also read as its JSON strings
+    decode (:func:`~kiro_crew.security.redaction_structured.readings.escapes_as_written`) on
+    an event loop: in a thread where ``asyncio.get_running_loop()`` does not raise
+    (:func:`kiro_crew.atomic_write.on_event_loop`), so a plain function a coroutine calls is
+    on it, and so is a worker thread that runs a loop of its own; a thread pool's worker
+    (``asyncio.to_thread``, ``run_in_executor``) is not. Off a loop it is, and a stream's
+    window is, at any length.
 
     Unconditional on every surface EXCEPT inside an explicit
     ``redaction_switch.owner_view()`` scope, or an output seam opened while the
@@ -559,8 +592,13 @@ def _credential_redaction_plan(
         return [], [], {}
 
     # Lazy: the detectors' seam imports this module's tags.
-    from kiro_crew.security.redaction_structured import compat
+    from kiro_crew.security.redaction_structured import compat, readings
 
+    if reads_as_written_here(text):
+        with readings.escapes_as_written():
+            return _credential_redaction_plan(
+                text, defer_token_param=defer_token_param, token_param_prefixes=token_param_prefixes
+            )
     plan = compat.credential_plan(text, defer_token_param, token_param_prefixes)
     if not isinstance(text, str):
         return plan
@@ -573,8 +611,16 @@ def _credential_redaction_plan(
     ignorable = not (text.isascii() and context.isascii() and ahead.isascii()) and bool(
         _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
     )
-    controls = not _STREAM_WINDOW.get() and _holds_control(text)
-    if not ignorable and not kept and not controls:
+    controls = _holds_control(text) or _holds_control(context)
+    readers: list[Any] = list(_CONTROL_READERS) if controls else []
+    if not (text.isascii() and context.isascii() and ahead.isascii()):
+        readers.append(_fold_readers()[0])
+    # shortcut: the readings do not compose. A credential that is both spelled in
+    # compatibility-form characters and broken across lines is read by neither; compose
+    # the join over the folded view when the fold reads runs shorter than 40 characters.
+    if "eyJ" in context + text + ahead:
+        readers.append(_fold_readers()[1])
+    if not ignorable and not kept and not readers:
         return plan
     unavailable = [(0, len(text), REDACTION_UNAVAILABLE_TAG)]
     view_context, view, view_armour_from = (
@@ -596,19 +642,31 @@ def _credential_redaction_plan(
             if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
                 return unavailable, view_plan[1], view_plan[2]
             plan = _with_view_plan(text, plan, view_plan)
-    if controls:
+    if readers:
         # Control codes are read past as each reader takes them: a terminal, a renderer
         # that knows only the marked codes, and a page. A printable character can
-        # belong to a control code for one reader and to the text for another.
-        seen = {text}
-        for reader in (_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE):
-            reading = _control_reading(reader, text)
-            if not reading.view or reading.view in seen:
+        # belong to a control code for one reader and to the text for another. The NFKC
+        # and joined readings (``_fold_readers``) run the same way.
+        # A stream's window is read between its context and look-ahead in the same reading.
+        seen = {(context, text)}
+        for reader in readers:
+            try:
+                view_context, reading, view_armour_from, view_ahead = _control_view(
+                    reader, context, text, armour_from, ahead
+                )
+            except Exception as exc:
+                return compat._fail_closed(text, exc)
+            for start, end in reading.unexamined:
+                # Only the stretch the reader did not read is replaced.
+                stop = compat._fail_closed(text, ValueError(), start, end)
+                plan = _with_view_plan(text, plan, stop, lambda offset: offset)
+            if not reading.view or (view_context, reading.view) in seen:
                 continue
-            seen.add(reading.view)
-            view_plan = compat.credential_plan(
-                reading.view, defer_token_param, token_param_prefixes
-            )
+            seen.add((view_context, reading.view))
+            with compat.look_behind(view_context, reading.view, view_armour_from, view_ahead):
+                view_plan = compat.credential_plan(
+                    reading.view, defer_token_param, token_param_prefixes
+                )
             if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
                 return unavailable, view_plan[1], view_plan[2]
             # A reading that finds nothing adds nothing.
@@ -628,6 +686,33 @@ def _ignorable_view(context: str, text: str, armour_from: int) -> tuple[str, str
         at = max(0, len(context) + armour_from)
         armour_from = len(_IGNORABLE_RE.sub("", (context + text)[:at])) - len(view_context)
     return view_context, _IGNORABLE_RE.sub("", text), armour_from
+
+
+def _control_view(
+    reader: Any, context: str, text: str, armour_from: int, ahead: str = ""
+) -> tuple[str, _ControlReading, int, str]:
+    """``(context, reading of text, armour_from, ahead)`` in *reader*'s reading of a
+    look-behind, *text* and a look-ahead read as one text, so a code that starts in the
+    look-behind or runs on into the look-ahead is read whole.
+
+    ``armour_from`` moves as in :func:`_ignorable_view`.
+    """
+    whole, n = _control_reading(reader, context + text + ahead), len(context)
+    k = bisect.bisect_left(range(len(whole.view)), n, key=whole.to_text)
+    j = bisect.bisect_left(range(len(whole.view)), n + len(text), key=whole.to_text)
+    if armour_from:
+        at = max(0, n + armour_from)
+        armour_from = bisect.bisect_left(range(len(whole.view)), at, key=whole.to_text) - k
+    struck = {end - n: start - n for end, start in whole.struck.items() if start >= n}
+    stop = tuple(
+        (max(0, a - n), min(len(text), b - n))
+        for a, b in whole.unexamined
+        if a < n + len(text) and b > n
+    )
+    reading = _ControlReading(
+        whole.view[k:j], lambda offset: whole.to_text(k + offset) - n, struck, stop
+    )
+    return whole.view[:k], reading, armour_from, whole.view[j:]
 
 
 def _view_to_text(text: str) -> Callable[[int], int]:
@@ -667,11 +752,15 @@ class _ControlReading(NamedTuple):
     view: str
     to_text: Callable[[int], int]
     struck: dict[int, int]
+    #: The ``(start, end)`` of each stretch of the text the reader did not read.
+    unexamined: tuple[tuple[int, int], ...] = ()
 
 
-def _control_reading(reader: re.Pattern[str], text: str) -> _ControlReading:
+def _control_reading(reader: Any, text: str) -> _ControlReading:
     """*reader*'s view of *text*: the view, the offset map and the struck pairs all come
     from the same matches, read once."""
+    if callable(reader):
+        return _ControlReading(*reader(text))
     parts, runs, struck, at = [], [], {}, 0
     for run in reader.finditer(text):
         parts.append(text[at : run.start()])
@@ -934,6 +1023,8 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.security.redaction_entropy import (  # noqa: F401
         _B64_CHUNK_RE,
+        _B64_WRAP_LINE_RE,
+        _B64URL_WRAP_LINE_RE,
         _BARE_SECRET_RUN_RE,
         _ENTROPY_TERMS_KEY_LEN,
         _EXCHANGE_GUID_DASHES,
@@ -987,9 +1078,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _outlook_item_id,
         _outlook_web_link_item,
         _outlook_web_link_tail,
+        _reads_as_fixed_credential,
         _shannon_entropy,
         _text_contains_bare_secret,
         _vowel_ratio,
+        _wrapped_b64_blocks,
+        _wrapped_b64_credential,
+        _wrapped_b64_runs,
     )
     from kiro_crew.security.redaction_patterns import (  # noqa: F401
         _ARN_ACCOUNT_ID_12_DIGITS_RE,

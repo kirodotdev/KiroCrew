@@ -133,6 +133,9 @@ async def parallel(thunks: Sequence[Thunk], *, limit: Optional[int] = None) -> l
     concurrency via a semaphore (the runner passes its run-global cap).
     """
     if not thunks:
+        # A script imports nothing, so it can only give the loop a turn inside a
+        # ctx call: an answer with nothing to run still takes one.
+        await asyncio.sleep(0)
         return []
 
     sem = asyncio.Semaphore(limit) if (limit and limit > 0) else None
@@ -154,10 +157,10 @@ async def pipeline(items: Sequence[Any], *stages: Stage, limit: Optional[int] = 
     a ``BudgetExceeded`` is raised once every chain has settled, as in ``parallel``.
     Results are returned in input order. With no stages, returns the items as-is.
     """
-    if not items:
-        return []
-    if not stages:
-        return list(items)
+    if not items or not stages:
+        result = list(items) if items else []
+        await asyncio.sleep(0)  # one loop turn, as in ``parallel``
+        return result
 
     sem = asyncio.Semaphore(limit) if (limit and limit > 0) else None
 

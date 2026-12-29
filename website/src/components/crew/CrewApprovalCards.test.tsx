@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewWorkerApprove: vi.fn()
 vi.mock('../../api/client', () => ({ api }))
 
 import { ApiError } from '../../api/apiError'
-import CrewApprovalCards, { crewApprovalRequests } from './CrewApprovalCards'
+import CrewApprovalCards, { crewApprovalRequests, inputIsTheTool } from './CrewApprovalCards'
 
 /** A worker slot row waiting on a tool approval, as the live slot frame carries it. */
 const waiting = (key: string, extra: Record<string, unknown> = {}) => ({
@@ -43,7 +43,7 @@ describe('CrewApprovalCards (owner decision B)', () => {
   afterEach(() => vi.clearAllMocks())
 
   it('shows one card per waiting worker request: worker, task, exact tool, three choices', async () => {
-    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', summary: 'Fix the build', group: 'approval' }] })
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: 'Fix the build', group: 'approval' }] })
     await renderCards([{ key: 'root', crew_mode_root: true }, waiting('w1'), { key: 'plain', pending_approval: true }])
     const card = screen.getByTestId('crew-approval-card')
     expect(within(card).getByRole('heading')).toHaveTextContent('Worker w1 needs approval')
@@ -63,10 +63,92 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.getAllByTestId('crew-approval-card')).toHaveLength(1)
   })
 
+  it.each([false, true])('names what a yes covers for the rest of the session (compact=%s)', async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { session_allow: 'aws ec2' })
+    await renderCards([{ key: 'root', crew_mode_root: true }, row], compact)
+    expect(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' })).toBeInTheDocument()
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  it.each([false, true])("warns on a worker's cloud command that cannot be undone, outside Trust too (compact=%s)", async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { tool_input: 'aws s3 rb s3://old-logs', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.' })
+    await renderCards([row, waiting('w2')], compact)
+    const [card, plain] = screen.getAllByTestId('crew-approval-card')
+    expect(within(card).getByTestId('high-risk-line')).toHaveTextContent('High risk: this cloud command cannot be undone. Allow once lets only this call run.')
+    expect(within(card).getByTestId('soft-confirm-why')).toHaveTextContent('Deletes the bucket.')
+    const filled = (el: HTMLElement) => /(^|\s)bg-accent(\s|$)/.test(el.className)
+    const allow = within(card).getByRole('button', { name: 'Allow once' })
+    expect(filled(allow)).toBe(false)
+    // An ordinary request keeps its filled Approve and no warning.
+    expect(filled(within(plain).getByRole('button', { name: 'Approve' }))).toBe(true)
+    expect(within(plain).queryByTestId('high-risk-line')).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'approve', 'rid-w1', 'mid-w1', ''))
+    await settle()
+  })
+
+  it('says the yes is for the session on a card whose button names what it covers', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { session_allow: 'aws ec2' })
+    await renderCards([row])
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'approve', 'rid-w1', 'mid-w1', '', 'session'))
+    await settle()
+  })
+
+  /** The same row, waiting on a deny-rule override card. */
+  const overrides = (fields: Record<string, unknown>) => {
+    const row = waiting('w1')
+    return { ...row, pending_approval_info: {
+      ...row.pending_approval_info, trust_grantable: undefined,
+      deny_override: '1', deny_override_rule: 'aws-destructive-ec2-terminate', deny_override_family: 'cloud', ...fields,
+    } }
+  }
+
+  it.each([
+    // Under Trust a yes covers the kind for the session; a rule held for a person, one call.
+    [false, { deny_override_session_only: '1' }, 'Allow for this session: cloud resource changes', 'deny_override_session'],
+    [true, { deny_override_session_only: '1' }, 'Allow for this session: cloud resource changes', 'deny_override_session'],
+    [false, { deny_override_once_only: '1' }, 'Allow once', 'deny_override_once'],
+  ] as const)('answers a deny-rule override with its own allow, never Approve (compact=%s, %o)', async (compact, fields, label, action) => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    await renderCards([overrides(fields)], compact)
+    // The person reads what an allow runs and what the rule protects.
+    expect(screen.getByRole('region', { name: 'The exact tool input' })).toHaveTextContent('ls w1')
+    expect(screen.getByTestId('deny-override-protects')).toHaveTextContent('delete or change your cloud resources')
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', action, 'rid-w1', 'mid-w1', ''))
+    await settle()
+  })
+
+  it("offers both allows when no mode decides, and pins a sub-agent's override to its record", async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    await renderCards([overrides({ origin: 'coordinator', request_id: 'req-1', request_mid: undefined, request_instance: 'a1b2c3' })])
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Choose how to allow' }), { button: 0, pointerType: 'mouse' })
+    const menu = await screen.findByTestId('deny-override-menu')
+    // The open menu covers the input, so it prints the call.
+    expect(within(menu).getByTestId('deny-override-pending-call')).toHaveTextContent('ls w1')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Allow once/ }))
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'deny_override_once', 'req-1', '', 'a1b2c3'))
+    await settle()
+  })
+
   it("keeps each card's task line from the last read when a re-read fails, and says the read failed", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'root', crew_mode_root: true }, waiting('w1')] } } as never)
-    api.crewWorkers.mockResolvedValueOnce({ root: 'root', workers: [{ key: 'w1', summary: 'Fix the build', group: 'approval' }] })
+    api.crewWorkers.mockResolvedValueOnce({ root: 'root', workers: [{ key: 'w1', task: 'Fix the build', group: 'approval' }] })
     await act(async () => {
       render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
     })
@@ -197,6 +279,47 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(pre.textContent).toBe(long)
   })
 
+  it.each([false, true])('gives each request of one worker its own card, and a new one leaves the first in place (compact=%s)', async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('w1')
+    const store = await renderCards([row], compact)
+    const [first] = screen.getAllByTestId('crew-approval-card')
+    const info = row.pending_approval_info
+    const second = { ...info, request_id: 'rid-2', request_mid: 'mid-2', tool_input: 'aws s3 rb s3://logs' }
+    act(() => { store.dispatch(updateSlot({ key: 'w1', pending_approval: true, pending_approval_info: { ...info, more: [second] } } as never)) })
+    const cards = screen.getAllByTestId('crew-approval-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]).toBe(first)
+    expect(within(cards[1]).getByRole('region', { name: 'The exact tool input', hidden: true })).toHaveTextContent('aws s3 rb s3://logs')
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    fireEvent.click(within(cards[1]).getByRole('button', { name: 'Reject' }))
+    await settle()
+    expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'reject', 'rid-2', 'mid-2', '')
+  })
+
+  it('prints a command once, and no report or repeated title above it', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: 'Worker w1', summary: 'The describe call waits on a card', group: 'approval' }] })
+    const row = waiting('w1')
+    const input = JSON.stringify({ command: 'aws ec2 terminate-instances' }, null, 2)
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, tool: 'aws ec2 terminate-instances', tool_input: input } }])
+    await settle()
+    const text = screen.getByTestId('crew-approval-card').textContent ?? ''
+    expect(text.split('aws ec2 terminate-instances')).toHaveLength(2)
+    expect(text.split('Worker w1')).toHaveLength(2)
+    expect(text).toContain('list files')
+    expect(text).not.toContain('describe call')
+  })
+
+  it.each([
+    ['rm -rf build', '{"command": "rm -rf build"}', true],
+    ['rm -rf build', 'rm -rf build', true],
+    ['rm -rf build', '{"command": "rm -rf build", "cwd": "/srv"}', false],
+    ['Delete the build', '{"command": "rm -rf build"}', false],
+    ['', '', false],
+  ])('inputIsTheTool(%j, %j) is %s', (tool, input, same) => {
+    expect(inputIsTheTool(tool, input)).toBe(same)
+  })
+
   it('keeps a first-use AWS card on the full form in the compact stack, its text beside Approve', async () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const aws = waiting('aws')
@@ -256,5 +379,19 @@ describe('CrewApprovalCards (owner decision B)', () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     await renderCards([{ key: 'root', crew_mode_root: true }])
     expect(screen.queryByTestId('crew-approval-cards')).toBeNull()
+  })
+
+  it.each([false, true])('draws hidden characters in the tool name, purpose, task and input as their code (compact %s)', async compact => {
+    const rlo = String.fromCodePoint(0x202e)
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [{ key: 'w1', task: `Fix${rlo} the build`, group: 'approval' }] })
+    const slot = waiting('w1')
+    const info = { ...slot.pending_approval_info, tool: `Shell${rlo}`, tool_input: `echo hi #${rlo} x`, tool_purpose: `list${rlo} files` }
+    await renderCards([{ key: 'root', crew_mode_root: true }, { ...slot, pending_approval_info: info }], compact)
+    const card = screen.getByTestId('crew-approval-card')
+    expect(await within(card).findByText('Fix[U+202E] the build')).toBeInTheDocument()
+    const shown = [card.textContent ?? '', ...Array.from(card.querySelectorAll('[title]'), el => el.getAttribute('title') ?? '')].join('\n')
+    expect(shown).toContain('Shell[U+202E]')
+    expect(shown).toContain('list[U+202E] files')
+    expect(shown).not.toContain(rlo)
   })
 })

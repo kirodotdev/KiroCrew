@@ -53,6 +53,7 @@ __all__ = [
     "read_sharing_violation",
     "builtin_open_sharing_violation",
     "replace_sharing_violation",
+    "atomic_write_retries_as_on_windows",
     "open_sharing_violation",
     "unlink_sharing_violation",
     "readonly_unlink_refused",
@@ -228,6 +229,36 @@ def replace_sharing_violation(
 
     with mock.patch("os.replace", _patched):
         yield state
+
+
+class _PlatformCompatAsOnWindows:
+    """``platform_compat`` with ``IS_WINDOWS`` true and every other name the real one."""
+
+    IS_WINDOWS = True
+
+    def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
+        from kiro_crew import platform_compat
+
+        return getattr(platform_compat, name)
+
+
+@contextmanager
+def atomic_write_retries_as_on_windows() -> Iterator[None]:
+    """Run ``kiro_crew.atomic_write``'s sharing-violation retries on any OS, unslept.
+
+    On Windows ``replace_with_retry`` and ``read_bytes_with_retry`` retry a
+    ``PermissionError`` for a moment, because a scanner holding the file lets go;
+    on POSIX they re-raise it at once. This gives that one module a
+    ``platform_compat`` whose ``IS_WINDOWS`` is true, with every other name the
+    real module's, so the rest of the process keeps this OS's behaviour, and sets
+    the backoff to 0. Pair it with a simulator above that raises the violation.
+    """
+    import kiro_crew.atomic_write as atomic_write_mod
+
+    with mock.patch.object(
+        atomic_write_mod, "platform_compat", _PlatformCompatAsOnWindows()
+    ), mock.patch.object(atomic_write_mod, "_REPLACE_BACKOFF_SECONDS", 0):
+        yield
 
 
 @contextmanager

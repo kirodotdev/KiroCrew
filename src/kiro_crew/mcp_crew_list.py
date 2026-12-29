@@ -9,6 +9,7 @@ this body only renders its rows. The tool is advertised only while
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlencode
 
 from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
     listed,
@@ -33,6 +34,26 @@ def _number(value: object, unit: str) -> str:
     if isinstance(value, int):
         return f"{value}{unit}"
     return f"{value:g}{unit}"
+
+
+def _more(row: dict[str, Any], key: str) -> str:
+    """The count of *key* names past the hub's cap, said on that list's line."""
+    count = row.get(f"{key}_omitted")
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        return ""
+    return f" (+{count} more not listed: the list is capped)"
+
+
+def _default_model(row: dict[str, Any]) -> str:
+    """The model a session with no agent and no model starts on there, and the fallback;
+    ``unread`` for a default the hub left out beside a fallback it read; "" when it has neither."""
+    model, fallback = row.get("default_model"), row.get("fallback_model")
+    if not isinstance(model, str) and not isinstance(fallback, str):
+        return ""
+    text = (model or "auto (the backend picks)") if isinstance(model, str) else "unread"
+    if isinstance(fallback, str):
+        text += f" (fallback {fallback or 'off'})"
+    return text
 
 
 def _line(row: dict[str, Any]) -> str:
@@ -70,6 +91,19 @@ def _line(row: dict[str, Any]) -> str:
     if isinstance(logins, dict):
         shown = [f"{k} {v}" for k, v in logins.items() if isinstance(v, str)]
         parts.append(f"  logins: {', '.join(shown) or 'none reported'}")
+    skills = row.get("skills")
+    if isinstance(skills, list):
+        kept = ", ".join(s for s in skills if isinstance(s, str)) or "none"
+        parts.append(f"  skills: {kept}{_more(row, 'skills')}")
+    servers = row.get("mcp_servers")
+    if isinstance(servers, list):
+        states = row.get("mcp")
+        named = [
+            f"{s} {states.get(s) or 'unknown'}" if isinstance(states, dict) else s
+            for s in servers
+            if isinstance(s, str)
+        ]
+        parts.append(f"  mcp: {', '.join(named) or 'none'}{_more(row, 'mcp_servers')}")
     agents = [a for a in row.get("agents") or [] if isinstance(a, str)]
     if agents:
         default = row.get("default_agent") or ""
@@ -79,6 +113,9 @@ def _line(row: dict[str, Any]) -> str:
     models = [m for m in row.get("models") or [] if isinstance(m, str)]
     if models:
         parts.append(f"  models: {', '.join(models)}")
+    default = _default_model(row)
+    if default:
+        parts.append(f"  default model: {default}")
     missing = [m for m in row.get("unavailable") or [] if isinstance(m, str)]
     if missing:
         parts.append(f"  unread: {', '.join(missing)}")
@@ -86,8 +123,9 @@ def _line(row: dict[str, Any]) -> str:
 
 
 def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
-    # Opt-in: each crew then waits up to a few seconds on its login checks.
-    path = f"{ROUTE}?logins=1" if args.get("logins") is True else ROUTE
+    # Opt-in: each crew then waits up to a few seconds on its login or MCP checks.
+    query = {key: "1" for key in ("logins", "mcp") if args.get(key) is True}
+    path = f"{ROUTE}?{urlencode(query)}" if query else ROUTE
     try:
         resp = ctx.client.get(path, session_key=ctx.caller_key, timeout=GET_TIMEOUT_S)
     except DashboardError as refused:

@@ -319,6 +319,7 @@ class TestWorkflowsAreWired:
     def test_every_pointer_writing_workflow_calls_the_guard(self) -> None:
         for name in (
             "publish-cli.yml",
+            "publish-docker.yml",
             "publish-linux.yml",
             "publish-windows.yml",
             "sign-and-notarize.yml",
@@ -341,6 +342,7 @@ class TestWorkflowsAreWired:
         """
         for name in (
             "publish-cli.yml",
+            "publish-docker.yml",
             "publish-linux.yml",
             "publish-windows.yml",
             "sign-and-notarize.yml",

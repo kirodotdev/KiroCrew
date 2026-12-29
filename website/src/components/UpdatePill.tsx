@@ -7,9 +7,12 @@ import { setActiveId } from '../store/instancesSlice'
 import { i18nT } from '../i18n/t'
 import { settingsPath } from './settingsPath'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
+import { useFailedInstall, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import HoverTip from './HoverTip'
+import ErrorNotice from './ErrorNotice'
+import { containerImageUpdateDue } from '../utils/releaseVersion'
 
 /**
  * Top-bar update pill: the persistent, passive home for update state.
@@ -17,9 +20,12 @@ import HoverTip from './HoverTip'
  * Absent while there is nothing to say — it renders only when an update
  * exists (the same combined desktop-or-gateway fact the nav dot uses), so its
  * mere presence is the signal, the way a browser's update pill works. It then
- * carries the lifecycle so the modal does not have to stay open for it:
+ * carries the lifecycle:
  * "Update" while one is available, live percent while the desktop build
- * downloads, "Restart to update" once it is staged.
+ * downloads, "Preparing the update." while Windows unpacks it, "Restart to update"
+ * once it is staged. After an install that did not land, "Update did not
+ * install": the app opens again on the old version, and nothing else on the
+ * screen says so.
  *
  * Clicking always deep-links to Settings → About — the one surface with every
  * update action — rather than performing anything itself: a top-bar control
@@ -28,6 +34,10 @@ import HoverTip from './HoverTip'
  * Deliberately NOT muted by a snooze or skip: those silence the proactive
  * interruption, and a user who skipped a version still deserves a quiet,
  * visible way back in.
+ *
+ * "Remind me about updates" turned off (Settings → About) is what hides it, in
+ * every form and state, unless the update is required
+ * (`hooks/useUpdateReminders`). Settings → About still shows the update.
  */
 /**
  * Is the gateway installing an update right now? An install pushes update
@@ -78,6 +88,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   const installing = useAppSelector(selectUpdateInstalling)
   const updateAvailable = useAppSelector(
     s => s.dashboard.status?.update_available === true || s.dashboard.desktopUpdateAvailable
+      || containerImageUpdateDue(s.dashboard.status)
   ) || restartReady || armed
   const { data: desktop } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],
@@ -86,7 +97,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     staleTime: Infinity,
   })
 
-  if (!updateAvailable) return null
+  const installFailed = useFailedInstall()
+
+  // Read only while there is a pill to hide.
+  const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable && !installFailed })
+
+  // An install that failed is not a reminder: the person asked for it.
+  if (!installFailed && (!updateAvailable || !remindersShown)) return null
 
   // Status labels, not action labels: the pill only NAVIGATES (to Settings ›
   // About), so a label like "Restart to update" would promise an action the
@@ -94,11 +111,22 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   // fall into once per release.
   let label = i18nT('components.updatePill.update_available')
   let Icon = Download
-  if (desktop?.state === 'downloading') {
+  let failure = ''
+  if (desktop?.state === 'downloading' && desktop.stage === 'preparing') {
+    // The bytes are here and Windows unpacks them, in the About card's own words.
+    label = i18nT('pages.settings.aboutPanel.install_stage_preparing')
+    Icon = RefreshCw
+  } else if (desktop?.state === 'downloading') {
     const pct = typeof desktop.percent === 'number' ? Math.round(desktop.percent) : null
     label = pct === null
       ? i18nT('components.updatePill.downloading')
       : i18nT('components.updatePill.downloading_percent', { percent: pct })
+  } else if (desktop?.state === 'installing') {
+    // The desktop app's quit-time install: the app is about to quit for it.
+    label = i18nT('components.updatePill.installing')
+    Icon = RefreshCw
+  } else if (installFailed) {
+    label = failure = i18nT('components.updatePill.did_not_install')
   } else if (desktop?.state === 'downloaded' || restartReady) {
     label = i18nT('components.updatePill.update_ready')
     Icon = RefreshCw
@@ -111,6 +139,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     label = i18nT('components.updatePill.update_when_i_restart')
     Icon = RefreshCw
   }
+
+  // No hand-off: this sits inside the control that opens Settings › About,
+  // whose own notice of the failure asks the agent. Not announced from here: the
+  // control's name hides its contents, so the alert beside it speaks.
+  const status = (labelClass: string, size: number) => failure
+    ? <ErrorNotice variant="inline" announce={false} message={failure} className="min-w-0" messageClassName={labelClass} />
+    : <><Icon size={size} className="lucide-inline shrink-0" /><span className={labelClass}>{label}</span></>
 
   if (variant === 'menu-item') {
     // A menu row reads as an ACTION, and "Update available" alone promised a
@@ -126,8 +161,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
         {/* Accent on the row's own content, not on the DropdownMenuItem
             primitive (restyle ratchet): the primitive keeps its palette. */}
         <span className="flex items-center gap-2 text-accent">
-          <Icon size={14} className="shrink-0" />
-          <span>{label}</span>
+          {status('', 14)}
           <span aria-hidden="true" className="text-muted">—</span>
           <span className="text-muted">{i18nT('components.updatePill.open_update_settings')}</span>
         </span>
@@ -136,9 +170,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   }
 
   return (
-    // An in-page hint, not a native `title`: the pill sits in the desktop
-    // window's drag band, where a `title` never paints.
-    <HoverTip label={showLabel ? label : i18nT('components.updatePill.open_update_settings')}>
+    <>
+    {/* An alert, not a status: it is inserted with its text, since the pill is
+        only mounted while it shows, and an inserted status is not read out. */}
+    {failure && <span role="alert" className="sr-only">{failure}</span>}
+    {/* An in-page hint, not a native `title`: the pill sits in the desktop
+        window's drag band, where a `title` never paints. */}
+    <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
     <button
       type="button"
       data-testid="update-pill"
@@ -149,14 +187,14 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
       onClick={openAbout}
       aria-label={i18nT('components.updatePill.open_update_settings')}
     >
-      <Icon size={13} className="lucide-inline shrink-0" />
       {/* The text label yields at narrow widths (the icon + aria-label carry
           the meaning) so the pill cannot push the notification control out of
           a 320px top bar. On desktop the actions group's last collapse rung
           hides it for the same reason (`tb-drop-update-label`, index.css).
           With `showLabel` it stays, truncated to the capped pill. */}
-      <span className={showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline'}>{label}</span>
+      {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
     </button>
     </HoverTip>
+    </>
   )
 }

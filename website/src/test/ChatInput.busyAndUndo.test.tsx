@@ -47,7 +47,7 @@ describe('ChatInput', () => {
     it('focuses textarea when key changes', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" />)
       expect(ta).toHaveFocus()
@@ -56,7 +56,7 @@ describe('ChatInput', () => {
     it('does not re-focus on a re-render with the same key', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" />)
       expect(ta).not.toHaveFocus()
     })
@@ -64,7 +64,7 @@ describe('ChatInput', () => {
     it('skips exactly one autofocus after a keyboard-driven switch released the composer (macOS chord chaining)', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       // A keyboard jump armed the release: this switch's autofocus is
       // skipped so the next chord is not input-gated dead on macOS.
       releaseComposerForKeyboardSwitch()
@@ -91,7 +91,7 @@ describe('ChatInput', () => {
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" />)
       const ta = screen.getByLabelText('Message input')
       expect(ta).toHaveFocus()
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" disabled />)
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="A" disabled={false} />)
@@ -103,7 +103,7 @@ describe('ChatInput', () => {
       // Focus must NOT be lost — it should land once disabled flips false.
       const { rerender } = renderWithProviders(<ChatInput {...defaultProps} autoFocusKey="A" disabled />)
       const ta = screen.getByLabelText('Message input')
-      ta.blur()
+      act(() => ta.blur())
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" disabled />)
       expect(ta).not.toHaveFocus()
       rerender(<ChatInput {...defaultProps} autoFocusKey="B" disabled={false} />)
@@ -118,7 +118,7 @@ describe('ChatInput', () => {
         </>,
       )
       const other = screen.getByTestId('other')
-      other.focus()
+      act(() => other.focus())
       expect(other).toHaveFocus()
       rerender(
         <>
@@ -238,19 +238,20 @@ describe('ChatInput', () => {
       expect(optimizeRow()).not.toBeInTheDocument()
     })
 
-    it('offers it in the touch overflow, where + opens the file picker directly', () => {
+    it('offers it in the + menu on the collapsible touch host, with no overflow', () => {
       touchEnv.touch = true
       renderWithProviders(<ChatInput {...busy} collapsible />)
-      fireEvent.keyDown(screen.getByTestId('composer-more-trigger'), { key: 'Enter' })
-      expect(screen.getByTestId('composer-more-optimize')).toHaveTextContent('Optimize prompt')
+      expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
+      openPlusMenu()
+      expect(screen.getByTestId('composer-menu-optimize')).toHaveTextContent('Optimize prompt')
     })
 
-    it('keeps it in the touch overflow when idle too, with no shortcut tooltip', () => {
+    it('keeps it in the + menu on touch when idle too, with no shortcut tooltip', () => {
       touchEnv.touch = true
       renderWithProviders(<ChatInput {...busy} isRunning={false} collapsible />)
       expect(screen.queryByRole('button', { name: 'Optimize prompt' })).not.toBeInTheDocument()
-      fireEvent.keyDown(screen.getByTestId('composer-more-trigger'), { key: 'Enter' })
-      const row = screen.getByTestId('composer-more-optimize')
+      openPlusMenu()
+      const row = screen.getByTestId('composer-menu-optimize')
       expect(row).toHaveTextContent('Optimize prompt')
       expect(row).not.toHaveAttribute('title')
     })
@@ -582,7 +583,7 @@ describe('ChatInput', () => {
     it('focuses textarea when "/" is pressed outside any input', () => {
       renderWithProviders(<ChatInput {...defaultProps} />)
       const ta = screen.getByLabelText('Message input')
-      ;(ta as HTMLElement).blur()
+      act(() => (ta as HTMLElement).blur())
       fireEvent.keyDown(document, { key: '/' })
       expect(document.activeElement).toBe(ta)
     })
@@ -590,7 +591,7 @@ describe('ChatInput', () => {
     it('does not intercept "/" when already typing in the textarea', () => {
       renderWithProviders(<ChatInput {...defaultProps} />)
       const ta = screen.getByLabelText('Message input')
-      ta.focus()
+      act(() => ta.focus())
       fireEvent.keyDown(ta, { key: '/' })
       expect(document.activeElement).toBe(ta)
     })

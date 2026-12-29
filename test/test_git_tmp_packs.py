@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import time
 import types
 from pathlib import Path
@@ -26,12 +27,24 @@ from kiro_crew.git_tmp_packs import TMP_PACK_MAX_AGE_S, reap_stale_tmp_packs
 _OLD = 10 * TMP_PACK_MAX_AGE_S  # comfortably past any threshold under test
 
 
-def _plant(pack_dir: Path, name: str, *, age_s: float = 0.0, size: int = 8) -> Path:
+def _plant(
+    pack_dir: Path, name: str, *, age_s: float = 0.0, size: int = 8, read_only: bool = False
+) -> Path:
     pack_dir.mkdir(parents=True, exist_ok=True)
     target = pack_dir / name
     target.write_bytes(b"\0" * size)
     os.utime(target, (time.time() - age_s, time.time() - age_s))
+    if read_only:
+        # What Git for Windows does to the temp pack it writes.
+        os.chmod(target, stat.S_IREAD)
     return target
+
+
+def _windows_unlink(path: str) -> None:
+    """``os.unlink`` as Windows behaves: a read-only file is refused."""
+    if not os.stat(path).st_mode & stat.S_IWRITE:
+        raise PermissionError(13, "Access is denied", path)
+    os.unlink(path)
 
 
 def _plain_clone(tmp_path: Path) -> tuple[Path, Path]:
@@ -62,14 +75,49 @@ class _FakeEntry:
 class TestReapStaleTmpPacks:
     def test_reaps_only_stale_tmp_packs(self, tmp_path: Path) -> None:
         clone, pack_dir = _plain_clone(tmp_path)
-        old = _plant(pack_dir, "tmp_pack_abc123", age_s=_OLD)
-        fresh = _plant(pack_dir, "tmp_pack_def456")
-        keeper = _plant(pack_dir, "pack-0123abcd.pack")
+        old = _plant(pack_dir, "tmp_pack_abc123", age_s=_OLD, read_only=True)
+        fresh = _plant(pack_dir, "tmp_pack_def456", read_only=True)
+        keeper = _plant(pack_dir, "pack-0123abcd.pack", read_only=True)
         reaped = reap_stale_tmp_packs(clone)
         assert reaped == [str(old)]
         assert not old.exists()
         assert fresh.exists(), "a possibly in-flight pack must survive"
         assert keeper.exists(), "finished packs are not the janitor's business"
+
+    def test_read_only_stale_pack_is_reaped_where_unlink_refuses_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone, pack_dir = _plain_clone(tmp_path)
+        old = _plant(pack_dir, "tmp_pack_readonly", age_s=_OLD, read_only=True)
+        fresh = _plant(pack_dir, "tmp_pack_inflight", read_only=True)
+        keeper = _plant(pack_dir, "pack-0123abcd.pack", read_only=True)
+        stub_os = types.SimpleNamespace(
+            scandir=os.scandir, unlink=_windows_unlink, chmod=os.chmod, path=os.path
+        )
+        monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        assert reap_stale_tmp_packs(clone) == [str(old)]
+        assert not old.exists()
+        assert fresh.exists(), "a possibly in-flight pack must survive"
+        assert keeper.exists(), "finished packs are not the janitor's business"
+
+    def test_held_open_pack_is_left_in_place_without_raising(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone, pack_dir = _plain_clone(tmp_path)
+        held = _plant(pack_dir, "tmp_pack_held", age_s=_OLD, read_only=True)
+        attempts: list[str] = []
+
+        def _held_unlink(path: str) -> None:
+            attempts.append(path)
+            raise PermissionError(13, "The process cannot access the file", path)
+
+        stub_os = types.SimpleNamespace(
+            scandir=os.scandir, unlink=_held_unlink, chmod=os.chmod, path=os.path
+        )
+        monkeypatch.setattr(git_tmp_packs, "os", stub_os)
+        assert reap_stale_tmp_packs(clone) == []
+        assert held.exists()
+        assert attempts == [str(held), str(held)], "one retry after clearing read-only, no more"
 
     def test_custom_threshold_shrinks_the_backlog_window(self, tmp_path: Path) -> None:
         clone, pack_dir = _plain_clone(tmp_path)
@@ -180,96 +228,6 @@ class TestReapStaleTmpPacks:
         # and a zero threshold reaps everything -- both via the same entry
         # point, so tests never sleep to make a file old.
         assert reap_stale_tmp_packs(clone, max_age_s=0.0, now=time.time() + 1.0) == [str(target)]
-
-
-@pytest.mark.asyncio
-class TestStatusRefresherCallSite:
-    """The one fetch that runs into the operator's checkout every minute.
-
-    Orphans pile up fastest here, so the refresher cycle itself -- not just
-    the janitor -- must be what retires a stale pack, and a failed fetch must
-    be logged.
-    """
-
-    @pytest.fixture
-    def refresher_cycle(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        from kiro_crew.apps.builtins.dev_fleet import (
-            fleet_state,
-            repository,
-            runtime,
-            worktree_ops,
-        )
-
-        clone = tmp_path / "operator-checkout"
-        pack_dir = clone / ".git" / "objects" / "pack"
-        old = _plant(pack_dir, "tmp_pack_stale", age_s=_OLD)
-
-        async def fake_upstream() -> str:
-            return "origin"
-
-        async def fake_run_cmd(*args: Any, **kwargs: Any) -> tuple[int, str, str]:
-            return (-1, "", "timeout (90s)")
-
-        refreshed: list[bool] = []
-        self._cycle_done = asyncio.Event()
-
-        async def fake_refresh() -> None:
-            # The refresh is the cycle's last step, after the reap.
-            refreshed.append(True)
-            self._cycle_done.set()
-
-        monkeypatch.setattr(repository, "_repo", lambda: str(clone))
-        monkeypatch.setattr(repository, "_upstream_remote", fake_upstream)
-        monkeypatch.setattr(runtime, "_run_cmd", fake_run_cmd)
-        monkeypatch.setattr(fleet_state, "_fleet_refresh", fake_refresh)
-        return worktree_ops, old, pack_dir, refreshed, runtime
-
-    async def _run_one_cycle(self, worktree_ops: Any) -> None:
-        task = asyncio.ensure_future(worktree_ops._status_refresher())
-        try:
-            await asyncio.wait_for(self._cycle_done.wait(), timeout=30)
-        finally:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
-    async def test_cycle_reaps_stale_tmp_pack(
-        self, refresher_cycle, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        worktree_ops, old, _pack_dir, refreshed, runtime = refresher_cycle
-        with caplog.at_level("WARNING", logger=runtime.logger.name):
-            await self._run_one_cycle(worktree_ops)
-        assert not old.exists(), "the refresher cycle must retire the stale pack"
-        assert refreshed, "the rest of the cycle is unchanged"
-        assert any(
-            "background fetch" in r.message for r in caplog.records
-        ), "a failed fetch must be visible now"
-
-    async def test_failed_fetch_log_redacts_before_cutting(
-        self, refresher_cycle, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree_ops, _old, _pack_dir, _refreshed, runtime = refresher_cycle
-        tail = "SECRETPW@example.com/repo.git" + " " * 3 + "x" * 168
-        assert len(tail) == 200  # the cut lands right after ``https://user:``
-        stderr = "fatal: " + "y" * 50 + " https://user:" + tail
-
-        async def fake_run_cmd(*args: Any, **kwargs: Any) -> tuple[int, str, str]:
-            return (128, "", stderr)
-
-        monkeypatch.setattr(runtime, "_run_cmd", fake_run_cmd)
-        with caplog.at_level("WARNING", logger=runtime.logger.name):
-            await self._run_one_cycle(worktree_ops)
-        logged = [r.getMessage() for r in caplog.records if "background fetch" in r.message]
-        assert logged, "the failed fetch must be logged"
-        assert all("SECRETPW" not in m for m in logged), "no credential fragment in the log"
-
-    async def test_cycle_spares_fresh_tmp_pack(self, refresher_cycle) -> None:
-        worktree_ops, _old, pack_dir, _refreshed, _runtime = refresher_cycle
-        fresh = _plant(pack_dir, "tmp_pack_inflight")
-        await self._run_one_cycle(worktree_ops)
-        assert fresh.exists(), "the mtime threshold protects an in-flight pack"
 
 
 def test_threshold_is_twice_the_largest_bounded_calling_fetch() -> None:

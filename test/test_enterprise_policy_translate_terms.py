@@ -454,7 +454,8 @@ class TestHarnessUse:
         ],
     )
     def test_an_allow_reaches_only_the_closed_list(self, rule):
-        assert _selectable(_ceiling(rule)) == {"kas", "kiro", "claude"}
+        # The closed list's "kiro" entry reads as KAS once the ceiling loads.
+        assert _selectable(_ceiling(rule)) == {"kas", "claude"}
 
     def test_a_glob_allow_takes_only_the_entries_it_matches(self):
         ceiling = _ceiling(*_grant("harness_use", "['c*']"))

@@ -8,6 +8,7 @@ The routes run around the same stand-in for ``_run_chat`` as ``test_crew_api_res
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import re
@@ -107,6 +108,30 @@ def test_a_conversation_of_another_caller_reads_as_absent(store) -> None:
     # And none of them can note a turn in it.
     assert store.turn_ended(grants["id"], OWNER, model="m", kept=None) is None
     assert store.load(grants["id"], Caller("grant_a")) == grants
+
+
+@pytest.mark.parametrize("grant", [None, "grant_a"])
+@pytest.mark.parametrize("conversation", ["none", "listed", "unlisted", "gone", "other_owner"])
+def test_kept_turn_checks_its_owner_before_every_return(
+    store, tmp_path, clock, grant, conversation
+):
+    from test_crew_api_response_records import ID, _record
+
+    responses = ResponseStore(directory=tmp_path / "responses", clock=clock)
+    record = _record(created_by_grant=grant)
+    caller = Caller(grant)
+    if conversation != "none":
+        conv = store.create({}, Caller("other") if conversation == "other_owner" else caller)
+        record["response"]["conversation"] = {"id": conv["id"]}
+        if conversation != "unlisted":
+            store.turn_ended(conv["id"], Caller(conv["created_by_grant"]), model="writer", kept=ID)
+        if conversation == "gone":
+            store.delete(conv["id"], caller, responses)
+    responses.save(record)
+    for reader in (OWNER, Caller("grant_a"), Caller("grant_b")):
+        expected = record if reader == caller and conversation in ("none", "listed") else None
+        assert store.kept_turn(responses, ID, reader) == expected
+    assert responses.load(ID) == record
 
 
 @pytest.mark.parametrize("name", [*NOT_IDS, "../conv_" + "0" * 32, "", "conv_" + "0" * 32 + "/x"])
@@ -218,6 +243,62 @@ def test_a_record_too_large_to_read_back_is_not_written(store, monkeypatch) -> N
 
 
 # ── the two routes ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_unused_conversation_is_removed_whole_though_its_turn_is_cancelled(
+    store, tmp_path, monkeypatch
+) -> None:
+    made = store.create({}, OWNER)["id"]
+    delete = store.delete
+    loop = asyncio.get_running_loop()
+    deleting: asyncio.Future[None] = loop.create_future()
+    go_on = Event()
+
+    def held(*args):
+        loop.call_soon_threadsafe(deleting.set_result, None)
+        assert go_on.wait(default_timeout())
+        return delete(*args)
+
+    monkeypatch.setattr(store, "delete", held)
+    kept = ResponseStore(directory=tmp_path / "responses")
+    removing = asyncio.create_task(store.discard_unused(made, OWNER, kept))
+    try:
+        await asyncio.wait_for(deleting, timeout=default_timeout())
+        removing.cancel()
+        await asyncio.sleep(0)
+        assert not removing.done()  # its caller still holds the conversation
+    finally:
+        go_on.set()
+    gone, cancelled = await asyncio.wait_for(removing, timeout=default_timeout())
+    assert gone is True
+    assert isinstance(cancelled, asyncio.CancelledError)  # for its caller to raise
+    assert not store._path(made).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_fails_after_its_cancel_is_logged_and_not_left_unhandled(
+    caplog,
+) -> None:
+    loop = asyncio.get_running_loop()
+    unhandled: list[str] = []
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context["message"]))
+
+    async def cancelled_then_failed() -> None:
+        write: asyncio.Future[None] = loop.create_future()
+        waiting = asyncio.create_task(conversations.whole(write))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        write.set_exception(OSError("the disk is full"))
+        await asyncio.wait({waiting})
+        assert waiting.cancelled()
+
+    await cancelled_then_failed()
+    gc.collect()  # asyncio reports an exception nobody read when its future is freed
+    assert unhandled == []
+    assert "failed after its caller was cancelled: OSError" in caplog.text
 
 
 def _conversations(client) -> ConversationStore:
@@ -667,6 +748,9 @@ async def test_a_sweep_reads_current_file_times_not_cached_directory_entries(
     conversation_store, response_store = _conversations(client), _responses(client)
     monkeypatch.setattr(conversation_store, "clock", clock)
     monkeypatch.setattr(response_store, "clock", clock)
+    # A turn's file time is its ``created_at``, which the route stamps from its own
+    # ``time``: one clock for both, so how long the writes take decides nothing.
+    ManualClock(start=clock.now).install(monkeypatch, responses)
     _response, renewed = await _ask(client)
     _response, expired = await _ask(client)
     subject = conversation_store if kind == "conversation" else response_store
@@ -1365,3 +1449,37 @@ async def test_a_response_record_with_another_conversation_shape_is_not_believed
     response, body = await _ask(client, {**ASK, "previous_response_id": answered["id"]})
     _contract_error(response, body, 404, "not_found")
     assert len(client.turn.entered) == 1
+
+
+def test_a_conversation_made_after_a_backward_clock_step_is_not_dated_before_the_newest(
+    store, clock
+) -> None:
+    # The list sorts by ``created_at`` and pages after an id, so a stamp from a clock
+    # that stepped back would land behind every conversation a client already holds.
+    first = store.create({}, Caller("grant_a"))
+    clock.now -= 3600
+    second = store.create({}, Caller("grant_a"))
+    # One second after the newest, so it never ties with a row a cursor names.
+    assert second["created_at"] == first["created_at"] + 1
+    listed = [record["id"] for record in store.listed(Caller("grant_a"))]
+    assert listed == [first["id"], second["id"]]
+    # Another caller's newest does not hold this caller's stamp.
+    other = store.create({}, Caller("grant_b"))
+    assert other["created_at"] == int(clock.now)
+
+
+def test_a_newest_that_could_not_be_read_is_read_again_on_the_next_create(
+    store, clock, monkeypatch
+) -> None:
+    first = store.create({}, Caller("grant_a"))
+    restarted = ConversationStore(directory=store.directory, clock=clock)
+    clock.now -= 3600
+
+    def _unreadable(_caller: Caller) -> list[dict[str, Any]]:
+        raise OSError("busy")
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(restarted, "listed", _unreadable)
+        # The clock stamps as on main, and nothing is kept for this caller.
+        assert restarted.create({}, Caller("grant_a"))["created_at"] == int(clock.now)
+    assert restarted.create({}, Caller("grant_a"))["created_at"] == first["created_at"] + 1

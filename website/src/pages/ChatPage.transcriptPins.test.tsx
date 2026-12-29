@@ -34,6 +34,7 @@ vi.mock('../store/chatSlice', async (orig) => {
 })
 
 import { openPanelView } from '../hooks/usePanelTabs'
+import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { i18nT } from '../i18n/t'
 import { isSupersededPagingRejection, openActivityPanel } from '../store/chatSlice'
 import type { ChatMessage } from '../types'
@@ -67,7 +68,7 @@ function props(over: Partial<Props> = {}): Props {
     messagesRef: { current: messages }, slotRunning: false, splitMode: false, crewWindow: null, slotHasMore: false, slotOldestIndex: 0,
     cursorIsForActiveSlot: true, loadingOlder: false, activeViewIsBoundedPage: false, isWelcomeState: false, activeSlotRemoteBound: false,
     scrollerRef: { current: null }, search: { isOpen: false } as never, navToDisplayIndex: vi.fn(), navToMessage: vi.fn(() => true), pinnedJumpChrome: () => 0,
-    scrollToPinnedPrompt: vi.fn(), markStep: vi.fn(), markJump: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
+    scrollToPinnedPrompt: vi.fn(), rowOfMessage: vi.fn(() => -1), markStep: vi.fn(), markJump: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
     editSeqRef: { current: 0 }, renderedDisplayItems: rows(messages), renderedTranscript: { messages, displayItems: rows(messages) },
     rowsTrailList: false, insertIntoComposer: vi.fn(),
     ...over,
@@ -396,6 +397,19 @@ describe('the Cmd/Ctrl+Up edit request', () => {
     const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
     act(() => { result.current.handleEditLastRequest() })
     expect(p.setEditLast).not.toHaveBeenCalled()
+  })
+
+  it('skips a newer row another person wrote and opens the viewer own newest row', () => {
+    const by = (ts: string, id: string) =>
+      ({ role: 'user', content: `user ${ts}`, ts, cls: '', meta: { author: { id, kind: 'human' } } }) as unknown as ChatMessage
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    client.setQueryData(sharedCrewKeys.mode, { viewer_ids: ['p_me'], edit_rule: { preview: true, is_owner: false, relay_teammate: false } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const p = props({ messages: [by('u1', 'p_me'), msg('assistant', 'a1'), by('u2', 'p_other'), msg('assistant', 'a2')] })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper })
+    act(() => { result.current.handleEditLastRequest() })
+    expect(p.navToMessage).toHaveBeenCalledWith(p.messages[0], { behavior: 'auto', align: 'center' })
+    expect(p.setEditLast).toHaveBeenCalledWith({ seq: 1, ts: 'u1', index: 0 })
   })
 
   it('opens no editor while the newest user message has no row on screen', () => {

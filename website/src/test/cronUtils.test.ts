@@ -2,7 +2,8 @@ import { describe, it, expect, afterEach } from 'vitest'
 // The INITIALIZED instance: the bare `i18next` package has no catalogs, so
 // `changeLanguage` resolves nothing and every assertion below passes vacuously.
 import { i18next } from '../i18n/all'
-import { expandDow, fmtCron, scheduleLabel, scheduleMinutes } from '../utils/cronUtils'
+import { expandDow, fmtCron, scheduleMinutes } from '../utils/cronUtils'
+import { fmtListSchedule } from '../cards/scheduleText'
 import { __resetFormatterCache } from '../i18n/format'
 import type { CronJob } from '../types'
 
@@ -287,21 +288,45 @@ describe('scheduleMinutes', () => {
     const onePm = job({ cron_expr: '0 13 * * *' })
     expect(scheduleMinutes(nine)!).toBeLessThan(scheduleMinutes(onePm)!)
     // The defect this replaces: as text, the 1 PM label sorts first.
-    expect(scheduleLabel(onePm).localeCompare(scheduleLabel(nine))).toBeLessThan(0)
+    expect(fmtListSchedule(onePm).localeCompare(fmtListSchedule(nine))).toBeLessThan(0)
   })
 })
 
-describe('scheduleLabel', () => {
+describe('fmtListSchedule', () => {
   const job = (o: Partial<CronJob>) => ({ id: 'j', name: 'n', message: 'm', enabled: true, schedule: '', ...o }) as CronJob
 
-  it('renders a cron job through fmtCron', () => {
-    expect(scheduleLabel(job({ cron_expr: '0 0 30 2 *', schedule: 'At 12:00 AM, on day 30…' })))
-      .toBe('12:00 AM · Feb 30')
+  it('leads a cron job with its repeat, then the clock', () => {
+    expect(fmtListSchedule(job({ cron_expr: '0 0 30 2 *', schedule: 'At 12:00 AM, on day 30…' })))
+      .toBe('Every year on Feb 30 · 12:00 AM')
+    expect(fmtListSchedule(job({ cron_expr: '0 9 * * *' }))).toBe('Every day · 9:00 AM')
+    expect(fmtListSchedule(job({ cron_expr: '0 9 * * 1-5' }))).toBe('Mon-Fri · 9:00 AM')
+    expect(fmtListSchedule(job({ cron_expr: '0 9 * * 1' }))).toBe('Weekly on Mon · 9:00 AM')
+    expect(fmtListSchedule(job({ cron_expr: '0 10 1 * *' }))).toBe('Monthly on day 1 · 10:00 AM')
+    expect(fmtListSchedule(job({ cron_expr: '*/15 * * * *' }))).toBe('Every 15 minutes')
+    expect(fmtListSchedule(job({ cron_expr: '0 * * * *' }))).toBe('Every hour')
   })
-  it('keeps the backend string when there is no cron expression', () => {
-    expect(scheduleLabel(job({ schedule: 'every 600s' }))).toBe('every 600s')
+  it('keeps the raw expression for a shape with no wording', () => {
+    expect(fmtListSchedule(job({ cron_expr: '*/5 9-16 * * 1-5' }))).toBe('*/5 9-16 * * 1-5')
+  })
+  it('words a step as an interval only when it divides the hour or the day', () => {
+    // Cron restarts the count each hour and each day: `*/45` fires at :00 and
+    // :45, `0 */23` at 00:00 and 23:00, so neither is an even interval.
+    expect(fmtListSchedule(job({ cron_expr: '*/45 * * * *' }))).toBe('*/45 * * * *')
+    expect(fmtListSchedule(job({ cron_expr: '*/7 * * * *' }))).toBe('*/7 * * * *')
+    expect(fmtListSchedule(job({ cron_expr: '0 */23 * * *' }))).toBe('0 */23 * * *')
+    expect(fmtListSchedule(job({ cron_expr: '*/20 * * * *' }))).toBe('Every 20 minutes')
+    expect(fmtListSchedule(job({ cron_expr: '0 */6 * * *' }))).toBe('Every 6 hours')
+  })
+  it('words an interval in its largest whole unit', () => {
+    expect(fmtListSchedule(job({ every_secs: 3600, schedule: 'every 3600s' }))).toBe('Every hour')
+    expect(fmtListSchedule(job({ every_secs: 600, schedule: 'every 600s' }))).toBe('Every 10 minutes')
+    expect(fmtListSchedule(job({ every_secs: 86400 }))).toBe('Every day')
+    expect(fmtListSchedule(job({ every_secs: 90 }))).toBe('Every 90 seconds')
+  })
+  it('keeps the backend string when there is neither a cron expression nor an interval', () => {
+    expect(fmtListSchedule(job({ schedule: 'every 600s' }))).toBe('every 600s')
   })
   it('never returns undefined for a job with neither', () => {
-    expect(scheduleLabel(job({}))).toBe('')
+    expect(fmtListSchedule(job({}))).toBe('')
   })
 })

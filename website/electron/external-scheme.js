@@ -8,7 +8,7 @@
 //  1. The dashboard renders as a FRAME (InstancesViewport mounts each instance's
 //     dashboard in an <iframe>). A frame navigation is governed by the CSP
 //     `frame-src` directive, which the dashboard declares explicitly as
-//     `frame-src 'self' blob: https://*.cloudfront.net …` (server.py `_BASE_CSP`)
+//     `frame-src 'self' blob: https://*.cloudfront.net …` (server_response_headers.py `_BASE_CSP`)
 //     — a loopback/cloudfront allowlist that names no custom scheme. So
 //     assigning `window.location.href = 'x-apple…'` inside the pane is refused
 //     with ERR_BLOCKED_BY_CSP before it ever reaches the OS. (The same
@@ -55,10 +55,11 @@ const { HOSTNAME_RE } = require("./validation");
 // handled separately (see classifyNavigation) because they may also be
 // same-origin, which stays in-app.
 //
-// MUST stay byte-identical to the backend's SETTINGS_URL_* constants
-// (`computer_use/permissions.py`) and their frontend mirrors
-// (`PANE_URL` in pages/settings/computerUseSetup.ts). A drift here is a dead button, not a
-// security hole — the panel's own test pins the frontend pair.
+// MUST stay byte-identical to the panel's pane URLs (`PANE_URL` in
+// pages/settings/computerUseSetup.ts), the only sender. A drift here is a dead
+// button, not a security hole; this module's own test pins the pair. The
+// dashboard window's handler below and the desktop agent panel's
+// (runtime/desktop-agent/panel-window.js) both read this one list.
 const EXTERNAL_URLS = Object.freeze([
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
@@ -68,7 +69,7 @@ const EXTERNAL_URLS = Object.freeze([
 // confirms. Any other `vscode:` or `kiro:` URL (an extension URI handler) stays
 // blocked. Matched on the raw string, for the same reason as EXTERNAL_URLS.
 const EDITOR_LINK_RE =
-  /^(vscode|vscode-insiders|kiro):\/\/(?:file(\/[A-Za-z]:)?|vscode-remote\/ssh-remote\+([^/]+))(\/[A-Za-z0-9._~@+%/-]*)(?::\d{1,7}){0,2}$/;
+  /^(vscode|vscode-insiders|kiro):\/\/(?:file(\/[A-Za-z]:)?|vscode-remote\/ssh-remote\+([^/]+))(\/[A-Za-z0-9._~@+%/-]*)(?:(?::\d{1,7}){0,2}|\?windowId=_blank)$/;
 
 /**
  * The editor and machine an editor link opens a file on, or null when `url` is
@@ -76,7 +77,8 @@ const EDITOR_LINK_RE =
  *
  * Accepts `vscode://file/<path>` and
  * `vscode://vscode-remote/ssh-remote+<host>/<path>`, each with an optional
- * `:line[:col]`, and the same for `vscode-insiders://` and `kiro://` (Kiro is a
+ * `:line[:col]` or the exact query `?windowId=_blank` (which opens a folder in a
+ * new window; no other query is accepted), and the same for `vscode-insiders://` and `kiro://` (Kiro is a
  * VS Code build and reads the same authorities). A local file may start
  * with a Windows drive letter (`vscode://file/C:/<path>`). The host must be a DNS
  * name or SSH alias, and the decoded path must have no `..` segment. A local
@@ -241,7 +243,7 @@ function openExternalSafely(openExternal, url, log, onFailed) {
  * shows the link itself instead of leaving a press that opened nothing.
  *
  * @param {{isDestroyed: () => boolean, send: (channel: string, url: string) => void}} contents
- * @param {string} url the refused http(s) URL
+ * @param {string} url the refused http(s) or editor URL
  */
 function sendOpenFailed(contents, url) {
   if (contents && !contents.isDestroyed()) contents.send("external-open-failed", url);
@@ -257,17 +259,19 @@ function sendOpenFailed(contents, url) {
  * @param {object} deps
  * @param {(url: string) => Promise<void>|void} deps.openExternal shell.openExternal (REQUIRED)
  * @param {() => string} deps.getAppOrigin resolves the dashboard origin (REQUIRED)
- * @param {(url: string) => Promise<{open: boolean, remember?: boolean}>} [deps.confirmOpen]
+ * @param {(url: string, target: {scheme: string, host: string|null, share: string|null}) => Promise<{open: boolean, remember?: boolean}>} [deps.confirmOpen]
  *   asks the user before a "confirm" verdict is handed to the OS; without it
- *   those are denied. `remember` skips the prompt for later links to the same
- *   editor and machine (for a share link, the same path).
+ *   those are denied. `target` is what `editorLinkTarget` reads from the link,
+ *   so the prompt can say when it names a share. `remember` skips the prompt
+ *   for later links to the same editor and machine (for a share link, the same
+ *   path).
  * @param {Set<string>} [deps.rememberedEditorTargets] the editor and machine (or
  *   share path) keys the user chose not to be asked about again; share one
  *   across windows
  * @param {(msg: string) => void} [deps.log] diagnostic sink
  * @param {(url: string, source?: object) => void} [deps.onOpenFailed] told when the
- *   OS refused a cross-origin web URL this handler handed it, with the contents
- *   that asked (the second argument the caller passed the handler)
+ *   OS refused a cross-origin web URL or an editor link this handler handed it,
+ *   with the contents that asked (the second argument the caller passed the handler)
  * @returns {(details: {url: string}, source?: object) => {action: "allow"|"deny"}}
  */
 function createWindowOpenHandler(deps) {
@@ -280,6 +284,9 @@ function createWindowOpenHandler(deps) {
   const log = deps.log || (() => {});
   const remembered = deps.rememberedEditorTargets || new Set();
   let prompting = false;
+  // The page that asked hears about a refused hand-off, so a press that opened
+  // nothing (no editor installed, no handler for the scheme) says so.
+  const reportFailure = (source) => (deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined);
 
   // The WHOLE body is guarded, not just the classification: a throwing `log`
   // sink (a closed stdout / EPIPE) or a hostile `url` getter would otherwise
@@ -292,21 +299,21 @@ function createWindowOpenHandler(deps) {
       if (verdict === "external") {
         // Only a web URL is reported back: the page shows it as a link.
         const web = WEB_SCHEMES.includes(new URL(url).protocol);
-        const onFailed = web && deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined;
+        const onFailed = web ? reportFailure(source) : undefined;
         openExternalSafely(deps.openExternal, url, log, onFailed);
       } else if (verdict === "confirm" && remembered.has(editorTargetKey(url))) {
-        openExternalSafely(deps.openExternal, url, log);
+        openExternalSafely(deps.openExternal, url, log, reportFailure(source));
       } else if (verdict === "confirm" && typeof deps.confirmOpen === "function" && !prompting) {
         // One prompt at a time, so a page that calls window.open in a loop
         // cannot stack dialogs.
         prompting = true;
         const key = editorTargetKey(url);
         Promise.resolve()
-          .then(() => deps.confirmOpen(url))
+          .then(() => deps.confirmOpen(url, editorLinkTarget(url)))
           .then((answer) => {
             if (!answer || answer.open !== true) return;
             if (answer.remember === true) remembered.add(key);
-            openExternalSafely(deps.openExternal, url, log);
+            openExternalSafely(deps.openExternal, url, log, reportFailure(source));
           })
           .catch(() => {
             /* a failed prompt opens nothing */

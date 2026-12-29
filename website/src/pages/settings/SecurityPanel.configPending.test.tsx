@@ -33,6 +33,7 @@ vi.mock('../../api/client', async () => ({
     securityPosture: vi.fn(),
     kirocrewConfig: vi.fn(),
     tailnetStatus: vi.fn(),
+    botsMissing: vi.fn(),
     configPending: vi.fn(),
     applyConfigPending: vi.fn(),
     discardConfigPending: vi.fn(),
@@ -93,6 +94,7 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     mocked(api.securityPosture).mockResolvedValue({ controls: [], counts: {} })
     mocked(api.governancePolicy).mockResolvedValue({ version: null, has_policy: false, profile: null, unavailable: false, scopes: [] })
     mocked(api.kirocrewConfig).mockResolvedValue({})
+    mocked(api.botsMissing).mockResolvedValue({ loss: null })
     mocked(api.tailnetStatus).mockResolvedValue({ enabled: false, governance_pinned: false, host: '', origin: '', resolved_at: 0, state: 'off' })
   })
 
@@ -413,6 +415,15 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     },
   )
 
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s denied_commands.json enabled_ids says it changes which deny rules apply',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['enabled_ids'], change, before: ['a'], after: ['a', 'b'],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
+    },
+  )
+
   it.each(['dangerously_skip_permissions', 'dangerouslySkipPermissions', 'yolo'])(
     'any change to the approve-every-tool grant agent.%s asks first',
     name => {
@@ -424,6 +435,15 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
           i18nT('pages.settings.securityPanel.configPending.hint_auto_approve'),
         ])
       }
+    },
+  )
+
+  it.each(['added', 'removed', 'changed'] as const)(
+    'a %s ssh tunnel-port list in denied_commands.json asks first',
+    change => {
+      expect(securityHints('denied_commands.json', {
+        path: ['ssh_self_forwarded_ports'], change, before: [1053], after: [1053, 2222],
+      })).toEqual([i18nT('pages.settings.securityPanel.configPending.hint_deny_rules')])
     },
   )
 })

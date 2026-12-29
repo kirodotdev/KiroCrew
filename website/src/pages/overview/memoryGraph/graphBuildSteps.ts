@@ -34,7 +34,7 @@ const COUNT_FORM: Record<GraphBuildPhase, 'count' | 'percent' | 'none'> = {
 }
 
 /** The steps a `building` overview reports, or null when it reports none (an
- *  older gateway, Windows, or the poll before the build's first write). */
+ *  older gateway, or the poll before the build's first write). */
 export function graphBuildSteps(o: GraphOverview | undefined): GraphLoadSteps | null {
   if (o?.status !== 'building' || !o.phase || !BUILD_PHASES.includes(o.phase)) return null
   const current = BUILD_PHASES.indexOf(o.phase)

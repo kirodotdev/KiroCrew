@@ -35,6 +35,11 @@ METADATA_LINE_READABLE = "readable"
 METADATA_LINE_TRANSIENT = "transient"
 METADATA_LINE_CORRUPT = "corrupt"
 
+#: How many message rows a dashboard save wrote ahead of its open window. A size
+#: rotation started by another writer's append moves at most these rows, so the
+#: window stays in the live file (``ConversationLog._maybe_rotate``).
+ROWS_BEFORE_WINDOW_KEY = "rows_before_window"
+
 # Metadata reads retry briefly before reporting "no metadata": on Windows a
 # just-written session file can be transiently unopenable while an indexer or AV
 # scanner holds it (ERROR_SHARING_VIOLATION -> PermissionError). Those holds are
@@ -42,13 +47,16 @@ METADATA_LINE_CORRUPT = "corrupt"
 # restore) treats an empty result as "session never existed" and drops the tab.
 METADATA_READ_ATTEMPTS = 3
 METADATA_READ_RETRY_SECS = 0.02
+#: How long one retry waits for a Windows program that opened the file without sharing it.
+METADATA_HELD_WAIT_SECS = 1.0
 
 
 def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
     """The metadata record a transcript's first line holds, and that line's state.
 
     An empty line and a line that is JSON but not a metadata object both read as
-    ``({}, METADATA_LINE_READABLE)``. Bytes that are not UTF-8 or not JSON are
+    ``({}, METADATA_LINE_READABLE)``. Bytes that are not UTF-8, not JSON, or JSON no reader
+    can load (nested too deep, an integer past the interpreter's digit limit) are
     ``METADATA_LINE_CORRUPT``: every line writer encodes UTF-8 and replaces the file
     atomically, so such bytes are damage (a torn or foreign write), never a write in
     flight, and no retry reads them. A damaged line cannot establish whether this was a
@@ -62,7 +70,7 @@ def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
         return {}, METADATA_LINE_READABLE
     try:
         data = json.loads(first)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return {}, METADATA_LINE_CORRUPT
     if isinstance(data, dict) and data.get("_type") == "metadata":
         return data, METADATA_LINE_READABLE
@@ -89,9 +97,10 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
             # damaged line no retry will ever read, not a read in flight.
             with open(path, "rb") as handle:
                 raw_first = handle.readline()
-        except OSError:
+        except OSError as exc:
             if attempt + 1 < METADATA_READ_ATTEMPTS:
                 _pause_between_attempts()
+                wait_out_hold(path, exc)
                 continue
             logger.warning(
                 "history: could not read a session's metadata after %d attempts; "
@@ -109,4 +118,26 @@ def _pause_between_attempts() -> None:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        time.sleep(METADATA_READ_RETRY_SECS)
+
+
+def wait_out_hold(path: Path, exc: OSError) -> None:
+    """After a read of *path* failed with *exc*, wait while another program holds it.
+
+    A backup or sync program that opens a transcript without sharing it refuses every
+    read until it lets go, which can outlast :data:`METADATA_READ_ATTEMPTS` short pauses.
+    Windows only, off the event loop only, at most :data:`METADATA_HELD_WAIT_SECS`, and
+    only while ``platform_compat.file_held_open_elsewhere`` sees a hold that refuses reads.
+    """
+    if not isinstance(exc, PermissionError):
+        return
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import on_event_loop
+
+    if not platform_compat.IS_WINDOWS or on_event_loop():
+        return
+    deadline = time.monotonic() + METADATA_HELD_WAIT_SECS
+    while time.monotonic() < deadline and platform_compat.file_held_open_elsewhere(
+        path, refuses_reads=True
+    ):
         time.sleep(METADATA_READ_RETRY_SECS)

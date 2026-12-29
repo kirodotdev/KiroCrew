@@ -23,12 +23,17 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRef, forwardRef, useImperativeHandle, useState } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { namedCeiling } from './namedCeiling'
 import { MemoryRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
 import type { PartialCause } from '../utils/fileReadQuery'
+import { filePeekQueryKey, filePeekWindow } from '../components/markdown/filePeekRead'
+import { queryClient } from '../api/queryClient'
+import { cachePreviewFlag, PREVIEW_LINK_PEEKS } from '../utils/previewFlags'
+import { __resetPathKindCache } from '../hooks/usePathKind'
+import { isKindsRequest, kindsRequestPaths, kindsResponse } from './pathKindStub'
 
 const highlightRegistry = new Map<string, Range[]>()
 class StubHighlight {
@@ -97,6 +102,8 @@ const { copyToClipboard } = await import('../utils/clipboard')
 const { i18nT } = await import('../i18n/t')
 const { i18next } = await import('../i18n/all')
 const { default: MarkdownPanel, MISSING_FILE_RETRY_MS, MISSING_FILE_RETRY_MAX_MS } = await import('../components/MarkdownPanel')
+const { default: MarkdownRenderer } = await import('../components/MarkdownRenderer')
+const { FILE_PEEK_CLOSE_MS, FILE_PEEK_OPEN_MS } = await import('../components/markdown/filePeek')
 
 /** Reads of `path` that went through `fetchFileRead` -- fresh fetches of the
  *  disk, as opposed to `readsOf`, which counts what the network saw. The two
@@ -224,6 +231,18 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
 
 const TAB_PATHS = ['/tmp/a.md', '/tmp/b.md', '/tmp/c.md', '/tmp/d.md', '/tmp/e.md', '/tmp/f.md']
 const bodyOf = (path: string) => `# ${path}\n\nas opened\n`
+const OTHER_PEEK_PATH = '/tmp/other.ts'
+
+/** Seed every combination of two windows and two chat slots for `path`, plus
+ *  one window for another path that a path-scoped reset must preserve. */
+function seedPeekWindows(path: string) {
+  const pathKeys = [filePeekWindow(2), filePeekWindow(20)].flatMap(range =>
+    ['chat-1', 'chat-2'].map(slot => filePeekQueryKey(path, range, slot)))
+  const otherKey = filePeekQueryKey(OTHER_PEEK_PATH, filePeekWindow(20), 'chat-1')
+  pathKeys.forEach((key, index) => qc.setQueryData(key, `stale-${index}`))
+  qc.setQueryData(otherKey, 'other-path')
+  return { pathKeys, otherKey }
+}
 
 /**
  * Six file tabs, mounted the way `SidePanel` mounts them: every one live, one
@@ -261,8 +280,11 @@ function SixTabs({ activePath, edited = [], onDiskContent }: {
 beforeEach(() => {
   vi.clearAllMocks()
   qc.clear()
+  queryClient.clear()
+  __resetPathKindCache()
   highlightRegistry.clear()
   localStorage.clear()
+  cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
   StubEventSource.instances = []
   disk.clear()
   fileReads.length = 0
@@ -284,6 +306,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  queryClient.clear()
+  __resetPathKindCache()
+  cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -795,6 +821,133 @@ describe('MarkdownPanel — the first local edit fences the disk read', () => {
     expect(readsOf(CODE)).toBe(1)
   })
 
+  it('resets every cached peek window for the saved path', async () => {
+    const onDiskContent = vi.fn()
+    disk.set(CODE, CODE_AS_OPENED)
+    render(<EditorTabs activePath={CODE} onDiskContent={onDiskContent} />, { wrapper })
+    await waitFor(() => expect(readsOf(CODE)).toBe(1))
+    await queriesLanded()
+
+    const observedKey = filePeekQueryKey(CODE, filePeekWindow(2), 'chat-1')
+    const peekQuery = vi.fn(async () => 'active-peek')
+    const observer = new QueryObserver(qc, {
+      queryKey: observedKey,
+      queryFn: peekQuery,
+      staleTime: 10_000,
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await waitFor(() => expect(peekQuery).toHaveBeenCalledTimes(1))
+      const { pathKeys, otherKey } = seedPeekWindows(CODE)
+      const [seededObservedKey, ...unobservedKeys] = pathKeys
+      expect(seededObservedKey).toEqual(observedKey)
+
+      fireEvent.change(screen.getByTestId('pierre-editor'), { target: { value: 'export const x = 3\n' } })
+      fireEvent.click(screen.getByTestId('pierre-save'))
+      await waitFor(() => expect(disk.get(CODE)).toBe('export const x = 3\n'))
+      // Reset refetches the active observer. Removing the query would leave its
+      // queryFn at one call, even though getQueryData is also undefined.
+      await waitFor(() => expect(peekQuery.mock.calls.length).toBeGreaterThanOrEqual(2))
+      await waitFor(() => {
+        unobservedKeys.forEach(key => expect(qc.getQueryData(key)).toBeUndefined())
+      })
+
+      expect(qc.getQueryData(otherKey)).toBe('other-path')
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('re-reads a saved cited line on the next hover inside the stale window', async () => {
+    const windowReads: URL[] = []
+    const kindProbes: string[][] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
+      if (isKindsRequest(input, init)) {
+        const paths = kindsRequestPaths(init)
+        kindProbes.push(paths)
+        return kindsResponse(paths, path => path === CODE ? 'file' : null)
+      }
+      const url = new URL(String(input), 'http://gateway')
+      if (url.pathname === '/api/file-read') {
+        const path = url.searchParams.get('path') ?? ''
+        const body = disk.get(path) ?? ''
+        const startParam = url.searchParams.get('start')
+        if (startParam !== null) {
+          windowReads.push(url)
+          const start = Number(startParam)
+          const end = Number(url.searchParams.get('end'))
+          const lines = body.endsWith('\n') ? body.slice(0, -1).split('\n') : body.split('\n')
+          const selected = lines.slice(start - 1, end)
+          // The gateway names only the window's first line (`X-Line-Start`).
+          return new Response(selected.length ? `${selected.join('\n')}\n` : '', {
+            status: 200,
+            headers: { 'X-Line-Start': String(start) },
+          })
+        }
+        fileReads.push(path)
+        return new Response(body, { status: 200 })
+      }
+      return new Response(JSON.stringify({ enabled: false, supported_formats: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    cachePreviewFlag(PREVIEW_LINK_PEEKS, true)
+    disk.set(CODE, CODE_AS_OPENED)
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <MarkdownRenderer content={`See [x.ts](${CODE}:1).`} onFileOpen={vi.fn()} slotKey="chat-1" />
+          <EditorTabs activePath={CODE} onDiskContent={vi.fn()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    const link = screen.getByRole('link', { name: 'x.ts' })
+    await waitFor(() => expect(fileReads.filter(path => path === CODE)).toHaveLength(1))
+    await waitFor(() => {
+      const probed = kindProbes.flat()
+      expect(probed).toContain(CODE)
+      expect(probed).toContain(`${CODE}:1`)
+    })
+    await act(async () => {})
+
+    const hover = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      fireEvent.pointerOver(link, { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(FILE_PEEK_OPEN_MS) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+      vi.useRealTimers()
+    }
+    const closePeek = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      fireEvent.pointerOut(link, { pointerType: 'mouse' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(FILE_PEEK_CLOSE_MS) })
+      vi.useRealTimers()
+    }
+
+    await hover()
+    expect(windowReads).toHaveLength(1)
+    await waitFor(() => expect(queryClient.getQueryData(filePeekQueryKey(CODE, filePeekWindow(1), 'chat-1'))).toMatchObject({
+      ok: true,
+      lines: ['export const x = 1'],
+      start: 1,
+    }))
+    await waitFor(() => expect(screen.getByTestId('file-peek-lines')).toHaveTextContent('export const x = 1'))
+    await closePeek()
+    expect(screen.queryByTestId('file-peek-panel')).toBeNull()
+
+    const rewritten = 'export const x = 2\n'
+    fireEvent.change(screen.getByTestId('pierre-editor'), { target: { value: rewritten } })
+    fireEvent.click(screen.getByTestId('pierre-save'))
+    await waitFor(() => expect(disk.get(CODE)).toBe(rewritten))
+
+    await hover()
+    await waitFor(() => expect(screen.getByTestId('file-peek-lines')).toHaveTextContent('export const x = 2'))
+    expect(screen.getByTestId('file-peek-lines')).not.toHaveTextContent('export const x = 1')
+    expect(windowReads).toHaveLength(2)
+  })
+
   it('re-reads when a clean tab leaves edit mode, so a file emptied while it was being edited is adopted', async () => {
     // Edit mode parks the stream (a live push would land under the cursor) and
     // the tab is clean, so nothing is typed and nothing tells the tab about the
@@ -957,6 +1110,25 @@ describe('MarkdownPanel — the re-armed stream and the catch-up read cost one r
     await settle()
     expect(onDiskContent).not.toHaveBeenCalled()
     expect(qc.getQueryState(['file-read', CODE])).toBeUndefined()
+  })
+
+  it('resets every cached peek window after adopting a disk read', async () => {
+    const onDiskContent = vi.fn()
+    render(<SixTabs activePath="/tmp/a.md" onDiskContent={onDiskContent} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/a.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+    const { pathKeys, otherKey } = seedPeekWindows('/tmp/a.md')
+
+    const rewritten = '# /tmp/a.md\n\nrewritten on disk\n'
+    disk.set('/tmp/a.md', rewritten)
+    act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: rewritten }) }) })
+    await waitFor(() => expect(onDiskContent).toHaveBeenCalledWith('/tmp/a.md', rewritten, false))
+    await waitFor(() => {
+      pathKeys.forEach(key => expect(qc.getQueryData(key)).toBeUndefined())
+    })
+
+    expect(qc.getQueryData(otherKey)).toBe('other-path')
   })
 })
 
@@ -1179,6 +1351,158 @@ describe('MarkdownPanel — the last copy of a file that is gone', () => {
     expect(within(dialog).getByText(i18nT('components.markdownPanel.discard_unsaved_changes'))).toBeTruthy()
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('closes a binary tab without a close-time read, so the stream\'s first frame cannot cancel the close', async () => {
+    // A video tab's text buffer is empty, so the disk's answer protects
+    // nothing. The stream re-reads on every frame of a binary tab, and its
+    // first frame can land while the close is still waiting on a read: that
+    // re-read overtook the close's own read and the click did nothing.
+    const VIDEO = '/tmp/clip.mp4'
+    const onClose = vi.fn()
+    render(<LastCopyTab filePath={VIDEO} content="" binary onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf(VIDEO)).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads(VIDEO)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: 'ftypisom' }) }) })
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf(VIDEO)).toBe(2)                                 // the frame's re-read only
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks the disk again when a frame\'s re-read overtakes the close-time read, and closes', async () => {
+    const onClose = vi.fn()
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))       // the close-time read
+    // An equal frame still re-reads while a read is out, and that re-read
+    // aborts the close's.
+    act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: bodyOf('/tmp/b.md') }) }) })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf('/tmp/b.md')).toBe(4)                           // asked once more
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks "close anyway?" when the close-time read is overtaken twice, rather than doing nothing', async () => {
+    const onClose = vi.fn()
+    const frame = () => act(() => { openStreams()[0].onmessage?.({ data: JSON.stringify({ content: bodyOf('/tmp/b.md') }) }) })
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+    frame()
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    const landAgain = holdReads('/tmp/b.md')                        // holds the second ask
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(4))
+    frame()
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(5))
+    landAgain()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(i18nT('components.markdownPanel.close_unverified'))).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.markdownPanel.close_unverified_button') }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('closes once when a second close lands while the first is checking the disk: the newer close decides', async () => {
+    // Two closes that each asked again would abort each other's reads, and
+    // the older one would end on "close anyway?" for a file that is there.
+    const onClose = vi.fn()
+    render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+    await waitFor(() => expect(openStreams()).toHaveLength(1))
+    await queriesLanded()
+
+    const land = holdReads('/tmp/b.md')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+    // A second press, not a key repeat: its read aborts the first close's.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(3))
+    land()
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(readsOf('/tmp/b.md')).toBe(3)                           // the first close did not ask again
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('lets a confirmed Cancel decide over a close still checking the disk: the edits go, the tab stays, nothing asks twice', async () => {
+    // Escape on a dirty tab starts the close's disk check, and the user then
+    // discards the edits with Cancel, whose re-read overtakes the close's. A
+    // close that asked again would overtake Cancel's read in turn, keep the
+    // edits and ask "Discard unsaved changes?" a second time.
+    const onClose = vi.fn()
+    render(<LastCopyTab filePath={CODE} content={CODE_AS_OPENED} onClose={onClose} />, { wrapper })
+    await waitFor(() => expect(readsOf(CODE)).toBe(1))
+    await queriesLanded()
+    await settle()
+    fireEvent.change(screen.getByTestId('pierre-editor'), { target: { value: CODE_AS_OPENED + 'edited\n' } })
+
+    const land = holdReads(CODE)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(readsOf(CODE)).toBe(2))             // the close-time read
+    const closeRead = vi.mocked(fetchFileRead).mock.results.at(-1)!.value as Promise<unknown>
+    // Out of the hold, so it can answer first while Cancel's read is still out.
+    const answerClose = held.get(CODE)!.splice(0)
+    fireEvent.click(screen.getByTitle(i18nT('components.markdownPanel.cancel_discard_unsaved_edits')))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: i18nT('components.markdownPanel.discard_changes_button') }))
+    await waitFor(() => expect(readsOf(CODE)).toBe(3))             // Cancel's read
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())  // through its exit animation
+    for (const answer of answerClose) answer()
+    // The read the close waits on has answered; the settle gives the close
+    // its turn to act on that answer before the absence is read.
+    await closeRead
+    await settle()
+    expect(readsOf(CODE)).toBe(3)                                  // the close did not ask again
+    land()
+    // Cancel's read applies: the unsaved-changes banner folds away.
+    const banner = screen.getByText(i18nT('components.markdownPanel.unsaved_changes')).closest('[aria-hidden]')!
+    await waitFor(() => expect(banner.getAttribute('aria-hidden')).toBe('true'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  for (const leave of ['unmounts', 'moves to another file'] as const) {
+    it(`does not close from a close-time read the panel withdrew because it ${leave}`, async () => {
+      // The withdrawal overtakes the read the way a newer read does, but the
+      // panel has moved on (unmounted, or to another file): the close neither
+      // asks again nor closes.
+      const onClose = vi.fn()
+      const { rerender, unmount } = render(<LastCopyTab content={bodyOf('/tmp/b.md')} onClose={onClose} />, { wrapper })
+      await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(1))
+      await waitFor(() => expect(openStreams()).toHaveLength(1))
+      await queriesLanded()
+
+      const land = holdReads('/tmp/b.md')
+      fireEvent.keyDown(document, { key: 'Escape' })
+      await waitFor(() => expect(readsOf('/tmp/b.md')).toBe(2))
+      const closeRead = vi.mocked(fetchFileRead).mock.results.at(-1)!.value as Promise<unknown>
+      if (leave === 'unmounts') unmount()
+      else rerender(<LastCopyTab filePath="/tmp/c.md" content={bodyOf('/tmp/c.md')} onClose={onClose} />)
+      land()
+      // The read the close waits on has answered; the settle gives the close
+      // its turn to act on that answer before the absence is read.
+      await closeRead
+      await settle()
+      expect(readsOf('/tmp/b.md')).toBe(2)                         // not asked again
+      expect(onClose).not.toHaveBeenCalled()
+    })
+  }
 
   // What the gateway hands a tab for a file it could not serve whole: a body
   // cut at its character cap (`X-Truncated`), one with the redaction pass's

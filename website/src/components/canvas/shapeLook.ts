@@ -32,6 +32,8 @@ export interface ShapeLook {
    * keeps its outline, since an edge around nothing reads as a hole.
    */
   sticker: boolean
+  /** Whether the shape casts a drop shadow: only a solid shape with the shadow on (unset keeps it, for older canvases). */
+  shadow: boolean
   /** A sticker's edge colour: white unless a border colour was picked. */
   edge: string
   /** A sticker's edge width, from the border weight; 0 when the border is set to none. */
@@ -68,7 +70,7 @@ export function emphasisStyle(s: Pick<Shape, 'bold' | 'italic' | 'underline' | '
   }
 }
 
-export function shapeLook(s: Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex'>): ShapeLook {
+export function shapeLook(s: Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'shadow'>): ShapeLook {
   const sw = swatchStyle(s.color, s.hex)
   const mode = s.fill ?? 'solid'
   // Unless the outline has a colour of its own, a filled shape outlines in a deeper
@@ -77,14 +79,14 @@ export function shapeLook(s: Pick<Shape, 'color' | 'fill' | 'weight' | 'border' 
   const border =
     s.border === 'none' ? 'transparent'
       : own ?? (mode === 'none' ? (s.hex ?? picked(s.color)) : sw.stroke)
-  const base = { border, width: STROKE_WIDTH[s.weight ?? 'medium'], dashed: s.border === 'dashed', sticker: false, edge: STICKER_EDGE, edgeWidth: 0 }
+  const base = { border, width: STROKE_WIDTH[s.weight ?? 'medium'], dashed: s.border === 'dashed', sticker: false, shadow: false, edge: STICKER_EDGE, edgeWidth: 0 }
   if (mode === 'none') return { ...base, fill: 'transparent', ink: 'var(--text)', solid: false }
   if (mode === 'transparent') return { ...base, fill: seeThrough(sw.fill), ink: 'var(--text)', solid: false }
   // A solid shape is a sticker: its border colour and weight paint the die-cut
   // edge (white by default). Only a dashed border turns it back into an outline.
   if (s.border !== 'dashed') {
     return {
-      ...base, border: 'transparent', width: 0, sticker: true, fill: sw.fill, ink: sw.ink, solid: true,
+      ...base, border: 'transparent', width: 0, sticker: true, shadow: s.shadow !== false, fill: sw.fill, ink: sw.ink, solid: true,
       // The edge takes the picked colour as it is: black means black here, not the
       // theme's ink, which is light in dark mode.
       edge: s.borderHex ?? (s.borderColor ? SWATCH_STYLE[s.borderColor].paper : STICKER_EDGE), edgeWidth: s.border === 'none' ? 0 : EDGE_WIDTH[s.weight ?? 'medium'],

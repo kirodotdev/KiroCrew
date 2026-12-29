@@ -21,6 +21,10 @@ import { crewRootOf } from '../../lib/crewMode'
 import { slotLastTsOf } from '../../store/slotLastTs'
 import { markSlotRead } from '../../store/dashboardSlice'
 import { localCovered } from '../../store/instancesSlice'
+import { OPEN_RELAY_CREW_PARAM } from '../../lib/paneRelayCrews'
+import { sheetHoldsRead, subscribeSheetCover } from '../../lib/sheetCover'
+import { paneCovered } from '../paneVisibility'
+import { selectPageLoaded } from '../../store/chatSlice'
 import type { SocketConnection } from './connection'
 import { appPathname } from '@/lib/basePath'
 import { bindSubagentReplaySender } from '../../lib/subagentReplayScope'
@@ -104,10 +108,12 @@ const isActiveSlotRendered = (): boolean => isChatSurfaceVisible() || isChatTran
  *  later -- a badge that lit and vanished on the parent dashboard's crew tab
  *  for each message. */
 export const isSlotOnScreen = (slot: string): boolean =>
-  !relayTabCovers() && ((slot === store.getState().chat.activeSlot && isActiveSlotRendered()) || slot === getViewedThreadSlot())
+  !localCrewCovered() && ((slot === store.getState().chat.activeSlot && isActiveSlotRendered()) || slot === getViewedThreadSlot())
 
-/** A relay Crew tab fills <main> with its native pane, so nothing local under it is on screen. */
-const relayTabCovers = (): boolean => store.getState().instances?.relayActive != null
+/** A remote Crew in front covers every local chat view (a relay tab fills <main>,
+ *  an SSH Crew's pane the whole local pane), so nothing local under it is on screen;
+ *  so does the bell's detail card a banner tap opened over the chat it brought forward. */
+const localCrewCovered = (): boolean => localCovered(store.getState()) || sheetHoldsRead()
 /** The read-relay twin of `isSlotOnScreen`: true when THIS window is rendering
  *  *slot* on a surface the user can see -- a chat route showing the active
  *  slot, or the registered viewed thread (registration already implies a
@@ -117,7 +123,7 @@ const relayTabCovers = (): boolean => store.getState().instances?.relayActive !=
  *  it stays lit -- and `chat_done` moves no `last_ts`, so nothing else on the
  *  Members page would ever relay that completion. */
 const isSlotRenderedVisibly = (slot: string): boolean =>
-  !relayTabCovers() && (isChatSurfaceVisible() || slot === getViewedThreadSlot())
+  !localCrewCovered() && (isChatSurfaceVisible() || slot === getViewedThreadSlot())
 
 /** The arrival rule `chat_message` and `chat_done` share: a transcript event
  *  in a slot the user is not looking at goes to `onOffScreen` (the badge);
@@ -180,8 +186,10 @@ export function endSplitPaneFocus(): void {
    slot_focused frame re-arms the server's resume prefetch for a chat the idle
    sweep reclaimed while its window kept focus (the server keeps a prefetch
    still pending and no-ops on a live session). Throttled per slot so typing
-   sends at most one frame per COMPOSE_INTENT_THROTTLE_MS. Crewmate threads
-   are left alone: their warm-up has its own design. */
+   sends at most one frame per COMPOSE_INTENT_THROTTLE_MS, and one more for the
+   first key that makes text: that one says `typing`, and the server starts the
+   session without its wait. A Bot's thread sends the key's frame alone: the caret
+   sits in its box whenever it is on screen. */
 export const COMPOSE_INTENT_THROTTLE_MS = 10_000
 
 export interface FocusRelayDeps {
@@ -206,9 +214,13 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // slot's prefetch.
   // Seeded like lastFocusSent below: the connect catch-up announces this slot.
   let lastAnnounced: string | null = focusedSlotForCurrentSurface()
-  const sendFocus = (slot: string | null, hidden = false) => {
-    lastAnnounced = hidden ? null : slot
-    socket.sendIfOpen(hidden ? { type: 'slot_focused', slot: null, hidden: true } : { type: 'slot_focused', slot })
+  const typingSentAt = new Map<string, number>()
+  const sendFocus = (slot: string | null, hidden = false, typing = false) => {
+    const announced = hidden ? null : slot
+    // Leaving a chat cancels its start, so the first key after a return counts again.
+    if (announced !== lastAnnounced) typingSentAt.clear()
+    lastAnnounced = announced
+    socket.sendIfOpen(hidden ? { type: 'slot_focused', slot: null, hidden: true } : { type: 'slot_focused', slot, ...(typing ? { typing: true } : {}) })
   }
   // A pane change while the page is hidden is only recorded: a frame sent
   // then would spend the server's hide mark, and the reveal announces it.
@@ -233,14 +245,17 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
   // finished runs on the same best-effort contract.
   bindSubagentReplaySender(slots => socket.sendIfOpen({ type: 'subagent_replay', slots }))
   const composeSentAt = new Map<string, number>()
-  bindComposeIntentSender(slot => {
+  bindComposeIntentSender((slot, typing) => {
     if (document.hidden || slot !== lastAnnounced) return
-    if (isMemberThreadSlot(slot, store.getState().dashboard.slots)) return
+    if (!typing && isMemberThreadSlot(slot, store.getState().dashboard.slots)) return
     const now = Date.now()
-    const last = composeSentAt.get(slot)
+    // The first key has a throttle of its own: the caret's frame came a moment before it.
+    const sentAt = typing ? typingSentAt : composeSentAt
+    const last = sentAt.get(slot)
     if (last !== undefined && now - last < COMPOSE_INTENT_THROTTLE_MS) return
     composeSentAt.set(slot, now)
-    sendFocus(slot)
+    if (typing) typingSentAt.set(slot, now)
+    sendFocus(slot, false, typing)
   })
   // `sendIfOpen` drops a read while the socket is down, so the read outbox keeps each until confirmed.
   bindSlotReadSender((slot: string, readTs?: string) => {
@@ -294,27 +309,36 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     }
   }
   // The active chat on screen in a focused window is read: on a reveal, and when
-  // a relay Crew tab that covered it goes away with nothing else (an SSH Crew)
-  // in front. Only the latter clears this window's badge, which a reply landing
-  // under the tab lit.
+  // a cover (a remote Crew, then the detail card a banner tap opened over it) goes away. Only the
+  // latter clears this window's badge, which a reply landing under the cover lit. Leaving a relay tab for an SSH Crew
+  // keeps the local chat covered, so it reads nothing.
   const readActiveSlotIfShown = (clearBadge: boolean) => {
     const active = store.getState().chat.activeSlot
-    if (!active || socket.reconnectingRef.current || !document.hasFocus() || !isChatSurfaceVisible() || relayTabCovers()) return
-    // Leaving a relay tab for an SSH Crew leaves the local chat covered.
-    if (clearBadge && localCovered(store.getState())) return
+    if (!active || socket.reconnectingRef.current || !document.hasFocus() || !isChatSurfaceVisible() || localCrewCovered()) return
     if (clearBadge && store.getState().dashboard.unreadSlots?.includes(active)) store.dispatch(markSlotRead(active))
     emitSlotRead(active, slotLastTsOf(store.getState().dashboard, active))
   }
-  let covered = relayTabCovers()
-  const unsubCover = store.subscribe(() => {
-    const now = relayTabCovers()
+  let covered = localCrewCovered()
+  const onCoverChange = () => {
+    const now = localCrewCovered()
     if (now === covered) return
     covered = now
     // Covered is the chat leaving the screen, as on going hidden: no pending
     // trailing read may fire under the tab and clear a later reply's badge.
     if (now) flushSlotRead()
-    else if (!document.hidden) readActiveSlotIfShown(true)
-  })
+    // Read once the uncovering action ran, with no modal, marked cover or current relay open over
+    // the chat (a link may then leave it, ask for a relay Crew over it, switch to a chat whose own fetch reads it,
+    // or open the bell's detail card over it, whose close then reads), after a recency flush.
+    else if (!document.hidden) queueMicrotask(() => { if (!localCrewCovered()) readOnUncover() })
+  }
+  const unsubCover = store.subscribe(onCoverChange)
+  const unsubSheet = subscribeSheetCover(onCoverChange)
+  const readOnUncover = () => {
+    const st = store.getState(), relayAsked = new URLSearchParams(window.location.search).has(OPEN_RELAY_CREW_PARAM)
+    // An open a later pick superseded draws no connecting cover (RelayCrewPaneHost), so it hides nothing.
+    const opening = st.instances?.relayOpening, relayCovers = !!opening && opening.gen === (st.instances?.pickSeq ?? 0)
+    if (!relayAsked && !relayCovers && !paneCovered() && (!st.chat.activeSlot || selectPageLoaded(st, st.chat.activeSlot))) { flushSlotActivity(); readActiveSlotIfShown(true) }
+  }
   document.addEventListener('visibilitychange', onVisibility)
   // Also on window focus: the passive-relay gate requires hasFocus(), and
   // a focus-only change (window occluded -> foreground) fires NO
@@ -330,6 +354,7 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     window.removeEventListener('focus', onVisibility)
     unsubFocus()
     unsubCover()
+    unsubSheet()
     unsubMemberThread()
     sendSlotFocusedImpl = () => {}
     reannounceFocusImpl = () => {}

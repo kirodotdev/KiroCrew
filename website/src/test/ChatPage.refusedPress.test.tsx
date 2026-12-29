@@ -197,7 +197,7 @@ describe('refused presses render the notice above the composer', () => {
     expect(notice.textContent).toContain('stop in progress')
     expect(switchVariant).toHaveBeenCalledWith('slot-a', 0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(screen.queryByTestId('refused-press-error')).toBeNull())
   })
 
@@ -265,7 +265,7 @@ describe('a refused edit-and-resend shows why and restores the transcript', () =
     const notice = await screen.findByTestId('refused-press-error', NOTICE_READY)
     expect(notice.textContent).toContain("Couldn't edit and resend")
     expect(notice.textContent).toContain(reason)
-    expect(rewind).toHaveBeenCalledWith('slot-a', '2026-05-21T16:00:00Z', 'edited question')
+    expect(rewind).toHaveBeenCalledWith('slot-a', '2026-05-21T16:00:00Z', 'edited question', undefined)
     // The rollback still restores the pre-edit rows.
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['original question', 'first answer'])
   })
@@ -290,7 +290,7 @@ describe('a refused edit-and-resend shows why and restores the transcript', () =
 
     editAndResend('edited question')
 
-    await waitFor(() => expect(rewind).toHaveBeenCalledWith('slot-a', '2026-05-21T16:00:00Z', 'edited question'))
+    await waitFor(() => expect(rewind).toHaveBeenCalledWith('slot-a', '2026-05-21T16:00:00Z', 'edited question', undefined))
     await act(async () => { await Promise.resolve() })
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['edited question'])
     expect(screen.queryByTestId('refused-press-error')).toBeNull()

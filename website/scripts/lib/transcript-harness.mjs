@@ -15,6 +15,25 @@
 import { chromium } from 'playwright'
 import { serveDist } from './serve-dist.mjs'
 import { json, makeFixedApi, handleBootRoute } from './boot-api.mjs'
+import { sendSlotList, shortList } from './short-list.mjs'
+
+/** A new chat's row in the shape the gateway lists and creates slots in. */
+function newSlotRow(body, project, counter) {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    key: body.name || `chat-${counter}-${now}`,
+    title: body.title || '',
+    running: false,
+    last_message: '',
+    messages: 0,
+    agent: body.agent || 'kirocrew',
+    memory_mode: body.memory_mode || 'persistent',
+    project,
+    modified: now,
+    source_links: [],
+    source_links_total: 0,
+  }
+}
 
 /**
  * Open a transcript harness.
@@ -22,7 +41,7 @@ import { json, makeFixedApi, handleBootRoute } from './boot-api.mjs'
  * @param {object} opts
  * @param {string} opts.slot            chat slot key the fixtures describe
  * @param {string} opts.project         project dir the boot fixtures report
- * @param {unknown} opts.slots          body for `/api/chat/slots`
+ * @param {unknown} opts.slots          body for `GET /api/chat/slots`
  * @param {unknown} opts.detail         body for `/api/chat/slots/<key>`
  * @param {object} [opts.viewport]      browser viewport
  * @param {number} [opts.deviceScaleFactor]
@@ -56,16 +75,30 @@ export async function openTranscriptHarness({
   // The route is bound either way so the app's socket does not hang; the handle
   // is kept so a harness that drives a live turn can push frames through it.
   let socket = null
-  await page.routeWebSocket(/\/api\/ws/, ws => { socket = ws })
+  await page.routeWebSocket(/\/api\/ws/, ws => { socket = ws; sendSlotList(ws, slots) })
 
   const fixedApi = makeFixedApi(project)
   // Mutable so `load` can switch theme between shots without re-registering the
   // route — the boot fixtures read the theme at request time.
   const scene = { theme: 'dark' }
+  // Chats the app opened with `POST /api/chat/slots`, as the gateway lists them.
+  const created = []
 
   await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (path === '/api/chat/slots') return json(route, slots)
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    // The gateway answers a create with the new chat's own row, key included
+    // (`api_chat_slot_create`), never with the list: closing a scene's last
+    // chat opens a new one, and a keyless answer crashes the sidebar.
+    if (path === '/api/chat/slots' && request.method() === 'POST') {
+      const slot = newSlotRow(request.postDataJSON() ?? {}, project, created.length + 1)
+      created.unshift(slot)
+      return json(route, slot)
+    }
+    if (path === '/api/chat/slots') return json(route, Array.isArray(slots) ? [...created, ...slots] : slots)
+    if (path === '/api/chat/short-list') return json(route, shortList(slots))
+    const createdSlot = created.find(slot => path === `/api/chat/slots/${slot.key}`)
+    if (createdSlot) return json(route, { key: createdSlot.key, running: false, has_more: false, total: 0, queue: [], project, messages: [] })
     // The slot's environment: local, so the side panel renders its Files, Git
     // and file tabs instead of the placement skeleton it shows while the
     // environment is unknown. Before the prefix match below, which would answer

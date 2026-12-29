@@ -36,6 +36,9 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew import platform_compat
+from kiro_crew.asset_downloader import sweep_stale_staging
+
 from .errors import BenchRefusal
 from .safepath import (
     _refuse_hardlink_alias,
@@ -250,8 +253,16 @@ def _download(url: str, dest: Path) -> None:
             req, timeout=120
         ) as resp:
             fd = open_write_nofollow(tmp, what="corpus download staging file")
-            with os.fdopen(fd, "wb") as out:
-                shutil.copyfileobj(resp, out, _CHUNK)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    # The lock `sweep_stale_staging` probes for; see its docstring.
+                    platform_compat.try_acquire_lock(fd, exclusive=True)
+                    shutil.copyfileobj(resp, out, _CHUNK)
+            except BaseException:
+                # Whatever ends the body (a connection reset, a full disk, Ctrl-C), not
+                # only the errors handled below: the partial must not stay.
+                tmp.unlink(missing_ok=True)
+                raise
     except urllib.error.HTTPError as exc:
         tmp.unlink(missing_ok=True)
         raise CorpusFetchError(
@@ -264,6 +275,17 @@ def _download(url: str, dest: Path) -> None:
         tmp.unlink(missing_ok=True)
         raise CorpusFetchError(f"network error fetching {url}: {exc}") from exc
     tmp.replace(dest)
+
+
+def _remove_stale_staging(dest: Path) -> None:
+    """Remove what fetches of *dest* that ended mid-way left: ``<name>.<pid>.part``."""
+    prefix, suffix = f"{dest.name}.", ".part"
+
+    def _is_staging(name: str) -> bool:
+        pid = name.removeprefix(prefix).removesuffix(suffix)
+        return name == f"{prefix}{pid}{suffix}" and pid.isascii() and pid.isdigit()
+
+    sweep_stale_staging(dest.parent, _is_staging)
 
 
 def ensure(spec: DatasetSpec | str, *, allow_download: bool = True) -> Path:
@@ -287,6 +309,8 @@ def ensure(spec: DatasetSpec | str, *, allow_download: bool = True) -> Path:
     root = guard_output_dir(cache_dir(), what="corpus cache directory")
     dest = guard_write_path(root / spec.filename, what="corpus file")
     root.mkdir(parents=True, exist_ok=True)
+    # On a cache hit too: a refetch soon after a cut-off one keeps that one's young file.
+    _remove_stale_staging(dest)
 
     if not dest.exists():
         if not allow_download:

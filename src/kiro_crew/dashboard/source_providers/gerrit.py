@@ -290,8 +290,8 @@ class _Client:
         # raw read asks for text, which is what makes Gerrit send the base64 body
         # its REST documentation describes.
         headers = {"Accept": "text/plain"} if raw else None
-        proxy = await asyncio.to_thread(resolve_proxy, url)
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
             async with self.session.get(
                 url, allow_redirects=False, headers=headers, proxy=proxy
             ) as resp:

@@ -116,7 +116,13 @@ Non-goals:
 - Any change to `reset_conversation`, its grant or its admission checks, and
   any new `reset_conversation` call by the conductor.
 - A timer. A trim only ever happens at the start of a turn that is about to
-  run anyway.
+  run anyway. (Amended 2026-12-28, #61058: a turn that ends over the line also
+  arms an idle check. Once the chat has been idle past the cache life plus
+  `CONTEXT_CAP_IDLE_BUFFER_SECS` (60 s), with no turn running or reserved,
+  nothing queued, no job or wake, no Kiro Workflows run and no background
+  compaction summary, the same check runs under the chat's switch lock, and a
+  trim starts the new session in the background. The next turn then pays no
+  trim.)
 - A context-size hint in the wake, and a longer cache life.
 
 ## 3. Design
@@ -166,6 +172,26 @@ The inputs:
   surface's acquire) stamps a later moment, which can only read warmer. R5's
   replay of the real sequences used the same clock, the gap from the previous
   turn's end.
+- **With no live session** (amended 2026-12-16). A session that expired at
+  `session.timeout_secs` or was lost to a gateway restart has no meter and no
+  `last_used`, yet the turn's claim reloads it through `session/load`, history
+  and all. So when the map still resumes a KAS session for the chat
+  (`resumable_sid`), the check reads the chat's stored reading instead: the
+  last `context_usage` reading `broadcast_context_usage` kept in
+  `context_snapshots.json`, its percentage times its window, and `at`, the
+  wall-clock time that reading was first recorded, as the clock. `at` comes
+  after the start of the request it measured, so it too can only read warmer.
+  A chat with no stored reading, or one with no `at` (recorded before readings
+  carried it), is left on its session. The chat's slot names a Bot, so with
+  nothing live the agent is the one the turn resolved and starts. Rules,
+  damping and holds are the same.
+- **Before the turn** (amended 2026-12-28). A session loaded before its turn
+  (the resume prefetch) has no reading yet and an idle clock that begins at the
+  load, so the check would leave it whole. A chat whose stored reading is over
+  the line is therefore not loaded ahead of its turn
+  (`_context_cap_owns_start`), a warm one included: such a session waits up to
+  600 s for its message, longer than the cache lives. Its turn starts the
+  session, as without the prefetch.
 - **Damping:** a session that a trim started is not trimmed again until its
   reading has grown 50K past its own first reading. A trim that lands higher
   than planned cannot then repeat on every cold turn.
@@ -279,16 +305,22 @@ checks again.
 | Check | Why |
 |---|---|
 | the session is out of scope (3.1), or the cap is off | phase 1 is goal conductors on KAS |
-| no live session, or its reading is unknown | a session that has not reported cannot be measured |
+| no live session and none the map resumes, or the reading (live, or stored when nothing is live, 3.2) is unknown | a session that has not reported cannot be measured; one the claim does not reload has nothing to trim |
 | the turn is a slash command (`/compact`, `/clear` and the like) | those manage the session themselves |
 | a `reset_conversation` is already queued on the slot | it lands at this turn's end and drops more |
 | a question card or tool approval is pending in the slot (`_slot_has_pending_interaction`) | the answer would reach a chat that no longer holds the question |
 | sub-agents are attached: running, queued or delivering a result (`subagents_attached_async`) | the teardown releases the runtime they run on |
+| a Bot's live session runs a background job, holds a job's unread wake, or awaits one (a job ended under `WAKE_GRACE_SECS`, 30 s, ago and no wake started since) (`jobs_held`) | the job ends with its session, and its wake would be read by nobody |
 | another turn holds the session, such as a channel turn on a linked session | `discard_conversation(..., skip_if_busy=True)` refuses under the same lock that pops the session, so a probe and a teardown cannot be split by a turn that starts in between |
 | neither rule holds, or the damping guard holds | nothing to trim |
 
 A trim never fires mid-turn: the check runs only before a turn acquires the
 session.
+
+Every check logs one line (amended 2026-12-16), a trim and each of the stops
+above alike: `Context cap: slot <key>: <answer>`, followed, once read, by the
+agent, the reading's source (`live` or `stored`) and size, the idle gap and the
+rule.
 
 ### 3.5 What the person sees
 
@@ -460,7 +492,11 @@ transcript on disk or either ledger.
 - **A 1-hour cache.** KAS exposes no setting for it, and in Kiro credits a trim
   saves more per wake (6.32 vs 3.55).
 - **Rule A at turn end, Rule B on an idle timer.** Two trigger points and a
-  timer, for the same effect as one check at the next turn start.
+  timer, for the same effect as one check at the next turn start. Revisited
+  2026-12-28 (#61058): the effect is not the same, since a trim at the turn
+  start makes that turn wait for the trim and the new session (about 7 s on a
+  conductor wake). Rule B now also runs on an idle check, one per chat, armed
+  at a turn end over the line, and the turn start still checks as before.
 - **Keep today's 80,000-char tail.** The session would land near 80K with 63
   turns (35 hours) of text. That is a lower LOW than the one this RFC sets; it
   stays a later option if the before/after check shows 150K holds more than the

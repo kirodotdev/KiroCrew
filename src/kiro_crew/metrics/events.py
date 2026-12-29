@@ -72,8 +72,8 @@ CHILD_PERMISSION_ROUTED = "kirocrew.acp.child_permission.routed"
 #: Unroutable ACP frames per method class. ``method_class=permission`` is the
 #: hang signature and MUST stay ~0 — any nonzero
 #: value is a routing regression alarm. ``method_class=replay`` counts the
-#: turns replayed for a ``session/load`` that asked for its replay (the KAS
-#: resume) before its session is registered, which
+#: turns replayed for a ``session/load`` (the KAS resume, the MCP re-injection
+#: reload) before its session is registered, which
 #: it drops by design, so they stay out of ``update``.
 DROPPED_FRAMES = "kirocrew.acp.dropped_frames"
 
@@ -292,10 +292,16 @@ WORKFLOW_RUNS = "kirocrew.workflow.runs"
 #: False when an in-place compaction failed and the session was recycled instead.
 CONTEXT_COMPACTIONS = "kirocrew.context.compactions"
 
-#: One per MCP stub reconnect to a restarted daemon. Each increment is a
-#: bridge that died and was rebuilt under a live session, so a rising rate is
-#: daemon instability that sessions are absorbing silently.
+#: One per replayed ``initialize`` the gateway daemon receives from a
+#: reconnecting MCP stub, so a retried replay counts again. Each increment is a
+#: bridge that died and was being rebuilt under a live session, so a rising rate
+#: is daemon instability that sessions are absorbing silently.
 MCP_RECONNECTS = "kirocrew.mcp.reconnects"
+
+#: One per session the gateway daemon names because its claim still matched no
+#: stub connection past the session start budget, though the gateway handed the
+#: session stubs: a chat whose MCP servers never came. No attributes.
+MCP_GATEWAY_UNMATCHED_CLAIMS = "kirocrew.mcp_gateway.claims.unmatched"
 
 #: One per tool-approval decision from the per-surface gate
 #: (``hooks.HookManager.on_tool_call``), which every surface consults before a
@@ -321,6 +327,10 @@ APPROVAL_DECISIONS = "kirocrew.approval.decisions"
 #: cap values themselves grow with the host and belong in the state snapshot,
 #: never in a series key.
 ADAPTIVE_DECISIONS = "kirocrew.adaptive.decisions"
+
+#: One per Start now attempt, granted or refused; every attribute is a closed set
+#: (``admission_start_now.record_attempt``).
+SHARED_CREW_START_NOW = "kirocrew.shared_crew.start_now"
 
 
 # ---------------------------------------------------------------------------

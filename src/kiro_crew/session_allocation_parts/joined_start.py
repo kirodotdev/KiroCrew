@@ -85,3 +85,14 @@ async def _wait_for_joined_start(
                 key,
                 PREFETCH_UNWIND_WAIT_SECS,
             )
+
+
+def _start_is_ending(entry: SpeculativeStart) -> bool:
+    """Whether the eager start *entry* announces has been cancelled or has finished.
+
+    Read off the task that runs it. A newer slot signal cancels the start it
+    replaces, which then spends its unwind killing what it spawned, so a claim
+    waiting on it would wait out that unwind and then find no session.
+    """
+    task = entry[4]
+    return task is not None and (task.done() or task.cancelling() > 0)

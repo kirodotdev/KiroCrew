@@ -54,6 +54,7 @@ import * as pet from '../pet/petBridge'
 import { getSettings, getStats, updateSettings } from '../api'
 import { PINNED_PANEL_WIDTH, WATCHLIST_PANEL_WIDTH } from './shared/constants'
 import { buildWidgetPopoutHtml } from './shared/widgetPopout'
+import { openMintedPopout } from '../../../lib/widgetPopoutWindow'
 import type { MochiSettings, MochiSettingsPatch } from '../api'
 import type { InstancesView } from '../panel/panelBridge'
 import { DEFAULT_CONFIG } from './shared/config'
@@ -667,13 +668,17 @@ async function galleryReadPackFile(packId: string, filename: string): Promise<st
  * a tiny host page whose only content is the same `sandbox="allow-scripts"`
  * (null-origin) iframe WidgetFrame uses in-panel, and put the widget inside it.
  * The widget therefore stays origin-isolated in the popped-out tab too.
+ *
+ * The iframe loads the widget from its own minted /sandbox-doc/ URL rather than
+ * as srcdoc: a srcdoc inside a blob: page runs under this window's script
+ * policy, and a fetched document does not inherit it. The tab opens inside the
+ * click and the document is minted after it (lib/widgetPopoutWindow.ts). The
+ * tab drops its opener before the widget loads, as `noopener` did.
+ * Resolves false when the window was refused or the document could not be
+ * minted, so nothing opened.
  */
-function openWidgetExternal(srcdoc: string, title?: string): void {
-  const blob = new Blob([buildWidgetPopoutHtml(srcdoc, title)], { type: 'text/html' })
-  const url = URL.createObjectURL(blob)
-  window.open(url, '_blank', 'noopener')
-  // Revoked on a delay so the new tab has time to fetch it.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+async function openWidgetExternal(srcdoc: string, title?: string): Promise<boolean> {
+  return (await openMintedPopout(buildWidgetPopoutHtml(title), srcdoc)) === 'opened'
 }
 
 /**
@@ -717,30 +722,43 @@ export function onCaptureRequested(cb: () => void): () => void {
   return () => window.removeEventListener(START_CAPTURE_EVENT, handler)
 }
 
+/** `owner_only`: refused, nothing changed. `history_kept`: reset, but the chat is still there. */
+export type ResetOutcome = 'done' | 'owner_only' | 'history_kept'
+
 /**
  * Reset Mochi: forget everything and go back to the orange cat.
  *
- * Two steps, in this order and for a reason. The chat SLOT belongs to KiroCrew
- * core, so it is cleared through core's own endpoint rather than by the app
- * reaching into another subsystem's storage; the app route then clears Mochi's
- * own state and rewrites its settings to defaults.
+ * Two steps: the app route clears Mochi's own state and rewrites its settings to
+ * defaults, then core's endpoint deletes the chat, which is core's and not the app's
+ * to reach into.
  *
- * The history goes FIRST: if it fails the user still has their settings, which is
- * the recoverable half. It is a real DELETE, not a new session — archiving the
- * slot left the conversation (and its preview) in KiroCrew's session list, so a
- * reset looked like it had not happened until the next message forced a reload.
+ * The app route goes FIRST because it can refuse (a reset is the machine owner's
+ * alone), and a refusal must leave the conversation, which nothing restores. When only
+ * the chat's deletion fails, the answer says so and running the reset again finishes it.
+ * The deletion is a real DELETE, not a new session: archiving the slot left the
+ * conversation (and its preview) in Kiro Crew's session list, so a reset looked like it
+ * had not happened until the next message forced a reload.
  *
  * User-imported appearance packs are deliberately kept —
  * they are the user's own art, and upstream's dialog only ever promised history,
  * activity logs, screenshots and learned preferences.
  */
-async function resetMochi(): Promise<void> {
-  await panel.deleteHistory()
+async function resetMochi(): Promise<ResetOutcome> {
   const res = await fetch('/api/apps/mochi/reset', {
     method: 'POST',
     credentials: 'same-origin',
   })
-  if (!res.ok) throw new Error(`reset failed: ${res.status}`)
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { code?: string }
+    if (body.code === 'owner_only') return 'owner_only'
+    throw new Error(`reset failed: ${res.status}`)
+  }
+  try {
+    await panel.deleteHistory()
+  } catch {
+    return 'history_kept'
+  }
+  return 'done'
 }
 
 /**

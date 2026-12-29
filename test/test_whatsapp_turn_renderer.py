@@ -11,6 +11,7 @@ from redaction_structured_cases import github_classic
 from conftest import host_abs
 from kiro_crew.messaging.display_safety import canonicalize_display
 from kiro_crew.messaging.transport import TransportCapabilities
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.whatsapp.group_gate import SILENCE_SENTINEL
 from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
@@ -682,6 +683,36 @@ class TestApprovalPresence:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", ["send_message", "send_typing"])
+async def test_a_turn_cancelled_while_prompting_leaves_no_open_approval(monkeypatch, stalled):
+    """The decider never runs after such a cancel, so nothing else closes the entry."""
+    from kiro_crew.messaging.approval import claim_approval, reset_for_tests
+
+    reset_for_tests()
+    transport, client = _pair()
+    r = WhatsAppRenderer(transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess")
+    reached = asyncio.Event()
+
+    async def stall(*_args) -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(transport if stalled == "send_message" else client, stalled, stall)
+    task = asyncio.create_task(r.on_prompt_choice([], "req-1"))
+    try:
+        await await_until(reached, what="the prompt to reach the stalled call")
+        assert claim_approval("sess", "req-1") is not None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task, what="the cancelled prompt to unwind")
+        assert claim_approval("sess", "req-1") is None
+    finally:
+        task.cancel()
+        await asyncio.wait({task}, timeout=FALLBACK_TIMEOUT_SECS / 4)
+        reset_for_tests()
+
+
+@pytest.mark.asyncio
 class TestApprovalTimeoutIsSpoken:
     """Deny-on-silence is otherwise INVISIBLE: the tool is refused, the turn moves
     on, and a live-looking prompt sits in the chat that a later "1" cannot
@@ -805,7 +836,7 @@ class TestNothingIsLostOrLooped:
 
         client._edits_ok = False  # the server starts refusing
         r._last_edit_at = 0.0
-        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50)
+        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50 + "\n")  # finished, so A seals
         await settle(r)
         await r.on_done()
 
@@ -892,7 +923,7 @@ class TestNothingIsLostOrLooped:
         r, transport, _client = make()
         await r.on_turn_start()
         transport.fail = True
-        await r.on_text_chunk("d" * 12000)
+        await r.on_text_chunk("d" * 12000 + "\n")  # a finished line, so its chunks seal
         await settle(r)
         # Every seal attempt raised, yet the loop terminated and the count moved.
         assert r._sealed_count > 0

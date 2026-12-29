@@ -12,6 +12,7 @@ import logging
 import multiprocessing
 import os
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -196,6 +197,17 @@ def test_the_supervisor_rejects_a_relative_sessions_dir(tmp_path, monkeypatch):
     supervisor = SessionIndexWorkerSupervisor(Path("sessions"))
 
     assert supervisor.start() is False
+    assert _own_children() == []
+
+
+def test_a_gateway_whose_python_an_update_removed_starts_no_child(tmp_path, monkeypatch):
+    """Nothing it runs from is there any more: a try could only fail, and so could the next."""
+    (tmp_path / "sessions").mkdir()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "gone" / "python"))
+    supervisor = SessionIndexWorkerSupervisor(tmp_path / "sessions")
+
+    assert supervisor.start() is False
+    assert supervisor.gave_up is True
     assert _own_children() == []
 
 

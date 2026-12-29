@@ -7,6 +7,7 @@ import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import type { CapacityResponse } from '../../../api/sharedCrew'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { store, type AppDispatch } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
 import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitizeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
@@ -22,7 +23,7 @@ import { holdForStop, mintSendId, sendTurn } from '../../../chat-core/transport/
 import { prependQuote, readMessageQuote, type MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { isEmptyTurn, buildOutgoingTurn } from '../../../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../../../chat-core/composer/composerPastes'
-import { clearDictated, markDictated, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { clearDictated, markDictated, noteDictatedSend, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { addNotification } from '../../../store/notificationsSlice'
 import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
 import { loadChatConfig } from '../ChatSettings'
@@ -33,6 +34,7 @@ import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
 import { isComposerSendHeld } from '../../../utils/composerSendHolds'
+import { passExternalPrefillReview } from '../../../utils/externalPrefill'
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import { loadDrafts, markDraftApplied, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
@@ -175,6 +177,14 @@ export function parseSentTurn(v: unknown): SentTurnRestore | null {
     ...(r.dictated === true ? { dictated: true } : {}),
   }
 }
+
+/**
+ * A start-screen card may send only when the Send button may: connected, and none of the box's locks on.
+ * `noChat`: a card sends only in a chat that exists. ChatPage draws no cards without one
+ * (ChatEmptyState has none), so a card's send never creates the first chat over a draft.
+ */
+export const cardMaySend = (connected: boolean, locks: Record<'memorySwitching' | 'crewModeSwitching' | 'crewRootClosed' | 'typingLock' | 'composerOptimizing' | 'sendHeld' | 'noChat', unknown>): boolean =>
+  connected && !Object.values(locks).some(Boolean)
 
 /**
  * send(): the main composer's whole turn submission, from slash interception and the
@@ -338,7 +348,7 @@ export function useComposerSend({
   // `launchOrigin` is for an isolated send of text the person did not type (an
   // armed launch, a one-click follow-up Start): it goes out as context. A typed
   // send never passes it.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin, ownFirstMessage = false): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -348,6 +358,9 @@ export function useComposerSend({
     // message with no recovery path is the offline-UX regression we're
     // guarding against. Cheap belt-and-braces.
     if (!connected) return false
+    // A start-screen card waits for dictation, as Send does: its words are still on their way to the draft.
+    const cv = ownFirstMessage ? composerRef.current?.voice() : null
+    if (cv?.voiceOwned && cv.voice.transcribing) return false
     // An attachment for either the active slot or the slot that still owns the
     // live composer is still on its way. Composer ownership trails activeSlot
     // for one commit during a switch, so checking only the active slot can let
@@ -363,6 +376,12 @@ export function useComposerSend({
       // Voice auto-submit relies on this send to stop a streaming dictation
       // (see `useComposerVoice.onEndpoint`); nothing re-fires when the hold
       // clears, so end it here or later speech keeps appending to the draft.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
+    // Text an external link put in the composer goes out only through the review dialog.
+    // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
+    if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles), inputRef.current)) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }
@@ -549,6 +568,7 @@ export function useComposerSend({
       : buildOutgoingTurn({ text: raw, files: sentFiles, pastes: activePastes, sessionRefs: sentSessionRefs, knowledge: knowledgeBlock, quote: sentQuote, project: currentProjectRef.current || '', dictationNote }, 'send')
     if (!isolated) knowledgeFetchRef.current.clearPending()
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     storeSentPastes(turn.storedPaste, sendId)
 
     if (!isolated) setPrefillHint(false)
@@ -665,10 +685,11 @@ export function useComposerSend({
         // A project picked on the fresh composer is applied right after the
         // create below, so the server must not make a session folder for it.
         // An isolated send is an app's chat launch, and a forceNew send with
-        // optionText is a page's auto-send launch (Projects, Dev Fleet, Prompts
+        // optionText is a page's auto-send launch (Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
-        // message, so neither asks for their default sidebar folder.
-        const launched = isolated || (forceNew && optionText !== undefined)
+        // message, so neither asks for their default sidebar folder. A start-screen
+        // card the person clicked (`ownFirstMessage`) is, and creates as a typed one.
+        const launched = !ownFirstMessage && (isolated || (forceNew && optionText !== undefined))
         created = await dispatch(createSlot({ agent: pendingAgentRef.current || undefined, agent_kind: pendingAgentRef.current ? pendingAgentKindRef.current : undefined, model: pendingModelRef.current || undefined, mode: modeRef.current, ...(pendingProjectRef.current ? { sessionFolder: false } : launched ? {} : { defaultFolder: true }), ...(launched ? {} : { startModeDefault: true }) })).unwrap()
       } catch (e: unknown) {
         sendingRef.current = false
@@ -683,8 +704,8 @@ export function useComposerSend({
         // Recover the payload WITHOUT clobbering anything newer. Two traps make a
         // plain assignment lossy here:
         //  - The composer is only cleared above when `!optionText`, and the
-        //    reachable forceNew path IS the optionText path (Projects / Dev Fleet /
-        //    Prompts navigate to ?autoSend=1&newSession=1), so the composer still
+        //    reachable forceNew path IS the optionText path (Prompts
+        //    navigates to ?autoSend=1&newSession=1), so the composer still
         //    holds the user's own draft — overwriting it would destroy exactly the
         //    kind of text this guard exists to protect.
         //  - The create is awaited, so meanwhile the user may have typed, attached
@@ -790,6 +811,7 @@ export function useComposerSend({
             dispatch(addNotification({
               ts: uniqueNotificationTs(),
               kind: 'agent',
+              _local: true,
               priority: 'critical',
               title: i18nT('pages.chatPage.could_not_start_a_new_session'),
               body: queuedBody,
@@ -811,6 +833,7 @@ export function useComposerSend({
           dispatch(addNotification({
             ts: uniqueNotificationTs(),
             kind: 'agent',
+            _local: true,
             priority: 'critical',
             title: i18nT('pages.chatPage.could_not_start_a_new_session'),
             body: draftBody,
@@ -1083,6 +1106,9 @@ export function useComposerSend({
       return false
     }
     if (receipt.status !== 'refused' && slot) clearSendRaceNotice(slot)
+    // Queued with no turn running: a paused crew holds the send, so nothing is under way
+    // and Stop would stop nothing. A turn that did start marks the slot itself.
+    if (receipt.status === 'queued' && slot && !turnRunning && !slotRowByKey(store.getState().dashboard.slots, slot)?.running) endOwnLocalTurn()
     if (receipt.status === 'refused') {
       // FRAMED like the steer's refusal (and ChatEmbed's): a raw backend reason
       // ("slot agent mismatch") reads as the agent erroring mid-work, not as

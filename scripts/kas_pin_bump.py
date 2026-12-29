@@ -17,10 +17,20 @@ already pins the target, means nothing is left to do; a pushed branch without a
 PR gets its PR; anything else builds the branch afresh from the base. The PR only
 proposes: CI proves the pin and a person merges it.
 
+With the workflow token: when the repository does not let workflows open pull
+requests, the branch stays pushed and the tracking issue gets one comment per
+branch with a link that opens the PR as the person who clicks it. A PR the token
+does open gets a comment saying its CI starts on a person's first push.
+
+With ``--find-newest`` it picks the target itself: the newest engine release past
+the pin, on the pin's Node, whose normal and ``-al2[.<n>]`` manifests are both
+served (the CDN cannot be listed, so it probes each candidate with a HEAD).
+
 Example::
 
     python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev \\
         --version 0.66.157-node22.23.4 --al2-version 0.66.157-node22.23.4-al2 --open-pr
+    python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev --find-newest --open-pr
 """
 
 from __future__ import annotations
@@ -31,6 +41,8 @@ import json
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -105,6 +117,52 @@ def check_release(cdn_base: str, version: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+#: How far past the pinned engine release a search looks: this many patch
+#: releases in the pinned minor, and as many in the next minor from .0.
+#: shortcut: the CDN cannot be listed, so a release further out is not seen;
+#: raise it, or have the publisher write an index, if releases outrun it.
+SEARCH_SPAN = 100
+#: AL2 republish revisions a search tries, newest first: -al2.<n> ... -al2.1, -al2.
+AL2_REVISIONS = 9
+
+
+def _served(cdn_base: str, version: str) -> bool:
+    """True when ``<cdn>/kas/<version>/manifest.json`` answers 200 to a HEAD."""
+    url = f"{cdn_base.rstrip('/')}/kas/{version}/manifest.json"
+    if not url.startswith(cdn_base.rstrip("/") + "/"):
+        sys.exit(f"refusing to fetch outside {cdn_base}: {url}")
+    req = urllib.request.Request(url, method="HEAD")
+    try:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- https --cdn-base only (checked in main), HEAD only
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.status == 200
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 404):  # the bucket answers 403 for a missing key
+            return False
+        raise
+
+
+def newest_published(cdn_base: str, pin: dict[str, str]) -> tuple[str, str] | None:
+    """The newest engine release past the pin whose normal and AL2 releases are both
+    served, as ``(version, al2_version)``; None when the pin is the newest.
+
+    The Node is the pin's: a release on another Node needs its AL2 pieces rebuilt,
+    which a person publishes and pins by hand."""
+    engine, _, node = pin["version"].partition("-node")
+    major, minor, patch = (int(x) for x in engine.split("."))
+    candidates = [(major, minor, p) for p in range(patch + 1, patch + 1 + SEARCH_SPAN)]
+    candidates += [(major, minor + 1, p) for p in range(SEARCH_SPAN)]
+    for release in sorted(candidates, reverse=True):
+        version = f"{'.'.join(map(str, release))}-node{node}"
+        if not _served(cdn_base, version):
+            continue
+        for rev in range(AL2_REVISIONS, -1, -1):
+            al2 = f"{version}-al2" + (f".{rev}" if rev else "")
+            if _served(cdn_base, al2):
+                return version, al2
+    return None
+
+
 def pr_body(old: dict[str, str], new: dict[str, str]) -> str:
     """A description in the repository's PR template shape."""
     old_al2 = old["version"] + old["al2_suffix"]
@@ -113,7 +171,7 @@ def pr_body(old: dict[str, str], new: dict[str, str]) -> str:
 
 **Goal:** Kiro Crew runs KAS engine release {new["version"]} instead of {old["version"]}.
 
-A new engine release was published to the KAS CDN by the scheduled publish job, so the pin in `{PIN_FILE}` is behind it.
+A new engine release is published on the KAS CDN, so the pin in `{PIN_FILE}` is behind it.
 
 ## Why it matters
 
@@ -146,11 +204,11 @@ CI's pin and install tests (`test/test_kas_pin.py` and the KAS install tests) ch
 
 ## Manual verification
 
-Before merging, a maintainer re-captures the bundle-route live fixtures on this branch and runs a chat on the new engine (see `packaging/kas-al2/README.md`, "Automated publish").
+Before merging, a maintainer re-captures the bundle-route live fixtures on this branch and runs a chat on the new engine, with a `/compact` in a conductor's chat (see `packaging/kas-al2/README.md`, "New engine releases").
 
 ## Real-machine verification
 
-N/A -- this PR changes four constants; the publish job read every published file back from the CDN before opening it.
+N/A -- this PR changes four constants; the bump script read every published file back from the CDN before opening it.
 
 ## Related Issues
 
@@ -200,6 +258,71 @@ def branch_for(new: dict[str, str]) -> str:
     return f"chore/kas-pin-{new['version']}{new['al2_suffix']}"
 
 
+#: What GitHub answers when this repository does not let Actions open pull requests.
+REFUSED = "not permitted to create or approve pull requests"
+#: Comment on a PR the workflow token opened: such a PR starts no CI run.
+BOT_PR_NOTE = (
+    "This PR was opened by the workflow token, so no CI workflow started for it. "
+    "CI starts on the first push by a person (the fixture re-capture this bump needs), "
+    "or when a person closes and reopens it."
+)
+#: The identity the workflow token posts as. Only its comments count as "already
+#: asked": anyone can write the marker in a comment on a public issue.
+HAND_OFF_AUTHOR = "github-actions[bot]"
+#: A compare link longer than this goes out without the body in its query.
+MAX_LINK = 7000
+
+
+def _gh(*args: str, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["gh", *args],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=check,
+        timeout=300,
+    )
+
+
+def hand_off_marker(branch: str) -> str:
+    return f"<!-- kas-pin-bump branch={branch} -->"
+
+
+def hand_off(branch: str, base: str, title: str, body: str) -> None:
+    """Ask a person, once per branch, to open the PR the workflow token may not.
+
+    The comment on the tracking issue carries a compare link that opens the PR as
+    whoever clicks it, and a PR a person opens runs every CI lane."""
+    marker = hand_off_marker(branch)
+    seen = _gh(
+        "api",
+        f"repos/{{owner}}/{{repo}}/issues/{TRACKING_ISSUE}/comments",
+        "--paginate",
+        "--jq",
+        f'.[] | select(.user.login == "{HAND_OFF_AUTHOR}") | .body',
+        check=True,
+    ).stdout
+    if marker in seen:
+        print(f"#{TRACKING_ISSUE} already links {branch}; nothing to do")
+        return
+    slug = _gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner", check=True)
+    url = f"https://github.com/{slug.stdout.strip()}/compare/{base}...{branch}?expand=1"
+    link = url + "&" + urllib.parse.urlencode({"title": title, "body": body})
+    folded = ""
+    if len(link) > MAX_LINK:
+        link = url + "&" + urllib.parse.urlencode({"title": title})
+        folded = f"\n\n<details><summary>PR description</summary>\n\n{body}\n\n</details>"
+    note = (
+        f"{marker}\nThe KAS pin bump pushed `{branch}`, but this repository does not "
+        f"let workflows open pull requests. [Open the bump PR]({link}) as yourself: a PR a "
+        "person opens runs every CI lane. It then needs the bundle-route fixture re-capture "
+        "its description names before it can merge." + folded
+    )
+    _gh("issue", "comment", str(TRACKING_ISSUE), "--body", note, check=True)
+    print(f"Branch {branch} pushed; asked for the PR on #{TRACKING_ISSUE}")
+
+
 def open_pr(new: dict[str, str], base: str) -> None:
     """Propose the bump once, deciding every step from the remote, never this checkout.
 
@@ -235,13 +358,17 @@ def open_pr(new: dict[str, str], base: str) -> None:
             "commit", "--only", "-m", title, "-m", f"Part of #{TRACKING_ISSUE}", "--", str(PIN_FILE)
         )
         _git("push", "origin", f"HEAD:refs/heads/{branch}")
-    subprocess.run(
-        ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title]
-        + ["--body", pr_body(old, new)],
-        cwd=REPO,
-        check=True,
-        timeout=300,
-    )
+    body = pr_body(old, new)
+    made = _gh("pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body)
+    if made.returncode == 0:
+        # A PR the workflow token opens starts no workflow, so CI waits for a person.
+        _gh("pr", "comment", branch, "--body", BOT_PR_NOTE, check=True)
+        print(made.stdout.strip())
+        return
+    if REFUSED not in made.stderr:
+        sys.stderr.write(made.stderr)
+        sys.exit(f"gh pr create failed (exit {made.returncode})")
+    hand_off(branch, base, title, body)
 
 
 def main() -> None:
@@ -249,22 +376,41 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--cdn-base", required=True, help="https:// url serving kas/<version>/")
-    ap.add_argument("--version", required=True, help="e.g. 0.66.157-node22.23.4")
-    ap.add_argument("--al2-version", required=True, help="--version plus -al2 or -al2.<n>")
+    ap.add_argument("--version", help="e.g. 0.66.157-node22.23.4")
+    ap.add_argument("--al2-version", help="--version plus -al2 or -al2.<n>")
+    ap.add_argument(
+        "--find-newest",
+        action="store_true",
+        help="instead of --version/--al2-version: the newest release past the pin with both served",
+    )
     ap.add_argument("--open-pr", action="store_true", help="commit, push a branch, open the PR")
     ap.add_argument("--base", default="main")
     args = ap.parse_args()
     if not args.cdn_base.lower().startswith("https://"):
         ap.error("--cdn-base must be an https:// url")
+    pin_path = REPO / PIN_FILE
+    text = pin_path.read_text(encoding="utf-8")
+    old = read_pin(text)
+    if args.find_newest:
+        if args.version or args.al2_version:
+            ap.error("--find-newest takes no --version or --al2-version")
+        found = newest_published(args.cdn_base, old)
+        if found is None:
+            print(f"Nothing newer than {old['version']} is published with its AL2 release.")
+            if args.open_pr:
+                # A run stopped after its push still gets its PR.
+                open_pr(old, args.base)
+            return
+        args.version, args.al2_version = found
+        print(f"Newest published: {args.version} and {args.al2_version}")
+    elif not (args.version and args.al2_version):
+        ap.error("give --version and --al2-version, or --find-newest")
     if not VERSION_RE.fullmatch(args.version):
         ap.error("--version must look like 0.66.157-node22.23.4")
     suffix = args.al2_version.removeprefix(args.version)
     if suffix == args.al2_version or not re.fullmatch(r"-al2(?:\.\d+)?", suffix):
         ap.error("--al2-version must be --version plus -al2 or -al2.<n>")
 
-    pin_path = REPO / PIN_FILE
-    text = pin_path.read_text(encoding="utf-8")
-    old = read_pin(text)
     if old["version"] == args.version and old["al2_suffix"] == suffix:
         print(f"{PIN_FILE} already pins {args.version}")
         if args.open_pr:

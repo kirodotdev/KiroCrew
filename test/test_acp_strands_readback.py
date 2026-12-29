@@ -51,6 +51,31 @@ def test_a_successful_or_missing_session_new_answer_quotes_nothing() -> None:
     assert readback.session_new_error(b"", _SESSION_ID) == ""
 
 
+def test_a_marker_module_is_the_same_file_whatever_its_case() -> None:
+    """The plugin reports __file__'s on-disk case; the sealed path is normcased.
+
+    Windows folds the case (``/Sealed/Agent.py`` -> ``\\sealed\\agent.py``); Linux
+    and macOS keep the spelling, as ``os.path.normcase`` does there.
+    """
+    marker = {"module": "/Sealed/Agent.py", "plugin": strands_mod.STRANDS_GATE_NAME}
+    assert strands_mod._same_file_marker(marker) == {
+        "module": os.path.normcase("/Sealed/Agent.py"),
+        "plugin": strands_mod.STRANDS_GATE_NAME,
+    }
+    assert strands_mod._same_file_marker(None) is None
+
+
+def test_a_marker_module_is_folded_without_being_resolved(monkeypatch) -> None:
+    """The child writes the marker, so the gateway never opens the path it names."""
+
+    def _no_resolve(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("the marker's module path was resolved")
+
+    monkeypatch.setattr(strands_mod.pi_mod, "_same_file_spelling", _no_resolve)
+    unc = r"\\attacker\share\agent.py"
+    assert strands_mod._same_file_marker({"module": unc}) == {"module": os.path.normcase(unc)}
+
+
 def test_an_error_carrying_a_credential_is_withheld() -> None:
     stdout = _answer(_SESSION_ID, {"message": f"bad key {github_classic()}"})
 
@@ -214,3 +239,40 @@ def test_a_probe_that_died_before_the_requests_reports_its_code_and_stderr(
         "harness exited with code 3; its stderr ended: "
         "Traceback (most recent call last) | ImportError: openai"
     )
+
+
+def test_the_read_back_boots_on_the_real_preset_flags_and_no_inherited_base_url(
+    tmp_path, monkeypatch
+) -> None:
+    """The canaries stand in for secrets; the preset flags are none, so the boot gets
+    their real values and builds the wire the session will run. A base URL the
+    gateway inherited never reaches the probe either."""
+    seen: dict = {}
+
+    class Probe(_ProbeThatDiedAtOnce):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            env = kwargs["env"]
+            seen["env"] = dict(env)
+            with open(env["KIROCREW_STRANDS_KEYS_FILE"], encoding="utf-8") as handle:
+                seen["keys"] = json.load(handle)
+
+    monkeypatch.setattr(strands_mod.subprocess_mod, "Popen", Probe)
+    strands_mod._verify_strands_gate(
+        SimpleNamespace(_spawn_work_dir=str(tmp_path)),
+        ["strands"],
+        {"OPENAI_BASE_URL": "https://inherited.example", "ANTHROPIC_AUTH_TOKEN": "inherited"},
+        "/sealed/agent.py",
+        str(tmp_path / "marker.json"),
+        "nonce",
+        child_scrub_names=("OPENAI_API_KEY",),
+        key_flags={"KIROCREW_STRANDS_OPENAI_WIRE": "chat"},
+    )
+
+    assert seen["keys"] == {
+        "KIROCREW_STRANDS_OPENAI_WIRE": "chat",
+        "OPENAI_API_KEY": "kirocrew-strands-canary-nonce",
+    }
+    assert "OPENAI_BASE_URL" not in seen["env"]
+    assert "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert seen["env"]["KIROCREW_STRANDS_WITHHELD"] == "OPENAI_API_KEY"

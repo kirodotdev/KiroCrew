@@ -516,8 +516,11 @@ class TestEveryCeilingFieldHasAComposeClass:
 
     #: Folded field-by-field by ``_intersect_ceilings`` (tighten-only). ``updates``
     #: folds its two restriction pins and keeps the commands the authority's; see
-    #: ``TestUpdatePinsFoldAsRestrictions``. ``yolo_max_seconds`` folds to the lower cap.
-    COMPOSED = frozenset({"boot", "controls", "updates", "yolo_max_seconds", "retired_rows"})
+    #: ``TestUpdatePinsFoldAsRestrictions``. ``yolo_max_seconds`` folds to the lower cap,
+    #: ``deny_rule_min_stop`` to each rule's higher stop (``test_deny_rule_min_stop.py``).
+    COMPOSED = frozenset(
+        {"boot", "controls", "updates", "yolo_max_seconds", "deny_rule_min_stop", "retired_rows"}
+    )
     #: "Absence means no choice expressed": the highest tier that declared one wins,
     #: re-applied by ``compose_tier_ladder``.
     LOWER_MAY_SUPPLY = frozenset({"distribution"})
@@ -537,6 +540,9 @@ class TestEveryCeilingFieldHasAComposeClass:
             "mcp_registry_mode",
             # A collector metrics go to: a lower tier supplying one adds egress.
             "telemetry_otlp_endpoint",
+            # A size the fleet chose: a lower tier supplying one would replace it.
+            "skill_index_budget_chars",
+            "skill_project_always_budget_chars",
             "tier",
             # A lower tier never supplies it; compose_tier_ladder sets it after the fold.
             "lower_tier_folded",
@@ -568,6 +574,8 @@ class TestEveryCeilingFieldHasAComposeClass:
             agentcore_gateway_url="https://sub.example",
             agentcore_workload_name="sub-workload",
             agentcore_identity_posture="login",
+            skill_index_budget_chars=99_000,
+            skill_project_always_budget_chars=99_000,
             lower_tier_folded=True,
         )
 
@@ -1418,3 +1426,28 @@ class TestAUtf8BomPolicyLoadsAtItsTier:
         assert ceiling is not None
         assert ceiling.boot.allow_terminal is True
         assert len([r for r in caplog.records if "is unusable" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize("tier", ["home", "env"])
+def test_a_cut_off_policy_file_is_refused_in_plain_words(monkeypatch, tmp_path, tier):
+    """A file that is not valid JSON is named so, with where and what to do."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    text = json.dumps(_doc("operator"), indent=2)
+    cut = text[: len(text) // 2]
+    policy = tmp_path / "security_policy.json"
+    policy.write_text(cut, encoding="utf-8")
+    if tier == "home":
+        _point_home(monkeypatch, policy)
+    else:
+        monkeypatch.setenv(_POLICY_ENV, str(policy))
+    with pytest.raises(json.JSONDecodeError) as parsed:
+        json.loads(cut)
+    with pytest.raises(PlatformCompositionError) as refused:
+        load_security_policy()
+    message = str(refused.value)
+    assert (
+        f"is unreadable: it is not valid JSON (line {parsed.value.lineno}, "
+        f"column {parsed.value.colno}) and may be cut off; fix or restore it, then restart"
+    ) in message
+    assert parsed.value.msg not in message

@@ -323,9 +323,8 @@ export function PeopleList({ people, usageAvailable, notes = [], footer, fallbac
   const canManage = !!invites.data
   const title = i18nT('sharedCrew.people_title', { n: fmtNumber(count) })
   return (
-    <SettingsSection title={title}>
+    <SettingsSection title={title} hint={i18nT('sharedCrew.people_list_note')}>
       <SettingsCard>
-        <p className="text-[13px] text-muted pb-2 m-0" data-testid="people-list-note">{i18nT('sharedCrew.people_list_note')}</p>
         {notes.map(note => <p key={note} className="text-[13px] text-muted pb-2" data-testid="people-note">{note}</p>)}
         {people.length + waiting.length + waitingSsm.length === 0 ? (
           !invites.isLoading && (!invites.isError || inviteErrorCode(invites.error) === 'owner_only') && !invites.data?.sync?.error

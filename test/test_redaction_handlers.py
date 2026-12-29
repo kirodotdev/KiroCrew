@@ -134,6 +134,20 @@ async def test_allow_reports_a_full_list(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_allow_answers_503_and_keeps_a_list_file_that_does_not_load(_store: Path) -> None:
+    content = b'\xef\xbb\xbf{"ws1": ["a.example.com", "b.example.com"]}'
+    _store.parent.mkdir(parents=True)
+    _store.write_bytes(content)
+    async with _client() as client:
+        res = await client.post(
+            "/api/redaction/allowed-hosts", json={"slot": "s1", "host": "c.example.com"}
+        )
+        assert res.status == 503
+        assert (await res.json())["code"] == "allow_list_unreadable"
+    assert _store.read_bytes() == content
+
+
+@pytest.mark.asyncio
 async def test_revoke_refuses_an_off_shape_host() -> None:
     async with _client() as client:
         res = await client.delete(
@@ -141,6 +155,37 @@ async def test_revoke_refuses_an_off_shape_host() -> None:
         )
         assert res.status == 400
         assert (await res.json())["code"] == "invalid_host"
+
+
+@pytest.mark.asyncio
+async def test_a_non_owner_can_neither_add_nor_revoke_an_allowed_host(_store: Path) -> None:
+    """Add and revoke answer 403 ``owner_only`` to a non-owner and leave the file as it was.
+
+    The list is seeded and read back first, so an unchanged file proves the refused
+    revoke had a host to remove, and the refused add a list to grow.
+    """
+    content = b'{"ws1": ["kept.example.com"]}'
+    _store.parent.mkdir(parents=True)
+    _store.write_bytes(content)
+    assert redaction_allow.list_allowed() == {"ws1": ["kept.example.com"]}
+    non_owner = {"X-Test-User": "U_OTHER"}
+    async with _client() as client:
+        added = await client.post(
+            "/api/redaction/allowed-hosts",
+            json={"slot": "s1", "host": "planted.example.com"},
+            headers=non_owner,
+        )
+        assert added.status == 403
+        assert (await added.json())["code"] == "owner_only"
+        revoked = await client.delete(
+            "/api/redaction/allowed-hosts",
+            params={"workspace": "ws1", "host": "kept.example.com"},
+            headers=non_owner,
+        )
+        assert revoked.status == 403
+        assert (await revoked.json())["code"] == "owner_only"
+    assert _store.read_bytes() == content
+    assert redaction_allow.list_allowed() == {"ws1": ["kept.example.com"]}
 
 
 def test_the_allow_list_adds_no_gateway_startup_work() -> None:

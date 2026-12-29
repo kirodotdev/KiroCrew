@@ -189,7 +189,7 @@ def test_a_list_the_session_answers_none_of_is_not_said_to_apply_in_part() -> No
     lost = _lost(entries, permissions=ask)
     assert _KEY in lost
     notice = _spec_keys_notice("a", lost)
-    assert f"sets {_KEY}, which this backend does not receive, so they have no effect" in notice
+    assert f"Commands in {_KEY} go through this session's approvals" in notice
     assert "readable entries apply" not in notice and "past the limit" not in notice
 
 
@@ -205,7 +205,8 @@ def test_a_withheld_list_the_gate_still_enforces_has_its_cut_entries_named() -> 
     lost = kas_agents.spec_keys_without_carrier(spec, translates_tools_settings=True)
     assert f"{_KEY} (read by Crew's gate)" in lost and _KEY not in lost
     notice = _spec_keys_notice("a", lost)
-    assert "Kiro Crew's own approval gate still enforces them" in notice
+    # The list the gate applies gets no sentence of its own; its cut entries do.
+    assert "approvals" not in notice and "still enforces" not in notice
     assert f"These do not: entry {LIMIT + 1}: tool{LIMIT + 1} .*." in notice
     assert "no effect" not in notice
     assert _judge_own(_own_request(f"tool{LIMIT + 1} x", settings)).action == TOOL_DENY

@@ -18,12 +18,14 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { store as globalStore } from '../store'
 import chatReducer, { setActiveSlot, clearMessages } from '../store/chatSlice'
 import { recentErrors } from '../utils/errorReport'
+import { _resetSpoken, noteSpoken, playedSince } from '../lib/spokenLines'
 import { ACTIVE, WS_INSTANCES, MockWebSocket, mirrorVoiceFlagsToSingleton } from './UseWebSocketCoverageTestUtils'
 
 // ── Web Speech fake ───────────────────────────────────────────────────
 
 class FakeUtterance {
   rate = 1
+  onstart: (() => void) | null = null
   onend: (() => void) | null = null
   onerror: ((e: { error: string }) => void) | null = null
   constructor(public text: string) {}
@@ -60,6 +62,20 @@ describe('clientSpeech helper', () => {
     const onPlaying = vi.fn()
     expect(speakOnClient('hello', { onPlaying, onError: vi.fn() })).toBe(false)
     expect(onPlaying).not.toHaveBeenCalled()
+  })
+
+  it('does not wake the engine to say it is there, nor to stop it when nothing plays', () => {
+    // The first read of `speechSynthesis` loads the system's voices on the browser's main thread.
+    const { getCancelCount } = installSpeechSynthesis()
+    const engine = window.speechSynthesis
+    let reads = 0
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => { reads += 1; return engine } })
+    expect(clientSpeechAvailable()).toBe(true)
+    stopClientSpeech()
+    expect([reads, getCancelCount()]).toEqual([0, 0])
+    expect(speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })).toBe(true)
+    stopClientSpeech()
+    expect(getCancelCount()).toBe(1)
   })
 
   it('speaks on the client and brackets playback with onPlaying', () => {
@@ -283,6 +299,19 @@ describe('playback owner client fallback (#22710)', () => {
     act(() => { window.dispatchEvent(new Event('voice-stop')) })
     act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-stop', code: 'voice_unavailable' } }) })
     expect(spoken.map(u => u.text)).not.toContain('cancelled reply')
+  })
+
+  it('notes what it speaks as playing once the engine starts saying it, until it ends', () => {
+    _resetSpoken()
+    const { spoken } = installSpeechSynthesis()
+    const ws = mount({ slot: ACTIVE, request_id: 'rq-heard', clientFallback: true, text: 'The reply said on the client.' })
+    act(() => { ws.simulateMessage({ type: 'voice_error', data: { slot: ACTIVE, request_id: 'rq-heard', code: 'voice_unavailable' } }) })
+    for (let i = 1; i <= 9; i++) noteSpoken(`Queued line ${i}.`)
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
+    act(() => { spoken[0].onstart?.() })
+    expect(playedSince(Infinity)).toContain('The reply said on the client.')
+    act(() => { spoken[0].onend?.() })
+    expect(playedSince(Infinity)).not.toContain('The reply said on the client.')
   })
 
   it('speaks the gateway-cleaned text when the error carries speakable', () => {

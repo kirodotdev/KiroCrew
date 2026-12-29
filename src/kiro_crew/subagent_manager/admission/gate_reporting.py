@@ -5,6 +5,8 @@ record without a run report goes through, and ``_announce_rejection_impl`` route
 refused batch member to it. The three ``_record_crew_log_*`` members pin the turn that
 asked for a dispatch and write the parent's ``subagent/spawned`` and spawn
 ``approval/requested`` entries from that pin.
+``pin_spawn_origins`` pins a first-pass spawn's origins: the asking turn its row
+carries and its place in the parent's trace.
 
 A function here whose first parameter is ``self`` is a ``_GateMixin`` method: the class
 binds it under the same name in ``admission/gate.py``. The ``*_impl`` ones are rebound
@@ -112,6 +114,30 @@ def crew_log_asking_origin(sessions: Any, parent_session_key: str) -> "tuple[str
     except Exception:
         _logger.debug("crew log: reading a spawn's asking turn failed", exc_info=True)
         return None
+
+
+def pin_spawn_origins(
+    sessions: Any,
+    agent_id: str,
+    parent_session_key: str,
+    asked: "tuple[str, int, int] | None",
+    from_queue: bool,
+) -> "tuple[str, int, int] | None":
+    """The crew-log origin a spawn carries, after pinning its origins on the first pass.
+
+    A drained spawn (*from_queue*) already has its row and keeps the *asked* it carries.
+    On the first pass the asking turn is read (:func:`crew_log_asking_origin`) unless
+    *asked* is already known, and the trace origin is pinned while the spawn tool call is
+    still open (``tracing/subagents.py``), so this child's turns sit under it in the
+    parent's trace.
+    """
+    if asked is None and not from_queue:
+        asked = crew_log_asking_origin(sessions, parent_session_key)
+    if not from_queue:
+        from kiro_crew.tracing import subagents as trace_subagents
+
+        trace_subagents.pin_origin(agent_id, sessions, parent_session_key)
+    return asked
 
 
 def _record_crew_log_dispatch(

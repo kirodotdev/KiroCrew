@@ -45,7 +45,9 @@ def test_never_closing_substitutions_are_read_in_quadratic_work(
 # Each command with the verdict ``main`` gave it before the memo: True is a refusal.
 _VERDICTS = (
     ("a=$(: #); a=$(: #); kirocrew doctor", False),
-    ("F=$(: # )\nprintf kirocrew); $F token", False),
+    # bash reads `# )` as a comment, so the substitution prints the CLI name and
+    # `$F token` runs the mint; the quoted-separator reading refuses it.
+    ("F=$(: # )\nprintf kirocrew); $F token", True),
     ("T=$(: ${x:-(}; printf kirocre[w]); $T token", False),
     ("T=$(cat <<E\n(\nE\nprintf kirocre[w]); $T token", False),
     ("T=$(printf token); kirocrew $T", True),

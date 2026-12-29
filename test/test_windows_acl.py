@@ -351,6 +351,54 @@ class TestRemoteVolumesAreRefused:
         )
 
 
+# ── the provider walks reach the volume root ─────────────────────────────────
+
+
+class TestProviderWalksAtTheVolumeRoot:
+    """Every gh install sits under a drive root, and a secondary NTFS volume's
+    stock ACL grants Authenticated Users Modify on its root: ``DELETE`` but not
+    ``FILE_DELETE_CHILD``. The walks must judge that node, and only that node,
+    as a volume root."""
+
+    @pytest.mark.parametrize("grant_on", ["root", "install"])
+    @pytest.mark.parametrize("walk", ["executable", "directory"])
+    def test_a_delete_only_grant_passes_on_the_volume_root_alone(
+        self, monkeypatch, tmp_path, walk, grant_on
+    ) -> None:
+        install = tmp_path.resolve() / "GitHub CLI"
+        install.mkdir()
+        gh = install / "gh.exe"
+        gh.write_text("rem\n")
+        gh.chmod(0o755)
+        granted = _security(owner=SYSTEM, writers=(_writer(AUTHENTICATED_USERS, "DELETE"),))
+        clean = _security(owner=SYSTEM, writers=(_writer(SYSTEM), _writer(ADMINS)))
+        node = Path(install.anchor) if grant_on == "root" else install
+        monkeypatch.setattr(
+            windows_acl, "describe", lambda path: granted if path == node else clean
+        )
+        monkeypatch.delenv(runner.STRICT_PROVIDER_BIN_ENV, raising=False)
+        monkeypatch.setattr(runner.sys, "platform", "win32")
+        monkeypatch.setattr(runner.platform_compat, "current_user_sid", lambda: ME)
+        monkeypatch.setattr(runner, "agent_writable_roots", lambda: ())
+        validate, target = (
+            (runner.validate_provider_executable, gh)
+            if walk == "executable"
+            else (runner.validate_provider_directory, install)
+        )
+
+        if grant_on == "install":
+            # DELETE on a folder that is an entry of its parent lets the holder
+            # rename it aside and put another in its place.
+            with pytest.raises(ValueError, match="can be replaced by"):
+                validate(str(target))
+            return
+        try:
+            accepted = validate(str(target))
+        except ValueError as exc:
+            pytest.fail(f"a DELETE-only writer on the volume root refused the walk: {exc}")
+        assert accepted == str(target)
+
+
 # ── candidate discovery ──────────────────────────────────────────────────────
 
 
@@ -908,6 +956,32 @@ class TestDescribeParsesARealAcl:
         buf = _build_acl(((windows_acl.ACCESS_ALLOWED_ACE_TYPE, 0, 0x10000, b"\x07"),))
         reader(_FakeDlls(acl_buf=buf, sids={_OWNER_PTR: SYSTEM, 7: ME}, names={7: ("local", "")}))
         assert windows_acl.describe(Path("C:/x")).writers[0].name == "local"
+
+    def test_the_owner_and_dacl_read_keeps_every_entry_and_looks_up_no_name(self, reader) -> None:
+        """A read-only, inherit-only or unknown-type entry is kept, unlike describe's writers."""
+        buf = _build_acl(
+            (
+                (windows_acl.ACCESS_ALLOWED_ACE_TYPE, 0x10, 0x1, b"\x07aa"),
+                (windows_acl.ACCESS_DENIED_ACE_TYPE, windows_acl.INHERIT_ONLY_ACE, 0x2, b"\x08"),
+                (9, 0, 0x10000, b"\x09c"),
+            )
+        )
+        fake = reader(_FakeDlls(acl_buf=buf, sids={_OWNER_PTR: ME, 7: ADMINS, 8: SYSTEM}))
+        fake.LookupAccountSidW = lambda *a: pytest.fail("looked up an account name")
+
+        assert windows_acl.read_owner_and_dacl(Path("C:/x")) == (
+            ME,
+            [
+                (windows_acl.ACCESS_ALLOWED_ACE_TYPE, 0x10, 0x1, ADMINS),
+                (windows_acl.ACCESS_DENIED_ACE_TYPE, windows_acl.INHERIT_ONLY_ACE, 0x2, SYSTEM),
+                (9, 0, 0x10000, ""),
+            ],
+        )
+        reader(_FakeDlls(null_dacl=True, sids={_OWNER_PTR: ME}))
+        assert windows_acl.read_owner_and_dacl(Path("C:/x")) == (ME, None)
+        reader(_FakeDlls(rc=5))
+        with pytest.raises(windows_acl.AclUnavailable):
+            windows_acl.read_owner_and_dacl(Path("C:/x"))
 
 
 class TestDescribeFailsClosed:

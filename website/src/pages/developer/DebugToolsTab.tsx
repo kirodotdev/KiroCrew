@@ -56,13 +56,13 @@ export function DebugToolsTab() {
     <SettingsCard>
       <SettingsToggle
         label={i18nT('pages.developer.debugToolsTab.scroll_inspector')}
-        description={i18nT('pages.developer.debugToolsTab.overlays_the_chat_with_live_scroll_and_anchor_dia')}
+        hint={i18nT('pages.developer.debugToolsTab.overlays_the_chat_with_live_scroll_and_anchor_dia')}
         checked={scrollInspector}
         onChange={toggleScrollInspector}
       />
       <SettingsToggle
         label={i18nT('pages.developer.debugToolsTab.slow_frame_log')}
-        description={i18nT('pages.developer.debugToolsTab.slow_frame_log_desc')}
+        hint={i18nT('pages.developer.debugToolsTab.slow_frame_log_desc')}
         checked={slowFrameLog}
         onChange={toggleSlowFrameLog}
       />

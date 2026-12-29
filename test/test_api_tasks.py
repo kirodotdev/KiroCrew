@@ -814,6 +814,32 @@ async def test_summary_shape_depth_oldest_wait_and_waits(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("n_starting", [1, 5])
+async def test_summary_running_counts_rows_still_starting(
+    store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch, n_starting: int
+) -> None:
+    """A sub-agent row is ``starting`` from its claim until its first stream event,
+    holding its lane slot all that time: the Running number counts it, and no other
+    depth number does."""
+    monkeypatch.setattr(tasks_mod.resource_status, "adaptive_state", lambda: None)
+    ids = [f"sub-{i}" for i in range(n_starting + 1)]
+    store.accept(
+        [model.TaskRecord(id=i, kind=model.KIND_SUBAGENT, session_key="web-a") for i in ids]
+    )
+    for task_id in ids:
+        assert store.claim(task_id) is not None
+        assert store.transition(task_id, model.STARTING)
+    assert store.transition(ids[0], model.RUNNING)
+
+    resp = await tasks_mod.api_tasks_summary(_req("GET", "/api/tasks/summary", _state(store)))
+    depth = _body(resp)["depth"]
+    assert depth["by_state"] == {"running": 1, "starting": n_starting}
+    assert depth["running"] == n_starting + 1, depth
+    assert depth["queued"] == 0 and depth["waiting"] == 0 and depth["recovering"] == 0
+    assert depth["total"] == n_starting + 1
+
+
+@pytest.mark.asyncio
 async def test_every_depth_number_counts_the_same_rows_as_by_state(
     store: TaskStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

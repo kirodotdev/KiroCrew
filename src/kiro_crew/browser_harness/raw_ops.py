@@ -8,9 +8,9 @@ call (the browser entry in ``docs/decisions/``):
 * each call asks a person on its own card, which the op route opens and checks
   (``dashboard/handlers/browser_card_ask.py``), so it holds whatever the agent's
   spec or the chat's trust auto-approves; no site grant names ``cdp`` or
-  ``http_get`` (``op_classes.card_only``). A later ruling lifts the card from
-  ``js`` alone on a person's chat that trusts all tools or that YOLO reaches, and
-  in the current tab of a site that chat trusted for acting;
+  ``http_get`` (``op_classes.card_only``). Later rulings lift the card from all
+  three on a person's chat that trusts all tools or that YOLO reaches, and from
+  ``js`` in the current tab of a site that chat trusted for acting;
 * ``capabilities.browse`` is asked at the route and again on every helper call;
 * the own-tab fence: a ``js`` ``target_id`` and a ``cdp`` ``params.targetId`` must
   be a tab of the caller's (``ctx.agent_targets()``, what ``tabs switch`` admits);
@@ -37,7 +37,9 @@ import logging
 import re
 from typing import Any
 
+from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness import url_gate
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,7 @@ _CDP_LOCAL_PATH_METHODS = frozenset(
 )
 
 _NOT_AGENT_TAB = "only a tab you opened can be named; leave it out to run on the current tab"
+_NOT_AGENT_CONTEXT = "that browser context is another chat's; a chat drives only its own window"
 #: Longest ``iframe_target`` substring accepted.
 URL_SUBSTR_MAX = 2048
 
@@ -153,7 +156,7 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     )
 
 
-def _audit(op: str, resource: str) -> None:
+def _audit(op: str, resource: str, outcome: str = "invoked") -> None:
     """SEL row: the op and its method or URL. Never the expression, params, headers or body."""
     try:
         from kiro_crew.sel import sel
@@ -161,7 +164,7 @@ def _audit(op: str, resource: str) -> None:
         sel().log_api_access(
             caller="browser",
             operation=f"browser.{op}",
-            outcome="invoked",
+            outcome=outcome,
             source="browser",
             resources=resource,
         )
@@ -187,6 +190,40 @@ def _answer(value: Any) -> dict[str, Any]:
     return out
 
 
+#: What :func:`_js_on_host` answers, and what its check throws, on another host.
+_MOVED = object()
+_MOVED_THROW = "kc-page-moved"
+
+
+async def _js_on_host(ctx: _ops.OpContext, expression: str, host: str) -> Any:
+    """Run *expression* on the current tab only if the page is on *host*, else ``_MOVED``.
+
+    The check is the first statement of the script itself, so the page cannot move
+    between the two. ``location`` is the one name a page cannot replace; a host may be
+    written with a trailing dot, which :func:`browser_host_trust.page_host` drops.
+    """
+    from kiro_crew.browser_harness.supervisor import HelperError
+
+    name, colon, port = host.partition(":") if not host.startswith("[") else (host, "", "")
+    spelled = json.dumps(host), json.dumps(f"{name}.{colon}{port}")
+    check = "if({})throw{};".format(
+        "&&".join(f"location.host!=={s}" for s in spelled), json.dumps(_MOVED_THROW)
+    )
+    if re.match(r"""\s*(["'])use strict\1""", expression):
+        # The script's own directive counts only as its first statement.
+        check = '"use strict";' + check
+    try:
+        return await ctx.helper("js", expression=check + expression, target_id=None)
+    except HelperError as exc:
+        # The helper's text is what was thrown, then the script: the check is in both.
+        thrown, sep, script = str(exc).partition("; expression: ")
+        if thrown.endswith(": " + _MOVED_THROW):
+            return _MOVED
+        if check not in script:
+            raise
+        raise HelperError(thrown + sep + script.replace(check, "", 1)) from exc
+
+
 async def js(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     """``js {expression, target_id?}``: Harness ``js`` on the current tab or one of the caller's."""
     expression = args.get("expression")
@@ -201,7 +238,12 @@ async def js(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             return refused
     await _ops._step(ctx, "Run a script on the page")
     _audit("js", "")
-    value = await ctx.helper("js", expression=expression, target_id=target)
+    if target is None and ctx.approved_host:
+        value = await _js_on_host(ctx, expression, ctx.approved_host)
+        if value is _MOVED:
+            return browser_host_trust.scope_changed(ctx.approved_host)
+    else:
+        value = await ctx.helper("js", expression=expression, target_id=target)
     if target is not None:
         # The target may have moved while the script ran; a target the script closed
         # is nobody's page now, so only a refused URL withholds the value.
@@ -235,6 +277,11 @@ async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     target = params.get("targetId")
     if target is not None and (not isinstance(target, str) or target not in ctx.agent_targets()):
         return _ops.refusal("not_agent_tab", f"cdp targetId: {_NOT_AGENT_TAB}")
+    context = params.get("browserContextId")
+    if isinstance(context, str) and context in ctx.other_contexts():
+        # No chat drives another chat's window: its context is named like its tabs.
+        _audit("cdp", f"method={method} code=not_agent_tab", "denied")
+        return _ops.refusal("not_agent_tab", f"cdp browserContextId: {_NOT_AGENT_CONTEXT}")
     await _ops._step(ctx, f"Send {method} to the browser")
     _audit("cdp", f"method={method}")
     return _answer(await ctx.helper("cdp", method=method, params=params))
@@ -272,11 +319,23 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     # A host name is resolved here and the worker connects only to what was approved,
     # so the name cannot be pointed somewhere else between this check and the socket.
-    # A request urllib sends to a proxy keeps no pin (``helper_worker._PinnedOpen``).
+    # A name that did not resolve here goes with no address: the worker looks it up
+    # itself and holds its answers to the same rule (``helper_worker._checked_answers``).
+    # An IP literal goes with the address the gate judged it as, so the worker never
+    # dials the host text, which ``http.client`` and the OS resolver can read otherwise.
+    # A request urllib sends to a proxy keeps no pin and no worker lookup
+    # (``helper_worker._PinnedOpen``): the proxy looks the name up itself, so the
+    # inward rule binds it only as far as the proxy's own destination rules.
     check = await ctx.check_host(url)
     if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
-    pin = {"addresses": list(check.addresses)} if check is not None and check.addresses else {}
+    literal = url_gate.literal_address(url)
+    if check is not None:
+        pin = {"addresses": list(check.addresses)}
+    elif literal is not None:
+        pin = {"addresses": [literal]}
+    else:
+        pin = {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)
@@ -293,6 +352,8 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         timeout=float(min(timeout, HTTP_TIMEOUT_MAX_S)),
         **pin,
     )
+    if isinstance(text, dict) and text.get("inward"):
+        return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     return _answer(text)
 
 

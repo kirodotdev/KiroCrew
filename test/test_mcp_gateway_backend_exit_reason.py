@@ -48,6 +48,7 @@ from kiro_crew.mcp_gateway import backend as backend_mod
 from kiro_crew.mcp_gateway import backend_wire
 from kiro_crew.mcp_gateway.backend import Backend, BackendGone, _PendingRequest, spawn_backend
 from kiro_crew.security import redact
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
     async_wait_until,
@@ -323,6 +324,7 @@ async def test_the_respawn_prime_names_a_backend_that_died_inside_the_handshake(
     backend = _make_backend()
     backend._stderr_tail = ["Traceback (most recent call last):", CAUSE]
     process = cast(Any, backend.process)
+    process.pid = UNALLOCATABLE_PID
     # The server reads the replayed initialize and dies while a helper it
     # spawned holds its stdout open: only the prime's timeout looks.
     cast(Any, backend.stdin).write = MagicMock(
@@ -408,6 +410,7 @@ async def test_an_eviction_after_a_cancelled_shutdown_does_not_name_the_death(
     backend = _make_backend()
     backend._stderr_tail = ["ready"]
     process = cast(Any, backend.process)
+    process.pid = UNALLOCATABLE_PID
     process.wait = AsyncMock(side_effect=asyncio.Event().wait)
     shutdowns: list[asyncio.Task[None]] = []
     cast(Any, backend.stdin).close = MagicMock(side_effect=lambda: shutdowns[0].cancel())

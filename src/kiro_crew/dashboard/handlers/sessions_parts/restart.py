@@ -55,6 +55,9 @@ async def reset_sessions(state: DashboardState, *, wait: bool = False) -> int:
     Returns the number of sessions reset.
     """
     sessions = state.sessions
+    # Counted before the reload, which retires each idle session at once: the
+    # answer names every session this reset restarts, idle or busy.
+    count = sessions.count
 
     # Reload factory so provider switch takes effect immediately. A session a
     # turn holds (a cron run, a chat reply) is reset when that turn ends, so a
@@ -63,8 +66,7 @@ async def reset_sessions(state: DashboardState, *, wait: bool = False) -> int:
 
     # Pop all active sessions
     providers: list[LLMProvider] = []
-    count = sessions.count
-    if count > 0:
+    if sessions.count > 0:
         providers = await sessions.drain_all_providers(keep_busy=True)
 
     # Drain warm pool — pre-spawned processes have stale MCP config
@@ -157,8 +159,8 @@ async def _restart_mcp_broker(request: web.Request) -> tuple[bool | None, list[s
     sharing switch requires: an app token or an internal caller relaunches the
     chats and leaves the broker alone. Unlike the session reset, this does cut
     work in flight: a busy chat's open call to a shared server fails, and its
-    stub reconnects to the new daemon for the next call (the confirm already
-    says a reply in progress stops).
+    stub reconnects to the new daemon for the next call (the confirm says
+    in-flight shared MCP calls fail).
 
     A broker that failed to start (``_mcp_gateway_down``: shared servers are
     served and no manager is up, whether its start is retried or the rewriter

@@ -1,5 +1,5 @@
 /**
- * The two error notices in the composer dock sit on the dock's glass.
+ * The error notices in the composer dock sit on the dock's glass.
  *
  * The dock floats over the transcript. On its own the inline notice is bare
  * text and the block notice a translucent tint, so a transcript line scrolled
@@ -40,6 +40,7 @@ function renderBand(controls: Partial<BandOptions['controls']>, rest: Partial<Ba
     projectLocked: false,
     activeTip: null,
     dismissTip: () => {},
+    tipError: null,
     onSendNow: () => {},
     ...rest,
   }), { wrapper })
@@ -75,5 +76,13 @@ describe('composer dock error notices', () => {
     // As round as the folder suggestion card under it.
     expect(notice.parentElement?.style.borderRadius).toBe(`${COMPOSER_RADIUS}px`)
     expect(notice.className).not.toMatch(/\bbg-danger-subtle\b/)
+  })
+
+  it('draws the failed tip read on the dock glass', () => {
+    renderBand({}, { tipError: 'tips are down' })
+    const notice = screen.getByTestId('tip-load-error')
+    expect(notice).toHaveTextContent('tips are down')
+    expectOnDockGlass(notice)
+    expect(notice.parentElement).not.toHaveClass('glass-danger')
   })
 })

@@ -81,7 +81,9 @@ export function useCrewWarmKeeper(prewarm: () => boolean) {
   useEffect(() => {
     if (!set || set.order !== recentCrews()) return
     for (const id of Object.keys(warm)) {
-      if (id !== activeId && !set.ssh.includes(id)) dispatch(removeWarm(id))
+      // A relayed pane is kept, as by the viewport's own eviction: its opaque
+      // document holds unsent drafts only in memory.
+      if (id !== activeId && !set.ssh.includes(id) && !warm[id]?.relayCapability) dispatch(removeWarm(id))
     }
     const bridge = relayPaneBridge()
     if (!bridge) return

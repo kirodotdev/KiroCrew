@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useEffect, useMemo, useRef, useCallback, type RefObject } from 'react'
 import { ScrollText, Pencil, Trash2, MessageSquare } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -10,7 +11,7 @@ import { Card, CardTitle, Btn, Badge, SearchInput, EmptyState } from '../../comp
 import Modal from '../../components/Modal'
 import PromptForm, { PROMPT_FILENAME_MAX_BYTES, assemblePromptContent, parsePromptContent, promptNameProblem, type PromptFormData, type PromptScope } from '../../components/PromptForm'
 import InfoTip from '../../components/InfoTip'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import ListDetailBack from '../../components/ListDetailBack'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
@@ -70,7 +71,7 @@ function SlotPicker({ prompt, onClose, host }: { prompt: Prompt; onClose: () => 
   }
 
   return (
-    <div ref={ref} className="absolute right-0 top-full mt-1 z-50 bg-bg-elevated border border-border rounded-lg shadow-lg min-w-[220px] max-h-[240px] overflow-y-auto py-1 animate-slide-in-left">
+    <div ref={ref} className="absolute right-0 top-full mt-1 z-50 bg-bg-elevated border border-border rounded-lg shadow-lg min-w-[min(220px,calc(100vw-16px))] max-h-[240px] overflow-y-auto py-1 animate-slide-in-left">
       <div className="px-3 py-1.5 text-[11px] text-muted uppercase tracking-wider font-semibold">{i18nT('pages.overview.promptsTab.send_to')}</div>
       <div role="button" tabIndex={0} className="px-2 py-1 mx-1 rounded-md cursor-pointer text-[13px] text-accent font-medium hover:bg-bg-hover transition-colors" onClick={() => send()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send() } }}>{i18nT('pages.overview.promptsTab.new_chat')}</div>
       {slots.map(s => {
@@ -202,6 +203,7 @@ export default function PromptsTab() {
     },
     onError: writeError,
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deletePrompt = useMutation({
     mutationFn: (p: Prompt & { scope: PromptScope }) => api.deletePrompt(p.name, p.scope),
     onSuccess: () => { setSelectedKey(null); setMutationError(''); invalidate() },
@@ -523,7 +525,7 @@ export default function PromptsTab() {
     </Btn>
   )
   const deleteBtn = (
-    <Btn danger disabled={deletePrompt.isPending} onClick={confirmDelete}>
+    <Btn danger disabled={deletePrompt.isPending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={confirmDelete}>
       <Trash2 size={13} className="shrink-0" />
       {i18nT('pages.overview.promptsTab.delete')}
     </Btn>
@@ -559,9 +561,11 @@ export default function PromptsTab() {
             message={error.message || i18nT('pages.overview.promptsTab.failed_to_load_prompts')}
             askAgent
           />}
-          <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
-            {i18nT('pages.overview.promptsTab.retry_read')}
-          </Btn>
+          <HiddenWhileWaiting message={error?.message}>
+            <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
+              {i18nT('pages.overview.promptsTab.retry_read')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
 
@@ -594,7 +598,7 @@ export default function PromptsTab() {
                   {items.map(renderRow)}
                 </div>
               ))}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
+              {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
             </div>
           </div>}
 

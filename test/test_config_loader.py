@@ -333,6 +333,68 @@ class TestUpdateConfigLocked:
         assert result == {"repaired": True}
         assert json.loads(cfg.read_text()) == {"repaired": True}
 
+    def test_on_corrupt_reset_rides_out_a_sharing_violation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read that loses one Windows sharing-violation window keeps every key.
+
+        ``config set --local`` updates the overlay with ``on_corrupt="reset"``, so a
+        held file taken as unreadable was replaced by the one key being set.
+        """
+        from windows_sim import read_text_sharing_violation
+
+        from kiro_crew import atomic_write as aw
+        from kiro_crew.config.loader import update_config_locked
+
+        overlay = tmp_path / "config.local.json"
+        before = {"agent": {"model": "auto"}, "dashboard": {"theme_mode": "light"}}
+        overlay.write_text(json.dumps(before))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+        with read_text_sharing_violation(match=overlay.name) as reads:
+            update_config_locked(
+                overlay,
+                mutate=lambda d: {**d, "timezone": "UTC"},
+                stamp_meta=False,
+                on_corrupt="reset",
+            )
+
+        assert json.loads(overlay.read_text()) == {**before, "timezone": "UTC"}
+        assert not list(tmp_path.glob("config.local.json.unreadable*"))
+        assert reads["n"] >= 2, "the injected sharing violation never fired"
+
+    def test_on_corrupt_reset_leaves_a_file_it_cannot_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read that still fails after the retry raises and writes nothing.
+
+        The file is not corrupt, only unreadable for now, so a reset would lose
+        every key it holds once the other process lets go of it.
+        """
+        from windows_sim import read_text_sharing_violation
+
+        from kiro_crew import atomic_write as aw
+        from kiro_crew.config.loader import ConfigReadError, update_config_locked
+
+        overlay = tmp_path / "config.local.json"
+        overlay.write_text(json.dumps({"agent": {"model": "auto"}}))
+        before = overlay.read_bytes()
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+        with read_text_sharing_violation(match=overlay.name, times=1000):
+            with pytest.raises(ConfigReadError):
+                update_config_locked(
+                    overlay,
+                    mutate=lambda d: {**d, "timezone": "UTC"},
+                    stamp_meta=False,
+                    on_corrupt="reset",
+                )
+
+        assert overlay.read_bytes() == before
+        assert not list(tmp_path.glob("config.local.json.unreadable*"))
+
 
 class TestMigrationBackupContainment:
     """``load()`` must not create files beside a config path it does not own.

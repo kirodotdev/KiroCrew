@@ -23,7 +23,7 @@ from kiro_crew.crew_log import projection_kernel, read_budget
 
 SLOT = "chat-readbudget-ci"
 UNIT = "acp-big"
-LISTED = "crew_log/emit_crew.py _newest_dispatch_for"
+LISTED = "crew_log/emit_crew.py _walk_dispatches"
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +60,9 @@ def _product_whole_read() -> None:
     """A whole-unit read from a product call site, on a gateway process."""
     handle = _unit(UNIT, 2 * read_budget.K)
     read_budget.mark_gateway_process()
-    assert emit_crew._newest_dispatch_for(handle, "item-1", 1) is None
+    assert (
+        emit_crew._walk_dispatches(handle, 1, None, "item-1", emit_crew._DispatchIndex())[0] is None
+    )
     assert any(floor._site_of(frame)[0] == LISTED for _, frame in read_budget._warned)
 
 
@@ -108,7 +110,7 @@ def test_the_check_is_on_exactly_when_the_switch_is(request):
         ("cli.py", False),
         ("heapq.py", False),
         ("crew_log/read.py", False),
-        ("apps/builtins/dev_fleet/fleet_state.py", False),
+        ("apps/builtins/workflows/server.py", False),
     ],
 )
 def test_a_site_path_is_a_test_read_only_when_it_names_test_code(path, is_test):

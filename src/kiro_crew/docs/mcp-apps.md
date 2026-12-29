@@ -12,13 +12,14 @@ If you just want it working: **MCP Servers → Sharing → the server's Share sw
 
 ## Adding a server
 
-Open **MCP Servers** and click **Add Server**.
-Search for a server, select it, and review its install plan before installing.
-Every official-registry install lands disabled: installation alone does not
-start it. In the MCP Servers list, review the installed server's spec, set any
-required environment variables, and explicitly enable it there.
-An installed-but-disabled server stays listed, but its tools are not available
-until it is enabled.
+Open **MCP Servers** and press **Add**. Find a server, or press **Add your own** and
+paste its web address, command or JSON.
+The search covers the official MCP registry, GitHub's MCP registry, Docker's MCP
+catalog and any registry you added yourself.
+Before you add one, the dialog shows what it runs or connects to and asks for the
+keys it needs. Pressing **Add** there turns the server on; switch **Kiro Crew** off
+first to add it without starting it. If its publisher changed the entry after you
+opened it, nothing is added and the dialog shows the new launch.
 
 To use a vault credential, save it under **Settings > Secrets** and use
 `secret://KEY` as the environment value. Route the server through **MCP
@@ -35,7 +36,7 @@ administrator to list it.
 
 Routing is the required gate: the gateway daemon intercepts a routed server's tool result and resolves its `ui://` resource. Backend sharing is a separate optional pool-wide setting; neither requires hand-editing config.
 
-> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and a named pipe on Windows.
+> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and, on Windows, a named pipe that accepts local connections only.
 
 ### From the dashboard
 
@@ -76,10 +77,9 @@ An app's own calls back to its server go through the engine, with no permission
 prompt, like a web page calling its own backend: the server decides which tools
 an app may call (`_meta.ui.visibility`), and your organization's MCP policy still
 applies. If the chat's agent is not running when an app calls its server, the app
-is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
-sandbox do not render apps from the engine's servers.
+is told to send a message in the chat to resume it.
 
-When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+When a sub-agent the engine runs (the **Kiro Agent sub-agents** feature preview) calls a
 tool that has an app, the app appears in the chat among the turn's steps, above
 the reply. Its header names the sub-agent before the server and tool, and the
 app's own calls work as they do for the agent's.
@@ -179,6 +179,10 @@ its apps render.
 
 The flag picks the destination **at render time**, so flipping it does not move
 diagrams already in your scrollback — render a new one.
+
+A Bot's own chat follows the same setting. It hides tool calls, so there the app
+appears by itself, or as the side panel control when the setting is on. An inline
+app there keeps its state while you scroll away and back.
 
 ## The `app` panel tab — a docking type with its own rules
 
@@ -376,7 +380,7 @@ app HTML is **server-controlled code running in your dashboard**.
   never reads the payload file — only deterministic code does.
 - **Missing, corrupt, or oversized spool files are tolerated**, so a bad payload
   cannot crash a turn.
-- **The dashboard CSP allows `https://esm.sh`.** `srcdoc` iframes inherit the parent's CSP header, and apps commonly load their module graph from esm.sh via importmap — without that allowance the app's scripts never execute and you get a blank frame.
+- **The app document is served, not inline.** The dashboard stashes the app's HTML and loads it from a single-use `/sandbox-doc/` URL whose CSP header carries the app's frame grants and, as a second policy, the dashboard's own CSP. That second policy allows `https://esm.sh`, which apps commonly load their module graph from via importmap — without that allowance the app's scripts never execute and you get a blank frame.
 - **Per-app CSP is additive and sanitized.** Resource metadata can request `resourceDomains`, `connectDomains`, `frameDomains`, and `baseUriDomains`; the host accepts only `https://` origin tokens, emits a CSP meta tag before app HTML, and otherwise starts from a deny-by-default policy. Web Workers created from `blob:` URLs are always allowed (`worker-src 'self' blob:`); remote worker scripts are not. The parent response CSP can only further restrict that policy.
 - The host declares a limited capability set to the app (`serverTools`,
   `openLinks`, and `message` for text-only `ui/message`). Link opening is gated

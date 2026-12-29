@@ -31,9 +31,14 @@ def test_reference_a_file_opens_a_session_then_the_plus_menu_then_its_item() -> 
     assert ("select", "sessions.list") in kinds
     assert kinds[-2][1] == "composer.add-menu"
     assert kinds[-1] == (None, "composer.add-menu.reference-file")
-    # The "+" menu is drawn for a mouse: the opener carries the predicate, so a
-    # touchscreen gets a blocker instead of an outline on nothing.
-    assert "mouse_input" in steps[-2].get("requires", [])
+    # The "+" menu is drawn on every device, so the opener needs no
+    # mouse, and a phone walks the same steps.
+    assert "mouse_input" not in steps[-2].get("requires", [])
+    phone = _steps("composer.add-menu.reference-file", "mobile")
+    assert [s["location"] for s in phone][-2:] == [
+        "composer.add-menu",
+        "composer.add-menu.reference-file",
+    ]
     assert ui_show_plans()["composer.add-menu.reference-file"]["placements"][0]["route"] == "/chat"
 
 

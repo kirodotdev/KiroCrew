@@ -94,13 +94,24 @@ class TestClassifyInfraError:
 
     def test_gateway_recoverable_infra_markers(self):
         for text in (
-            "BackendGone: pooled backend exited before the reply",
             "spawn queue timed out after 600s",
             "reconnect budget exhausted; gateway daemon unavailable",
         ):
             got = lad.classify_infra_error(text)
             assert got is not None, text
             assert got.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"code": -32000, "message": "backend gone: exit rc=-9"},
+            "MCP error -32000: backend gone: stdout EOF",
+            "BackendGone: pooled backend exited before the reply",
+        ],
+    )
+    def test_a_server_that_died_during_a_call_is_not_retried(self, payload):
+        # The call had started, so asking for it again could act twice.
+        assert lad.classify_infra_error(payload) is None
 
     def test_ordinary_failures_are_not_infra(self):
         for text in (
@@ -114,13 +125,45 @@ class TestClassifyInfraError:
         assert lad.classify_infra_error(None) is None
 
     def test_a_document_quoting_a_marker_is_not_an_error(self):
-        doc = "log line about a BackendGone incident\n" * 200
+        doc = "log line about a SpawnGateTimeout incident\n" * 200
         assert len(doc) > lad._INFRA_TEXT_MAX_CHARS
         assert lad.classify_infra_error(doc) is None
 
     def test_a_number_that_merely_contains_the_code_does_not_match(self):
-        assert lad.classify_infra_error("balance: -320011.5 units") is None
-        assert lad.classify_infra_error("id 132001 processed") is None
+        # Beside the stub's words, so the code's own boundaries decide.
+        assert lad.classify_infra_error("balance: -320011.5 units; gateway at capacity") is None
+        assert lad.classify_infra_error("id 132001 processed; gateway at capacity") is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            # The MCP SDK's own request timeout, as a harness renders it.
+            "MCP error -32001: Request timed out",
+            '{"code": -32001, "message": "Request timed out"}',
+            # A remote MCP server answering on a session it does not hold.
+            {"code": -32001, "message": "Session not found"},
+            # A server's sign-in proxy once the sign-in has lapsed.
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "error": {"code": -32001, "message": "proxy HTTP 307 Temporary Redirect"},
+            },
+        ],
+    )
+    def test_another_senders_32001_is_not_the_stubs_refusal(self, payload):
+        """``-32001`` is in JSON-RPC's server-defined range, so the code alone is not the stub's."""
+        assert lad.classify_infra_error(payload) is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "MCP error -32001: MCP gateway at capacity for github: spawn gate full",
+            {"code": -32001, "message": "MCP gateway at capacity for github: spawn gate full"},
+        ],
+    )
+    def test_the_stubs_message_without_its_data_still_reads_as_capacity(self, payload):
+        got = lad.classify_infra_error(payload)
+        assert got is not None and got.error_class == lad.CLASS_CAPACITY
 
     def test_exceptions_are_classified_by_their_text(self):
         assert lad.classify_infra_error(RuntimeError("SpawnGateTimeout after 600s")) is not None

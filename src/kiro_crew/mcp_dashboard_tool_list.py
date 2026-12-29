@@ -21,7 +21,11 @@ from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
-from kiro_crew.validation_parts.input_bounds import MAX_TRIGGER_SKILL_KEY_LEN, MAX_TRIGGER_SKILLS
+from kiro_crew.validation_parts.input_bounds import (
+    MAX_LONG_STRING,
+    MAX_TRIGGER_SKILL_KEY_LEN,
+    MAX_TRIGGER_SKILLS,
+)
 
 SERVER_NAME = "kirocrew-dashboard"
 SERVER_VERSION = "1.0.0"
@@ -169,8 +173,10 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "root-first, so read up the tree for the full set); "
         "then one line per live session (slot key + title) nested under it, "
         "and an '(unfiled)' group for sessions at the top level. In each group "
-        "the pinned sessions come first, in the order the sidebar draws them, "
-        "which is the order chat_session_pin_move's anchors refer to. Use this to "
+        "the pinned sessions come first, in their stored pinned order, which is "
+        "the order chat_session_pin_move's anchors refer to. The sidebar draws "
+        "that order only under the Manual session sort; under any other sort it "
+        "draws pinned sessions in that sort, and the listing says so. Use this to "
         "get folder ids/paths and session keys before calling "
         "chat_folder_create / chat_folder_move / chat_folder_move_session / "
         "chat_folder_delete, or when the user asks what their tree looks like. This is the "
@@ -494,13 +500,15 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "in the same group to sit next to. ``session`` and the anchor are "
         "each a slot key, a 'dashboard:<slot>' session key, or an exact "
         "unique title. chat_folder_tree lists each group's pinned sessions "
-        "first, in the order the sidebar draws them, so read it first to "
-        "pick the anchor. Pinned sessions with no stored position follow "
-        "in most-recent-activity order, the sidebar's default sort. This "
-        "call stores a position for EVERY pinned session, so ones that had "
-        "none keep that most-recent-activity order from then on, even for a "
-        "person whose sidebar sorts some other way (that sort choice lives "
-        "only in their browser). "
+        "first, in their stored pinned order, so read it first to pick the "
+        "anchor. Pinned sessions with no stored position follow in "
+        "most-recent-activity order. This call stores a position for EVERY "
+        "pinned session, so ones that had none keep that order from then on. "
+        "A stored position shows only under the Manual session sort: under "
+        "any other sort (dashboard.session_sort; chat_folder_tree and this "
+        "call's result name it) the sidebar draws pinned sessions in that "
+        "sort, so the move changes nothing the person sees until they switch "
+        "to Manual. "
         "It only reorders: it does not pin, unpin or move a session between "
         "folders. The pinned order is the person's own sidebar preference, "
         "so an app agent or a Bot cannot change it.",
@@ -685,10 +693,10 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "Bot, the child gets a copy of your profile's worker model "
                         "(or your own model when none is set), made at creation, so a "
                         "later profile change does not reach it; otherwise it uses the "
-                        "agent's or the global default. A well-formed id the account "
-                        "cannot serve is accepted here but withheld at the session's "
-                        "first turn: the turn succeeds on the account's default model, "
-                        "and the only signal is a notice in that session's transcript. "
+                        "agent's or the global default. An id the harness does not "
+                        "serve is refused (model_rejected); a profile copy is dropped. "
+                        "One the account cannot run may still be withheld at the first "
+                        "turn: it runs the default model, with a transcript notice. "
                         "The person can still change it later."
                     ),
                 },
@@ -753,6 +761,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "First message for the new session, delivered through "
                         "session_send's own path (same authorization, size limit and "
@@ -760,7 +769,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "session_send would refuse is refused here before any session "
                         "is opened. If the session opens but delivery fails, the reply "
                         "still gives the key plus the delivery error; the session is "
-                        "kept, so you can session_send to it."
+                        "kept, so you can session_send to it. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
             },
@@ -1028,7 +1038,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "note": {
                     "type": "string",
-                    "description": "The note text, a short declarative statement.",
+                    "maxLength": MAX_LONG_STRING,
+                    "description": (
+                        "The note text, a short declarative statement. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
+                    ),
                 },
             },
             "required": ["target", "note"],
@@ -1211,10 +1225,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The message to deliver. It becomes the target's next "
                         "user-role turn, so write it as you would type into "
-                        "that session's composer."
+                        f"that session's composer. HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "steer": {
@@ -1236,7 +1251,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "work_dispatch",
-        "description": "Dispatch ONE work item in one call: work_ledger_record action=create, "
+        "description": "Dispatch one work item per call (several go in one block): "
+        "work_ledger_record action=create, "
         "then session_create, then work_ledger_record action=bind, then "
         "session_send the seed. The seed is sent only after the bind succeeded, "
         "and only to the session this call opened, so no id is carried between "
@@ -1282,9 +1298,11 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "seed": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The seed prompt: the item's whole contract, sent with "
-                        "session_send once the bind succeeded."
+                        "session_send once the bind succeeded. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "model": {"type": "string", "description": "As session_create takes it."},
@@ -1303,6 +1321,16 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 "skills": {
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
+                },
+                "guidance": {
+                    "type": "string",
+                    "description": (
+                        "A worker guidance name from your turn's list, whose description "
+                        "fits this item's work, for agent=kirocrew-worker with agent_kind "
+                        "omitted or template only: the worker gets that file's text after "
+                        "its prompt. Omitted: the item runs with no guidance. A name with "
+                        "no usable file is refused and nothing is created."
+                    ),
                 },
             },
             "required": ["title", "acceptance", "agent", "seed"],
@@ -1334,12 +1362,14 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
             "properties": {
                 "message": {
                     "type": "string",
+                    "maxLength": MAX_LONG_STRING,
                     "description": (
                         "The message every target receives. It becomes each "
                         "one's next user-role turn and is tagged as a "
                         "broadcast in their transcripts, so a worker can tell "
                         "an instruction its siblings also got from one aimed "
-                        "at it alone. Write it so it is true for all of them."
+                        "at it alone. Write it so it is true for all of them. "
+                        f"HARD LIMIT: {MAX_LONG_STRING} characters."
                     ),
                 },
                 "mode": {
@@ -1377,42 +1407,28 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "session_status",
-        "description": "List the sessions YOU stood up and what each one is doing right "
-        "now — the roster a conductor patrols. Each live row's `activity` "
-        "names its turn, turn admission, running or queued sub-agents, workflow, "
-        "synthesis, "
-        "preparation, compaction or automation. Its status is `working` "
-        "when current execution is active, `queued` when an idle session "
-        "has messages or sub-agents that will start on their own, "
-        "`idle` (open and doing nothing — this is the one that needs a "
-        "decision), `closed` (the crew log recorded a DELIBERATE tab close "
-        "and the dashboard no longer holds it: a worker that FINISHED and "
-        "closed its tab — ignore it, it carries `closed_at`), `lost` (the "
-        "crew log remembers the session, the dashboard no longer holds it, "
-        "and it did NOT close cleanly — a turn was still open, a process "
-        "recycle or destroy tore it down, or its lifecycle could not be "
-        "read: treat it as lost with the process that ran it and "
-        "re-dispatch it), or `unknown` (birth metadata records that you "
-        "created it, but neither a live session nor an attested crew-log "
-        "edge exists — it was created and its fate is not recorded, so "
-        "read it before you re-dispatch it). A row with "
-        "`pending_approval: true` is parked on a tool approval a person "
-        "must answer (`pending_approval_tool` names the tool when known): "
-        "it still reads `working`, but waiting will not move it. `closed` "
-        "and `lost` are the reason to use this instead of "
-        "reading sessions one at a time: a worker that vanished is absent "
-        "from any live list, so a live list cannot tell a worker that "
-        "finished from one lost mid-task from one you never dispatched. "
-        "Read both quality fields before "
-        "trusting the count: `tree` describes the crew-log roster and "
-        "`history` describes transcript birth metadata. For either one, "
-        "`readable` means that source was read completely, `incomplete` "
-        "means its rows may be missing, and `unreadable` means that "
-        "durable source was unavailable. `roster_omitted` is separate "
-        "again: it counts rows this reply dropped because the three "
-        "sources' union exceeded the row bound, which no source's quality "
-        "field describes. The result caveats each gap "
-        "under its own source name. READ-only.",
+        "description": "List the sessions YOU stood up and what each is doing now (the "
+        "roster a conductor patrols). A live row's `activity` names its turn, turn "
+        "admission, running or queued sub-agents, workflow, synthesis, preparation, "
+        "compaction or automation. Status: `working` (executing); `queued` (idle, with "
+        "messages or sub-agents that will start on their own); `idle` (open and doing "
+        "nothing: the one that needs a decision); `closed` (the crew log recorded a "
+        "DELIBERATE tab close and the dashboard no longer holds it: a finished worker, "
+        "ignore it; carries `closed_at`); `lost` (remembered by the crew log, gone from "
+        "the dashboard, not closed cleanly: a turn was open, a recycle or destroy tore "
+        "it down, or its lifecycle was unreadable; re-dispatch it); `unknown` (birth "
+        "metadata records that you created it, but no live session or attested "
+        "crew-log edge exists; read it before you re-dispatch it). `pending_approval: "
+        "true` (`pending_approval_tool` names the tool when known): still `working`, "
+        "but parked on a tool approval a person must answer, so waiting will not move "
+        "it. `closed` and `lost` are why to use this rather than reading sessions one "
+        "by one: a live list cannot tell a finished worker from a lost or "
+        "never-dispatched one. Read both quality fields before trusting the count: "
+        "`tree` (the crew-log roster) and `history` (transcript birth metadata), each "
+        "`readable` (read completely), `incomplete` (rows may be missing) or "
+        "`unreadable` (that durable source was unavailable). `roster_omitted` counts "
+        "rows this reply dropped over the row bound, which neither quality field "
+        "describes. The result caveats each gap under its own source name. READ-only.",
         "schema": {"type": "object", "properties": {}},
     },
     {
@@ -1585,13 +1601,13 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "how you see where it sits and reorder your entries by priority. A correction to "
         "an earlier message should stay AFTER it, so the target reads it last. "
         "action=list returns the first 50 queued entries in run order (the "
-        "rest are counted in `omitted`, not listed), each with its id, its position (0 "
+        "rest are counted in `omitted`), each with its id, its position (0 "
         "runs next), a redacted excerpt and whether YOU queued it. action=move puts one "
-        "entry at `position`; it applies ONLY to entries you queued with session_send: "
+        "entry at `position` (messages a sign-out put back stay together); it applies "
+        "ONLY to entries you queued with session_send: "
         "a person's queued message, or another session's, is never movable here. A "
         "move to an earlier position may pass only your own entries; a move later is "
-        "always allowed. Entries queued before a gateway restart lose their sender "
-        "stamp and list as not yours.",
+        "always allowed. Entries queued before a gateway restart list as not yours.",
         "schema": {
             "type": "object",
             "properties": {
@@ -1613,7 +1629,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     "type": "integer",
                     "description": (
                         "move only: the 0-based position to put the entry at (0 runs next). "
-                        "A position past the end moves it to the back."
+                        "Past the end moves it to the back."
                     ),
                 },
             },
@@ -1624,7 +1640,9 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, and the crew's agent and model names. "
+        "open hub workers), its tags, the crew's agent and model names, its default "
+        "model, and the "
+        "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
         "and follow it.",
@@ -1638,7 +1656,15 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "expired or unknown), as requires.logins reads them. Slower: "
                         "each crew checks its logins first."
                     ),
-                }
+                },
+                "mcp": {
+                    "type": "boolean",
+                    "description": (
+                        "Also show whether each crew's MCP servers connect (connected, "
+                        "failed or unknown). Slower: a crew whose last check is over "
+                        "10 minutes old checks again first."
+                    ),
+                },
             },
         },
     },
@@ -1742,8 +1768,10 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, in every build but
+    LTS (``worker_guidance.enabled``).
     """
+    from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled
     from kiro_crew.session_harness_preview import session_harness_enabled, with_backend_schema
 
@@ -1751,7 +1779,8 @@ def _list_tools() -> list[dict[str, Any]]:
     tools = with_crew_list(
         with_crew_schema(with_titles(SERVER_NAME, _tool_definitions()), crew), crew
     )
-    return with_backend_schema(tools, session_harness_enabled())
+    tools = with_backend_schema(tools, session_harness_enabled())
+    return worker_guidance.with_guidance_schema(tools, worker_guidance.enabled())
 
 
 def _redeem_pickup() -> None:

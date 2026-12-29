@@ -23,7 +23,7 @@ import asyncio as _asyncio
 import logging as _logging
 from typing import TYPE_CHECKING, Any, Collection
 
-from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT
+from kiro_crew.subagent_wait_reasons import QUEUED_WAIT_EXPIRED_TEXT, queued_wait_expired_text
 
 if TYPE_CHECKING:
     # Typing only. ``taskq`` loads on first use, as everywhere in the bridge, and the
@@ -51,7 +51,9 @@ _OWED_REPLAY_PAGE = 256
 # re-checked, so a row whose re-check still found the host short is caught in
 # the same pass. A row whose deferral merely lapsed waits for a slot, not for
 # memory: it is not parked, so it is left alone, and the time it spends that
-# way never counts toward the bound once it is parked again.
+# way never counts toward the bound once it is parked again. A row the per-lane
+# memory share parked is reported as ``LANE_SHARE_NEVER_STARTED`` instead, read
+# off the sentence of the deferral in force (``queued_wait_expired_text``).
 
 
 def taskq_memory_wait_bound_secs(self: _TaskqBridgeMixin) -> float:
@@ -79,8 +81,12 @@ def _expire_memory_waits_db(
     store: "_taskq.TaskStore",
     bound: float,
     exclude_ids: list[str],
-) -> "list[_taskq.TaskRecord]":
+) -> "list[tuple[_taskq.TaskRecord, str]]":
     """Store half of the sweep (writer thread): fail each row past the bound.
+
+    Each row fails with the terminal of the deferral in force: its newest
+    ``deferred`` event is its current park (the read returns only rows
+    parked now), whose ``reason`` is the gate's sentence for it.
 
     The read and every write share this one writer-thread call, and each
     write is fenced by the generation the read returned, so a row a claim
@@ -96,18 +102,22 @@ def _expire_memory_waits_db(
     report, and no later read names them (the sweep's read wants a waiting
     row, the replay another incarnation's). A refused ``finish`` ends the
     loop and leaves that row and the rest queued for the next sweep. Only
-    the read may raise, before anything is written.
+    the reads may raise, before anything is written.
     """
     from kiro_crew import taskq as _taskq
 
-    ended: list[_taskq.TaskRecord] = []
-    for rec in store.deferred_longer_than(_taskq.KIND_SUBAGENT, bound, exclude_ids=exclude_ids):
+    ended: list[tuple[_taskq.TaskRecord, str]] = []
+    due = store.deferred_longer_than(_taskq.KIND_SUBAGENT, bound, exclude_ids=exclude_ids)
+    parks = store.latest_events([rec.id for rec in due], ("deferred",))
+    for rec in due:
+        park = parks.get((rec.id, "deferred"))
+        error = queued_wait_expired_text(str(park.data.get("reason") or "") if park else "")
         try:
             landed = store.finish(
                 rec.id,
                 _taskq.FAILED,
                 generation=rec.generation,
-                error=QUEUED_WAIT_EXPIRED_TEXT,
+                error=error,
                 report_owed=True,
             )
         except _taskq.TaskStoreUnavailable:
@@ -118,7 +128,7 @@ def _expire_memory_waits_db(
             )
             break
         if landed:
-            ended.append(rec)
+            ended.append((rec, error))
     return ended
 
 
@@ -173,11 +183,16 @@ async def taskq_expire_memory_waits_async(self: _TaskqBridgeMixin) -> int:
 
 
 def _report_memory_waits_expired(
-    self: _TaskqBridgeMixin, ended: "list[_taskq.TaskRecord]", bound: float, *, replay: bool = False
+    self: _TaskqBridgeMixin,
+    ended: "list[tuple[_taskq.TaskRecord, str]]",
+    bound: float,
+    *,
+    replay: bool = False,
 ) -> None:
     """Loop half: drop each ended row's window entry and report it.
 
-    The report is the queued-stop report with the expiry as its ``error``, so
+    *ended* pairs each row with the terminal its store row was failed with.
+    The report is the queued-stop report with that terminal as its ``error``, so
     batch accounting, the digest, a waiting parent's wake and the re-published
     queued depth take the path a stopped queued row already takes. A row
     ended while a teardown of its parent is open, and accepted before that
@@ -193,24 +208,26 @@ def _report_memory_waits_expired(
     start. *replay* is that start.
     """
     manager = self._manager
-    for rec in ended:
+    for rec, error in ended:
         params = dict(rec.params)
         parent = rec.session_key or str(params.get("parent_session_key") or "")
         params["_preassigned_id"] = rec.id
         params["parent_session_key"] = parent
+        # Neither WARNING names a cause: the terminal it quotes does (the
+        # share or memory, ``queued_wait_expired_text``).
         if replay:
             _glue_logger.warning(
-                "taskq: reporting subagent %s's memory-wait expiry, which an earlier "
-                "process wrote and did not report (%s)",
+                "taskq: reporting subagent %s's maximum queue wait expiry, which an "
+                "earlier process wrote and did not report (%s)",
                 rec.id,
-                QUEUED_WAIT_EXPIRED_TEXT,
+                error,
             )
         else:
             _glue_logger.warning(
-                "taskq: subagent %s waited for memory longer than %.0fs; ending it (%s)",
+                "taskq: subagent %s reached the maximum queue wait of %.0fs; ending it (%s)",
                 rec.id,
                 bound,
-                QUEUED_WAIT_EXPIRED_TEXT,
+                error,
             )
         if manager._cancellation.accepted_before_open_teardown(parent, rec.id):
             manager._teardown_cancelled_ids.add(rec.id)
@@ -219,7 +236,7 @@ def _report_memory_waits_expired(
         # write, so the report's settle writes no second one.
         report = manager._report_queued_stop(
             entry or params,
-            error=QUEUED_WAIT_EXPIRED_TEXT,
+            error=error,
             report_owed=True,
             row_settled=True,
         )
@@ -317,18 +334,23 @@ async def taskq_replay_owed_expiries_async(self: _TaskqBridgeMixin) -> int:
     store = self.taskq_store()
     if store is None or not self._owed_replay_wanted():
         return 0
+
+    def _owed_page(
+        store: "_taskq.TaskStore", after: "tuple[float, str] | None"
+    ) -> "tuple[list[_taskq.TaskRecord], dict[str, str]]":
+        # Each row is reported with the terminal it was failed with (its
+        # terminal ``transition``), so a share hold replays naming the share.
+        page = store.owed_reports(_taskq.KIND_SUBAGENT, limit=_OWED_REPLAY_PAGE, after=after)
+        ends = store.latest_events([rec.id for rec in page], ("transition",))
+        return page, {rid: str(ev.data.get("error") or "") for (rid, _kind), ev in ends.items()}
+
     setattr(manager, "_taskq_owed_replaying", True)
     reported = 0
     try:
         while True:
             after = getattr(manager, "_taskq_owed_replay_after", None)
             try:
-                page = await store.run(
-                    store.owed_reports,
-                    _taskq.KIND_SUBAGENT,
-                    limit=_OWED_REPLAY_PAGE,
-                    after=after,
-                )
+                page, errors = await store.run(_owed_page, store, after)
             except _taskq.TaskStoreUnavailable:
                 failures = int(getattr(manager, "_taskq_owed_replay_failures", 0)) + 1
                 setattr(manager, "_taskq_owed_replay_failures", failures)
@@ -339,7 +361,11 @@ async def taskq_replay_owed_expiries_async(self: _TaskqBridgeMixin) -> int:
                     exc_info=True,
                 )
                 return reported
-            expired = [rec for rec in page if rec.state == _taskq.FAILED]
+            expired = [
+                (rec, errors.get(rec.id) or QUEUED_WAIT_EXPIRED_TEXT)
+                for rec in page
+                if rec.state == _taskq.FAILED
+            ]
             self._report_memory_waits_expired(
                 expired, self.taskq_memory_wait_bound_secs(), replay=True
             )

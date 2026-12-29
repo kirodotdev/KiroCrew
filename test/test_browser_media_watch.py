@@ -19,6 +19,7 @@ import pytest
 from kiro_crew.apps import hooks_integration
 from kiro_crew.apps import lifecycle as lifecycle_mod
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_media
 from kiro_crew.dashboard.handlers import browser_media_watch as watch
 from kiro_crew.dashboard.handlers import browser_ops
@@ -270,6 +271,20 @@ async def test_the_watch_stops_when_the_tab_closes(
 
 
 @pytest.mark.asyncio
+async def test_the_watchs_own_reads_never_count_as_window_use(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _state(**{"tunes-1": "tunes"})
+    assert await windows.admit("tunes-1", None, asyncio.get_running_loop().time(), 4) is None
+    windows._OPEN["tunes-1"].last_used -= 1000.0
+    # Playing or paused: the idle close decides on playback itself, within its cap.
+    for answer in (PLAYING, {**PLAYING, "paused": True}):
+        monkeypatch.setattr(watch, "_read", _Tab([answer]).read)
+        assert (await watch._tick(state, hub_mod.get_live_hub(), "tunes-1", SITES)) is not None
+        assert windows.idle_for("tunes-1") >= 1000.0
+
+
+@pytest.mark.asyncio
 async def test_a_busy_browser_skips_the_tick(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -284,13 +299,15 @@ async def test_a_busy_browser_skips_the_tick(
         return await real(*a)
 
     monkeypatch.setattr(watch, "_still_watched", counted)
-    await browser_ops._OP_LOCK.acquire()
+    # The chat's own window is busy: another chat's busy window would not skip it.
+    lock = windows.window_lock("tunes-1")
+    await lock.acquire()
     try:
         watch.ensure_watch(state, "tunes-1")
         await async_wait_until(lambda: ticks["n"] >= 3, describe=lambda: f"{ticks['n']} ticks")
         assert tab.reads == 0
     finally:
-        browser_ops._OP_LOCK.release()
+        lock.release()
     await _run_until_reads(monkeypatch, tab, 1)
 
 
@@ -568,3 +585,34 @@ async def test_a_failed_read_is_retried_on_the_next_tick(
     monkeypatch.setattr(watch, "_read", tab.read)
     watch.ensure_watch(state, "tunes-1")
     await async_wait_until(lambda: len(env.sent) == 1, describe=lambda: f"{env.sent}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [False, True])
+async def test_a_watch_recipe_that_runs_makes_it_another_page(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    marks: list[str] = []
+    hub = hub_mod.get_live_hub()
+
+    async def _shown(*_a: Any) -> bool:
+        return shown
+
+    async def _run(*_a: Any) -> dict[str, Any]:
+        marks.append(hub.page_mark("tunes-1"))
+        return {"ok": True}
+
+    async def _tab(*_a: Any) -> Any:
+        return SimpleNamespace()
+
+    state = _state(**{"tunes-1": "tunes"})
+    recipe = SimpleNamespace(name="skip-ads")
+    monkeypatch.setattr(watch, "_read", _Tab([PLAYING]).read)
+    monkeypatch.setattr(watch, "_watch_recipes", lambda _app: (recipe,))
+    monkeypatch.setattr(browser_media, "own_tab_context", _tab)
+    monkeypatch.setattr(watch.recipes, "first_target_shown", _shown)
+    monkeypatch.setattr(watch.recipes, "run", _run)
+    before = hub.page_mark("tunes-1")
+    assert await watch._tick(state, hub, "tunes-1", SITES, "tunes", (recipe,))
+    after = hub.page_mark("tunes-1")
+    assert (after != before) is shown and marks == ([after] if shown else [])

@@ -68,13 +68,13 @@ Moved verbatim from the pipeline-conductor `SKILL.md` core; the core says when t
 - `execute_bash` (which is EVERY script call — preflight, probe, credit rollup),
   `session_send`, `session_stop`, `session_close` and `spawn_run` (the inspector)
   are mounted but never auto-approved: `allowedTools` cannot match arguments, so
-  trusting the bundled scripts would mean trusting arbitrary shell. Unattended
-  operation therefore requires the operator to arm THIS session in trust mode
-  (same "trust before seed" rule as the workers) — without it the patrol stalls
-  on its first probe, not on its first intervention.
+  trusting the bundled scripts would mean trusting arbitrary shell. A patrol
+  that waits on an approval stalls on its first probe, not on its first
+  intervention.
 - Credit metering covers dashboard-session turns; `spawn_run` inspector turns
   and non-chat sessions burn invisibly (`unmetered` verdict exists for a
-  reason).
+  reason). A turn its harness bills in dollars or tokens is recorded with no
+  credits and is not converted: its slot reads `unmetered` too.
 - You cannot detect your own patrol loop's death from the inside — see outage
   recovery for what the procedure bounds and what it cannot close.
 - One spec = one repo (M0). Multi-repo is a per-repo spec each, per the design

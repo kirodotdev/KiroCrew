@@ -33,12 +33,15 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_min_version,
     goose_side_home_supported,
 )
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
     KiroCrewConfig,
     refresh_materialized_agents,
     resolve_agent_bindings,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
@@ -49,6 +52,7 @@ from kiro_crew.dashboard.side_state import (
     STEER_REQUEUED,
     SideState,
 )
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.ws import (
@@ -79,6 +83,9 @@ _MAX_QUESTION_BYTES = 32_768
 # release, queue hold, is_complete flip) to run before settling the client
 # anyway. Bounds a wedged ``finally`` so a stop never hangs the request.
 _STOP_CLEANUP_TIMEOUT = 5.0
+
+#: The answer to a side question that reached its start after a Bot worker's chat was closed.
+_CLOSED_WORKER_NOTE = "This chat was closed, so the side question was not answered."
 
 
 def _now_iso() -> str:
@@ -253,10 +260,16 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
 
     ``run_id`` is identity-checked against the sidecar's current run so a stale
     task from a closed-and-reopened side can never dispatch onto the new state.
-    No-op when the side is closed, still busy, STOPPING, or the queue is empty.
+    No-op when the side is closed, still busy, STOPPING, or the queue is empty,
+    and on a Bot worker's slot that was closed.
     """
     side = slot._side
     if side is None or not side.open:
+        return
+    from kiro_crew.dashboard.crewmate_worktree_scope import is_closed_worker
+
+    if is_closed_worker(state, slot):
+        # Its close cleanup may be removing the folder this sidecar's session runs in.
         return
     if side.last_run_id != run_id or not side.is_complete or side.is_stopping:
         # ``is_stopping`` holds a deliberately-cancelled turn busy through the
@@ -549,7 +562,18 @@ async def _run_side_turn(
         # landing during an await would have the check run against the old
         # project and the spawn happen in the new one, loading a file the check
         # never saw. A change is picked up by the NEXT turn, whose binding then
-        # differs and cold-starts under its own derivation.
+        # differs and cold-starts under its own derivation. A Bot worker's close
+        # cleanup may be removing the folder the project names: wait it out first.
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        if not await settle_worker_project(state, slot):
+            logger.info(
+                "Side turn dropped: its Bot worker's chat was closed slot=%s run_id=%s",
+                slot.key,
+                run_id,
+            )
+            _broadcast(role="assistant", content=_CLOSED_WORKER_NOTE, is_error=True, final=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         # The READ_ONLY policy's classifier is the gateway's ONE live hook gate,
@@ -811,6 +835,7 @@ async def _run_side_turn(
             searches_available=not strands_side,
             cfg=cfg,
         )
+        turn_t0 = time.monotonic()
         try:
             response_text = await stream_and_collect(
                 provider,
@@ -836,6 +861,8 @@ async def _run_side_turn(
                 # files too), asked before that gate where Kiro Crew fires them.
                 spec_hooks=SessionSpecGate(provider, side_key),
             )
+            # Billed before the answer is stored, so a stop during the write ends as a stop.
+            await persist_side_turn_usage(provider, side_key, slot, kiro_agent, turn_t0)
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
             # LLM output on an external surface. A line that only quotes a
@@ -872,10 +899,12 @@ async def _run_side_turn(
             # Same vocabulary as the composer footer
             # (``pages.chat.sideChat.context_only_tools_unavailable`` on a
             # read-only harness, ``…_backend`` elsewhere): the strings describe one
-            # boundary and must not drift.
+            # boundary and must not drift. The read-only reply also gives the
+            # reason, as the boundary prompt asks the model to.
             response_text = (
                 (
-                    "Side Chat is read-only: lookups work here, but changes don't. "
+                    "Side Chat is read-only: lookups work here, but changes don't, "
+                    "because Side Chat has no approval prompt. "
                     "Use the main chat to take action."
                 )
                 if tools_available
@@ -922,7 +951,8 @@ async def _run_side_turn(
         # A signed-out CLI is actionable, so surface its own message rather than
         # the generic failure below — the side panel has no other channel to tell
         # the user what to do. Latch the service signed-out too, so the
-        # fail-closed gates stop trusting a stale ready value.
+        # fail-closed gates stop trusting a stale ready value; a harness with its
+        # own sign-in leaves that latch alone.
         logger.warning("Side turn auth required: slot=%s run_id=%s", slot.key, run_id)
         # Non-retryable: every queued question would hit the same wall. Draining
         # would spend the whole queue on identical failures and leave nothing to
@@ -933,7 +963,8 @@ async def _run_side_turn(
         # import would close a cycle.
         from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
-        _mark_kiro_signed_out(state)
+        if not signs_in_separately(exc.backend):
+            _mark_kiro_signed_out(state)
         _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
     except _AppAgentNotLoaded as exc:
         # Terminal for this turn and deliberately not a generic failure: the
@@ -1276,7 +1307,13 @@ async def api_side_turn(request: web.Request) -> web.Response:
             {"error": "question must not be empty"},
             status=400,
         )
-    if len(question.encode("utf-8")) > _MAX_QUESTION_BYTES:
+    encoded = _utf8_or_none(question)
+    if encoded is None:
+        return web.json_response(
+            {"error": "question is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > _MAX_QUESTION_BYTES:
         return web.json_response(
             {"error": f"question too long (max {_MAX_QUESTION_BYTES} bytes)"},
             status=400,
@@ -1769,43 +1806,6 @@ async def _cancel_and_settle_side_turn(
     return web.json_response({"ok": True})
 
 
-async def _read_side_queue_body(request: web.Request) -> str | web.Response:
-    """Parse ``{"content": str}`` from a side-queue edit. Returns the trimmed
-    content, or the error response to send."""
-    if not request.body_exists:
-        return web.json_response({"error": "missing JSON body", "code": "missing_body"}, status=400)
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "invalid JSON body", "code": "invalid_body"}, status=400)
-    if not isinstance(body, dict):
-        return web.json_response(
-            {"error": "body must be a JSON object", "code": "invalid_body"},
-            status=400,
-        )
-    content = body.get("content")
-    if not isinstance(content, str):
-        return web.json_response(
-            {"error": "content must be a string", "code": "invalid_content"},
-            status=400,
-        )
-    content = content.strip()
-    if not content:
-        return web.json_response(
-            {"error": "content must not be empty", "code": "empty_content"},
-            status=400,
-        )
-    if len(content.encode("utf-8")) > _MAX_QUESTION_BYTES:
-        return web.json_response(
-            {
-                "error": f"content too long (max {_MAX_QUESTION_BYTES} bytes)",
-                "code": "content_too_long",
-            },
-            status=400,
-        )
-    return content
-
-
 def _resolve_side_queue_slot(
     request: web.Request, operation: str
 ) -> tuple[Any, web.Response | None]:
@@ -1891,7 +1891,7 @@ async def api_side_queue_edit(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     # Body first: `_side` must not be resolved across a suspension point, because a concurrent
     # `/side/close` clears it and every use below would raise.
-    parsed = await _read_side_queue_body(request)
+    parsed = await read_side_queue_body(request, _MAX_QUESTION_BYTES)
     if isinstance(parsed, web.Response):
         return parsed
     slot, err = _resolve_side_queue_slot(request, "chat.side_queue_edit")

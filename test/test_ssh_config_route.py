@@ -40,7 +40,11 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(argv_floor_hosts, "_NETLINK_ADDRS_PUBLISHED", True)
     monkeypatch.setattr(argv_floor_hosts, "_kernel_says_own_address", lambda *_a, **_k: False)
     # A hop's own lookup: these names resolve, every other name does not exist.
-    dns = {"jump.example": "198.51.100.7", "loopalias.example": "127.0.0.1"}
+    dns = {
+        "jump.example": "198.51.100.7",
+        "bastion-east.corp.example": "198.51.100.7",
+        "loopalias.example": "127.0.0.1",
+    }
 
     def _gai(name, *_args, **_kwargs):
         if name not in dns:
@@ -62,6 +66,7 @@ def ssh_g(monkeypatch):
 
     class _Stub:
         stdout = ""
+        stdout_by_host: "dict[str, str]" = {}
         returncode = 0
         backend = "namespace"
         mode = "auto"
@@ -76,6 +81,7 @@ def ssh_g(monkeypatch):
         read_modes: "list[str]" = []
 
     stub = _Stub()
+    stub.stdout_by_host = {}
     stub.hidden, stub.calls, stub.wraps, stub.snapshots, stub.bare = {}, [], [], [], []
     stub.reads, stub.globs, stub.read_modes = [], [], []
 
@@ -123,7 +129,8 @@ def ssh_g(monkeypatch):
             stub.on_run()
         stub.snapshots.append(kwargs["input"].decode("utf-8"))
         stub.calls.append({"argv": inner, **kwargs})
-        return subprocess.CompletedProcess(inner, stub.returncode, stub.stdout.encode(), b"")
+        out = stub.stdout_by_host.get(inner[-1], stub.stdout)
+        return subprocess.CompletedProcess(inner, stub.returncode, out.encode(), b"")
 
     def _bare(*args, **_kwargs):
         stub.bare.append(args)
@@ -455,10 +462,21 @@ def test_a_destination_key_an_in_block_include_sets_counts_for_that_block(config
     assert ssh_config_route.route_is_not_self(HOST) is False
 
 
-@pytest.mark.parametrize(("mode", "backend"), [("off", "namespace"), ("auto", "none")])
-def test_no_sandbox_to_confine_ssh_g_is_not_cleared(config_dir, ssh_g, mode, backend):
-    ssh_g.mode = mode
-    ssh_g.backend = backend
+def test_with_the_sandbox_off_the_proof_reads_and_runs_at_the_agents_tier(config_dir, ssh_g):
+    # Sandbox off: the agent's own commands run unconfined and read ~/.ssh, so the
+    # proof reads and runs ssh -G through the same chokepoint at that tier.
+    (config_dir / "config").write_text("Host *.example\n  ProxyCommand nc %h %p\n")
+    ssh_g.mode = "off"
+    ssh_g.backend = "none"
+    ssh_g.stdout = _effective(hostname=HOST, proxycommand="nc %h %p")
+    assert ssh_config_route.route_is_not_self(HOST) is True
+    assert ssh_g.calls and ssh_g.reads
+    assert set(ssh_g.read_modes) == {"off"}
+
+
+def test_no_backend_for_the_asked_tier_is_not_cleared(config_dir, ssh_g):
+    ssh_g.mode = "auto"
+    ssh_g.backend = "none"
     ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
     assert ssh_g.wraps == []
@@ -845,6 +863,80 @@ def test_a_block_that_sets_a_destination_key_for_the_hop_refuses(config_dir, ssh
         _STOCK_SYSTEM_CONFIGS["debian"] + section
     )
     ssh_g.stdout = _effective(**{form: _FORM_VALUES[form]})
+    # An `ssh -W` hop whose own route is one plain ProxyCommand is the supported
+    # bastion route, so it clears once the hop is answered with that route. The stub
+    # otherwise answers the hop with the target's route, a chain, which stays refused.
+    hop_is_plain_proxy = form == "proxycommand" and "ProxyCommand" in section and "%h %p" in section
+    if hop_is_plain_proxy:
+        ssh_g.stdout_by_host = {
+            "jump.example": _effective(hostname="jump.example", proxycommand="dial %h %p")
+        }
+    assert ssh_config_route.route_is_not_self(HOST) is hop_is_plain_proxy
+
+
+def test_a_bastion_layout_that_marks_its_bastions_proxycommand_none_clears(config_dir, ssh_g):
+    # The broad "do not proxy" block also matches the bastion: `!bastion-???` skips
+    # only three-letter names. `ProxyCommand none` there is a direct connection.
+    target = "gamma-1.us-east-1.example"
+    (config_dir / "config").write_text(
+        "Host *\n    PubkeyAcceptedKeyTypes +ssh-rsa-cert-v01@openssh.com\n"
+        "Host bastion-??? bastion-???.corp.example\n    ProxyCommand none\n"
+        "Host *.corp.example *corp*.example !bastion-???.corp.example\n    ProxyCommand none\n"
+        "Host *.us-east-1.example *.us-east-1.example.\n"
+        "    ProxyCommand ssh -W %h:%p bastion-east.corp.example\n"
+    )
+    ssh_g.stdout = _effective(
+        hostname=target, proxycommand="ssh -W %h:%p bastion-east.corp.example"
+    )
+    assert ssh_config_route.route_is_not_self(target) is True
+
+
+@pytest.mark.parametrize(
+    ("config", "cleared"),
+    [
+        pytest.param("Host jump.example\n  ProxyCommand none\n", True, id="space"),
+        pytest.param("Host jump.example\n  ProxyCommand=none\n", True, id="equals"),
+        pytest.param("Host jump.example\n  ProxyCommand = none\n", True, id="spaced-equals"),
+        pytest.param("Host jump.example\n  PROXYCOMMAND none\n", True, id="keyword-case"),
+        # OpenSSH 7.x reads it as a jump through a host named `none`.
+        pytest.param("Host jump.example\n  ProxyJump none\n", False, id="proxyjump-none"),
+        pytest.param('Host jump.example\n  ProxyCommand "none"\n', False, id="quoted-value"),
+        pytest.param("Host jump.example\n  ProxyCommand NONE\n", False, id="value-case"),
+        pytest.param("Host jump.example\n  ProxyCommand none # x\n", False, id="comment"),
+        pytest.param("Host jump.example\n  HostName none\n", False, id="hostname-none"),
+        pytest.param(
+            "Host jump.example\n  ProxyCommand none\n  HostName 127.0.0.1\n",
+            False,
+            id="with-hostname",
+        ),
+        pytest.param(
+            "Host jump.example\n  ProxyJump 127.0.0.1\nHost jump.*\n  ProxyCommand none\n",
+            False,
+            id="route-before",
+        ),
+        pytest.param(
+            "Host jump.*\n  ProxyCommand none\nHost jump.example\n  ProxyJump 127.0.0.1\n",
+            False,
+            id="route-after",
+        ),
+    ],
+)
+def test_only_an_exact_proxycommand_none_leaves_the_hop_unrouted(
+    config_dir, ssh_g, config, cleared
+):
+    (config_dir / "config").write_text(config)
+    ssh_g.stdout = _effective(proxycommand="ssh -W %h:%p jump.example")
+    assert ssh_config_route.route_is_not_self(HOST) is cleared
+
+
+def test_a_proxycommand_none_block_some_target_spellings_skip_still_refuses(config_dir, ssh_g):
+    # ssh keeps the first ProxyCommand it reads: the none block makes the checked
+    # spelling direct, while `ssh proxy-only.example.` skips it and takes the nc route.
+    (config_dir / "config").write_text(
+        f"Host {HOST}\n  ProxyCommand none\n"
+        "Host *.example *.example.\n  HostName 198.51.100.9\n  ProxyCommand nc 127.0.0.1 22\n"
+    )
+    ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
 
 
@@ -1029,3 +1121,76 @@ def test_a_route_every_spelling_shares_is_still_cleared(config_dir, ssh_g, confi
     (config_dir / "config").write_text(config, encoding="utf-8")
     ssh_g.stdout = effective
     assert ssh_config_route.route_is_not_self(HOST) is True
+
+
+_BASTION = "bastion-iad.corp.example"
+_BASTION_CONFIG = (
+    "Host *.us-east-1.example\n    ProxyCommand ssh -W %h:%p bastion-iad.corp.example\n"
+    "Host bastion-iad.corp.example\n    ProxyCommand /usr/local/bin/hopproxy proxy %h\n"
+)
+
+
+@pytest.fixture
+def bastion_route(config_dir, ssh_g):
+    """A host behind a bastion that only a proxy program reaches (no DNS answer)."""
+    (config_dir / "config").write_text(_BASTION_CONFIG)
+    target = "gamma-1.us-east-1.example"
+    ssh_g.stdout_by_host = {
+        target: _effective(hostname=target, proxycommand=f"ssh -W %h:%p {_BASTION}"),
+        _BASTION: _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h"),
+    }
+    return target
+
+
+def test_a_bastion_reached_by_a_plain_proxy_command_clears(bastion_route):
+    assert ssh_config_route.route_is_not_self(bastion_route) is True
+
+
+@pytest.mark.parametrize(
+    "hop_route",
+    [
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h; id"),
+            id="shell-syntax",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="ssh -W %h:%p other.example"),
+            id="hop-chain",
+        ),
+        pytest.param(
+            _effective(
+                hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h", proxyjump="j"
+            ),
+            id="also-a-jump",
+        ),
+        pytest.param(
+            _effective(hostname="crew-host", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="non-network-hostname",
+        ),
+        pytest.param(
+            _effective(hostname="203.0.113.55", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="own-address",
+        ),
+        pytest.param(
+            _effective(hostname="loopalias.example", proxycommand="/usr/local/bin/hopproxy %h"),
+            id="resolves-to-loopback",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy"),
+            id="no-destination",
+        ),
+    ],
+)
+def test_a_bastion_route_that_is_not_a_plain_proxy_command_refuses(bastion_route, ssh_g, hop_route):
+    ssh_g.stdout_by_host[_BASTION] = hop_route
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_that_is_this_machine_by_name_refuses(bastion_route, ssh_g, monkeypatch):
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_names", lambda: frozenset({_BASTION}))
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_with_no_proxy_and_no_dns_answer_still_refuses(bastion_route, ssh_g):
+    ssh_g.stdout_by_host[_BASTION] = _effective(hostname=_BASTION)
+    assert ssh_config_route.route_is_not_self(bastion_route) is False

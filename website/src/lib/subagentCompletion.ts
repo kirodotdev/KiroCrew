@@ -221,6 +221,9 @@ export interface ParsedSingleCompletion {
   /** Agent template the sub-agent ran as; empty when none was pinned. */
   agentName: string
   outcome: SubagentOutcome
+  /** True for an `ok` run that ended without a final reply. Mirrors the backend
+   *  `partial` meta key; absent on rows saved before it. */
+  partial?: boolean
   task: string
   /** Model the spawn requested (pinned), '' when none was pinned. Mirrors the
    *  backend `requestedModel` meta key (#3582). */
@@ -235,6 +238,15 @@ export interface ParsedSingleCompletion {
   /** Elapsed seconds, unrounded. Absent means "not reported". Mirrors the
    *  backend `elapsed` meta key. */
   elapsed?: number
+  /** Summed dollar cost, unrounded. Absent means "not reported", not zero.
+   *  Mirrors the backend `costUsd` meta key. */
+  costUsd?: number
+  /** Counts summed over the run's turns, each absent when the harness reports
+   *  none. They mirror the backend meta keys of the same names. */
+  inputTokens?: number
+  outputTokens?: number
+  cachedReadTokens?: number
+  cachedWriteTokens?: number
   /** Everything after the header block — the agent's own output. */
   body: string
 }
@@ -249,6 +261,9 @@ export interface ParsedBatchCompletion {
   ok: number
   failed: number
   stopped: number
+  /** Completed members that ended without a final reply, not counted in `ok`.
+   *  Mirrors the backend `partial` meta key; absent when none. */
+  partial?: number
   /** Wave size. Digests are only composed for waves of more than one agent. */
   total: number
   /** Results delivered so far (equals `total` on the final chunk). */
@@ -316,6 +331,17 @@ const emittedCredits = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
 const emittedElapsed = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+/** The single-completion count keys, kept under the backend `emit_tokens` rule:
+ *  a whole number above zero. */
+const COUNT_KEYS = ['inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens'] as const
+function emittedCounts(d: Record<string, unknown>): Partial<Record<(typeof COUNT_KEYS)[number], number>> {
+  const counts: Partial<Record<(typeof COUNT_KEYS)[number], number>> = {}
+  for (const key of COUNT_KEYS) {
+    const value = d[key]
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0) counts[key] = value
+  }
+  return counts
+}
 
 /**
  * Reconstruct a parsed completion from the structured `meta.subagentCompletion`
@@ -349,16 +375,20 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
     const keptNote = note && !REDUNDANT_STATUS_RE.test(note) ? note : ''
     const credits = emittedCredits(d.credits)
     const elapsed = emittedElapsed(d.elapsed)
+    const costUsd = emittedCredits(d.costUsd)
     return {
       kind: 'single',
       agentId: d.agentId,
       agentName: isStr(d.agentName) ? d.agentName : '',
       outcome: d.outcome as SubagentOutcome,
+      ...(d.partial === true ? { partial: true } : {}),
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
       ...(credits !== undefined ? { credits } : {}),
       ...(elapsed !== undefined ? { elapsed } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+      ...emittedCounts(d),
       body: keptNote ? [keptNote, body].filter(Boolean).join('\n\n') : body,
     }
   }
@@ -378,6 +408,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         ok: d.ok,
         failed: d.failed,
         stopped: d.stopped,
+        ...(isInt(d.partial) && d.partial > 0 ? { partial: d.partial } : {}),
         total: d.total,
         delivered: d.total,
         running: 0,
@@ -520,4 +551,24 @@ export function isSubagentCompletionMessage(message: ChatMessage): boolean {
   const content = message.content || ''
   if (!hasSubagentCompletionPrefix(content)) return false
   return parseSubagentCompletionMessage(message) !== null
+}
+
+/**
+ * True for a sub-agent card the gateway wrote under the assistant role: a run a
+ * restart cut, or a report that could not be delivered. It is no reply and opens
+ * no turn, so a scan for how the chat's newest turn ended reads past it. The
+ * drained completion (role `subagent`) opens a turn and is not one. Twin of
+ * `is_gateway_subagent_card` in `dashboard/system_notices.py`.
+ */
+export function isGatewaySubagentCard(message: ChatMessage): boolean {
+  return message.role === 'assistant' && isSubagentCompletionMessage(message)
+}
+
+/**
+ * True for an assistant row that reads as a sub-agent card but lacks the tag the
+ * gateway puts on its own (`META_KEY`). The usage-limit wait takes such a row for the
+ * agent's answer: `usage_limit_row` in `dashboard/limit_continue.py`.
+ */
+export function isUntaggedSubagentCard(message: ChatMessage): boolean {
+  return isGatewaySubagentCard(message) && !(message.meta && META_KEY in message.meta)
 }

@@ -75,6 +75,43 @@ class TestANewThread:
         assert run_chat.await_args.args[1:3] == (slot, "plan the launch")
         assert _normal_turns(sessions) == []
 
+    def test_in_an_org_shared_public_channel_it_opens_one_that_may_dispatch(
+        self, ds, run_chat, always, monkeypatch
+    ):
+        """A public channel shared only between workspaces of one Enterprise org, with
+        public Conductor threads on: the first message starts a Conductor thread, and
+        the dispatch exemption's channel clause admits it."""
+        from kiro_crew.dashboard.session_control_parts import code_channel_exemption as cce
+        from kiro_crew.slack.code_channels import audience
+        from kiro_crew.slack.code_channels.store import ROOM_PUBLIC
+
+        raw = {
+            "is_private": False,
+            "is_shared": True,
+            "is_org_shared": True,
+            "is_ext_shared": False,
+            "is_pending_ext_shared": False,
+            "is_archived": False,
+            "is_mpim": False,
+        }
+
+        async def info(channel):
+            return cc_client.parse_channel_info(channel, raw)
+
+        fake = SimpleNamespace(channel_info=info)
+        monkeypatch.setattr(
+            cc_client.CodeChannelsClient, "from_slack", classmethod(lambda c, s: fake)
+        )
+        always.slack.thread_conductor_public_channels = True
+        audience.clear()
+        try:
+            _run(("plan the launch", None, A_TS), slack=_TeamSlack())
+            binding = _conductor_of(A_TS)
+            assert binding is not None and binding.room == ROOM_PUBLIC
+            assert cce._channel_state_refusal(binding) == ""
+        finally:
+            audience.clear()
+
     def test_two_new_threads_get_a_conductor_each(self, ds, run_chat, always):
         _run(("goal one", None, A_TS), ("goal two", None, B_TS), slack=_TeamSlack())
         first, second = _conductor_of(A_TS), _conductor_of(B_TS)

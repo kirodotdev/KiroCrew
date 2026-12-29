@@ -6,7 +6,7 @@ and the operator's toggles narrow them further; :func:`_build_context_scope_sect
 names what a parent withheld. :func:`_render_folder_steering_section` is the one folder
 steering renderer, :func:`skill_parts` the one loader call, and
 :func:`steering_resources_part` the one steering-resources gate for a harness that
-reads no agent ``resources`` (Claude Code, Codex, OpenCode and Pi), that session start and
+reads no agent ``resources`` (the ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` members), that session start and
 post-compaction re-injection share.
 
 Three inclusion rules stay on :mod:`kiro_crew.context`: ``_skills_injection_plan``
@@ -196,17 +196,22 @@ def _agent_includes_cross_session_context(
 ) -> bool:
     """Whether this session of *agent* gets the memory and lessons kept from other sessions.
 
-    ``False`` only for a custom agent whose effective spec sets
+    ``False`` for a conversation that others read (``is_shared_session_key``): a group on
+    a Bot would get the Bot's saved preferences and projects. Else ``False`` only for a
+    custom agent whose effective spec sets
     ``includeCrossSessionContext`` to anything but ``true``, or cannot be read
     (:func:`_agent_spec._read_include_cross_session_context`). *project* is where
     the session's agent template is looked up ahead of the global directories, and
     *session_key* finds the file a pinned session runs from. No agent and a
-    built-in agent always answer ``True``: its spec is generated, so it has no
+    built-in agent then answer ``True``: its spec is generated, so it has no
     author to opt out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.messaging.dispatch import is_shared_session_key
 
+    if is_shared_session_key(session_key or ""):
+        return False
     if not agent or is_kirocrew_default_agent(agent):
         return True
     return _agent_spec._read_include_cross_session_context(
@@ -324,6 +329,16 @@ def _folder_steering_delivery_snapshot(
     return skip_delivered_roots, native_launch_sources
 
 
+def _declared_by_project(agent: str | None, project: str | Path | None) -> bool:
+    """Whether *project*'s checkout declares *agent*, the spec ``agent_skill_globs`` reads."""
+    if not (agent and project):
+        return False
+    from kiro_crew.agent_discovery import SCOPE_PROJECT, list_agents
+
+    row = next((r for r in list_agents(project_dir=str(project)) if r.name == agent), None)
+    return row is not None and row.scope == SCOPE_PROJECT
+
+
 def skill_parts(
     builder: ContextBuilder,
     *,
@@ -331,25 +346,66 @@ def skill_parts(
     project: str | Path | None,
     caps: _budgets._ResolvedCaps,
     lazy_skills: bool,
+    provider_type: str | None = None,
+    agent: str | None = None,
+    session_key: str | None = None,
 ) -> tuple[list[str], str]:
     """``(required skill bodies, bounded discovery block)`` for one injection.
 
     Session start and post-compaction re-injection both call this, so the two
     cannot drift in budget, scoping or the discovery-only choice: a mapped agent
-    receives only its mapped set, and a pinned body is never sliced.
+    receives only its mapped set, and a pinned body is never sliced. A mapped
+    agent on a harness that lists its ``skill://`` resources itself
+    (``SessionCapabilities.lists_skills_natively``; *provider_type* is its ACP
+    label) gets the short pointer, never a second full index. An unmapped agent
+    keeps the index: its catalog includes trees that harness does not load. So
+    does an *agent* declared by the *project* checkout: KAS is not handed a
+    checkout spec's ``resources`` (``kas_spec_projection.PROJECT_SPEC_HONOURED_KEYS``),
+    so it lists none of that mapping. A *session_key* session's whole-catalog index
+    leaves out the packaged skills its own contract names in an off-block, and those
+    that start agents when its spawn told it not to
+    (``ContextBuilder._session_unlisted_skills``); a caller without one gets every
+    row.
     """
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
 
+    backend = backend_of_provider_label(provider_type)
+    native_index = (
+        bool(globs)
+        and backend is not None
+        and capabilities_for(backend).lists_skills_natively
+        and not _declared_by_project(agent, project)
+    )
     required_skills: list[str] = []
     skills_ctx = builder.skills.get_context(
         budget=caps.skills,
         only=globs or None,
         project_dir=project,
-        project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
-        discovery_only=not lazy_skills and not globs,
+        project_body_budget=caps.project_skill_bodies,
+        discovery_only=native_index or (not lazy_skills and not globs),
         required_parts_out=required_skills,
+        unlisted=builder._session_unlisted_skills(session_key, agent) if session_key else (),
     )
     return required_skills, skills_ctx
+
+
+def default_session_unlisted() -> tuple[str, ...]:
+    """The skill keys a default-agent session starting now leaves out of its index.
+
+    The agent prompt that session reads, rendered on live readings the way a
+    session head renders it (``agent_spec.render_live_contract``) and read by the
+    same ``agent_spec.contract_unlisted``. An unreadable prompt keeps every row.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    try:
+        prompt = _agent_spec._read_prompt_file(ctx._prompt_path())
+        contract = _agent_spec.render_live_contract("", prompt, "", "")
+    except Exception:
+        logger.debug("default contract unreadable; the index keeps every row", exc_info=True)
+        return ()
+    return _agent_spec.contract_unlisted(contract)
 
 
 def steering_resources_part(
@@ -361,6 +417,8 @@ def steering_resources_part(
     project: str | None = None,
     steering_off: Collection[str] = frozenset(),
     loads_project_memory: bool = False,
+    local_memory_held: bool | None = None,
+    user_memory_loaded: frozenset[str] = frozenset(),
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -372,8 +430,8 @@ def steering_resources_part(
     ``--agent`` (see acp/client_start.py ``_spawn``) and keeps them across its own
     compaction, so only a harness that does NOT read agent ``resources`` needs the
     explicit load: *provider_type*, the session's provider label, names one in
-    ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (Claude Code, Codex, OpenCode and Pi,
-    a positive membership). A custom agent loads its own prompt, a member chat (*essentials*
+    ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (Claude Code, Codex, OpenCode, Pi and
+    Antigravity, a positive membership). A custom agent loads its own prompt, a member chat (*essentials*
     non-empty) carries its steering inside the essentials envelope, and the
     ``project`` context group decides whether steering is in scope at all.
     *project* is the session's project: relative entries anchor there, as
@@ -387,12 +445,41 @@ def steering_resources_part(
     it. *steering_off* holds the resolved paths this chat switched off; only a harness
     whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
-    them out, and a chat with none takes exactly the old call.
+    them out, and a chat with none takes exactly the old call. *local_memory_held* is
+    the live session's record that its envelope left the ``local`` source out
+    (:func:`~kiro_crew.context_assembly.agent_spec.crew_loads_claude_local_memory`).
+    *user_memory_loaded* is its record of the user's own memory files Claude Code loaded:
+    those are left out
+    (:func:`~kiro_crew.context_assembly.agent_spec.claude_loaded_user_files`).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
+    # A Claude session that leaves the project (or local) setting source out does not
+    # load the project's CLAUDE.md (or CLAUDE.local.md) itself, so this load carries it.
+    memory: dict[str, Any] = {
+        "claude_memory": _agent_spec.crew_loads_claude_memory(
+            provider_type, project, loads_project_memory=loads_project_memory
+        ),
+        "claude_local_memory": _agent_spec.crew_loads_claude_local_memory(
+            provider_type, project, local_memory_held=local_memory_held
+        ),
+    }
+    if (
+        (essentials or (agent and not is_kirocrew_default_agent(agent)))
+        and ctx.acp_driver.crew_loads_spec_steering(provider_type)
+        and _group_included(context_groups, CONTEXT_GROUP_PROJECT)
+        and any(memory.values())
+    ):
+        # A member or named-agent session carries its own steering, but still needs
+        # those memory files, which Claude Code would otherwise load.
+        loaded = _agent_spec.claude_loaded_user_files(
+            provider_type, project, user_memory_loaded=user_memory_loaded
+        )
+        if loaded:
+            memory["harness_loaded"] = loaded
+        return ctx._load_steering_resources(project, claude_memory_only=True, **memory)
     if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
     if agent and not is_kirocrew_default_agent(agent):
@@ -402,8 +489,14 @@ def steering_resources_part(
     reads_agents_md = _agent_spec.harness_reads_agents_md(
         provider_type, project, loads_project_memory=loads_project_memory
     )
+    extra: dict[str, Any] = {k: v for k, v in memory.items() if v}
+    harness_loaded = _agent_spec.claude_loaded_user_files(
+        provider_type, project, user_memory_loaded=user_memory_loaded
+    )
+    if harness_loaded:
+        extra["harness_loaded"] = harness_loaded
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
-            project, steering_off, harness_reads_agents_md=reads_agents_md
+            project, steering_off, harness_reads_agents_md=reads_agents_md, **extra
         )
-    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md)
+    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md, **extra)

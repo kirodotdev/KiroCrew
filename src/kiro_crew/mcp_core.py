@@ -13,6 +13,7 @@ Tools:
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
     pinned_memory   — pin, unpin or list the memories this chat pins
+    memory_rate     — say a memory helped, or was wrong, after using it
     task_run        — start the autonomous task runner
 """
 
@@ -32,7 +33,6 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_discovery import list_agents
-from kiro_crew.autonudge import binding_key_for, structured_monitor_binding_key_for
 from kiro_crew.config.loader import (  # noqa: F401
     KiroCrewConfig,
     config_dir,
@@ -44,6 +44,9 @@ from kiro_crew.config.loader import (  # noqa: F401
 from kiro_crew.config.sections_defaults import (  # noqa: F401
     DEFAULT_SEARCH_SCAN_WINDOW as SEARCH_SCAN_WINDOW,
 )
+
+# Bound for mcp_core_parts/history.py, as the history_search names below are.
+from kiro_crew.context_assembly.replay import is_steered_wake  # noqa: F401
 from kiro_crew.context_management import summarize_result
 from kiro_crew.dashboard.origin import dashboard_socket_path  # noqa: F401
 from kiro_crew.history import (  # noqa: F401
@@ -55,6 +58,7 @@ from kiro_crew.history import (  # noqa: F401
 # Bound on the facade for mcp_core_parts/history.py: unbound, the mirror would
 # serve these from outside its family (pinned by test_mcp_core_facade.py).
 from kiro_crew.history_search import (  # noqa: F401
+    find_spelling,
     fold_clusters,
     snippet_needle_tiers,
     tiered_first_hit,
@@ -115,6 +119,7 @@ from kiro_crew.port_resolution import port_is_gateway_owned, resolve_client_port
 from kiro_crew.security import (  # noqa: F401
     redact_credentials,
     redact_exfiltration_urls,
+    redact_exfiltration_urls_then_credentials,
     redact_local_paths,
 )
 from kiro_crew.sel import sel
@@ -150,6 +155,38 @@ _HANDLER_SURFACE = (
     time,
     vector_leg,
 )
+
+
+#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
+#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
+#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
+#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
+#: through the facade works as before; this module's own code reads them through
+#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+_ON_FIRST_USE: dict[str, str] = {
+    "binding_key_for": "kiro_crew.autonudge",
+    "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
+def _on_first_use(name: str) -> Any:
+    """*name* as this module binds it now (a patch through the facade), else from its home."""
+    namespace = globals()
+    return namespace[name] if name in namespace else __getattr__(name)
 
 
 # How often a sleeping `wait` polls /api/session-keepalive.
@@ -221,11 +258,10 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
     with _KNOWLEDGE_CACHE_LOCK:
         if _KNOWLEDGE_CACHE is not None and _KNOWLEDGE_CACHE[0] == sig:
             return _KNOWLEDGE_CACHE[1], _KNOWLEDGE_CACHE[2]
-        # Rebuild. Build the new store FIRST; only close the stale connection
-        # after the build succeeds. If KnowledgeStore.__init__ raises (locked or
+        # Rebuild. Build the new store FIRST; only close the stale store after
+        # the build succeeds. If KnowledgeStore.__init__ raises (locked or
         # corrupt DB, disk-full during the migrate DELETE), we leave the existing
-        # cache entry — and its still-open connection — intact rather than
-        # stranding a closed connection in the cache for the next caller.
+        # cache entry intact for the next caller.
         prev = _KNOWLEDGE_CACHE
         store = KnowledgeStore(str(db_path))
         try:
@@ -235,12 +271,13 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
         if not isinstance(cfg, dict):
             cfg = {}
         embedder = create_embedder_from_config(cfg)
-        # Close the stale connection only AFTER the full rebuild (store + cfg +
+        # Close the stale store only AFTER the full rebuild (store + cfg +
         # embedder) succeeds. If any step above raised, the existing cache entry
-        # — and its open connection — is left intact and usable for the next call.
+        # is left intact and usable for the next call. close() closes only the
+        # connection this thread holds; each search closes its own when it ends.
         if prev is not None:
             with contextlib.suppress(Exception):
-                prev[1].db.close()
+                prev[1].close()
         # Re-fingerprint AFTER building: KnowledgeStore.__init__ creates/migrates
         # the DB (writing the file + -wal), so the pre-build signature no longer
         # matches the on-disk state. Caching under the post-build signature lets
@@ -261,12 +298,12 @@ def _autonudge_binding_key(sk: str) -> str | None:
     Delegates to ``autonudge.binding_key_for`` so the MCP tool and the workflow
     ``ctx.nudge`` port share one definition of "nudge-able".
     """
-    return binding_key_for(sk)
+    return _on_first_use("binding_key_for")(sk)
 
 
 def _structured_monitor_binding_key(sk: str) -> str | None:
     """Map a session key only when structured wake delivery is supported."""
-    return structured_monitor_binding_key_for(sk)
+    return _on_first_use("structured_monitor_binding_key_for")(sk)
 
 
 def _artifact_ref_link(slug: str, name: str) -> str:
@@ -303,6 +340,61 @@ def _artifact_ref_link(slug: str, name: str) -> str:
     return f"[{label}](/artifacts/{safe_slug})"
 
 
+#: The artifact folder store's path separator: never a filesystem one.
+_FOLDER_PATH_SEP = "/"
+
+
+def _folder_path_segments(path: str, *, cut: bool) -> list[str]:
+    """*path*'s segments, stripped and lowercased; with *cut*, cut as the store cuts a name."""
+    from kiro_crew.artifact_store.folders import ArtifactFolderStore
+
+    parts = [s for s in path.split(_FOLDER_PATH_SEP) if s.strip()]
+    if cut:
+        return [ArtifactFolderStore.clean_name(s).lower() for s in parts]
+    return [s.strip().lower() for s in parts]
+
+
+def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
+    """The folders *ref* names: those the walk reaches, else those listed with that path.
+
+    Without *cut* the walk follows each folder a segment names, so two siblings of one name
+    both stay in and a path whose walk reaches two folders comes back as both. With *cut*, a
+    segment two siblings answer to ends the walk. Only where the walk ends early are the
+    folders whose listed ``path`` has the same segments the answer, so a folder the walk
+    reaches comes before any folder whose own name holds the path. The store breaks a tie in
+    its own file order, which the listing does not carry, so the caller takes a sole folder
+    only. A walk that branched across same-named siblings also returns the other folders
+    listed with that path: a sole chain left there is one of several the path renders, not
+    the folder the caller chose."""
+    segments = _folder_path_segments(ref, cut=cut)
+
+    def listed() -> list[Any]:
+        return [
+            f
+            for f in folders
+            if f.get("id") and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
+        ]
+
+    reached: list[Any] = [{"id": ""}]
+    branched = False
+    for seg in segments:
+        parents = {str(f.get("id") or "") for f in reached}
+        named = [
+            f
+            for f in folders
+            if str(f.get("parent_id") or "") in parents
+            and str(f.get("name", "")).strip().lower() == seg
+        ]
+        if not named or (cut and len(named) > 1):
+            return listed()
+        branched = branched or len(named) > 1
+        reached = named
+    if branched:
+        ids = {str(f.get("id") or "") for f in reached}
+        reached = reached + [f for f in listed() if str(f.get("id") or "") not in ids]
+    return reached
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -311,6 +403,25 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by the rename/move/delete MCP tools, which must address an existing folder
     (no auto-create — that only happens on save/move to an artifact folder,
     handled server-side). Returns ``(folder_id, error)``; ``""`` = root.
+
+    A folder whose own name holds ``/`` (``"UI/UX"``) is listed with that
+    ``path``, which the walk splits: where the walk misses, the folder whose
+    listed ``path`` has the same segments is taken. The listing carries every
+    folder's full path, so a whole-path match is enough here; the store's
+    ``resolve_path`` also matches a leading part because it creates the rest.
+    The walk runs first, so a path that one chain of names holds resolves to the
+    end of that chain. Only when neither finds the path do both run again with each
+    segment cut as the store cuts a name (``ArtifactFolderStore.clean_name``), so the
+    path that created a folder names it and a path that matches uncut keeps that match.
+
+    A path whose walk reaches two or more folders is refused with their ids, and so
+    is a path the walk misses that two or more listed paths match: the listing is
+    sorted by depth and then by the order a drag in the sidebar sets, so its first
+    folder is not one the caller chose. A folder one unbranched chain reaches is taken
+    over any number of folders whose own name holds the path. After a walk that
+    branched across same-named folders, any other folder listed with that path counts
+    too, so the path is refused even when only one chain reaches its end. The cut pass
+    takes a sole match and answers not found otherwise.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -322,28 +433,21 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by_id = {f.get("id"): f for f in folders if isinstance(f, dict) and f.get("id")}
     if ref in by_id:
         return ref, None
-    segments = [s.strip().lower() for s in ref.split("/") if s.strip()]
-    if not segments:
+    if not _folder_path_segments(ref, cut=False):
         return "", None
-    parent = ""
-    cur = ""
-    for seg in segments:
-        match = next(
-            (
-                f
-                for f in folders
-                if str(f.get("parent_id") or "") == parent
-                and str(f.get("name", "")).strip().lower() == seg
-            ),
-            None,
+    named = _folders_at_path(folders, ref, cut=False)
+    if len(named) > 1:
+        ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
+        safe_ref = redact_exfiltration_urls_then_credentials(ref)
+        return "", (
+            f"{len(named)} folders render the same path {safe_ref} ({ids}) "
+            "— pass the folder id instead of a path"
         )
-        if match is None:
-            safe_ref, _ = redact_exfiltration_urls(ref)
-            safe_ref, _ = redact_credentials(safe_ref)
-            return "", f"folder not found: {safe_ref}"
-        cur = str(match.get("id") or "")
-        parent = cur
-    return cur, None
+    if not named:
+        named = _folders_at_path(folders, ref, cut=True)
+    if len(named) != 1:
+        return "", f"folder not found: {redact_exfiltration_urls_then_credentials(ref)}"
+    return str(named[0].get("id") or ""), None
 
 
 def _artifact_reemit_hint(slug: str, name: str, kind: str = "widget") -> str:
@@ -699,9 +803,25 @@ for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name this module serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.autonudge import (  # noqa: F401
+        binding_key_for,
+        structured_monitor_binding_key_for,
+    )
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401
@@ -722,6 +842,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalidate_api_base,
         _resolve_api_port,
         _socket_path_for,
+        _verb_headers,
+        session_identity_headers,
     )
     from kiro_crew.mcp_core_parts.governance import (  # noqa: F401
         _audit_governance_deny,

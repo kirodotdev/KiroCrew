@@ -16,9 +16,10 @@ of the servers the person approved.
 * :func:`approve` is the card's Apply, through the dashboard's owner-only route. It
   records the launch only when the file still holds the one the card showed.
 * Gateway boot records the servers of known folders once
-  (:func:`begin_boot_migration`): it reads the folder list at boot and scans the
-  folders in the background. A check waits up to :data:`MIGRATION_WAIT_SECS` for
-  that scan; until it is written, nothing counts as approved.
+  (:func:`begin_boot_migration`): it writes the record, still empty, and reads the
+  folder list at boot, then scans the folders in the background. A check waits up
+  to :data:`MIGRATION_WAIT_SECS` for that scan; until it is written, nothing counts
+  as approved.
 
 The record sits beside the shared-server launch approvals
 (:data:`kiro_crew.mcp_gateway.launch_approval.APPROVALS_DIR`), so the same read-only
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from kiro_crew.config.paths import config_dir
-from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+from kiro_crew.mcp_cleanup import NOT_APPROVAL_KEYS, NOT_LAUNCH_KEYS
 from kiro_crew.mcp_gateway.launch_approval import APPROVALS_DIR
 from kiro_crew.project_mcp_files import (
     CLAUDE_PROJECT_MCP_FILE,
@@ -51,9 +52,9 @@ logger = logging.getLogger(__name__)
 PROJECT_APPROVALS_LEAF = f"{APPROVALS_DIR}/project-servers.json"
 _VERSION = 1
 #: The entry fields the card shows in their own rows. :func:`fingerprint` covers
-#: these and every other field outside :data:`NOT_LAUNCH_KEYS` (the card shows
+#: these and every other field outside :data:`NOT_APPROVAL_KEYS` (the card shows
 #: those by name, :func:`extra_fields`).
-LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "cwd")
+LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "headersHelper", "cwd")
 #: Bounds on the stored launch display and folder count, not on held servers.
 _MAX_LAUNCH_CHARS = 16384
 _MAX_FOLDERS = 4096
@@ -85,6 +86,10 @@ class ApprovalStale(Exception):
 
 class RecordFull(Exception):
     """The record holds as many folders, or servers of one file, as it keeps."""
+
+
+class RecordUnreadable(OSError):
+    """The record exists but could not be read, so a writer left it as it is."""
 
 
 @dataclass(frozen=True)
@@ -129,20 +134,25 @@ def _digest(value: Any) -> str:
 
 
 def fingerprint(entry: Mapping[str, Any]) -> str:
-    """The launch an entry names: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
+    """The launch an entry names: one digest over every field but :data:`NOT_APPROVAL_KEYS`."""
+    return _digest({k: v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS})
+
+
+def launch_fingerprint(entry: Mapping[str, Any]) -> str:
+    """What an entry launches alone: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
     return _digest({k: v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS})
 
 
 def extra_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
     """The fingerprinted fields outside :data:`LAUNCH_KEYS`, which the card shows by name."""
     return {
-        str(k): v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS and k not in LAUNCH_KEYS
+        str(k): v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS and k not in LAUNCH_KEYS
     }
 
 
 def launch_digest(entry: Mapping[str, Any]) -> str:
-    """The full command, arguments and URL, independent of display text."""
-    return _digest({k: entry[k] for k in ("command", "args", "url") if k in entry})
+    """The full command, arguments, URL and headers helper, independent of display text."""
+    return _digest({k: entry[k] for k in ("command", "args", "url", "headersHelper") if k in entry})
 
 
 def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
@@ -167,7 +177,34 @@ def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
         rows.append(("Runs", "launch", shlex.join(parts)))
     if has_url:
         rows.append(("URL", "url", str(url)))
+    # A headersHelper is a command the KAS bridge runs: shown in full like one, so
+    # the card's full-display check covers it too.
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    raw = entry.get("headersHelper")
+    helper = helper_argv(raw)
+    if has_url and helper is not None:
+        rows.append(("Runs for headers", "headers_helper", shlex.join(helper)))
+    elif raw is not None:
+        # One the bridge does not run here (a string on Windows, no url, a malformed
+        # value) is still shown as written: another host reading the file may run it.
+        text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+        rows.append(("Runs for headers", "headers_helper", text))
     return rows
+
+
+def _names_helper(entry: Mapping[str, Any]) -> bool:
+    """Whether the card shows a ``headersHelper`` row for *entry*."""
+    return any(key == "headers_helper" for _label, key, _text in launch_rows(entry))
+
+
+def _helper_approved(entry: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Whether a record whose fingerprint matches also approved the helper the entry
+    runs. A record made before the card showed helpers holds an older launch digest,
+    so such an entry is asked again; an entry with no runnable helper is unchanged."""
+    if not _names_helper(entry):
+        return True
+    return held.get("launch_digest") == launch_digest(entry)
 
 
 def _pairs_digest(value: Any) -> dict[str, str]:
@@ -373,13 +410,26 @@ def hold_files(folder: str, files: Iterable[str], refusal: BaseException) -> Fol
     return FolderCheck(pending, tuple(unreadable))
 
 
-def _read_store(path: Path) -> dict[str, Any] | None:
-    """The record, ``None`` when absent; an unreadable one reads as approving nothing."""
+def _read_store(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    """The record, ``None`` when absent; an unreadable one reads as approving nothing.
+
+    With *strict*, the read a write starts from, a read error other than a missing
+    file raises :class:`RecordUnreadable` instead: the empty answer as a write's
+    base would replace every approval on disk. Content that reads but is damaged
+    (not UTF-8, not JSON, another shape) is still replaced.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_bytes_with_retry(path).decode("utf-8")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except OSError as exc:
+        if strict:
+            raise RecordUnreadable(f"{path.name} is unreadable ({type(exc).__name__})") from exc
+        logger.warning("project MCP approvals: record unreadable; approving no project server")
+        return {"version": _VERSION, "folders": {}}
+    except UnicodeDecodeError:
         logger.warning("project MCP approvals: record unreadable; approving no project server")
         return {"version": _VERSION, "folders": {}}
     try:
@@ -449,13 +499,19 @@ def begin_boot_migration() -> Callable[[], None] | None:
 
     ``None`` when a record already exists. Reads only the record's presence and
     ``recent_projects.json`` here, so a project picked after boot is never
-    recorded as approved. Until the returned scan ends, a check waits up to
+    recorded as approved. The record is written first, holding no server and
+    ``"migrated": False``, so a scan that fails or never ends is not run again
+    at a later boot. Until the returned scan ends, a check waits up to
     :data:`MIGRATION_WAIT_SECS` for it (:func:`check_folder`).
     """
     path = store_path()
     with _LOCK:
         if os.path.lexists(path):
             return None
+        try:
+            _write_store(path, {"version": _VERSION, "folders": {}, "migrated": False})
+        except OSError:
+            logger.warning("project MCP approvals: could not write the first record", exc_info=True)
     folders = list(dict.fromkeys(_known_folders()))
     _MIGRATION_SETTLED.clear()
 
@@ -469,36 +525,61 @@ def begin_boot_migration() -> Callable[[], None] | None:
 
 
 def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
-    """Write an empty record that needs no first scan, when none exists; whether it did.
+    """Seal the record against the first scan, writing an empty one if none exists; whether it did.
 
     For a restore that installs another install's ``recent_projects.json``: the first
     scan (:func:`begin_boot_migration`) records the servers of those folders as
-    approved, and nobody approved them on this install. The record is never removed
-    again, even when the restore that wrote it fails.
+    approved, and nobody approved them on this install. A record the first scan has
+    not filled yet (``"migrated": False``) is sealed the same way, keeping what it
+    holds. The record is never removed again, even when the restore that wrote it
+    fails.
     """
     path = store_path(home)
     with _LOCK:
         if os.path.lexists(path):
-            return False
-        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
+            doc = _read_store(path)
+            if doc is None or doc.get("migrated") is not False:
+                return False
+        else:
+            doc = {"version": _VERSION, "folders": {}}
+        _write_store(path, {**doc, "migrated": True})
     return True
 
 
 def _migrate(path: Path, folders: list[str]) -> None:
-    """Record the servers of *folders*. Blocking; never raises."""
+    """Record the servers of *folders*. Blocking; never raises.
+
+    A folder that cannot be read is skipped, so its servers ask.
+    """
     try:
-        servers = [s for folder in folders for s in folder_servers(folder)]
+        servers: list[ProjectServer] = []
+        for folder in folders:
+            try:
+                servers.extend(folder_servers(folder))
+            except OSError:
+                logger.warning(
+                    "project MCP approvals: could not read %s; its servers ask",
+                    folder,
+                    exc_info=True,
+                )
         with _LOCK:
-            # An approval made during the scan wrote a record first; it is kept.
-            doc = _read_store(path) or {"version": _VERSION, "folders": {}, "migrated": True}
+            # An approval made during the scan is in the record already; it is kept.
+            doc = _read_store(path, strict=True) or {
+                "version": _VERSION,
+                "folders": {},
+                "migrated": True,
+            }
             if doc.get("migrated") is True and os.path.lexists(path):
                 # Sealed while the scan ran (`seal_without_migration`): the folders
                 # it read may be another install's, so it records none of them.
                 return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
-                if server.name not in recorded:
+                # An entry with a headersHelper is left to ask: the KAS bridge runs
+                # that command, and no card has shown it to anyone yet.
+                if server.name not in recorded and not _names_helper(server.entry):
                     _record(doc, server)
+            doc["migrated"] = True
             _write_store(path, doc)
     except Exception:  # noqa: BLE001 - a failed scan approves nothing
         logger.warning("project MCP approvals: could not write the first record", exc_info=True)
@@ -521,6 +602,43 @@ def pending_servers(
 ) -> list[ProjectServer]:
     """The servers of *folder*'s *files* the person has not approved, new or changed."""
     return check_folder(folder, files=files).pending
+
+
+def unapproved_captures(
+    folder: str | os.PathLike[str] | None, captured: Mapping[str, Mapping[str, Any]]
+) -> set[str]:
+    """The names in *captured* that *folder*'s KAS project file has no approval for.
+
+    *captured* are entries read from that file earlier than this check. A name is
+    approved only when the record of that file holds it with the captured entry's
+    fingerprint and launch digest, so a file that changed since, or a name it no
+    longer holds without an approval, is not run. Only the KAS project file's record
+    is read: a file KAS does not read cannot approve or withhold a captured entry.
+
+    Fails closed: a record that cannot be read, or a workspace with no folder key
+    (moved or gone), withholds every name. Blocking.
+    """
+    if not captured:
+        return set()
+    key = folder_key(folder)
+    if key is None:
+        return set(captured)
+    try:
+        doc = _load(store_path())
+        recorded = doc.get("folders", {}).get(key, {}).get(KIRO_PROJECT_MCP_FILE) or {}
+        out: set[str] = set()
+        for name, entry in captured.items():
+            held = recorded.get(name)
+            if not (
+                isinstance(held, dict)
+                and held.get("fingerprint") == fingerprint(entry)
+                and _helper_approved(entry, held)
+            ):
+                out.add(name)
+        return out
+    except Exception:  # noqa: BLE001 - a check must never stop a session starting
+        logger.warning("project MCP capture check failed; withholding", exc_info=True)
+        return set(captured)
 
 
 def check_folder(
@@ -550,6 +668,7 @@ def check_folder(
             server.fingerprint
             and held is not None
             and held.get("fingerprint") == server.fingerprint
+            and _helper_approved(server.entry, held)
         ):
             continue
         status = STATUS_NEW if held is None else STATUS_CHANGED
@@ -572,7 +691,9 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
 
     Raises :class:`ApprovalStale` when the file holds another launch, so a
     rewrite between the card and the press is not approved. Raises
-    :class:`RecordFull` when the record is at its bounds. Raises ``ValueError``
+    :class:`RecordFull` when the record is at its bounds, and
+    :class:`RecordUnreadable`, writing nothing, when the record exists but cannot
+    be read. Raises ``ValueError``
     for a file that is not a project MCP file. Blocking.
     """
     if file not in PROJECT_MCP_FILES:
@@ -583,7 +704,7 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
         raise ApprovalStale(name)
     path = store_path()
     with _LOCK:
-        doc = _read_store(path) or {"version": _VERSION, "folders": {}}
+        doc = _read_store(path, strict=True) or {"version": _VERSION, "folders": {}}
         recorded = doc.get("folders", {}).get(current.folder, {}).get(file, {})
         names = {s.name for s in servers}
         for recorded_name in list(recorded):

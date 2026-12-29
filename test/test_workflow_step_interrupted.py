@@ -1,7 +1,8 @@
 """A workflow step whose agent turn was cut short fails the step.
 
 A gateway restart cancels the running turns, and the engine ends a turn at its
-request cap, its output cap or on a refusal. Returning their cut-off text as the
+request cap, its output cap, on a refusal or when the tool-stall watchdog finds
+a call hung. Returning their cut-off text as the
 step result made the run read ``finished`` with partial answers. Both executors
 (``agent_exec.build_agent_fn`` and ``agent_pool._run_step``) must raise instead:
 ``WorkflowStepInterrupted`` for a cancel, a plain error naming the stop otherwise.
@@ -20,9 +21,16 @@ from kiro_crew.workflows import WorkflowStepInterrupted
 from kiro_crew.workflows.runner import WorkflowRunner
 
 _STOPPED = ["cancelled", "error: cancel unacked"]
-#: Turns the engine ended at a cap or a refusal: nothing outside cut them, but
+#: Turns the engine ended at a cap, a refusal, a failed compaction or a hung
+#: tool call (the tool-stall watchdog's stop): nothing outside cut them, but
 #: their text is still not a finished answer.
-_ENGINE_STOPPED = ["max_turn_requests", "max_tokens", "refusal", "error: compaction failed"]
+_ENGINE_STOPPED = [
+    "max_turn_requests",
+    "max_tokens",
+    "refusal",
+    "error: compaction failed",
+    "error: tool stall",
+]
 
 
 def _stream_ending(stop_reason: str, text: str):

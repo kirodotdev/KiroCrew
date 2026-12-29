@@ -119,9 +119,32 @@ each rule is also asserted against a deliberately broken input in the same run.
    is no plain `str` kind — every declared field is read out of the fold, and a fold
    value can always be absent, so a text field is `str | Unsaid` or the provider cannot
    satisfy the contract; `contract_version` and `captured_at` are plain `str` only
-   because the scaffold supplies them and the provider writes them. At most 24 fields —
-   the host refuses an over-cap card whole, so a page one field too large stops appearing
-   rather than degrading.
+   because the scaffold supplies them and the provider writes them. At most 24 fields --
+   the provider's card data is capped by the host (`MAX_CARD_FIELDS`), which refuses an
+   over-cap card whole, so a page one field too large stops appearing rather than
+   degrading. This card-data cap is separate from the manifest's own field ceiling,
+   `manifest.MAX_FIELDS` (64, the package's `MAX_MODEL_FIELDS`): a manifest that declares
+   more than 64 still loads, with its first 64 fields in manifest order kept. The rest
+   are counted exactly in `TemplateManifest.left_out_count`, and only the first 20
+   (`manifest.LEFT_OUT_SAMPLE`) are named in `TemplateManifest.left_out`, so a manifest
+   with thousands of extra fields cannot grow the reply or the log. The full list is read
+   only once, in `manifest.parse_checked`, so the page may bind any left-out field.
+   Every load goes through that function. An unfiltered `dashboard_fields` reply
+   gives the count, the sample and "and N more"; a `names`-filtered reply lists only the
+   requested left-out names that are in the sample. A requested name past the sample is
+   reported as not loaded, and the reply says it may be one of the left-out fields. A
+   parity refusal names at most five fields in each direction and counts the rest. The
+   gateway logs the count and the sample once. Every value a refusal quotes from a
+   manifest, a page or a stored record goes through `dashboard_templates/shown.py`:
+   cut to 80 characters with the cut marked, at most five items per list, and at most
+   20 problem lines per `ManifestError`, so a 300,000-character binding or tag still
+   gives a short refusal in the catalog, the log and the Bot's reply. Nothing from a
+   left-out field leaves the server except its name: `manifest.wire_manifest` gives the
+   dashboard read (live and preview) only the loaded fields plus the `left_out` sample and
+   `left_out_count`. The loader refuses NaN or an infinity anywhere in the loaded part,
+   because Python's `json` writes them back out and the read would no longer be JSON;
+   `wire_manifest` also replaces any it finds with `null`, since a stored record that no
+   longer parses is still served.
 4. Run the skill's `scaffold.py` with that list. Edit the provider where the fold spells a
    value differently; lay the page out properly.
 5. Add the registration line, run `mypy` and the scoped tests, open the pull request

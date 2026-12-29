@@ -11,7 +11,18 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.acp.kas_memory import MemoryPlan as MemoryPlan
 
-__all__ = ["memory_plan"]
+__all__ = ["crew_reachable_by_others", "memory_plan"]
+
+
+def crew_reachable_by_others() -> bool:
+    """Whether anyone but the local operator can reach this Crew.
+
+    ``acp.kas_memory.crew_reachable_by_others``, for the dashboard: an unreadable
+    sharing state counts as shared.
+    """
+    from kiro_crew.acp import kas_memory
+
+    return kas_memory.crew_reachable_by_others()
 
 
 def memory_plan(
@@ -22,7 +33,6 @@ def memory_plan(
     session_memory_mode: str,
     owning_app: str,
     recorded_mode: str,
-    cloud_session: bool = False,
     personal_session: bool = False,
 ) -> MemoryPlan:
     """The new session's memory policy, its saved policy, and whether its SID must rotate."""
@@ -35,6 +45,5 @@ def memory_plan(
         session_memory_mode=session_memory_mode,
         owning_app=owning_app,
         recorded_mode=recorded_mode,
-        cloud_session=cloud_session,
         personal_session=personal_session,
     )

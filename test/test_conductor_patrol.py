@@ -543,6 +543,9 @@ async def test_default_patrol_tag_round_trips_and_a_non_bool_decodes_false(tmp_p
     doc = json.loads(store.read_text(encoding="utf-8"))
     doc["loops"][0]["default_patrol"] = "true"
     store.write_text(json.dumps(doc), encoding="utf-8")
+    # No digest record: the store an older build left, which the next start adopts.
+    # With the record, the gateway's own copy of the row would replace the edit.
+    (tmp_path / ".vault" / "autonudge-row-digests.json").unlink()
     forged = AutoNudgeService(base_dir=tmp_path)
     try:
         forged._load()
@@ -804,6 +807,16 @@ def test_the_patrol_stays_open_while_work_is_queued_and_old_loops_still_pass():
     assert old in conductor_patrol.SHIPPED_PATROL_MESSAGES
 
 
+def test_the_patrol_passes_a_check_only_on_its_verdict_line():
+    """A check item's ``file`` bar passes once the file exists, so the patrol's
+    one-write settle names the exception the conductor's check-item rule sets."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert (
+        "except that a check item and the item it checks pass only once the check "
+        "file's first line reads verdict: pass"
+    ) in message
+
+
 def test_the_patrol_says_the_gateway_ends_it_and_keeps_stop_for_open_items():
     """The final report goes out in the closing turn; no separate stop step for it."""
     message = conductor_patrol.PATROL_MESSAGE
@@ -842,6 +855,9 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "e7defe601f98ada0d43c9891bb6ee3bfe4a5c09851b95963e8f47e6c89b99963",
     "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a",
     "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
+    "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546",
+    "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
+    "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
 )
 
 

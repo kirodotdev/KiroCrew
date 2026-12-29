@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
@@ -29,6 +31,22 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+# The V1 conflict rule's gap: a less confident automated write needs a gap under this.
+_CONFIDENCE_GAP = Decimal("0.1")
+
+
+def _less_confident_by_a_tenth(stored: float, incoming: float) -> bool:
+    """Whether *incoming* is at least a tenth below *stored*, on the decimals passed.
+
+    The gap is taken on each value's shortest decimal form (0.9, not its binary
+    value): on raw floats 0.9 - 0.8 is just under 0.1 and 0.8 - 0.7 just over it,
+    so an exact tenth would refuse or overwrite depending on the pair. A value
+    with no decimal form (an infinity or NaN) keeps the float comparison.
+    """
+    if not (math.isfinite(stored) and math.isfinite(incoming)):
+        return stored - incoming >= float(_CONFIDENCE_GAP)
+    return Decimal(repr(float(stored))) - Decimal(repr(float(incoming))) >= _CONFIDENCE_GAP
 
 
 def _log_kept_value(key: str, reason: str, event_id: int | None) -> None:
@@ -57,6 +75,7 @@ def _write_semantic(
     expected_revision: int | None = None,
     correction: record_meta.CorrectionEvidence | None = None,
     _consolidation: bool = False,
+    _reaffirmed: list[str] | None = None,
     defer_embedding: bool = False,
     embedding: list[float] | None = None,
     embedding_resolved: bool = False,
@@ -64,8 +83,12 @@ def _write_semantic(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    _proposals: list[tuple[int, bool]] | None = None,
 ) -> str | None:
     """Retain V1 conflict scoring; propose inferred changes in private V2.
+
+    A write kept as a review proposal appends ``(proposal id, the row is removed)``
+    to *_proposals*, so a caller can report it without reading the returned reason.
 
     ``defer_embedding`` skips BOTH blocking embeds this write can reach — the
     value's own vector and the similarity arm of the stale-episodic retirement
@@ -105,7 +128,7 @@ def _write_semantic(
                         reason = (
                             "Existing entry set by user cannot be overwritten by automated source"
                         )
-                    elif confidence <= old_conf and abs(confidence - old_conf) >= 0.1:
+                    elif _less_confident_by_a_tenth(old_conf, confidence):
                         reason = f"Existing entry has higher confidence ({old_conf:.2f} vs {confidence:.2f})"
                 if reason:
                     self.db.rollback()
@@ -124,6 +147,18 @@ def _write_semantic(
             current = record_meta.get_record_metadata(self.db, f"key:{key}")
             if expected_revision is not None and expected_revision != current.get("revision", 0):
                 if _consolidation:
+                    if (
+                        existing is not None
+                        and not existing["is_deleted"]
+                        and existing["source"] == source
+                        and _semantic._json_value_equal(existing["value_json"], value_json)
+                    ):
+                        # The row holds this value from this session's consolidation, and
+                        # one pass of a session runs at a time (its lease), so an earlier
+                        # item of this span wrote it. This copy is skipped whole, that
+                        # item's value and metadata standing, rather than failing the
+                        # span. Any other change since the snapshot fails it.
+                        return "Memory already holds this value"
                     raise ValueError("Memory changed since extraction")
                 self.db.rollback()
                 return "Memory changed since it was read; reload before correcting"
@@ -142,10 +177,22 @@ def _write_semantic(
                     "source_ref": correction.source_ref,
                     "observed_at": correction.observed_at,
                 }
+            non_provenance_metadata = (
+                {
+                    field: value
+                    for field, value in metadata.items()
+                    if field not in record_meta._PROPOSAL_PROVENANCE
+                }
+                if metadata
+                else None
+            )
             metadata_changed = bool(
                 existing
-                and metadata
-                and any(current.get(field, "") != value for field, value in metadata.items())
+                and non_provenance_metadata
+                and any(
+                    current.get(field, "") != value
+                    for field, value in non_provenance_metadata.items()
+                )
             )
             changed = bool(
                 existing
@@ -178,6 +225,8 @@ def _write_semantic(
                 )
                 if not _consolidation:
                     self.db.commit()
+                if _proposals is not None:
+                    _proposals.append((proposal_id, bool(existing and existing["is_deleted"])))
                 reason = f"Conflicting update saved for review (proposal {proposal_id}); current fact retained"
                 if not _consolidation:
                     event_id = self._log_event(
@@ -191,13 +240,21 @@ def _write_semantic(
                     _log_kept_value(key, reason, event_id)
                 return reason
             if private_policy and existing and not changed and source != "user_explicit":
-                # A model reaffirming an owner fact must not erase its origin.
-                if metadata:
+                # A model reaffirming an owner fact must not erase its origin
+                # or bump the revision (which would make pending proposals stale).
+                if non_provenance_metadata:
                     self._record_mutation(
-                        kind, key, before, source, metadata=metadata, operation="observe"
+                        kind,
+                        key,
+                        before,
+                        source,
+                        metadata=non_provenance_metadata,
+                        operation="observe",
                     )
                 if not _consolidation:
                     self.db.commit()
+                if _reaffirmed is not None:
+                    _reaffirmed.append(key)
                 return None
             now = _now_iso()
             self.db.execute(

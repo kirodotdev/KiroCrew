@@ -36,8 +36,13 @@ from typing import Any
 import pytest
 from test_sandbox_launcher_program import program_on_disk, rendered_payload
 
-from kiro_crew import sandbox, sandbox_launcher, sandbox_plan
+from kiro_crew import sandbox, sandbox_launcher, sandbox_plan, supervised_tree
 from kiro_crew.apps import credential_masks
+
+try:
+    from kiro_crew import sandbox_tmux
+except ImportError:  # prove.py runs this file against the base, which has no helper
+    sandbox_tmux = None
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -122,15 +127,30 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     pinned = _Host(root.resolve())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: pinned.home))
     monkeypatch.setenv("HOME", str(pinned.home))
+    monkeypatch.setenv("KIROCREW_HOME", str(pinned.crew))
     for name in ("KIROCREW_POD", "KIROCREW_OS_HOME", "KIRO_HOME"):
         monkeypatch.delenv(name, raising=False)
+    # The tool-store variables move a masked store off its default: none is set, and the
+    # config home is the pinned home's own.
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(pinned.home / ".config"))
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
     # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
     # own tests pin them, and pinning them off here keeps these goldens to the output they
     # were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The internal-sandbox switch rides the same field and is pinned off the same way.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
+    # The run-later folders ride it too (``test_sandbox_run_later_seal``), pinned off alike.
+    from kiro_crew import sandbox_run_later
+
+    monkeypatch.setattr(sandbox_run_later, "run_later_targets", lambda *_a, **_k: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards
@@ -146,10 +166,24 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The shipped built-ins declare agent-read-only directories in their manifests; like
     # the tables below, the declarations are pinned so a manifest edit leaves the goldens.
     monkeypatch.setattr(sandbox, "_app_declared_readonly_leaves", lambda: ())
+    # Installed app folders join the read-only layer (``test_sandbox_app_seal``). The
+    # scenarios make an ``apps/alpha`` folder only as a private-window fixture, so the
+    # seal is pinned off to keep the goldens to the output they were taken from.
+    from kiro_crew import sandbox_app_seal
+
+    monkeypatch.setattr(sandbox_app_seal, "app_tree_layer", lambda *_a, **_k: ((), ()))
     # Pin a present per-user systemd manager so the golden's stand-in-root order is the
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: True)
+    # A tmux socket directory the gateway could make, named under the pinned root; the
+    # helper itself is driven in test_sandbox_tmux_socket_dir.
+    if sandbox_tmux is not None:
+        monkeypatch.setattr(
+            sandbox_tmux,
+            "_tmux_socket_dir",
+            lambda uid, base="/tmp": f"{pinned.root}/kirocrew-{uid}",
+        )
     # The checkout running the tests is a git checkout whose layout varies by host.
     from kiro_crew import sandbox_git_control
 
@@ -290,6 +324,7 @@ def _fold(value: Any, host: _Host) -> Any:
 _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "real_uid": 4242,
     "real_gid": 4343,
+    "config_file_display": "<ROOT>/crew/config.json",
     "sensitive_dirs": [
         "<ROOT>/op/.kiro/crew-auth-staging",
         "<ROOT>/op/.gnupg",
@@ -343,6 +378,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "seal_windowless_masks": [],
@@ -385,6 +425,8 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/op/.kirocrew/mcp/resolved",
         "<ROOT>/op/.kiro/agents",
         "<ROOT>/op/.kiro/mates/migrated.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.next.json",
     ],
     "writable_dirs": ["<ROOT>/crew/run/mcp-tmp/probe-x"],
     "sensitive_files": [
@@ -442,6 +484,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "fail_closed_file_masks": [["<ROOT>/op/.npmrc", 3, 4]],
@@ -468,6 +515,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
     "unreadable_masks": ["live_target.json"],
     "strict_host_key_opt": " -o StrictHostKeyChecking=accept-new",
     "stand_in_roots": ["/run/user/4242", "/dev/shm"],
+    "tmux_tmpdir": "<ROOT>/kirocrew-4242",
 }
 
 #: The Seatbelt profile for ``_private_windows`` at the cc tier.
@@ -475,18 +523,29 @@ _PROFILE_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew-auth-staging"))
 (deny file-read* (subpath "<ROOT>/op/.gnupg"))
+(deny file-write-unlink (subpath "<ROOT>/op/.gnupg"))
 (deny file-link (subpath "<ROOT>/op/.gnupg"))
 (deny file-read* (subpath "<ROOT>/op/.config/gcloud"))
+(deny file-write-unlink (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-link (subpath "<ROOT>/op/.config/gcloud"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-write* (literal "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-read* (literal "<ROOT>/op/.kiro/crew/.vault"))
+(deny file-link (literal "<ROOT>/op/.kiro/crew/.vault"))
 (deny file-read* (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-link (subpath "<ROOT>/op/.kiro/crew/policy_cache"))
 (deny file-read* (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-write* (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-write* (literal "<ROOT>/op/.kirocrew/.vault"))
 (deny file-link (subpath "<ROOT>/op/.kirocrew/.vault"))
+(deny file-read* (literal "<ROOT>/op/.kirocrew/.vault"))
+(deny file-link (literal "<ROOT>/op/.kirocrew/.vault"))
 (deny file-read* (subpath "<ROOT>/op/.kirocrew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/op/.kirocrew/policy_cache"))
 (deny file-link (subpath "<ROOT>/op/.kirocrew/policy_cache"))
@@ -584,6 +643,7 @@ _PROFILE_GOLDEN = """\
 (deny file-link (subpath "<ROOT>/op/.aws"))
 (allow file-read-metadata (literal "<ROOT>/op/.aws"))
 (deny file-read* (subpath "<ROOT>/op/.kube"))
+(deny file-write-unlink (subpath "<ROOT>/op/.kube"))
 (deny file-link (subpath "<ROOT>/op/.kube"))
 (deny file-read* (subpath "<ROOT>/crew/policy_cache"))
 (deny file-write* (subpath "<ROOT>/crew/policy_cache"))
@@ -718,13 +778,23 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (literal "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))
 (deny file-read* (literal "<ROOT>/op/.netrc"))
+(deny file-write-unlink (literal "<ROOT>/op/.netrc"))
 (deny file-link (literal "<ROOT>/op/.netrc"))
 (deny file-read* (literal "<ROOT>/op/.kiro/crew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-link (literal "<ROOT>/op/.kiro/crew/.env"))
 (deny file-read* (literal "<ROOT>/op/.kirocrew/.env"))
+(deny file-write-unlink (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-link (literal "<ROOT>/op/.kirocrew/.env"))
 (deny file-read* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
 (deny file-write* (require-all (subpath "<ROOT>/crew/apps") (require-not (subpath "<ROOT>/crew/apps/alpha/data"))))
@@ -959,7 +1029,7 @@ def test_namespace_argv_writes_exactly_what_the_builder_renders(
     monkeypatch.setattr(sandbox, "_resolve_agent_executable", lambda executable: executable)
     argv = sandbox.namespace_argv(["/bin/true", "--flag"], tier)
     assert len(rendered) == 1
-    assert argv[:3] == [sys.executable, "-I", "-S"]
+    assert argv[:3] == [supervised_tree.running_interpreter_path(), "-I", "-S"]
     assert argv[4:] == ["/bin/true", "--flag"]
     launcher = Path(argv[3])
     assert launcher.parent == host.crew / "run"

@@ -15,6 +15,8 @@ import importlib
 import logging
 import os
 
+from kiro_crew import verdict_log
+
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
 
@@ -286,6 +288,10 @@ def _fix_stale_managed_command(name: str, spec: dict) -> None:
     alone (the old behavior) silently dropped the args and spawned a bare
     ``kirocrew`` that isn't on PATH (Windows: ``command not found: kirocrew``;
     the built-in cron/core tools then never load).
+
+    The rewrite is made in memory on every listing, so a stored spec that names
+    another command is rewritten again each time. The line saying so goes to INFO
+    once per process and again when the rewrite changes (:mod:`kiro_crew.verdict_log`).
     """
     subcommand = _MANAGED_SERVER_SUBCOMMANDS.get(name)
     if subcommand is None:
@@ -301,8 +307,13 @@ def _fix_stale_managed_command(name: str, spec: dict) -> None:
             return
         _resolved_managed_invocation[name] = invocation
     command, args = invocation
-    if spec.get("command") != command or spec.get("args") != args:
-        logger.info(
+    verdict = ("managed invocation", name)
+    if spec.get("command") == command and spec.get("args") == args:
+        verdict_log.end(logger, verdict)
+    else:
+        verdict_log.say(
+            logger,
+            verdict,
             "Re-resolved %s invocation: %s %s → %s %s",
             name,
             spec.get("command"),
@@ -363,8 +374,9 @@ def _is_first_party_managed_argv(
     # neither form removes the child's CWD from sys.path, so a planted
     # ``kiro_crew/`` tree in the gateway's cwd could still shadow the installed
     # package and run unconfined. Only a resolved console-script binary, whose
-    # entrypoint imports from its own install, qualifies. Keep recognizing both
-    # fallback forms defensively.
+    # entrypoint imports from its own install, or an interpreter form carrying
+    # ``-P`` (the bundle shim's and the ``-OO`` chat servers'), qualifies. Keep
+    # recognizing both fallback forms defensively.
     if expected_args[:2] == ["-m", "kiro_crew"] or expected_args[:3] == [
         "-s",
         "-m",

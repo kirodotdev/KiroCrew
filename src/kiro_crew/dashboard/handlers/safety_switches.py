@@ -6,7 +6,8 @@ approvals, and both are read-only on the Advanced settings page
 config write cannot flip them:
 
 * ``mcp.protect_kiro_permission_rules`` -- refuse the agent's file-edit writes to
-  kiro-cli's permission rule files (``security.paths._permission_rule_rows``).
+  kiro-cli's permission rule files (``security.paths._permission_rule_rows``), and
+  seal them read-only in the OS sandbox while it is on (``sandbox_permission_rules``).
 * ``mcp.honour_auto_approve`` -- keep an ``autoApprove`` list on an MCP server, so
   its verbs run with no approval card (``platform.governance._auto_approve_is_honoured``).
 

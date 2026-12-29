@@ -17,11 +17,15 @@ from aiohttp import web
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
+from kiro_crew.edition_locks import preview_on
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
+from kiro_crew.milestones import no_message_sent_yet
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -174,7 +178,9 @@ def _exchange_lines(messages: list[dict], offered: set[str]) -> list[str]:
             asked = None if content.strip() in offered else content[:_EXCERPT_CHARS]
             exchanges.append((asked, ""))
         elif message.get("role") == "assistant" and exchanges:
-            exchanges[-1] = (exchanges[-1][0], content[:_EXCERPT_CHARS])
+            # A reply can quote web or tool text, so it loses forged prompt markers.
+            reply = neutralize_untrusted_text(content[:_EXCERPT_CHARS])
+            exchanges[-1] = (exchanges[-1][0], reply)
     lines: list[str] = []
     for asked, reply in exchanges[-3:]:
         if asked is not None:
@@ -236,7 +242,10 @@ def _build_context(state: DashboardState) -> str:
                         # and the rows; the seam validates the line with the rows
                         # under one lock and raises TranscriptWithheld (caught
                         # with everything else below: the session is skipped).
-                        recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        try:
+                            recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        except ArchivedRowsUnreadable as exc:
+                            recent = exc.rows
                         exchange_lines = _exchange_lines(recent, offered)
                         if exchange_lines:
                             line += "\n" + "\n".join(exchange_lines)
@@ -256,7 +265,11 @@ def _build_context(state: DashboardState) -> str:
 
     # Cron jobs (what's scheduled)
     try:
-        cron_jobs = state.crons.list_jobs()
+        from kiro_crew.dashboard.stale_wake import is_stale_wake_job
+
+        # Not the gateway's own job, which no schedule list shows: a card about it
+        # names something the person never made.
+        cron_jobs = [j for j in state.crons.list_jobs() if not is_stale_wake_job(j)]
         if cron_jobs:
             cron_names = [f"- {j.name}" for j in cron_jobs[:5]]
             parts.append("## Active Cron Jobs\n" + "\n".join(cron_names))
@@ -286,14 +299,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)
@@ -409,21 +424,34 @@ def get_suggestions_cache(state: DashboardState) -> SuggestionsCache:
 # ── HTTP Handler ──
 
 
+def _first_session() -> bool:
+    """Whether the ``first_run_cards`` preview is on and no message was sent yet. Blocking."""
+    return preview_on("first_run_cards") and no_message_sent_yet()
+
+
 async def api_suggestions(request: web.Request) -> web.Response:
     """GET /api/suggestions — return pre-computed contextual suggestions.
 
     Query params:
         force=1  — force a fresh generation (ignores cache age)
+
+    In the first session (``_first_session``) nothing is generated, ``force`` included.
     """
     state: DashboardState = request.app["state"]
     cache = get_suggestions_cache(state)
     force = request.query.get("force") == "1"
     # A set generated for another UI language is stale whatever its age.
-    language_changed = bool(cache.generated_at) and (
-        cache.language != await asyncio.to_thread(_ui_language)
-    )
+    current = await asyncio.to_thread(_ui_language)
+    language_changed = bool(cache.generated_at) and cache.language != current
+    # A first or forced generation is waited for below, and the language can
+    # change during that wait: then it is read again for the answer. A cached set
+    # is answered with no wait, before the refresh it starts can replace it.
+    waits = force or cache.generated_at == 0
 
-    if force:
+    if await asyncio.to_thread(_first_session):
+        # No set is written or served: the start screen draws its first-run cards.
+        cache = SuggestionsCache()
+    elif force:
         try:
             await asyncio.wait_for(refresh_suggestions(state, cache), timeout=45)
         except (asyncio.TimeoutError, Exception):
@@ -443,12 +471,20 @@ async def api_suggestions(request: web.Request) -> web.Response:
     else:
         await maybe_refresh(state, cache, language_changed=language_changed)
 
+    if waits:
+        current = await asyncio.to_thread(_ui_language)
+    changed = bool(cache.generated_at) and cache.language != current
     return web.json_response(
         {
             "suggestions": cache.suggestions,
             "generated_at": cache.generated_at,
+            # The tag the set was written for ("" when none was set); a set that
+            # was never written is for the language set now. The first-run cards
+            # hold back a set written for another language than their page's.
+            "language": cache.language if cache.generated_at else current,
+            "language_changed": changed,
             "stale": (
-                language_changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
+                changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
                 if cache.generated_at
                 else True
             ),

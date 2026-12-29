@@ -67,6 +67,14 @@ class TestSkillDoc:
         assert "npx playwright install chromium" in body
         assert "ffmpeg" in body
 
+    def test_install_hints_have_no_ampersand_chain(self) -> None:
+        """Windows PowerShell 5.1 rejects ``&&``, so every install hint names
+        ``npm i -D playwright`` and ``npx playwright install chromium`` apart."""
+        for path in (SKILL, RUNNER, DRIVER):
+            text = path.read_text(encoding="utf-8")
+            assert "npm i -D playwright" in text, path.name
+            assert "playwright &&" not in text, path.name
+
     def test_run_command_parses_in_bash_and_powershell(self) -> None:
         """One run command per shell, one line each (PowerShell has no backslash
         continuation), through ``KIROCREW_RUNTIME_PYTHON`` (a desktop install has
@@ -138,13 +146,20 @@ class TestRunnerValidation:
         assert p.returncode != 0
         assert ".mjs" in p.stderr
 
-    def test_missing_playwright_fails_loud_without_install(self, tmp_path: Path) -> None:
+    def test_missing_playwright_fails_loud_without_install(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
         """Empty project dir → precise remediation message, no auto-install."""
-        p = self._run(
-            "--url", "http://127.0.0.1:1/", "--project", str(tmp_path)
-        )
-        assert p.returncode != 0
-        assert "npm i -D playwright" in p.stderr
+        mod = _load_runner()
+        # Node is asked for first, and the host need not have it.
+        monkeypatch.setattr(mod, "_probe_node", lambda: "node")
+        with pytest.raises(SystemExit) as stopped:
+            mod.main(["--url", "http://127.0.0.1:1/", "--project", str(tmp_path)])
+        assert stopped.value.code not in (0, None)
+        err = capsys.readouterr().err
+        assert "npm i -D playwright" in err
+        # Windows PowerShell 5.1 cannot parse `&&`: one command per line.
+        assert "&&" not in err
         # Fail-loud means nothing was created in the project.
         assert not (tmp_path / "node_modules").exists()
 

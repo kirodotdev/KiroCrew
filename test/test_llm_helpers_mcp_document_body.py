@@ -18,6 +18,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
@@ -99,7 +100,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, list[dict]]:
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, rows
 

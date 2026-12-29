@@ -12,6 +12,8 @@ vi.mock('../../api/client', async () => ({
     connectionsOAuthClients: vi.fn(),
     connectionsOAuthClientSave: vi.fn(),
     connectionsOAuthClientDelete: vi.fn(),
+    viewerOwnerOk: async () => true,
+    viewerOwnerOnlyActions: async () => ['saved_credentials.write'],
   },
 }))
 
@@ -135,7 +137,9 @@ describe('OAuthAppPanel — one part per pre-registered provider', () => {
 
     const as = cardFor('asana')
     expect(as.getAttribute('data-setting-id')).toBe('connections-oauth-client-asana')
-    expect(within(as).getByText(/Register an app in the Asana developer console/)).toBeInTheDocument()
+    // No intro sentence: the heading names the part and the guide link is the next step.
+    expect(within(as).queryByText(/Register an app in the Asana developer console/)).not.toBeInTheDocument()
+    expect(within(as).getByRole('link', { name: /Asana/ })).toBeInTheDocument()
     expect(within(as).getByText('Configured')).toBeInTheDocument()
     expect(within(as).queryByText('Needs configuration')).not.toBeInTheDocument()
 
@@ -295,8 +299,8 @@ describe('OAuthAppPanel — saving a client', () => {
 
   it('names the confidential requirement per provider', async () => {
     await mount([github(), asana({ confidential: false, client_secret_set: false, client_secret_source: null })])
-    expect(within(cardFor('github')).getByText(/GitHub requires a client secret at the token endpoint/)).toBeInTheDocument()
-    expect(within(cardFor('asana')).getByText(/Asana accepts a public client, so the secret is optional/)).toBeInTheDocument()
+    expect(within(cardFor('github')).getByText(/Required by GitHub\. Stored encrypted/)).toBeInTheDocument()
+    expect(within(cardFor('asana')).getByText(/Optional: Asana accepts a public client/)).toBeInTheDocument()
   })
 })
 
@@ -311,8 +315,8 @@ describe('OAuthAppPanel — environment-sourced halves', () => {
     expect(within(gh).getByText(
       'Set by the environment variable KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID, which overrides any value saved here.',
     )).toBeInTheDocument()
-    // The dashboard-stored help copy is replaced, not appended.
-    expect(within(gh).queryByText(/Public identifier of the registered app/)).not.toBeInTheDocument()
+    // The dashboard-stored help is replaced, not added to the tip.
+    expect(within(gh).queryByTitle(/public identifier/)).not.toBeInTheDocument()
   })
 
   it('names the secret variable when the secret is environment-sourced', async () => {
@@ -847,6 +851,16 @@ describe('OAuthAppPanel — one Google app for every Google card', () => {
     fireEvent.click(within(google).getByRole('button', { name: 'Remove OAuth app' }))
     await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
     expect(deleteMock.mock.calls.map(c => c[0])).toEqual(['google-drive', 'google-docs'])
+  })
+
+  it('lets a teammate copy the redirect URI and change nothing', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    await mount([github()])
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    const card = cardFor('github')
+    expect(within(card).getByLabelText('Client ID')).toBeDisabled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Copy redirect URI' }))
+    await waitFor(() => expect(copyMock).toHaveBeenCalledWith(GITHUB_REDIRECT))
   })
 
   it('edits the first Google product the environment does not own', async () => {

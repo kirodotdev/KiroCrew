@@ -24,7 +24,7 @@ own module is seen here.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 
 class AgentSpecUnreadable(ValueError):
@@ -34,17 +34,20 @@ class AgentSpecUnreadable(ValueError):
     """
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """*agent_id*'s spec in *agents_dir*, as a copy the caller owns. Blocking.
 
     The same read a KAS session runs (``acp.kas_agents.load_agent_spec``: a spec
-    declaring ``name == agent_id`` wins over the file named for it). Raises
+    declaring ``name == agent_id`` wins over the file named for it). *read_from*, when
+    given, gets the path of the file it was read from. Raises
     :class:`AgentSpecUnreadable` when there is no readable spec.
     """
     from kiro_crew.acp import kas_agents
 
     try:
-        return kas_agents.load_agent_spec(agents_dir, agent_id)
+        return kas_agents.load_agent_spec(agents_dir, agent_id, read_from=read_from)
     except kas_agents.KasAgentTranslationError as exc:
         raise AgentSpecUnreadable(str(exc)) from exc
 
@@ -81,11 +84,11 @@ def expand_prompt_ref(ref: str) -> Path:
     return kas_prompt.expand_prompt_ref(ref)
 
 
-def is_unsafe_prompt_path(path: Path) -> bool:
+def is_unsafe_prompt_path(path: Path, handed: Path | None = None) -> bool:
     """Whether the RESOLVED *path* may not be inlined into a prompt (``acp.kas_prompt_paths``)."""
     from kiro_crew.acp import kas_prompt_paths
 
-    return kas_prompt_paths.is_unsafe_prompt_path(path)
+    return kas_prompt_paths.is_unsafe_prompt_path(path, handed)
 
 
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
@@ -162,6 +165,14 @@ def session_mcp_server_is_disabled(
     )
 
 
+def disabled_tools_for(agent: str | None) -> frozenset[tuple[str, str]]:
+    """The ``(server, tool)`` pairs switched off for a session as *agent*:
+    ``acp.session_mcp.session_mcp_disabled_tools``. Blocking."""
+    from kiro_crew.acp import session_mcp
+
+    return session_mcp.session_mcp_disabled_tools(agent)
+
+
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
     """The ``(server, tool)`` pairs switched off in *spec* or the global MCP settings.
 
@@ -215,8 +226,9 @@ def authored_spec_toolless_verdict(
     """Like :func:`authored_spec_is_toolless`, but ``None`` when no spec exists. Blocking.
 
     *backend* is the backend the caller's session starts on. On KAS the background
-    helper is judged as KAS is sent it (``client_mcp_array.kas_lite_spec_is_toolless``);
-    any other backend, or no backend, judges the file as the harness loads it.
+    helper is judged as KAS is sent it, Crew's own template, without reading a file
+    (``client_mcp_array.kas_lite_spec_is_toolless``); any other backend, or no
+    backend, judges the file as the harness loads it.
 
     ``False`` means a spec exists and it mounts something, or it exists and the
     reader will not answer for it: two specs declaring the name (ambiguous), a
@@ -235,12 +247,14 @@ def authored_spec_toolless_verdict(
     from kiro_crew.agent_spec_format import agent_spec_candidates
     from kiro_crew.config.paths import project_agents_dir
 
+    if backend == ACP_BACKEND_KAS:
+        # Judged before any file is read: KAS is sent Crew's own template for the
+        # background helper, so a missing, unreadable or edited file changes nothing.
+        sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
+        if sent is not None:
+            return sent
     spec = session_mcp.agent_spec_snapshot(agent, work_dir=work_dir)
     if spec is not None:
-        if backend == ACP_BACKEND_KAS:
-            sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
-            if sent is not None:
-                return sent
         return client_mcp_array.spec_is_toolless(spec)
     try:
         if agent_spec_path(agent) is not None:
@@ -358,6 +372,20 @@ def remote_bridge_url(url: str) -> str:
     from kiro_crew.acp import kas_env_launch
 
     return kas_env_launch.bridge_url(url)
+
+
+def remote_bridgeable(entry: Mapping[str, Any]) -> bool:
+    """Whether KAS's header bridge dials this remote entry (``acp.kas_env_launch.bridgeable``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.bridgeable(entry)
+
+
+def kas_accepts_remote_url(url: str) -> bool:
+    """Whether KAS opens *url* itself (``acp.kas_env_launch.kas_accepts_url``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.kas_accepts_url(url)
 
 
 def plain_http_headers_refused(url: str) -> bool:

@@ -487,11 +487,12 @@ def _normalize_column(
 async def api_chat_tag_columns(request: web.Request) -> web.Response:
     """GET /api/chat/tag-columns — list sidebar column layout."""
     state: DashboardState = request.app["state"]
+    await _reread_failed_tag_boards(state)
     return web.json_response(sorted(state._tag_boards, key=_order_key))
 
 
 async def _reread_failed_tag_boards(state: DashboardState) -> None:
-    """Re-read ``tag_boards.json`` before a column write when its last load failed.
+    """Re-read ``tag_boards.json`` before a column write or list when its last load failed.
 
     A file that was only held at boot is intact, so the write works on its columns
     instead of refusing until a restart. The write lock keeps another column write
@@ -1108,6 +1109,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _commit_tags_snapshot,
         _reconcile_failed_tag_create,
         _tag_by_id,
+        _tag_by_name,
         _valid_color,
         _write_tags_snapshot,
         create_tag_definition,
@@ -1119,6 +1121,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.chat_tags_vocabulary import (  # noqa: F401
         _audit_tag_update_denied,
         _project_agent_tag,
+        _refuse_non_owner_session,
         api_chat_tag_adopt,
         api_chat_tag_create,
         api_chat_tag_delete,
@@ -1152,6 +1155,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
+    )
+    from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+        hold_for_every_chat,
     )
     from kiro_crew.dashboard.snapshot_commit import (  # noqa: F401
         VocabularyDeleteCancellations,

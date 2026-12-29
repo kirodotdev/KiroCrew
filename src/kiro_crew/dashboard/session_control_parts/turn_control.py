@@ -37,6 +37,14 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
+#: ``close_target``'s refusal while a message the person typed there is not finished.
+_PERSON_MESSAGE_OPEN = "person_message_open"
+_PERSON_MESSAGE_OPEN_TEXT = (
+    "the user typed a message in this session and it is not finished, so nothing was "
+    "closed. Leave the session open for that work and tell the user it stayed open. Do "
+    "not stop it. Once it is idle you can close it"
+)
+
 
 async def stop_target(
     state: "DashboardState",
@@ -228,6 +236,10 @@ async def _continue_turn_of_target(
     (``"resumed"`` or ``"continued"``). *operation* names the verb on every audit
     line and on the gate's refusals.
     """
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    # Read before the first await, so no later turn of the caller's answers for this one.
+    outside = sender_is_outside(state, caller_session_key)
     # Both verbs re-read the target's last turn: a target restored as a
     # sidebar row loads its window first, ahead of the prewarm below.
     await load_target_window(state, target)
@@ -293,6 +305,8 @@ async def _continue_turn_of_target(
                 # An agent asked for this, not the person at the keyboard: the
                 # turn must not gain the authenticated-human flag.
                 directive_user_origin=False,
+                # A turn that takes no chat mode cannot have the target's take one.
+                directive_owner_origin=False if outside else None,
                 via="session_control",
                 require_interrupted=require_interrupted,
                 before_dispatch=_reassert_reachable,
@@ -719,6 +733,28 @@ async def close_target(
         )
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
+    from kiro_crew.dashboard.person_message_open import (
+        person_message_running,
+        person_message_waiting,
+    )
+
+    def _person_message_open() -> bool:
+        # A session that closes itself runs the turn that asks for it, so only a
+        # message still waiting would be lost there.
+        return person_message_waiting(slot) or (
+            slot_key != caller_key and person_message_running(slot)
+        )
+
+    if _person_message_open():
+        _audit(
+            caller_session_key=caller_session_key,
+            operation="close",
+            slot_key=slot_key,
+            outcome="denied",
+            detail={"code": _PERSON_MESSAGE_OPEN},
+        )
+        raise SessionControlError(_PERSON_MESSAGE_OPEN_TEXT, status=409, code=_PERSON_MESSAGE_OPEN)
 
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
@@ -769,9 +805,24 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
+        if _person_message_open():
+            # Typed while close_slot awaited: read again where nothing can come between.
+            raise SlotCloseError(_PERSON_MESSAGE_OPEN_TEXT, code=_PERSON_MESSAGE_OPEN, status=409)
 
+    # A background job of the target ends with its session; the reply names how many ran
+    # at the point of no return, so a conductor closing a worker learns what that cost.
+    jobs = JobsAtClose(slot, _reassert_closeable)
     try:
-        await close_slot(state, slot, slot_key, pre_pop_check=_reassert_closeable)
+        # ``closed_by_self`` comes from the caller the gate above already resolved,
+        # never from the request: it records that the close ended the caller's own
+        # turn, so ``session_status`` can read the finished worker as ``closed``.
+        await close_slot(
+            state,
+            slot,
+            slot_key,
+            pre_pop_check=jobs,
+            closed_by_self=slot_key == caller_key,
+        )
     except SlotCloseError as exc:
         # The close path already rolled back every partial step and logged the
         # cause; re-raise it as the surface's own error so the caller sees the
@@ -794,4 +845,4 @@ async def close_target(
         slot_key=slot_key,
         outcome="allowed",
     )
-    return {"ok": True, "target": slot_key}
+    return {"ok": True, "target": slot_key, **jobs.reply()}

@@ -189,13 +189,15 @@ class TailscaleApi:
 
     async def _call(self, method: str, path: str, body: Any = None) -> Any:
         url = self._base + path
-        proxy = await asyncio.to_thread(resolve_proxy, url)
-        session = (
-            self._session_factory()
-            if self._session_factory is not None
-            else aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECS))
-        )
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            session = (
+                self._session_factory()
+                if self._session_factory is not None
+                else aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECS)
+                )
+            )
             async with session:
                 async with session.request(
                     method,

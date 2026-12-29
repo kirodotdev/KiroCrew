@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ChatMessage } from '../types'
@@ -6,6 +7,7 @@ import { api } from '../api/client'
 import { isSystemNoticeKind } from '../lib/systemNotice'
 import { perMessage } from '../utils/perMessage'
 import { TURN_OPENER_ROLES } from '../pages/chat/groupDisplayItems'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface ChatSection {
   /** Stable identity for the turn: the message's `meta.clientTs` / `meta.mid` / `ts`, falling back to its index. */
@@ -48,7 +50,7 @@ function compactText(text: string): string {
  *  for a notice or an empty row). */
 const promptOf = perMessage(m => {
   const prompt = compactText(m.content || '')
-  return prompt ? { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') } : null
+  return prompt ? { prompt, label: sliceCodePoints(prompt, 0, 60) + (prompt.length > 60 ? '…' : '') } : null
 })
 
 const replyTextOf = perMessage(m => {
@@ -106,6 +108,7 @@ function rememberLabel(key: string, label: string): void {
 export function resetNavLinkLabelsForTest(): void {
   labelStore.clear()
 }
+registerModuleStateReset(resetNavLinkLabelsForTest)
 
 export function useChatNavigation(
   messages: ChatMessage[],

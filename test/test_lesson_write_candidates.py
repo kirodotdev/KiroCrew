@@ -6,21 +6,25 @@ that could trip a check and ``write_lesson`` runs the same checks on them.
 
 These tests pin: the write reads a handful of rows from a 5,000-lesson store; its verdicts
 equal a full scan's over a mixed store; the index follows deletes, re-submits and another
-connection's writes; no numpy falls back to the scan; and a write embeds no stored lesson.
+connection's writes, and is built again after the store's own connection is swapped; no
+numpy falls back to the scan; and a write embeds no stored lesson.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
 import struct
 from pathlib import Path
 
 import pytest
+from member_memory_helpers import declare_v2_store
 
+from kiro_crew import memory_stores
 from kiro_crew import vector_memory as vm
-from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore
+from kiro_crew.vector_memory import LessonWriteOutcome, VectorMemoryStore, open_member_database
 from kiro_crew.vector_memory_runtime import lesson_candidates
 
 _DIM = 32
@@ -192,6 +196,59 @@ def test_the_index_follows_a_delete_and_a_resubmit(tmp_path: Path) -> None:
         assert covered.reason == "substring_covered"
     finally:
         store.close()
+
+
+_COVERING = "Always run the linter before a commit on the heron repository"
+_COVERED = "Run the linter before a commit"
+
+
+def _init_again(store: VectorMemoryStore) -> None:
+    store.init()
+
+
+def _close_and_init(store: VectorMemoryStore) -> None:
+    store.close()
+    store.init()
+
+
+def _reopen_after_a_deleted_wal(store: VectorMemoryStore) -> None:
+    for suffix in ("-wal", "-shm"):  # what another opener's close did
+        os.unlink(f"{store._db_path}{suffix}")
+    store.reopen_if_wal_unlinked()
+
+
+@pytest.mark.parametrize(
+    "swap",
+    [
+        _init_again,
+        _close_and_init,
+        pytest.param(
+            _reopen_after_a_deleted_wal,
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Windows cannot delete a file a process holds open"
+            ),
+        ),
+    ],
+    ids=["init-again", "close-and-init", "reopen-after-a-deleted-wal"],
+)
+def test_a_write_after_a_connection_swap_sees_a_lesson_another_store_wrote(
+    tmp_path: Path, opened, swap
+) -> None:
+    """A fresh connection's ``data_version`` can equal the one the old index was built at."""
+    path = tmp_path / "m.db"
+    first = opened(_open(path))
+    for warm in ("scan first", "build the index second"):
+        assert first.write_lesson(warm)
+    assert lesson_candidates._state(first).index is not None
+    second = opened(_open(path))
+    assert second.write_lesson(_COVERING)
+    second.close()
+
+    swap(first)
+    result = first.write_lesson(_COVERED)
+
+    assert (result.outcome, result.reason) == (LessonWriteOutcome.DEDUPED, "substring_covered")
+    assert lesson_candidates._state(first).index is not None
 
 
 def test_the_index_sees_another_connections_write(tmp_path: Path) -> None:
@@ -409,6 +466,148 @@ def test_a_row_that_outranks_the_write_is_found_beyond_the_neighbour_cap(tmp_pat
         assert result.reason == "semantic_similarity"
         assert result.superseded == ()
         assert store.count_lessons() == before
+    finally:
+        store.close()
+
+
+def _at_cosine(rnd: random.Random, query: list[float], cosine: float) -> list[float]:
+    """A vector as long as *query* at exactly *cosine* to it."""
+    side = _vector(rnd)
+    norm = sum(x * x for x in query)
+    dot = sum(a * b for a, b in zip(side, query))
+    side = [a - dot / norm * b for a, b in zip(side, query)]
+    scale = (norm / sum(x * x for x in side)) ** 0.5 * (1 - cosine * cosine) ** 0.5
+    return [cosine * a + scale * b for a, b in zip(query, side)]
+
+
+def _sketch_distances(vectors: list[list[float]], query: list[float]) -> list[int]:
+    """The index's own sketch distance from *query* to each of *vectors*."""
+    np = vm.np
+    packed = lesson_candidates._sketches(np, np.asarray(vectors, dtype=np.float32), _DIM)
+    probe = lesson_candidates._sketches(np, np.asarray([query], dtype=np.float32), _DIM)[0]
+    return lesson_candidates._popcount(np)[np.bitwise_xor(packed, probe)].sum(axis=1).tolist()
+
+
+def _crowd_before_a_near_copy(
+    rnd: random.Random,
+) -> tuple[list[float], list[tuple[str, str, list[float] | None]]]:
+    """A write's vector, and rows oldest first: a full cap of rows the scan leaves alone
+    (cosine under 0.85) whose sketches are nearer than the last row's, a copy at 0.87."""
+    query = _vector(rnd)
+    near = _at_cosine(rnd, query, 0.87)
+    (bar,) = _sketch_distances([near], query)
+    assert bar <= lesson_candidates._SKETCH_MAX_DISTANCE
+    pool = [_at_cosine(rnd, query, rnd.uniform(0.75, 0.84)) for _ in range(2000)]
+    crowd = [vec for vec, d in zip(pool, _sketch_distances(pool, query)) if d < bar]
+    crowd = crowd[: lesson_candidates._SKETCH_NEIGHBOURS]
+    assert len(crowd) == lesson_candidates._SKETCH_NEIGHBOURS
+    rows: list[tuple[str, str, list[float] | None]] = [
+        (f"crowd rule c{i}a c{i}b c{i}c", "", vec) for i, vec in enumerate(crowd)
+    ]
+    rows.append(("the stored near copy nc1 nc2 nc3", "", near))
+    return query, rows
+
+
+def _past_cap_reads(
+    monkeypatch: pytest.MonkeyPatch, store: VectorMemoryStore
+) -> list[tuple[int, bool]]:
+    """Each read of the vectors past the cap: (keys read, whether the store lock was held)."""
+    reads: list[tuple[int, bool]] = []
+    real = lesson_candidates._cosine_matches
+
+    def _spy(spied: VectorMemoryStore, keys: list[str], vector: list[float]) -> list[str]:
+        reads.append((len(keys), store._db_lock.held_by_current_thread()))
+        return real(spied, keys, vector)
+
+    monkeypatch.setattr(lesson_candidates, "_cosine_matches", _spy)
+    return reads
+
+
+def _crowded_store(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[VectorMemoryStore, list[float]]:
+    """A V1 store of the crowd and the near copy, its candidate index built, and the
+    vector of the write they surround. A write that falls back to the full scan fails,
+    so only the index can find the copy."""
+    rnd = random.Random(13)
+    query, rows = _crowd_before_a_near_copy(rnd)
+    store = _open(path)
+    _insert(store, rows)
+    for warm in ("scan first", "build the index second"):
+        assert store.write_lesson(warm, rule_emb=_vector(rnd), rule_emb_resolved=True)
+    assert lesson_candidates._state(store).index is not None
+
+    def _no_scan(*_args: object, **_kwargs: object) -> list[dict]:
+        raise AssertionError("a lesson write must not call get_lessons()")
+
+    monkeypatch.setattr(store, "get_lessons", _no_scan)
+    return store, query
+
+
+def test_a_near_copy_behind_a_full_neighbour_cap_is_still_superseded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows the scan leaves alone (cosine under 0.85) fill the cap with nearer sketches;
+    the stored near copy behind them is still superseded, as a full scan does."""
+    store, query = _crowded_store(tmp_path / "m.db", monkeypatch)
+    try:
+        before = store.count_lessons()
+        result = store.write_lesson("nw1 nw2 nw3 nw4", rule_emb=query, rule_emb_resolved=True)
+        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.superseded == ("the stored near copy nc1 nc2 nc3",)
+        assert store.count_lessons() == before
+    finally:
+        store.close()
+
+
+def test_the_vectors_past_the_cap_are_read_with_the_store_lock_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, query = _crowded_store(tmp_path / "m.db", monkeypatch)
+    try:
+        reads = _past_cap_reads(monkeypatch, store)
+        assert store.write_lesson("nw1 nw2 nw3 nw4", rule_emb=query, rule_emb_resolved=True)
+        assert reads == [(1, False)]
+    finally:
+        store.close()
+
+
+def test_a_v2_write_nominates_no_row_by_its_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A V2 write supersedes nothing by cosine, so its vector nominates no row: with every
+    row sketched it re-reads only its own key; the copy stays."""
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "stores")
+    rnd = random.Random(13)
+    query, rows = _crowd_before_a_near_copy(rnd)
+    store = open_member_database(
+        declare_v2_store(tmp_path, "member-alice") / "memory.db",
+        member_id="alice",
+        store_id="member-alice",
+        embedding_dim=_DIM,
+    )
+    fresh: list[int] = []
+    real_fresh = lesson_candidates._fresh_rows
+
+    def _fresh_spy(spied: VectorMemoryStore, keys: list[str], scope: str | None) -> list[dict]:
+        fresh.append(len(keys))
+        return real_fresh(spied, keys, scope)
+
+    try:
+        assert store.algorithm_version == "v2"
+        for rule, _scope, vector in rows:
+            assert store.write_lesson(rule, rule_emb=vector, rule_emb_resolved=True)
+        # Every row is sketched, so a vector could nominate them: the one re-read below
+        # is not for want of sketches.
+        index = lesson_candidates._state(store).index
+        assert index is not None and len(index.sketches[_DIM]) == len(rows)
+        monkeypatch.setattr(lesson_candidates, "_fresh_rows", _fresh_spy)
+        before = store.count_lessons()
+        result = store.write_lesson("nw1 nw2 nw3 nw4", rule_emb=query, rule_emb_resolved=True)
+        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.superseded == ()
+        assert store.count_lessons() == before + 1
+        assert fresh == [1]
     finally:
         store.close()
 

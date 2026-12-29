@@ -24,6 +24,8 @@ import {
   type AgentImportSource,
 } from '../api/client'
 import { parseErrorCode } from '../utils/errorReport'
+import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableSetupMessage, saveFailureText } from '../api/apiError'
+import { withOriginLink } from './withOriginLink'
 import { fmtList, fmtNumber } from '../i18n/format'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { useReducedMotion } from '../hooks/useReducedMotion'
@@ -156,14 +158,18 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-/** The completed-flag write's failure, in the reader's language. One code gets
- *  its own sentence: `config_unreadable` is the gateway refusing to rewrite a
- *  config.json it cannot parse, which no retry clears and the user can fix. */
+/** The completed-flag write's failure, in the reader's language. A refusal the
+ *  gateway names by a code with a way forward (`config_unreadable`,
+ *  `file_pending_review`) says so and links the place to fix it; the footer's
+ *  "Close setup for now" stays the way out. */
 function completionErrorMessage(error: unknown): string {
-  if (error instanceof ApiError && parseErrorCode(error.body) === 'config_unreadable') {
-    return i18nT('components.agentImportFlow.config_unreadable_onboarding_state')
-  }
-  return errorMessage(error, i18nT('components.agentImportFlow.could_not_save_onboarding_state'))
+  // Only the done mark failed here: an import already run stays written, so
+  // "nothing was saved" would be false and send the person to import again.
+  if (apiErrorCode(error) === CONFIG_UNREADABLE_CODE) return configUnreadableSetupMessage()
+  return saveFailureText(
+    error,
+    errorMessage(error, i18nT('components.agentImportFlow.could_not_save_onboarding_state')),
+  )
 }
 
 // Animated "Importing…" label — cycles the trailing dots between ".", ".." and
@@ -680,7 +686,7 @@ export default function AgentImportFlow({
             message={errorMessage(scanQuery.error, i18nT('components.agentImportFlow.the_gateway_returned_an_unexpected_error'))}
             footer={completionMessage ? (
               <div data-testid="agent-import-completion-error">
-                <p className="mt-2">{completionMessage}</p>
+                <p className="mt-2">{withOriginLink(completionMessage)}</p>
                 {completionFooter}
               </div>
             ) : null}

@@ -52,9 +52,6 @@ CHECK_COUPLING_COMPLETENESS = "code-coupled-completeness"
 CHECK_DEAD_IDENTIFIER = "dead-identifier"
 CHECK_ANCHOR_EXISTS = "anchor-exists"
 
-# The tree whose links the anchor check reads. Links written elsewhere are still
-# file-checked; their fragments are not judged yet.
-_ANCHOR_SCOPE_PREFIX = "docs/"
 # An ATX heading: up to three spaces, one to six `#`, then text; a closing `#` run
 # (preceded by a space) is markup, not text.
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -145,21 +142,6 @@ _REPO_PATH_CITE_RE = re.compile(
     r"|\.github/workflows/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml"
     r"|docs/[A-Za-z0-9_][A-Za-z0-9_./-]*\.md"
     r")(?![A-Za-z0-9_.-])"
-)
-# A path followed by ``::`` is a COORDINATE -- ``src/board.py::is_repetition`` is the
-# address format the auto-improvement spine hands an EXTERNAL target repository, so
-# the path names a module in that repo. The syntax alone cannot say which repo is
-# meant: this one uses it for its own code too
-# (``src/kiro_crew/mcp_tools/workflows.py::workflow_run``), and skipping on syntax
-# would let a rename leave every such local citation stale with the gate green.
-# What separates them is the DOCUMENT, the same discriminator
-# ``_PATH_CITE_DOC_PREFIXES`` already runs on: these docs describe a run against
-# another repository, so a coordinate in them is not a claim about this tree.
-_COORDINATE_SUFFIX = "::"
-_EXTERNAL_TARGET_COORDINATE_DOCS: frozenset[str] = frozenset(
-    {
-        "docs/system-specs/modules/auto-improvement.md",
-    }
 )
 # Inline code with its content captured; ``_INLINE_CODE_RE`` in docs_lint.py blanks
 # spans and deliberately captures nothing.
@@ -454,19 +436,10 @@ def check_cited_paths(root: Path, docs: list[Path], findings: Findings) -> None:
             text = _read(doc)
         except OSError:
             continue
-        external_coordinates = rel_doc in _EXTERNAL_TARGET_COORDINATE_DOCS
         for _lineno, code in _iter_code_spans(text):
             for match in _REPO_PATH_CITE_RE.finditer(code):
                 ref = match.group(0)
                 if (root / ref).exists() or _resolve_source_cite(root, ref):
-                    continue
-                if (
-                    external_coordinates
-                    and code[match.end() : match.end() + 2] == _COORDINATE_SUFFIX
-                ):
-                    # A coordinate in a doc about a run against ANOTHER repository
-                    # addresses a module there. Elsewhere the same syntax names local
-                    # code, so the path stays checked and a rename still reddens.
                     continue
                 findings.facts.append(FactFinding(CHECK_PATH_EXISTS, rel_doc, ref))
 
@@ -846,16 +819,16 @@ def check_anchors(root: Path, docs: list[Path], findings: Findings) -> None:
     the reader to the top of the page, which in a spec of several thousand lines
     reads as a working link while landing nowhere near the rule it promised.
 
-    Scoped to links written in ``docs/``, to a target that is a markdown file in
-    this tree. A fragment is compared percent-decoded and lowercased, because
-    GitHub matches it that way. The token is the link exactly as written, so a
-    reader can find it with a search.
+    Every doc the run reads is judged, the entry points (``AGENTS.md``,
+    ``website/AGENTS.md``, ``CONTRIBUTING.md``) included: their routing tables
+    are section links an agent follows. Only a target that is a markdown file in
+    this tree is judged. A fragment is compared percent-decoded and lowercased,
+    because GitHub matches it that way. The token is the link exactly as
+    written, so a reader can find it with a search.
     """
     cache: dict[Path, frozenset[str]] = {}
     for doc in docs:
         rel_doc = _rel(doc, root)
-        if not rel_doc.startswith(_ANCHOR_SCOPE_PREFIX):
-            continue
         try:
             text = _read(doc)
         except OSError:

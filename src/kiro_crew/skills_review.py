@@ -26,6 +26,7 @@ from pathlib import Path
 from kiro_crew import pinned_fs, skill_trust
 from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
+from kiro_crew.frontmatter import invocation_disabled
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -42,6 +43,7 @@ from kiro_crew.skills_candidate_tree import (
     _PENDING_SCRIPT_MAX_ENTRIES,
     _pending_candidate_shape,
 )
+from kiro_crew.skills_pending_busy import PendingCandidateBusy, is_busy_error
 from kiro_crew.skills_script_validator import MAX_SCRIPT_BYTES, validate_scripts
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
@@ -326,11 +328,18 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
     the generator may write; every file under ``scripts/`` is an executable and
     read under ``MAX_SCRIPT_BYTES``, the verdict walk's own per-file cap. Either
     cap refuses the candidate whole: the read is bounded, never partial.
+
+    Raises :class:`PendingCandidateBusy` instead when the candidate directory,
+    ``SKILL.md`` or ``.meta.json`` is held open by another program (a sharing
+    violation or ``EBUSY``): the tree is plain and the read works once the hold
+    ends, so it is not the refusal ``None`` reports.
     """
     try:
         pinned = pinned_directory(pdir)
     except OSError as exc:
         _log_unreadable_pending(pdir, "open", exc)
+        if is_busy_error(exc):
+            raise PendingCandidateBusy("the pending candidate is in use") from exc
         return None
     with pinned:
         # Screen the whole top level BEFORE a byte is read, so the refusal this
@@ -360,6 +369,8 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
             body = pinned.read_text("SKILL.md", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
         except (OSError, UnicodeDecodeError) as exc:
             _log_unreadable_pending(pdir / "SKILL.md", "skill_md", exc)
+            if is_busy_error(exc):
+                raise PendingCandidateBusy("the pending candidate is in use") from exc
             return None
         meta: dict = {}
         if ".meta.json" in names:
@@ -372,6 +383,8 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
                 # refused the same way. Refuse the candidate rather than serve it
                 # with empty metadata.
                 _log_unreadable_pending(pdir / ".meta.json", "meta", exc)
+                if is_busy_error(exc):
+                    raise PendingCandidateBusy("the pending candidate is in use") from exc
                 return None
             try:
                 parsed = json.loads(raw)
@@ -670,6 +683,7 @@ def get_pending_skill(self, slug: str) -> dict | None:
     # metadata and every script come back from opens that refuse a link AT THE
     # NAME, so there is no screen-then-read gap for a candidate to flip a name
     # through and no way to point the detail API at a file outside the candidate.
+    # A held file raises PendingCandidateBusy to the caller, which answers retryably.
     read = self._read_candidate_pinned(pdir)
     if read is None:
         logger.warning("Refusing to read pending %s: candidate is not a plain tree of files", slug)
@@ -757,7 +771,10 @@ def approve_pending_as_read(self, slug: str, content_sha256: str) -> str:
         # read returned, so a stray entry would otherwise vanish unrefused.
         if not self._candidate_layout_ok(queued, f"{AUTO_SKILL_NAMESPACE}/{slug}"):
             raise PendingApprovalRefused("invalid_layout")
-        read = self._read_candidate_pinned(queued)
+        try:
+            read = self._read_candidate_pinned(queued)
+        except PendingCandidateBusy:
+            read = None
         if read is None or _candidate_digest(*read) != content_sha256:
             raise PendingApprovalRefused("content_changed")
         try:
@@ -981,6 +998,7 @@ def preview_pending_update(
         version=current_version + 1,
         pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
+        user_only=invocation_disabled(_live_fm),
     )
     # Redact both sides: this feeds the dashboard API, and the candidate is
     # only redacted in place at approve time (so an un-approved draft may
@@ -1169,6 +1187,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         version=new_version,
         pinned=live_pinned,
         pointer_only=live_pointer_only,
+        user_only=invocation_disabled(live_fm),
     )
     # Snapshot the current live SKILL.md into .versions/ (point-of-no-return
     # is the live overwrite below; if the snapshot fails, live is untouched).

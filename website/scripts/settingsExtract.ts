@@ -35,7 +35,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
@@ -110,7 +110,7 @@ export function __resetCatalogCache(): void {
  *  keeps its label untouched: highlighting matches the RENDERED text via
  *  `data-setting-label`, and only a labelKey entry re-resolves the
  *  un-suffixed catalog string at highlight time (useSettingHighlight). */
-type PanelTargetSingle = string | { tab: string; params: Record<string, string>; labelSuffix?: string }
+type PanelTargetSingle = string | { tab: string; params?: Record<string, string>; labelSuffix?: string }
 type PanelTarget = PanelTargetSingle | PanelTargetSingle[]
 
 /** The Settings > Developer page the opt-in switches render on. */
@@ -125,19 +125,31 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanel.tsx': 'chat',
   'VoicePanel.tsx': 'voice',
   'DisplayPanel.tsx': 'display',
-  // The Theme page's per-part Experience toggles, mounted by DisplayPanel.
-  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Scheduled mode's method choice and location, mounted by DisplayPanel's Theme page.
-  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Task Runner's switch, mounted by DisplayPanel's View page.
-  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // Channels' switch, mounted by DisplayPanel's View page. Drawn only while Channels
+  // The theme's per-part Experience toggles, mounted by DisplayPanel's Appearance page.
+  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Scheduled mode's method choice and location, mounted by DisplayPanel's Appearance page.
+  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Task Runner's switch, mounted by DisplayPanel's Sidebar page.
+  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Channels' switch, mounted by DisplayPanel's Sidebar page. Drawn only while Channels
   // is on, so a search offers it only then (`settingEntryOffered`).
-  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // The Touch screen layout choice, mounted by DisplayPanel's View page. Drawn only on a
+  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Settings > General: language, the top bar, the command bar, the desktop window.
+  'GeneralSettings.tsx': 'general',
+  // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
-  'TouchLayoutSetting.tsx': { tab: 'display', params: { sub: 'view' } },
+  'TouchLayoutSetting.tsx': 'general',
+  // The Agent data and Back up & restore configuration sections below GeneralSettings.
+  // Buttons only; mapped so their manual entries (`general.import-from-another-agent`,
+  // `general.back-up-restore-configuration`) stay anchored to their source.
+  'ImportPanel.tsx': 'general',
+  // Session colors and session cards, mounted at the foot of Chat > Sessions.
+  'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
+  // The two pages of Connections & MCP: it draws their names, where a search for
+  // either page lands (`connections.connections`, `connections.mcp-servers`).
+  'ConnectionsMcpPanel.tsx': 'connections',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
   // origin list. Mapped with it so a control any of them gains stays indexed.
@@ -147,16 +159,23 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Browser tab's managed-browser and existing-browser sections, mounted by
   // BrowserPanel. Mapped with it so a control either one gains stays indexed.
   'ComputerUsePanel.tsx': 'computer-use',
+  // The setup card ComputerUsePanel mounts. Its Private desktop switch is drawn only on
+  // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
+  'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
+  'WebhooksPanel.tsx': 'webhooks',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',
   'SecurityPanelApprovals.tsx': 'security',
   'SecurityPanelDeniedCommands.tsx': 'security',
+  'SecurityPanelDenyScope.tsx': 'security',
+  'SecurityPanelSoftConfirm.tsx': 'security',
   'SecurityPanelTailnet.tsx': 'security',
   'SecurityPanelTrust.tsx': 'security',
   'SecurityPanelRedaction.tsx': 'security',
   'SecurityPanelSafetySwitches.tsx': 'security',
+  'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
@@ -165,9 +184,11 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // SecurityPanel.tsx mounts as its banner. No extractable primitive; mapped so
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
+  // Same for the card for missing Bots, in the same banner.
+  'SecurityPanelBotsMissing.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
-  // The MCP sign-ins switch SettingsPage mounts under the Connections page.
-  'McpSignInsSection.tsx': 'connections',
+  // The MCP sign-ins switch ConnectionsMcpPanel mounts under the Connections page.
+  'McpSignInsSection.tsx': { tab: 'connections', params: { sub: 'connections' } },
   'SecretsPanel.tsx': 'secrets',
   'NotificationsPanel.tsx': 'notifications',
   'ShortcutsPanel.tsx': 'shortcuts',
@@ -230,6 +251,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
   // key deep-links to the row.
   'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
+
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
   // extractor skips them as dynamic; the parent preview row is the search hit.
@@ -293,6 +315,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Mounted below RemoteCrewPanel (SettingsPage.tsx); its on/off state is the
   // manual instances.remote-control entry.
   'RemoteControlCard.tsx': 'instances',
+  // The phone card, which PhoneAccessSection mounts from components. Raw markup; mapped
+  // so its hand-written search entry (`instances.phone-access`) stays anchored to its source.
+  'TailnetMobileCard.tsx': 'instances',
   // Mounted from outside pages/settings, so each is also a root in panelRoots:
   // ImportPanel mounts PortabilityTab, FeaturePreviewsSection the gateway-wide
   // automatic-cards switch.
@@ -310,7 +335,23 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // switch is a bare Toggle, so it has no extractable primitive; mapped so its
   // hand-written search entry (`memory.pinned-memory`) stays anchored to its source.
   'MemoryTab.tsx': 'memory',
+  // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
+  // Memory page's Failures tab; `focus` opens that tab.
+  'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // The removed-lesson chat notice switch, on Global memory's Settings tab.
+  'LessonSweepNoticeToggle.tsx': { tab: 'memory', params: { focus: 'settings' } },
+  // Settings > Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
+  // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
+  // extractable primitive; mapped so their hand-written search entries
+  // (`agent.max-concurrent-subagents` and the rest in settingsManual.ts) stay
+  // anchored to their source.
+  'KiroCrewCfgTab.tsx': 'agent',
   'OrchestratorMemoryToggle.tsx': 'agent',
+  // The Strands setup card, which the Agent tab's Strands row mounts from
+  // pages/developer. Its Provider and Model labels read as generic words in a
+  // search list, so the suffix names the harness.
+  'StrandsSetupCard.tsx': { tab: 'agent', labelSuffix: 'Strands' },
   // The conductor remote-dispatch card FeaturePreviewsSection mounts: its
   // `work_ledger.remote_dispatch` switch is a Developer-tab row.
   'RemoteDispatchCard.tsx': DEVELOPER_PREVIEWS,
@@ -326,8 +367,13 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // from the `<LinkPatternsEditor>` use in ChatPanel.tsx; mapped so a static control added
   // to the editor lands on the Transcript page's deep link.
   'ChatPanelLinkPatternsEditor.tsx': { tab: 'chat', params: { sub: 'transcript' } },
+  // The favorite-session editor ChatPanel's Favorites page mounts. Its row is indexed
+  // from the `<SessionFavoritesEditor>` use in ChatPanel.tsx.
+  'ChatPanelSessionFavoritesEditor.tsx': { tab: 'chat', params: { sub: 'favorite-sessions' } },
   // The default-folder picker ChatPanel's Sessions page mounts.
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The default approval mode picker ChatPanel's Sessions page mounts.
+  'DefaultApprovalModeSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
@@ -336,18 +382,32 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Auto background row ChatPanel mounts in its Advanced > Turns card
+  // (`agent.kas_auto_background`), so a SettingRef deep-links to it.
+  'KasAutoBackgroundRow.tsx': { tab: 'chat', params: { sub: 'advanced' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The "Learn when to ping from my answers" switch and the learned-rules list
+  // NotificationsPanel's Sources page mounts.
+  'NotificationsLearnedRules.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
+  // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
+  'NotificationsDndRow.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
+  // The Smart notification switch at the top of NotificationsPanel's Sources page.
+  'SmartNotificationSetting.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The per-channel "Deliver to" route NotificationsPanel's Sources page mounts on
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
-  // The Bot status mark choice, mounted by DisplayPanel's Theme page.
-  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
+  // The Host battery level select NotificationsPanel's Sources page mounts on the
+  // system.battery channel row; mapped so a static control added to it lands on the
+  // Sources deep link.
+  'NotificationsBatteryLevel.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;
@@ -379,8 +439,11 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
   // Prompt-instructions editor: the same composite contract, a text box with
-  // Save and Reset to default.
+  // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
+  // Saved-favorites list editor (ChatPanel Sessions page). Same composite
+  // contract: `label` prop, `data-setting-label` on its SettingsField frame.
+  SessionFavoritesEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)
@@ -492,6 +555,14 @@ function extractJsxProps(source: string, start: number): string | 'ceiling' | 'u
         // about the template ending backtick at the top level of the string.)
         inString = null
       }
+      continue
+    }
+    // A block comment (a JSX `{/* ... */}` note in a prop) is prose: an
+    // apostrophe or brace in it opens nothing. Line comments are not skipped,
+    // since `//` also appears in JSX text inside a prop (a URL).
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      i = end === -1 ? max : end + 1
       continue
     }
     // Not inside a string — check for string openers
@@ -609,11 +680,19 @@ export interface ExtractRoot { dir: string; file?: string }
 export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
+    { dir: path.join(srcDir, 'components'), file: 'TailnetMobileCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'LessonSweepNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'developer'), file: 'StrandsSetupCard.tsx' },
+    // Not a root: DebugToolsTab.tsx, which DeveloperPanel mounts as Developer >
+    // Debug tools. Its two switches are on-device debug instruments kept out of
+    // search on purpose (see that file).
     { dir: path.join(srcDir, 'pages', 'chat', 'command-center'), file: 'AutomaticCardSetting.tsx' },
     // A Connections card's OAuth app part, opened in place on Settings → Connections.
     { dir: path.join(srcDir, 'pages', 'connections'), file: 'OAuthAppPanel.tsx' },
@@ -651,7 +730,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
     const base = `${entry.tab}.${toKebab(entry.label)}`
     const count = (idCounts.get(base) ?? 0) + 1
     idCounts.set(base, count)
-    entry.id = count === 1 ? base : `${base}-${count}`
+    const derived = count === 1 ? base : `${base}-${count}`
+    entry.id = KEPT_SETTING_IDS.get(derived) ?? derived
     entry.occurrence = count
   }
 

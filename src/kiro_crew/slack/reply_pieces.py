@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from kiro_crew.dashboard.chat_utils_turn_text import open_construct_at_end
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.slack.break_point import last_break
 
 #: Characters held back below ``max_message_chars`` when splitting. The shared
@@ -76,6 +77,13 @@ def _append_pieces(text: str, limit: int = _STREAM_APPEND_MAX) -> list[str]:
     while len(text) > limit:
         index = last_break(text, limit)
         cut = index + 1 if index > 0 else limit
+        if index <= 0:
+            # A cut at the limit keeps one visible character (flag, ZWJ emoji,
+            # mark on its base) whole, as ``format._hard_cut`` does.
+            while cut > 1 and joins_previous(text, cut):
+                cut -= 1
+            if joins_previous(text, cut):
+                cut = limit
         pieces.append(text[:cut])
         text = text[cut:]
     if text:

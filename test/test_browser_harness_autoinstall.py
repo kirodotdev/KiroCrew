@@ -20,7 +20,14 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness import install as harness_install
-from kiro_crew.browser_harness.supervisor import HarnessSupervisor
+from kiro_crew.browser_harness.supervisor import (
+    CHROMIUM_REPLACING_DETAIL,
+    CONNECTED,
+    DISCONNECTED,
+    ERROR,
+    WAITING_ALLOW,
+    HarnessSupervisor,
+)
 from kiro_crew.dashboard.handlers import browser_harness_status as routes
 from kiro_crew.testing.wait import await_until
 
@@ -173,6 +180,47 @@ async def test_a_current_install_starts_no_job(tmp_path, installs, monkeypatch) 
     outcome = await routes.auto_setup_browser_harness(state, supervisor=sup, environ=_GATEWAY_ENV)
     assert outcome == routes.AUTO_READY
     assert installs == [] and not hasattr(state, "_browser_harness_install_job")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("components", [("harness",), ("chromium",)])
+@pytest.mark.parametrize("before", [ERROR, CONNECTED, WAITING_ALLOW])
+async def test_an_install_that_succeeds_drops_only_the_last_tries_failure(
+    tmp_path, installs, components, before
+) -> None:
+    """Else Settings keeps "click Install" in red after the install it asked for."""
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._set(before, "not downloaded yet: click Install")
+    state = _State()
+    routes._start_install_job(state, components, supervisor=sup)
+    await state._browser_harness_install_task
+    assert state._browser_harness_install_job.status == routes.STATUS_SUCCEEDED
+    expected = (DISCONNECTED, "") if before == ERROR else (before, sup._detail)
+    assert (sup._connection, sup._detail) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_redownload_that_succeeds_drops_its_own_wait_text(tmp_path, installs) -> None:
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._set(DISCONNECTED, CHROMIUM_REPLACING_DETAIL)
+    state = _State()
+    routes._start_install_job(state, ("chromium",), supervisor=sup)
+    await state._browser_harness_install_task
+    assert (sup._connection, sup._detail) == (DISCONNECTED, "")
+
+
+@pytest.mark.asyncio
+async def test_an_install_that_fails_keeps_the_last_tries_failure(tmp_path, monkeypatch) -> None:
+    async def failing_install(home, progress, *, components, refresh=False, before_clear=None):
+        raise harness_install.InstallError(harness_install.STAGE_INSTALLING_HARNESS, "offline")
+
+    monkeypatch.setattr(harness_install, "install", failing_install)
+    sup = HarnessSupervisor(tmp_path, config_reader=lambda: {})
+    sup._set(ERROR, "not downloaded yet: click Install")
+    state = _State()
+    routes._start_install_job(state, ("chromium",), supervisor=sup)
+    await state._browser_harness_install_task
+    assert (sup._connection, sup._detail) == (ERROR, "not downloaded yet: click Install")
 
 
 @pytest.mark.asyncio
@@ -383,6 +431,49 @@ async def test_the_startup_hook_reclaims_first_then_auto_sets_up(monkeypatch) ->
         await hook(app)
     await asyncio.gather(*list(state._background_tasks))
     assert order == ["stop", "auto"]
+
+
+@pytest.mark.asyncio
+async def test_the_pre_exec_stops_cancel_a_running_install_until_cleanup_drops_them(
+    monkeypatch,
+) -> None:
+    """An in-place restart's exec skips the cleanup hook, so the stops it runs instead
+    must end the install job too: its pip, venv or download child outlives the exec."""
+    from aiohttp import web
+
+    from kiro_crew import pre_exec_stops
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.handlers import browser_harness_status
+
+    stops: list[str] = []
+
+    class _Sup:
+        async def stop(self) -> None:
+            stops.append("supervisor")
+
+    async def fake_auto(state, **_kw) -> str:
+        return routes.AUTO_READY
+
+    monkeypatch.setattr("kiro_crew.browser_harness.supervisor.get_supervisor", lambda _home: _Sup())
+    monkeypatch.setattr(browser_harness_status, "auto_setup_browser_harness", fake_auto)
+    state = SimpleNamespace(_background_tasks=set())
+    app = web.Application()
+    app["state"] = state  # the key the cleanup hook reads
+    server._register_browser_harness_lifecycle(app, state)
+    for hook in app.on_startup:
+        await hook(app)
+    await asyncio.gather(*list(state._background_tasks))
+    stops.clear()  # the startup reclaim's stop
+    install = asyncio.create_task(asyncio.Event().wait())
+    state._browser_harness_install_task = install
+
+    await pre_exec_stops.run_pre_exec_stops()
+
+    assert install.cancelled(), "the restart left the install job running"
+    assert stops == ["supervisor"]
+    for hook in app.on_cleanup:
+        await hook(app)
+    assert pre_exec_stops._stops == {}, "a finished cleanup left a stop registered"
 
 
 # ── an install that breaks after the startup check ──

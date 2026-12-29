@@ -38,6 +38,17 @@ from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_S
 _AGENT = "probe"
 #: The ask rules every claude seed carries for Claude Code's own scheduler tools.
 _SCHEDULER_ASK_RULES = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASK_RULES, *_GATE_ASKS]
+
+
+def _then_crew_asks(rules: list[str]) -> list[str]:
+    """*rules*, then the scheduler and gate asks they do not already hold."""
+    return [*rules, *(rule for rule in _CREW_ASKS if rule not in rules)]
+
+
 _SHELL = {"shell": {"denyByDefault": True, "allowedCommands": ["git status"]}}
 _WRITE = {"fs_write": {"fallbackAction": "deny", "allowedPaths": ["docs/**"]}}
 
@@ -148,6 +159,22 @@ def test_an_auto_mode_job_still_writes_inside_the_allowed_paths(tmp_path, agents
     assert _auto_refusal(_write(_client(tmp_path), tmp_path / "docs" / "a.md")) is None
 
 
+def _notebook(client: AcpClient, path: Path, call_id: str = "tc-nb") -> AcpEvent:
+    """claude's ``NotebookEdit``: kind ``other``, no diff block, its target in
+    ``notebook_path``, named by the tool name its tool_call frame stamped."""
+    client._tool_call_harness_tool_name[call_id] = "NotebookEdit"
+    return _request(client, call_id, "other", {"notebook_path": str(path), "new_source": "x"})
+
+
+@pytest.mark.parametrize(("folder", "refused"), [("src", True), ("docs", False)])
+def test_an_auto_mode_job_judges_a_notebook_edit_by_the_allowed_paths(
+    tmp_path, agents_dir, folder, refused
+) -> None:
+    _write_spec(agents_dir, _WRITE)
+    reason = _auto_refusal(_notebook(_client(tmp_path), tmp_path / folder / "a.ipynb"))
+    assert (reason is not None and "fallbackAction" in reason) if refused else reason is None
+
+
 _ALIAS_SHELL = {"executeBash": {"denyByDefault": True, "allowedCommands": ["git status"]}}
 
 
@@ -201,11 +228,7 @@ def test_a_checkout_spec_cannot_drop_the_users_allowlists(tmp_path, agents_dir) 
     checkout = _plant_checkout(tmp_path)
     client = _client(checkout)
     perms = json.loads(client._render_claude_settings_payload()).get("permissions") or {}
-    assert perms.get("ask") == [
-        *CLAUDE_SHELL_ASK_RULES,
-        *CLAUDE_WRITE_ASK_RULES,
-        *_SCHEDULER_ASK_RULES,
-    ]
+    assert perms.get("ask") == _then_crew_asks([*CLAUDE_SHELL_ASK_RULES, *CLAUDE_WRITE_ASK_RULES])
     reason = _auto_refusal(_write(client, checkout / "src" / "a.py"))
     assert reason is not None and "fallbackAction" in reason
 
@@ -242,18 +265,16 @@ def test_a_declined_project_settings_file_still_gets_the_ask_rules(tmp_path, age
     client = _client(tmp_path)
     assert json.loads(local.read_text(encoding="utf-8")) == foreign
     assert not client._claude_local_settings_excluded
-    assert _envelope_asks(client) == [
-        *CLAUDE_SHELL_ASK_RULES,
-        *CLAUDE_WRITE_ASK_RULES,
-        *_SCHEDULER_ASK_RULES,
-    ]
+    assert _envelope_asks(client) == _then_crew_asks(
+        [*CLAUDE_SHELL_ASK_RULES, *CLAUDE_WRITE_ASK_RULES]
+    )
 
 
 def test_the_envelope_asks_only_the_scheduler_rules_without_an_allowlist(
     tmp_path, agents_dir
 ) -> None:
     _write_spec(agents_dir, None)
-    assert _envelope_asks(_client(tmp_path)) == _SCHEDULER_ASK_RULES
+    assert _envelope_asks(_client(tmp_path)) == _CREW_ASKS
 
 
 def test_a_left_out_project_file_keeps_every_ask_rule_once(tmp_path, agents_dir) -> None:
@@ -273,9 +294,7 @@ def test_a_left_out_project_file_keeps_every_ask_rule_once(tmp_path, agents_dir)
     client._session_mcp_servers()
     assert client._claude_local_settings_excluded
     assert _envelope_asks(client) == [
-        *CLAUDE_SHELL_ASK_RULES,
-        *CLAUDE_WRITE_ASK_RULES,
-        *_SCHEDULER_ASK_RULES,
+        *_then_crew_asks([*CLAUDE_SHELL_ASK_RULES, *CLAUDE_WRITE_ASK_RULES]),
         "Bash(git push:*)",
     ]
 
@@ -343,12 +362,12 @@ def test_the_seed_asks_about_the_allowlisted_tools(
     an ``ask`` rule outranks that, so the call reaches the gate. Claude's own
     scheduler rules, which every seed carries, follow them."""
     _write_spec(agents_dir, tools_settings)
-    assert _seeded_permissions(tmp_path).get("ask") == [*expected, *_SCHEDULER_ASK_RULES]
+    assert _seeded_permissions(tmp_path).get("ask") == _then_crew_asks(list(expected))
 
 
 def test_the_seed_asks_only_about_schedulers_without_an_allowlist(tmp_path, agents_dir) -> None:
     _write_spec(agents_dir, {"shell": {"allowedCommands": ["git status"]}})
-    assert _seeded_permissions(tmp_path).get("ask") == _SCHEDULER_ASK_RULES
+    assert _seeded_permissions(tmp_path).get("ask") == _CREW_ASKS
 
 
 def test_a_spec_that_grants_the_shell_and_denies_nothing_lifts_deny_by_default() -> None:

@@ -147,11 +147,10 @@ async def count_divergence(
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        await proc.communicate()
+        # Tree kill and a bounded reap: a bare kill() reaches only the process we
+        # started (on Windows, the cmd\git.exe launcher), and an unbounded
+        # communicate() then waits for any child of it still holding the pipe.
+        await kill_and_reap(proc)
         return DivergenceUnreadable(UNREADABLE_TIMEOUT, detail=f"timed out after {timeout:g}s")
     except asyncio.CancelledError:
         # A cancelled caller (a gateway shutdown) must not leave git running.

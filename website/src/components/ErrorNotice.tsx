@@ -3,6 +3,8 @@ import { useSyncExternalStore } from 'react'
 import { AlertCircle, AlertTriangle, Info, Sparkles, X } from 'lucide-react'
 import AskAgentButton, { handoffErrorToAgent } from './AskAgentButton'
 import { isGatewayConnected, subscribeGatewayConnected, type ErrorReport } from '../utils/errorReport'
+import { getTransportOutage, hidesHandoff, subscribeTransportOutage } from '../api/transportHealth'
+import { useOutageStand } from '../hooks/useOutageStand'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -58,7 +60,8 @@ export function ErrorNoticeMenuItem({
   // Same gate as AskAgentButton, for the same reason: while the gateway is
   // unreachable the hand-off delivers the error to a composer that cannot send.
   const gatewayConnected = useSyncExternalStore(subscribeGatewayConnected, isGatewayConnected)
-  if (!message || !gatewayConnected) return null
+  const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
+  if (!message || !gatewayConnected || hidesHandoff(outage)) return null
 
   return (
     <Item
@@ -106,6 +109,7 @@ export type ErrorNoticeNoHandoff =
     askAgent?: never
     askAgentLabel?: never
     askAgentPrompt?: never
+    askAgentTone?: never
     onHandoff?: never
     onStage?: never
     gate?: never
@@ -205,6 +209,7 @@ export default function ErrorNotice({
   askAgent = false,
   askAgentLabel,
   askAgentPrompt,
+  askAgentTone = 'level',
   actionPlacement = 'beside',
   messagePlacement = 'beside',
   scrollMessage = false,
@@ -220,6 +225,7 @@ export default function ErrorNotice({
   showIcon = true,
   handoffHint,
   announce = true,
+  read,
 }: {
   /** DOM id for controls, including menu hand-offs, that describe themselves with this alert. */
   id?: string
@@ -313,6 +319,14 @@ export default function ErrorNotice({
    * label says. Ignored when `askAgent` is off.
    */
   askAgentPrompt?: string
+  /**
+   * Inline variant only: the hand-off link's colour. `level` takes the notice's
+   * own ink, `neutral` the link colour a minor notice uses, for a short line in
+   * a row where a link in the error's colour reads as part of the error. The
+   * block variant keeps its level's colour, since it sits on the level's tint.
+   * Ignored when `askAgent` is off.
+   */
+  askAgentTone?: 'level' | 'neutral'
   /**
    * Inline variant only: `below-on-phone` wraps the row under the `sm`
    * breakpoint so the hand-off takes the line under the message. The block
@@ -421,12 +435,32 @@ export default function ErrorNotice({
    * readable, it just no longer interrupts. On by default.
    */
   announce?: boolean
+  /**
+   * Whether the failure is a read the page made by itself, not one a person
+   * asked for. `true`: while the ConnectionBanner is on screen the notice draws
+   * nothing (`useOutageStand`); set it on a fixed sentence for a failed read, and
+   * check that nothing then reads as "nothing here". `false`: a person pressed
+   * for it, so it always shows. Unset, it shows, or waits as a quiet line.
+   */
+  read?: boolean
 } & ErrorNoticeNoHandoff) {
   // Subscribes to language switches: a parent compiled by the React Compiler
   // caches this element while its props are unchanged, so without its own
   // subscription the notice would keep the previous language's text.
   useLanguageGeneration()
-  if (!message) return null
+  const outage = useSyncExternalStore(subscribeTransportOutage, getTransportOutage)
+  const stand = useOutageStand(message, read)
+  // The gateway cannot be reached and this notice is that failure: the banner
+  // (ConnectionBanner) says it once for every panel.
+  if (!message || stand === 'hidden') return null
+  if (stand === 'waits') {
+    const Wait = variant === 'inline' ? 'span' : 'div'
+    return (
+      <Wait id={id} data-testid="transport-wait" className={`text-[12px] text-muted ${className}`}>
+        {i18nT('components.errorNotice.waiting_for_crew')}
+      </Wait>
+    )
+  }
   const level = LEVELS[impact]
   const LevelIcon = level.Icon
   const ink = nested ? level.inkNested : level.ink
@@ -439,7 +473,7 @@ export default function ErrorNotice({
   // accessibility tree and `title` as the tooltip, so a sighted user hovering
   // the icon-only ✕ sees the same promise a screen reader announces.
   const dismissName = dismissLabel ?? i18nT('components.errorNotice.dismiss')
-  const handoff = askAgent && (
+  const handoff = askAgent && !hidesHandoff(outage) && (
     <AskAgentButton
       report={report}
       message={message}
@@ -469,7 +503,7 @@ export default function ErrorNotice({
         <span ref={messageRef} className={`min-w-0 ${messageBelow ? `basis-full text-[11px] font-normal ${body}` : ''}${phoneBelow ? ' grow basis-[calc(100%-2rem)] sm:grow-0 sm:basis-auto' : ''} ${messageClassName}`} style={{ overflowWrap: 'anywhere' }} title={messageTooltip}>{withOriginLink(message)}</span>
         {/* shrink-0: the button inside never shrinks, so a wrapper that did
             would let the hand-off overflow the row; the message wraps instead. */}
-        {handoff && <span className={`inline-flex shrink-0 ${link}`}>{handoff}</span>}
+        {handoff && <span className={`inline-flex shrink-0 ${askAgentTone === 'neutral' ? 'text-minor-link' : link}`}>{handoff}</span>}
         {!askAgent && handoffHint && (
           <span className="min-w-0 text-[11px] font-normal text-muted" data-testid="error-notice-handoff-hint">{handoffHint}</span>
         )}
@@ -507,7 +541,7 @@ export default function ErrorNotice({
     ? `rounded-lg ${level.box} px-3 py-2.5`
     : nested ? `border-t ${level.rule} pt-2` : ''
   const small = !framed
-  const hasActions = Boolean(actions) || Boolean(askAgent) || Boolean(dismissLabelVisible && dismissButton)
+  const hasActions = Boolean(actions) || Boolean(handoff) || Boolean(dismissLabelVisible && dismissButton)
 
   return (
     <div
@@ -545,4 +579,13 @@ export default function ErrorNotice({
       </div>
     </div>
   )
+}
+
+/**
+ * A control a page draws beside its notice, outside it (a Retry): hidden while
+ * that notice steps aside for the ConnectionBanner, so the banner's Retry is the
+ * one on screen. Pass the notice's own `message` and `read`.
+ */
+export function HiddenWhileWaiting({ message, read, children }: { message: string | null | undefined; read?: boolean; children: ReactNode }) {
+  return useOutageStand(message, read) === 'shown' ? <>{children}</> : null
 }

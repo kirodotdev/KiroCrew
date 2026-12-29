@@ -23,7 +23,10 @@ import pytest
 
 from kiro_crew import kas_env_shim
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.program_resolution import home_collapsed
 from kiro_crew.testing.wait import default_timeout
+
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
 
 SESSION, AGENT, SERVER, VERSION = "dashboard_chat-shim", "kirocrew", "srv", "a" * 32
 REF = ["--session", SESSION, "--agent", AGENT, "--server", SERVER, "--version", VERSION]
@@ -212,6 +215,21 @@ def test_main_execs_the_recorded_command_with_its_env(monkeypatch):
     assert env == {"TOKEN_FOR_TEST": "value"}
 
 
+def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
+    _stub_resolve(monkeypatch)
+    order: list[str] = []
+    monkeypatch.setattr(
+        kas_env_shim.inherited_signal_ignores,
+        "default_interpreter_ignores",
+        lambda: order.append("reset"),
+    )
+    monkeypatch.setattr(kas_env_shim.os, "name", "posix")
+    monkeypatch.setattr(kas_env_shim.os, "execvpe", lambda *_a: order.append("exec"))
+    with pytest.raises(SystemExit):
+        kas_env_shim.main(list(REF))
+    assert order == ["reset", "exec"]
+
+
 def test_main_reads_its_own_argv_when_given_none(monkeypatch):
     refs = _stub_resolve(monkeypatch)
     monkeypatch.setattr(kas_env_shim.os, "name", "posix")
@@ -271,8 +289,22 @@ def _exit_raises(code):
     raise SystemExit(code)
 
 
-@pytest.mark.parametrize(("rc", "code"), [(3, 3), (-9, 1)])
+@pytest.mark.parametrize(
+    ("rc", "code"),
+    [
+        (0, 0),
+        (3, 3),
+        (-9, -9),
+        (0xC0000005, -0x3FFFFFFB),  # access violation
+        (0xC00000FD, -0x3FFFFF03),  # stack overflow
+    ],
+)
 def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, rc, code):
+    """A crash code reaches the engine as itself, not as the parent-gone 1.
+
+    Windows reads the low 32 bits of the launcher's exit status back as its exit
+    code, so the signed value ``os._exit`` accepts is the server's own code.
+    """
     started: list[list[str]] = []
 
     def _popen(argv, **kwargs):
@@ -286,6 +318,7 @@ def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, 
     with pytest.raises(SystemExit) as exc:
         kas_env_shim._spawn_child(["server-bin", "--flag"], {"PATH": str(tmp_path)})
     assert exc.value.code == code
+    assert exc.value.code & 0xFFFFFFFF == rc & 0xFFFFFFFF
     assert started == [[str(tmp_path / "server-bin"), "--flag"]]
 
 
@@ -302,9 +335,46 @@ def test_the_windows_child_that_cannot_start_ends_with_the_one_line(monkeypatch,
     assert exc.value.code == 127
     err = capsys.readouterr().err
     assert err == (
+        f"kirocrew: MCP server resolved program: command=server-bin "
+        f"path={home_collapsed(str(tmp_path / 'server-bin'))} via=path[0]\n"
         "kirocrew: MCP server command 'server-bin' could not be started: "
         "The system cannot find the file specified\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "via"),
+    [("server-bin", "path[1]"), (os.path.join("tools", "server-bin"), "given")],
+)
+def test_the_windows_child_logs_the_file_it_starts(monkeypatch, tmp_path, capsys, command, via):
+    """One line names the command, the file and the PATH entry, with no argument or env value."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    real = tools / ("server-bin.cmd" if os.name == "nt" else "server-bin")
+    real.write_text("")
+    real.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: _Proc(0))
+    monkeypatch.setattr(kas_env_shim.os, "_exit", _exit_raises)
+    env = {"PATH": os.pathsep.join([os.curdir, str(tools)]), "TOKEN_FOR_TEST": "value"}
+    with pytest.raises(SystemExit):
+        kas_env_shim._spawn_child([command, "--secret-flag"], env)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"kirocrew: MCP server resolved program: command={command} path=")
+    assert lines[0].endswith(f" via={via}")
+    assert "--secret-flag" not in lines[0] and "value" not in lines[0]
+
+
+def test_a_windows_child_miss_is_logged_before_the_refusal(monkeypatch, tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        kas_env_shim._spawn_child(["zz-no-such-server"], {"PATH": str(tmp_path)})
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == (
+        "kirocrew: MCP server resolved program: command=zz-no-such-server path=- via=not_found"
+    )
+    assert "could not be started" in lines[1]
 
 
 def test_the_windows_child_is_stopped_when_the_launcher_is_interrupted(monkeypatch, tmp_path):
@@ -327,6 +397,7 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     a relative PATH entry must not reach it either. Both Windows launchers share
     the lookup.
     """
+    from kiro_crew.deploy.engine import aws_spawn_command
     from kiro_crew.mcp_gateway import stub_fallback
 
     monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
@@ -345,8 +416,12 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     monkeypatch.chdir(work)
     started: list[str] = []
 
+    def spawned(argv):
+        # A .cmd head starts as one cmd.exe line, compared whole: its encoding rewrites `%`.
+        return os.path.normcase(argv if isinstance(argv, str) else argv[0])
+
     def _popen(argv, **_kwargs):
-        started.append(os.path.normcase(argv[0]))
+        started.append(spawned(argv))
         return _Proc(0)
 
     monkeypatch.setattr(subprocess, "Popen", _popen)
@@ -363,15 +438,39 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     real = plant(tools)
     with pytest.raises(SystemExit):
         spawn(["zzsrvcmd"], {"PATH": os.pathsep.join([os.curdir, str(tools)])})
-    assert started == [os.path.normcase(real)]
+    expected = aws_spawn_command([real]) if launcher == "stub_fallback" else [real]
+    assert started == [spawned(expected)]
+
+
+#: A FILETIME-sized creation time, so the high word is exercised too.
+T0 = 133_000_000_000_000_000
+#: The engine and this launcher's own parent pids, the handle the fake opens for
+#: that parent, and ``GetCurrentProcess``'s pseudo handle.
+ENGINE, OWN_PARENT, LAUNCHER_PARENT, CURRENT = 4242, 4343, 0x77, -1
 
 
 class _Kernel32:
-    """A fake kernel32 that records the job calls the launcher makes."""
+    """A fake kernel32 that records the job calls the launcher makes.
 
-    def __init__(self, *, assign_ok: bool = True, parent: int = 0):
+    The engine (pid :data:`ENGINE`) opens as *parent*, any other pid (this launcher's
+    own parent) as *launcher_parent*. *created* holds each handle's creation time; one
+    missing from it is a handle ``GetProcessTimes`` fails on. By default the engine
+    was created first, then the launcher's parent, then the launcher.
+    """
+
+    def __init__(
+        self,
+        *,
+        assign_ok: bool = True,
+        parent: int = 0,
+        launcher_parent: int = LAUNCHER_PARENT,
+        created: dict[int, int] | None = None,
+    ):
         self.calls: list[tuple] = []
         self.flags: int | None = None
+        self.created = (
+            {parent: T0, launcher_parent: T0 + 5, CURRENT: T0 + 10} if created is None else created
+        )
         k = self
 
         def create(attrs, name):
@@ -391,13 +490,27 @@ class _Kernel32:
 
         self.CreateJobObjectW = create
         self.SetInformationJobObject = set_info
-        self.GetCurrentProcess = lambda: -1
+
+        def times(handle, creation, *_rest):
+            if handle not in k.created:
+                return 0
+            creation._obj.dwLowDateTime = k.created[handle] & 0xFFFFFFFF
+            creation._obj.dwHighDateTime = k.created[handle] >> 32
+            return 1
+
+        self.GetCurrentProcess = lambda: CURRENT
         self.AssignProcessToJobObject = assign
         self.CloseHandle = lambda handle: k.calls.append(("close", handle)) or 1
         self.OpenProcess = lambda access, inherit, pid: k.calls.append(("open", access, pid)) or (
-            parent
+            parent if pid == ENGINE else launcher_parent
         )
+        self.GetProcessTimes = times
         self.WaitForSingleObject = lambda handle, ms: k.calls.append(("wait", handle, ms)) or 0
+
+
+#: What the launcher opens its engine with, and then its own parent.
+_OPEN_ENGINE = ("open", kas_env_shim._SYNCHRONIZE | 0x1000, ENGINE)
+_OPEN_OWN_PARENT = ("open", 0x1000, OWN_PARENT)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX only")
@@ -408,7 +521,8 @@ def test_the_launcher_binds_nothing_off_windows():
 def _on_fake_windows(monkeypatch, kernel_factory) -> None:
     monkeypatch.setattr(kas_env_shim, "_on_windows", lambda: True)
     monkeypatch.setattr(kas_env_shim, "_kernel32", kernel_factory)
-    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: 4242)
+    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: ENGINE)
+    monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
 
 
 def test_the_launcher_joins_a_job_that_ends_its_children_with_it(monkeypatch):
@@ -424,7 +538,7 @@ def test_the_launcher_joins_a_job_that_ends_its_children_with_it(monkeypatch):
         ("create", None, None),
         ("set", 0x1234, kas_env_shim._JOB_EXTENDED_LIMITS),
         ("assign", 0x1234, -1),
-        ("open", kas_env_shim._SYNCHRONIZE, 4242),
+        _OPEN_ENGINE,
     ], "this process itself joins, before any child starts, and the handle stays open"
 
 
@@ -436,7 +550,7 @@ def test_a_launcher_behind_a_venv_redirector_watches_the_engine_above_it(
     monkeypatch, hops, above, watched
 ):
     """The redirector waits on the launcher, so the engine is the process one hop up."""
-    from kiro_crew import platform_compat_identity, platform_compat_runtime
+    from kiro_crew import platform_compat, platform_compat_runtime
 
     def _get_ppid(pid):
         if isinstance(above, Exception):
@@ -444,7 +558,8 @@ def test_a_launcher_behind_a_venv_redirector_watches_the_engine_above_it(
         return above
 
     monkeypatch.setattr(platform_compat_runtime, "python_launcher_hops", lambda: hops)
-    monkeypatch.setattr(platform_compat_identity, "get_ppid", _get_ppid)
+    # Through the facade, which writes every owner that binds the name.
+    monkeypatch.setattr(platform_compat, "get_ppid", _get_ppid)
     assert kas_env_shim._engine_pid() == (os.getppid() if watched is None else watched)
 
 
@@ -453,16 +568,93 @@ def test_the_launcher_ends_itself_once_its_engine_is_gone(monkeypatch):
     kernel = _Kernel32(parent=0x99)
     exits: list[int] = []
     monkeypatch.setattr(kas_env_shim, "_exit_process", exits.append)
-    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: 4242)
+    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: ENGINE)
+    monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
     watcher = kas_env_shim._windows_exit_with_parent(kernel)
     assert watcher is not None
     watcher.join(timeout=10)
     assert not watcher.is_alive() and watcher.daemon
     assert kernel.calls == [
-        ("open", kas_env_shim._SYNCHRONIZE, 4242),
+        _OPEN_ENGINE,
+        _OPEN_OWN_PARENT,
+        ("close", LAUNCHER_PARENT),
         ("wait", 0x99, kas_env_shim._INFINITE),
     ]
     assert exits == [kas_env_shim._EXIT_PARENT_GONE]
+
+
+@pytest.mark.parametrize(
+    ("created", "launcher_parent", "watched"),
+    [
+        pytest.param(
+            {0x99: T0, LAUNCHER_PARENT: T0 + 5, CURRENT: T0 + 10},
+            LAUNCHER_PARENT,
+            True,
+            id="engine-alive",
+        ),
+        pytest.param(
+            {0x99: T0 + 20, LAUNCHER_PARENT: T0 + 5, CURRENT: T0 + 10},
+            LAUNCHER_PARENT,
+            False,
+            id="pid-reused-after-the-launcher",
+        ),
+        pytest.param(
+            {0x99: T0 + 7, LAUNCHER_PARENT: T0 + 5, CURRENT: T0 + 10},
+            LAUNCHER_PARENT,
+            False,
+            id="pid-reused-after-the-venv-redirector",
+        ),
+        pytest.param({0x99: T0, CURRENT: T0 + 10}, 0, True, id="own-parent-not-openable"),
+        pytest.param(
+            {0x99: T0 + 20, CURRENT: T0 + 10}, 0, False, id="pid-reused-own-parent-not-openable"
+        ),
+        pytest.param(
+            {LAUNCHER_PARENT: T0 + 5, CURRENT: T0 + 10},
+            LAUNCHER_PARENT,
+            False,
+            id="engine-creation-time-unreadable",
+        ),
+        pytest.param({0x99: T0}, 0, False, id="no-creation-time-to-compare-with"),
+    ],
+)
+def test_the_launcher_waits_only_on_the_engine_that_started_it(
+    monkeypatch, created, launcher_parent, watched
+):
+    """Windows gives a dead engine's pid to a later process; the launcher must not wait on it."""
+    kernel = _Kernel32(parent=0x99, launcher_parent=launcher_parent, created=created)
+    kernel.WaitForSingleObject = lambda handle, ms: kernel.calls.append(("wait", handle, ms)) or 1
+    exits: list[int] = []
+    monkeypatch.setattr(kas_env_shim, "_exit_process", exits.append)
+    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: ENGINE)
+    monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
+    watcher = kas_env_shim._windows_exit_with_parent(kernel)
+    if watcher is not None:
+        watcher.join(timeout=10)
+    if watched:
+        assert watcher is not None and exits == []
+        assert ("wait", 0x99, kas_env_shim._INFINITE) in kernel.calls
+    else:
+        assert (watcher, exits) == (None, [kas_env_shim._EXIT_PARENT_GONE])
+        assert kernel.calls[-1] == ("close", 0x99), "the stranger's handle is closed"
+    assert kernel.calls[0] == _OPEN_ENGINE, "the engine's handle comes before its check"
+
+
+def test_a_launcher_whose_engine_pid_was_reused_never_starts_the_server(monkeypatch, tmp_path):
+    class _Ended(BaseException):
+        pass
+
+    def _end(code):
+        raise _Ended(code)
+
+    started: list[list[str]] = []
+    reused = {0x99: T0 + 20, LAUNCHER_PARENT: T0 + 5, CURRENT: T0 + 10}
+    _on_fake_windows(monkeypatch, lambda: _Kernel32(parent=0x99, created=reused))
+    monkeypatch.setattr(kas_env_shim, "_exit_process", _end)
+    monkeypatch.setattr(kas_env_shim, "windows_child_resolution", lambda c, env: (c, "given"))
+    monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: started.append(argv))
+    with pytest.raises(_Ended):
+        kas_env_shim._spawn_child(["server-bin"], {"PATH": str(tmp_path)})
+    assert started == []
 
 
 @pytest.mark.parametrize(("error", "exits"), [(87, [1]), (5, [])])
@@ -471,7 +663,8 @@ def test_a_parent_gone_before_the_launch_ends_the_launcher_first(monkeypatch, er
     ended: list[int] = []
     monkeypatch.setattr(kas_env_shim, "_exit_process", ended.append)
     monkeypatch.setattr(kas_env_shim, "_last_error", lambda: error)
-    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: 4242)
+    monkeypatch.setattr(kas_env_shim, "_engine_pid", lambda: ENGINE)
+    monkeypatch.setattr(kas_env_shim.os, "getppid", lambda: OWN_PARENT)
     assert kas_env_shim._windows_exit_with_parent(_Kernel32(parent=0)) is None
     assert ended == exits
 
@@ -487,7 +680,7 @@ def test_a_launcher_whose_engine_is_gone_never_starts_the_server(monkeypatch, tm
     _on_fake_windows(monkeypatch, lambda: _Kernel32(parent=0))
     monkeypatch.setattr(kas_env_shim, "_last_error", lambda: 87)
     monkeypatch.setattr(kas_env_shim, "_exit_process", _end)
-    monkeypatch.setattr(kas_env_shim, "windows_child_command", lambda command, env: command)
+    monkeypatch.setattr(kas_env_shim, "windows_child_resolution", lambda c, env: (c, "given"))
     monkeypatch.setattr(kas_env_shim.subprocess, "Popen", lambda argv, **_k: started.append(argv))
     with pytest.raises(_Ended):
         kas_env_shim._spawn_child(["server-bin"], {"PATH": str(tmp_path)})
@@ -518,7 +711,7 @@ def test_a_windows_launcher_joins_its_job_before_the_server_starts(monkeypatch, 
     order: list[str] = []
     module = kas_env_shim if launcher == "kas_env_shim" else stub_fallback
     monkeypatch.setattr(module, "windows_bind_children_to_self", lambda: order.append("job"))
-    monkeypatch.setattr(module, "windows_child_command", lambda command, env: command)
+    monkeypatch.setattr(module, "windows_child_resolution", lambda c, env: (c, "given"))
 
     def _popen(argv, **_kwargs):
         order.append("spawn")

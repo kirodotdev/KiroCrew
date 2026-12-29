@@ -233,8 +233,11 @@ async def test_a_context_overflow_give_up_during_the_in_app_restart_is_reported_
     mgr._run_inner = AsyncMock(side_effect=run_inner)
     with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
         info = mgr.spawn("overflowing job", parent_session_key=_DASHBOARD_PARENT)
-        assert info is not None and info._folder_seeded is True
+        assert info is not None
         original = mgr._tasks[info.id]
+        # ``_run_inner`` is a double here, so nothing else waits for the folder write.
+        await mgr._await_spawn_record(info)
+        assert info._folder_seeded is True
         await _until_ended(original)
         await await_until(
             asyncio.gather(_recovery_of(mgr, info), return_exceptions=True), what="the recovery"

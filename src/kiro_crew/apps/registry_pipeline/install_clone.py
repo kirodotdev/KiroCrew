@@ -25,6 +25,7 @@ from kiro_crew.apps.registry_pipeline import _FACADE, _facade
 from kiro_crew.apps.registry_pipeline.catalog import _version_newer, get_app
 from kiro_crew.apps.registry_pipeline.checkout import (
     _git_clone_or_pull,
+    _probe_settled,
     _resolved_clone_commit,
     _rmtree_force_settled,
 )
@@ -43,6 +44,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _restore_moved_aside,
     app_source_dir,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json
 
@@ -83,8 +85,8 @@ def _downgrade_refusal(app_name: str, incoming_version: str) -> str | None:
         return None
     return (
         f"{app_name} v{incoming_version} is older than the installed "
-        f"v{installed_version}. An update never replaces an app with an older "
-        "version, so the installed version is kept"
+        f"v{installed_version}. Keep using v{installed_version} until the store "
+        "lists a newer version."
     )
 
 
@@ -100,6 +102,7 @@ async def _refuse_identity_mismatch(
     clone_root: Path,
     log_lines: list[str],
     *,
+    git_url: str,
     created_this_run: bool,
     pre_pull_commit: str = "",
     manifest_relpath: str = "app.json",
@@ -124,6 +127,10 @@ async def _refuse_identity_mismatch(
     pre-pull commit plus a manifest restore from HEAD, both edit-preserving):
     left at the renamed manifest, the prefetch would re-read it and re-reject
     every retry before a fixed remote could ever be pulled.
+
+    *git_url* is the credential-free URL *clone_root* was cloned or pulled from,
+    which the rollback's git commands are pinned to; *repo* only names the source
+    in the audit record.
 
     *appeared_layout* is given by the POST-SCRIPT caller only -- the package
     directory and the layout snapshot taken before ``setup.onInstall`` -- and
@@ -151,6 +158,7 @@ async def _refuse_identity_mismatch(
             app_source,
             clone_root,
             log_lines,
+            git_url=git_url,
             layout_before=layout_before,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
@@ -163,6 +171,7 @@ async def _refuse_identity_mismatch(
             entry_name,
             clone_root,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=not created_this_run,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_relpath,
@@ -263,24 +272,35 @@ async def _clone_build_app(
             restorable_stale=restorable_stale,
             verb=verb,
         )
-    except BaseException:
+    except BaseException as exc:
         # Cancellation and exceptions never reach the stamping line below, so the
         # caller's `finally` would see no state and the user's moved-aside checkout
         # would go to the retention sweep. There is no result dict to carry it on
         # this path, so restore HERE, where both the state and the destination are
         # known. `BaseException` on purpose: `CancelledError` is the reported case.
         #
-        # SYNCHRONOUS, and that is the point: `await` during cancellation re-enters a
-        # loop that is being torn down, which surfaces as `RuntimeError: Event loop is
-        # closed` -- a failure this handler caused on three CI platforms at once. The
-        # work is a rmtree plus a rename, so it never needed the loop.
+        # In a worker the cancel waits for: a cancel can land while a worker of the
+        # build still holds a file of the new clone open, and Windows refuses to
+        # rename that folder until it closes. Only off the loop does the rename wait
+        # that refusal out. A coroutine being closed cannot await, and a loop being
+        # torn down cannot run a worker, so both restore right here instead. A cancel
+        # held while the worker ran is passed on once the restore is reported.
+        cancel_owed = False
         if restorable_stale:
-            _restore_moved_aside(
-                restorable_stale[0],
-                app_source_dir(app_name),
-                log_lines,
-                "the build was interrupted",
-            )
+            moved_aside = restorable_stale[0]
+            restore_lines: list[str] = []
+
+            def restore(slot: Path) -> None:
+                _restore_moved_aside(moved_aside, slot, restore_lines, "the build was interrupted")
+
+            if isinstance(exc, GeneratorExit):
+                restore(app_source_dir(app_name))
+            else:
+                try:
+                    _, cancel_owed = await _probe_settled(restore, app_source_dir(app_name))
+                except RuntimeError:
+                    restore(app_source_dir(app_name))
+            log_lines.extend(restore_lines)
         # The restore above puts back the same-origin subset; the NON-restorable
         # move-asides (origin-mismatch tree-asides, deliberately kept) are left on
         # disk as `.stale-*` siblings. On this exception path there is no result
@@ -291,8 +311,7 @@ async def _clone_build_app(
         # can never drift apart. `filter_restorable=True` skips the same-origin
         # subset the restore above just put back, matching the finally's
         # post-restore call. Synchronous: the reporter only appends to a list and
-        # logs, so it needs no loop (awaiting during cancellation re-enters a
-        # closing loop -- see the SYNCHRONOUS note above).
+        # logs, so it needs no loop.
         _report_retained_stale_checkouts(
             {
                 "_pending_stale_cleanup": pending_cleanup,
@@ -301,6 +320,8 @@ async def _clone_build_app(
             log_lines,
             filter_restorable=True,
         )
+        if cancel_owed and not isinstance(exc, asyncio.CancelledError):
+            raise asyncio.CancelledError() from exc
         raise
     if isinstance(result, dict):
         # Stamp the FULL move-aside state on EVERY dict result crossing this
@@ -443,6 +464,7 @@ async def _clone_build_app_locked(
             entry_repo or git_url,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             created_this_run=not checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -493,6 +515,7 @@ async def _clone_build_app_locked(
             app_name,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -525,6 +548,7 @@ async def _clone_build_app_locked(
             app_name,
             pkg_dir,
             log_lines,
+            git_url=git_url,
             checkout_preexisted=checkout_preexisted,
             pre_pull_commit=pre_pull_commit,
             manifest_relpath=manifest_rel,
@@ -532,6 +556,28 @@ async def _clone_build_app_locked(
             restore_from=_restorable_or_none(pending_cleanup, restorable_stale),
         )
         return {"ok": False, "name": app_name, "error": downgrade, "code": "would_downgrade"}
+
+    # PERMISSION QUESTION -- before the build, for a row whose earlier answer came from
+    # the installed checkout, with the same cleanup. The caller asks again about what the
+    # build makes of app.json.
+    from kiro_crew.apps import update_ask
+
+    asks = await asyncio.to_thread(
+        update_ask.installed_question, app_name, cloned_app_manifest, early=True
+    )
+    if asks is not None:
+        await _unpoison_rejected_checkout(
+            app_name,
+            pkg_dir,
+            log_lines,
+            git_url=git_url,
+            checkout_preexisted=checkout_preexisted,
+            pre_pull_commit=pre_pull_commit,
+            manifest_relpath=manifest_rel,
+            manifest_snapshot=pre_update_manifest,
+            restore_from=_restorable_or_none(pending_cleanup, restorable_stale),
+        )
+        return update_ask.refusal(app_name, asks)
 
     # Build in the directory that actually HOLDS the package, not the clone root.
     #
@@ -603,6 +649,7 @@ async def _clone_build_app_locked(
         # guards a caller that omits it from re-seating a checkout by accident).
         restorable_set = set(restorable_stale or [])
         restored_paths: list[Path] = []
+        cancel_owed = False
         for stale_path in pending_cleanup:
             if stale_path not in restorable_set:
                 # Refused-origin checkout: never restored into the active slot.
@@ -616,7 +663,11 @@ async def _clone_build_app_locked(
             if await asyncio.to_thread(stale_path.exists):
                 await _rmtree_force_settled(pkg_dir)
                 try:
-                    await asyncio.to_thread(stale_path.rename, pkg_dir)
+                    # Settled: a cancel must not leave this worker renaming while the
+                    # caller's own restore looks at the same two paths.
+                    _, cancel_owed = await _probe_settled(
+                        lambda slot: rename_with_retry(stale_path, slot), pkg_dir
+                    )
                     log_lines.append(
                         "Build failed; previous checkout restored from " f"{stale_path.name}"
                     )
@@ -634,6 +685,8 @@ async def _clone_build_app_locked(
         # that FAILED above stays in the list so it is still reported stranded.
         for restored in restored_paths:
             pending_cleanup.remove(restored)
+        if cancel_owed:
+            raise asyncio.CancelledError()
     return result
 
 

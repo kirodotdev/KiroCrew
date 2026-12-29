@@ -6,7 +6,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { useOptimisticConfigPaths, setConfigPathValue } from '../settings/useOptimisticConfigPaths'
 import { useSessionSortKey } from '../../hooks/useSessionSortKey'
 import { api } from '../../api/client'
-import { apiErrorCode } from '../../api/apiError'
+import { apiErrorCode, saveFailureText } from '../../api/apiError'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { safeRemoveItem } from '../../utils/safeStorage'
@@ -22,7 +22,7 @@ export type SessionSortError = { key: SortKey; message: string }
 
 export interface SessionSort {
   sortKey: SortKey
-  setSortKey: (key: SortKey) => void
+  setSortKey: (key: SortKey, onSettled?: (ok: boolean) => void) => void
   /**
    * The last menu pick that did not take, for the sidebar's notice: the refused
    * key and the failure's text, or null once a newer pick starts or the notice
@@ -52,7 +52,7 @@ export function useSessionSort({ queryClient }: { queryClient: QueryClient }): S
     applyToCache: (cached, { key }) => setConfigPathValue(cached, SESSION_SORT_CONFIG_PATH, key),
     onFailure: (e, { key, carryOver }) => {
       if (!carryOver) {
-        setSortError({ key, message: errMessage(e) || i18nT('components.errorBoundary.something_went_wrong') })
+        setSortError({ key, message: saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')) })
       }
     },
     onSupersede: () => setSortError(null),
@@ -79,17 +79,17 @@ export function useSessionSort({ queryClient }: { queryClient: QueryClient }): S
     // last pick rather than whichever request arrived last.
     scope: { id: SESSION_SORT_CONFIG_PATH },
   })
-  const { mutate } = sortMut
+  const { mutate, mutateAsync } = sortMut
   // Whether this load's carry-over has been decided (see the effect below).
   const carryChecked = useRef(false)
-  const setSortKey = useCallback((key: SortKey) => {
+  const setSortKey = useCallback((key: SortKey, onSettled?: (ok: boolean) => void) => {
     // A pick decides the carry-over too: nothing older may follow it. Without
     // this, a pick made before the first config read lands lets that read (it
     // still shows the default) queue the carried value behind the pick, and
     // the carried value is then what the gateway keeps.
     carryChecked.current = true
-    mutate({ key, carryOver: false })
-  }, [mutate])
+    void mutateAsync({ key, carryOver: false }).then(() => onSettled?.(true), () => onSettled?.(false))
+  }, [mutateAsync])
   const dismissSortError = useCallback(() => setSortError(null), [])
 
   // Carry-over writes only while the gateway stores no value for this key:

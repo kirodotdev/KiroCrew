@@ -682,22 +682,22 @@ def _search(
                 dict.fromkeys(pid for p in loc["placements"] for pid in p["parent_ids"])
             )
             for code in searched + phrase_locales:
-                code_forms = forms.get(code, [])
+                code_forms = forms.get(code, ())
                 if auto:
                     # A one-word label never answers (see _one_word). Then a
                     # cheap necessary condition for a full-coverage match, so
                     # the many auto entries cost a set test, not a score.
                     q = queries[code]
-                    code_forms = [
+                    code_forms = tuple(
                         t
                         for t in code_forms
                         if not _one_word(t)
                         and (
                             t.compact in q.compact
                             if (t.cjk or q.cjk)
-                            else (t.content and t.content <= q.content)
+                            else (t.content and frozenset(q.content).issuperset(t.content))
                         )
-                    ]
+                    )
                 if not code_forms:
                     continue
                 # The ancestors' labels, in this locale or else English: words
@@ -710,7 +710,7 @@ def _search(
                         for pid in ancestor_ids
                         for t in (
                             idx.texts.get(pid, {}).get(code)
-                            or idx.texts.get(pid, {}).get(DEFAULT_LOCALE, [])
+                            or idx.texts.get(pid, {}).get(DEFAULT_LOCALE, ())
                         )
                         if not t.term
                     )

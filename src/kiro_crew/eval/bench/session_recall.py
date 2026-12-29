@@ -85,6 +85,9 @@ _WINDOWS_DEVICE_NAMES = frozenset(
 _MAX_AGE_DAYS = 36500
 
 _ROLES = frozenset({"user", "assistant"})
+#: Every written session's title. Truthy and not the key, so the listing keeps it
+#: rather than reading the first message; one space, which no query needle holds.
+_NEUTRAL_TITLE = " "
 _SECONDS_PER_DAY = 86400
 
 
@@ -339,11 +342,13 @@ def _write_sessions(directory: Path, sessions: Sequence[GoldenSession], *, now: 
 
     The title is explicit: with none, ``list_sessions`` takes it from the first
     message, and a title hit carries the title boost, which would rank the
-    session on its first message instead of its whole content.
+    session on its first message instead of its whole content. It holds no word
+    either (:data:`_NEUTRAL_TITLE`): search matches a title like content, so a
+    title naming the session's id would let a query match its own gold label.
     """
     for session in sessions:
         path = directory / f"{session.id}.jsonl"
-        lines = [json.dumps({"_type": "metadata", "title": f"session {session.id}"})]
+        lines = [json.dumps({"_type": "metadata", "title": _NEUTRAL_TITLE})]
         lines += [
             json.dumps({"role": role, "content": content}, ensure_ascii=False)
             for role, content in session.messages
@@ -532,10 +537,7 @@ def run_session_recall(
                 )
                 searched = getattr(rows, "searched", None)
                 if searched != len(golden.sessions):
-                    raise SessionGoldenSetError(
-                        f"search read {searched} of {len(golden.sessions)} sessions; raise "
-                        "session.search_scan_window to at least the set's size"
-                    )
+                    raise SessionGoldenSetError(_unsearched_reason(log, golden, searched))
                 keyword_rows[query.id] = list(rows)
                 report.results.append(_scored(query, [row["key"] for row in rows], k_values))
             if meaning:
@@ -545,6 +547,54 @@ def run_session_recall(
             # makes the removal fail on Windows.
             log._catalog_projection.search_index.close()
         return report
+
+
+def _unsearched_reason(log, golden: SessionGoldenSet, searched: object) -> str:
+    """Why the search read fewer sessions than *golden* holds, for the refusal.
+
+    The search's own listing leaves some ids out whatever its window: a stateless
+    cron run's name, and the older of two ids that stacked ``dashboard_`` prefixes
+    fold onto one conversation. Each is named with its cause, since a larger
+    window cannot bring it back. Renamed, they join the listing, so the window is
+    also named when it is smaller than the whole set.
+    """
+    from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+    from kiro_crew.history_search import _facade_search_scan_window, _searchable
+
+    listed = [meta["key"] for meta in _searchable(log.list_sessions())]
+    held = set(listed)
+    total = len(golden.sessions)
+    causes = []
+    for session in golden.sessions:
+        if session.id in held:
+            continue
+        canon = log._canonical_key(session.id)
+        kept = next((key for key in listed if log._canonical_key(key) == canon), None)
+        if is_stateless_cron_run_key(session.id):
+            causes.append(f"{session.id} (a stateless cron run's name)")
+        elif kept is not None:
+            causes.append(
+                f"{session.id} (the same conversation as {kept} under stacked 'dashboard_' "
+                "prefixes; the listing keeps the newer)"
+            )
+        else:
+            causes.append(f"{session.id} (not in the listing)")
+    if not causes:
+        return (
+            f"search read {searched} of {total} sessions; raise "
+            "session.search_scan_window to at least the set's size"
+        )
+    message = (
+        f"search leaves out {len(causes)} of {total} sessions whatever its window: "
+        f"{', '.join(causes)}; rename each"
+    )
+    window = _facade_search_scan_window()
+    if window < total:
+        message += (
+            f"; the scan window ({window}) is also smaller than the set: raise "
+            f"session.search_scan_window to at least {total}"
+        )
+    return message
 
 
 def _run_meaning(log, golden: SessionGoldenSet, keyword_rows, report) -> None:

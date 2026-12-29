@@ -20,8 +20,10 @@
  *
  * A no-op at top level: a gateway nobody is embedding has no host to tell.
  */
+import { sliceCodePoints } from '../utils/codePoints'
 import { isEmbeddedPane } from './embedded'
 import { parseErrorField } from '../utils/errorReport'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** What the pane tells its host about a crew it just connected. */
 export interface ChainedCrewNotice {
@@ -85,8 +87,8 @@ function onHostMessage(e: MessageEvent) {
   const d = e.data
   if (!d || typeof d !== 'object' || d.type !== CHAINED_CREW_REFUSED_MESSAGE) return
   lastRefusal = {
-    id: typeof d.id === 'string' ? d.id.slice(0, CHAINED_NAME_MAX) : '',
-    reason: typeof d.reason === 'string' ? d.reason.slice(0, CHAIN_REFUSAL_MAX) : '',
+    id: typeof d.id === 'string' ? sliceCodePoints(d.id, 0, CHAINED_NAME_MAX) : '',
+    reason: typeof d.reason === 'string' ? sliceCodePoints(d.reason, 0, CHAIN_REFUSAL_MAX) : '',
   }
   refusalListeners.forEach(l => l())
 }
@@ -114,6 +116,7 @@ export function clearChainRefusal(): void {
   lastRefusal = null
   refusalListeners.forEach(l => l())
 }
+registerModuleStateReset(clearChainRefusal)
 
 /** Caps on the notice's two free-text fields, for the same reason: the payload is
  *  untrusted length as well as untrusted content. Sized past any honest value --
@@ -140,7 +143,7 @@ export function readChainedCrewNotice(raw: unknown): ChainedCrewNotice | null {
   const d = (raw ?? {}) as Record<string, unknown>
   const port = Number(d.port)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
-  const name = typeof d.name === 'string' ? d.name.slice(0, CHAINED_NAME_MAX) : ''
+  const name = typeof d.name === 'string' ? sliceCodePoints(d.name, 0, CHAINED_NAME_MAX) : ''
   const sshHost = typeof d.sshHost === 'string' ? d.sshHost.slice(0, CHAINED_HOST_MAX) : ''
   const id = typeof d.id === 'string' && CHAINED_ID_RE.test(d.id) ? d.id : ''
   if (!name || !sshHost || !id) return null

@@ -52,7 +52,13 @@ def _provider(calls: list[str], *, confirms: bool) -> AcpProvider:
     delivery = MagicMock()
 
     async def deliver(
-        message, sender, _incarnation, *, requests_model=True, cancel_keeps_history=False
+        message,
+        sender,
+        _incarnation,
+        *,
+        requests_model=True,
+        cancel_keeps_history=False,
+        unanswered_failure_keeps_history=False,
     ):
         async for event in sender(message):
             yield event

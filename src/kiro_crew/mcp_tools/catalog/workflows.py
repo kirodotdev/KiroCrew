@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
+
 
 def schemas() -> list[dict[str, Any]]:
     """Descriptors for the workflows tools."""
@@ -27,7 +29,11 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "intent": {
                         "type": "string",
-                        "description": "The goal in plain language, e.g. 'deep research on the origin of pizza'",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "The goal in plain language, e.g. 'deep research on the origin "
+                            f"of pizza'. HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["intent"],
@@ -62,15 +68,21 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "input": {
                         "type": "string",
+                        "maxLength": MAX_MEDIUM_STRING,
                         "description": (
                             "Free-form input exposed as ctx.args['input']. Used only "
                             "with workflow; with source or intent it is dropped, so "
-                            "pass values in args instead"
+                            "pass values in args instead. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
                         ),
                     },
                     "intent": {
                         "type": "string",
-                        "description": "If no source: a NL goal to author then run",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "If no source: a NL goal to author then run. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                     "name": {"type": "string", "description": "Optional run name"},
                     "args": {
@@ -79,7 +91,8 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "budget_total": {
                         "type": "integer",
-                        "description": "Optional token budget ceiling for the run",
+                        # Short on purpose: the real-adapter tool-spec byte ceiling has ~0 headroom.
+                        "description": "Token budget: one warning, run not stopped",
                     },
                     "title": {
                         "type": "string",
@@ -121,7 +134,8 @@ def schemas() -> list[dict[str, Any]]:
             "name": "workflow_status",
             "description": (
                 "Get the live status of a background workflow run by run_id "
-                "(running/finished/failed/cancelled + agent/event counts). Use to "
+                "(running/paused: not ended; finished/failed/cancelled + agent/event "
+                "counts). Use to "
                 "monitor a run you started; for the full result use workflow_result."
             ),
             "inputSchema": {

@@ -511,6 +511,30 @@ def test_stop_acts_on_the_members_bucket_when_that_is_the_live_one():
     assert [t for _, t in transport.sent] == [STOPPED_TEXT]
 
 
+@pytest.mark.parametrize(
+    "still_held,reply",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the Stop ``stop_turn`` recorded ends it before the prompt goes out.
+        (True, "STOPPED_TEXT"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "STOP_NOTHING_RUNNING_TEXT"),
+    ],
+)
+def test_stop_on_an_idle_outcome_follows_whether_the_session_is_still_held(still_held, reply):
+    from kiro_crew.whatsapp import transport_dispatch as td
+
+    d, _client, sessions, transport = _make(busy=True)
+
+    async def stop_turn(key):
+        sessions._busy = still_held
+        return "idle"
+
+    sessions.stop_turn = stop_turn  # type: ignore[attr-defined]
+    asyncio.run(d._handle_stop(_GROUP))
+    assert [t for _, t in transport.sent] == [getattr(td, reply)]
+
+
 def test_a_repeat_stop_while_compacting_forces_and_keeps_the_shared_queue():
     """The first /stop during a compaction is declined; the second inside the
     window forces. The force keeps the queue: under a unified ``dm_scope`` it
@@ -557,7 +581,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, adding that to this reply."]
 
 
 @pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
@@ -643,7 +667,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
     asyncio.run(d.handle_message(inbound))
     assert provider.steered == ([text] if voice else [])
     assert [t for _, t in transport.sent] == (
-        ["Folded into the current reply."] if voice else [BUSY_NOTE]
+        ["Got it, adding that to this reply."] if voice else [BUSY_NOTE]
     )
 
 
@@ -715,7 +739,7 @@ def test_persist_turn_writes_user_and_assistant_rows():
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, mid=None, ingested_images=()):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -728,6 +752,27 @@ def test_persist_turn_writes_user_and_assistant_rows():
     assert ("user", "remember this") in log.rows
     assert ("assistant", "stored") in log.rows
     assert log.title == "remember this"
+
+
+@pytest.mark.parametrize("is_operator,agent", [(True, "kirocrew"), (False, "kirocrew-guest")])
+def test_the_transcript_names_the_agent_the_turn_ran_on(monkeypatch, tmp_path, is_operator, agent):
+    """The dashboard starts the chat's session on it when the owner opens the tab."""
+    import kiro_crew.whatsapp.transport_dispatch as td
+    from kiro_crew.history import ConversationLog
+
+    turns: list[Any] = []
+
+    async def keep(turn, **_kw):
+        turns.append(turn)
+
+    monkeypatch.setattr(td, "drive_turn", keep)
+    d, _client, _sessions, transport = _make()
+    transport._is_operator = is_operator
+    d.conv_log = ConversationLog(base_dir=tmp_path)
+    asyncio.run(d.handle_message(_msg("hello")))
+    [turn] = turns
+    turn.persist("hello", "hello back", True)
+    assert d.conv_log.get_metadata(turn.session_key)["agent"] == agent
 
 
 def test_persist_turn_is_a_noop_without_a_conv_log():
@@ -1376,8 +1421,10 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     in a group injected their memory, lessons and skills into that shared session,
     and ACP replays native history, so a member's own minimal-context turn could be
     answered out of it. A group turn is therefore minimal for everyone, including
-    the operator.
+    the operator. The group's dashboard tab reads the same answer from the session key.
     """
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
     d, _client, _sessions, transport = _make()
     d.transport.group_gate.verdict = GroupVerdict(respond=True, may_steer=True)
     transport.pending_verdicts.clear()
@@ -1388,6 +1435,7 @@ def test_the_operators_own_group_turn_is_also_minimal(monkeypatch):
     )
     assert turn is not None, "the operator's group turn should have been driven"
     assert turn.minimal_context is True
+    assert is_shared_session_key(turn.session_key) is True
 
 
 # ── restart safety: the generation counter is seeded from disk ──────────────

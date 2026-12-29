@@ -90,13 +90,38 @@ async def test_proxy_transport_error_keeps_authorization_out_of_the_smoke_report
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "proxy",
+    ("proxy", "expected"),
     [
-        "http://test-user:test-password@proxy.example.com:bad",
-        "test-user:test-password@proxy.example.com:3128",
+        (
+            "http://test-user:test-password@proxy.example.com:bad",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "test-user:test-password@proxy.example.com:3128",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:1234#x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:secret?x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:secret/x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
     ],
 )
-async def test_invalid_proxy_url_keeps_credentials_out_of_the_smoke_report(monkeypatch, proxy):
+async def test_invalid_proxy_url_keeps_credentials_out_of_the_smoke_report(
+    monkeypatch, proxy, expected
+):
     monkeypatch.setenv("https_proxy", proxy)
     monkeypatch.setenv("no_proxy", "unrelated.example.com")
     monkeypatch.setattr("kiro_crew.connections.l1_smoke.grant_present", lambda *a, **kw: True)
@@ -105,5 +130,7 @@ async def test_invalid_proxy_url_keeps_credentials_out_of_the_smoke_report(monke
     result = await run_one(session)
 
     assert result["verdict"] == "FAIL"
-    assert result["errors"] == ["invalid MCP smoke proxy URL"]
+    assert result["errors"] == [expected]
+    assert "test-user" not in json.dumps(result)
+    assert "test-password" not in json.dumps(result)
     assert not session.calls

@@ -78,8 +78,12 @@ def _refuse_stale_wake_arm(
 
     A wake that names no loop id (a caller outside the fire path) falls back to
     the session's bound row, which answers the same three ways.
+
+    A row this session's own agent stopped (``agent_stop``) is admitted as
+    well: that stop does not hold the session (``agent_stop_admits_rearm``).
     """
     from kiro_crew.autonudge import _stopped_row_is_replaceable, get_instance
+    from kiro_crew.monitoring.models import agent_stop_admits_rearm
 
     svc = get_instance()
     if svc is None:
@@ -104,7 +108,15 @@ def _refuse_stale_wake_arm(
             "removed, so this turn may not start a replacement. A new user request "
             "is required."
         )
-    if not getattr(row, "active", False) and not _stopped_row_is_replaceable(row):
+    monitor = getattr(row, "monitor", None)
+    agent_stopped = monitor is not None and agent_stop_admits_rearm(
+        getattr(monitor, "outcome", None), getattr(monitor, "stopped_reason", "")
+    )
+    if (
+        not getattr(row, "active", False)
+        and not _stopped_row_is_replaceable(row)
+        and not agent_stopped
+    ):
         raise _DirectiveDenied(
             "Monitor NOT armed: the loop that delivered this wake was stopped by a "
             "person and is retained, so this turn may not start a replacement. A new "
@@ -381,6 +393,163 @@ async def _monitor_start(
     )
 
 
+#: The server a watch on MCP events subscribes on, the one the gateway owns
+#: (``mcp_gateway.owned_targets``), and the event it subscribes to.
+EVENTS_WATCH_SERVER = "kirocrew-watch"
+EVENTS_WATCH_EVENT = "pull_request.changed"
+_EVENTS_NOT_SET_UP = "Watch on MCP events NOT set up: "
+
+
+async def _monitor_watch_events(
+    state: Any,
+    session_key: str,
+    args: dict[str, Any],
+    *,
+    slot: Any,
+    self_arm_ok: bool,
+) -> str:
+    """``monitor_watch`` with ``deliver: "events"``: subscribe the calling chat to its pull
+    request on the gateway's ``kirocrew-watch``, with no monitor loop.
+
+    This call is the only way to such a row (``mcp_event_sink`` refuses the generic
+    ``subscribe`` for it), so the tool limits that let this call through (the harness's,
+    ``managedToolPolicy`` in core dispatch, the PreToolUse gate) are what grant it. It
+    passes what a monitor loop's arm passes: the binding checks
+    (``autonudge_authz.authorize_arm``, the ones ``authorize_and_add_nudge`` makes, asked
+    again as the row is saved), a stop retained as evidence on the session, and the
+    critical audit before anything is created.
+    """
+    import asyncio
+
+    from kiro_crew.autonudge import get_instance
+    from kiro_crew.autonudge_authz import audit_arm, authorize_arm
+    from kiro_crew.autonudge_service.model import _stopped_row_is_replaceable
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+    from kiro_crew.dashboard.mcp_event_sink import binding_of, gateway_owned
+    from kiro_crew.events.mcp_source import Refused
+    from kiro_crew.monitoring.models import DEFAULT_MONITOR_CADENCE_SECS, agent_stop_admits_rearm
+    from kiro_crew.scheduling.chat_wakes import conversation_of
+
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    if not cfg.mcp_gateway.event_subscriptions.enabled:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "MCP event subscriptions are off on this Kiro Crew."
+        )
+    binding = _structured_binding(session_key)
+    if not binding:
+        raise _DirectiveDenied("monitor_watch is not supported from this session type.")
+    admission, error, status = authorize_arm(
+        state,
+        binding,
+        initiator_slot_key=binding if self_arm_ok else "",
+        source="mcp-directive",
+        caller="session-directive",
+        tool_name="monitor_watch",
+    )
+    if admission is None:
+        raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{error} [status {status}]")
+    found_svc = get_instance()
+    if found_svc is None:
+        # Without the service no stop kept on the session can be read: fail closed.
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "auto-nudge is disabled on this host, so the session's "
+            "automation cannot be read."
+        )
+    svc = found_svc
+
+    def stop_kept() -> bool:
+        """Whether the session holds a stop a person recorded (``mutations``' rule)."""
+        retained = svc.get_by_slot(binding)
+        return bool(
+            retained is not None
+            and not retained.active
+            and not _stopped_row_is_replaceable(retained)
+            and not (
+                retained.monitor is not None
+                and agent_stop_admits_rearm(
+                    retained.monitor.outcome, retained.monitor.stopped_reason
+                )
+            )
+        )
+
+    if stop_kept():
+        retained = svc.get_by_slot(binding)
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP
+            + "the session's stopped automation is retained as evidence (stop reason: "
+            f"{getattr(retained, 'stopped_reason', '') or 'none recorded'}); its owner must "
+            "clear it first from the dashboard's goal popover. [status 409]"
+        )
+    slot = slot if slot is not None else state._slots.get(binding)
+    if is_channel_key(binding) or slot is None:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + 'deliver: "events" works in a dashboard chat.')
+    found = getattr(state, "_mcp_events", None)
+    if found is None:
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP + "MCP event subscriptions did not start on this gateway."
+        )
+    if EVENTS_WATCH_SERVER not in await gateway_owned(state, found, session_key):
+        raise _DirectiveDenied(
+            _EVENTS_NOT_SET_UP
+            + f"this gateway does not run {EVENTS_WATCH_SERVER} for this chat (MCP backend "
+            "sharing is off, a server of yours has that name, or it could not be read)."
+        )
+    chat = conversation_of(slot)
+    if chat is None:
+        await save_slot_off_loop(state, slot, expected_slot_name=slot.key)
+        chat = conversation_of(slot)
+    if chat is None:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + "this chat is not saved yet.")
+    target = str(args["target"])
+    # The interval the server reads, spelled out, so one watch is one row whatever the
+    # caller left at its default (the row's id digests its arguments).
+    arguments: dict[str, Any] = {
+        "url": target,
+        "interval_secs": int(args.get("interval_secs") or DEFAULT_MONITOR_CADENCE_SECS),
+    }
+    text = str(args.get("wake_instructions") or "").strip() or (
+        f"The pull request {target} changed. Read it and do what it needs."
+    )
+    audit_refusal = await audit_arm(
+        binding,
+        source="mcp-directive",
+        caller="session-directive",
+        tool_name="monitor_watch",
+        metadata={"server": EVENTS_WATCH_SERVER, "target": target},
+    )
+    if audit_refusal:
+        raise _DirectiveDenied(_EVENTS_NOT_SET_UP + audit_refusal)
+    try:
+        held = await found.source.subscribe(
+            session_key,
+            chat.inbox,
+            EVENTS_WATCH_SERVER,
+            EVENTS_WATCH_EVENT,
+            arguments,
+            text,
+            binding=binding_of(slot),
+            # Asked again as the row is saved and as its poll starts: the slot still
+            # admits the arm, and no stop was kept on the session meanwhile.
+            admit=lambda: admission() and not stop_kept(),
+        )
+    except Refused as refused:
+        raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{refused.code}: {refused.reason}") from refused
+    if held.get("paused"):
+        state_text = f"paused {held['paused']}: no change wakes this chat until then"
+    elif held.get("started"):
+        state_text = f"each change of {target} wakes this chat once"
+    else:
+        state_text = "waiting for its first read; changes wake this chat once that read is stored"
+    _surface_arm_success(
+        state, slot, f"watch on MCP events {held['id']} on {target} ({state_text})"
+    )
+    return (
+        f"Watch on MCP events {held['id']} set up on this session: {state_text}. "
+        'list(kind: "subscriptions") shows it; cancel with its id ends it.'
+    )
+
+
 async def _monitor_watch(
     state: Any,
     session_key: str,
@@ -398,6 +567,10 @@ async def _monitor_watch(
         MonitorState,
     )
 
+    if args.get("deliver") == "events":
+        return await _monitor_watch_events(
+            state, session_key, args, slot=slot, self_arm_ok=self_arm_ok
+        )
     svc = get_instance()
     if svc is None:
         raise _DirectiveDenied("Structured monitor NOT armed: auto-nudge is disabled on this host.")
@@ -695,14 +868,16 @@ async def _monitor_update(
                 )
             elif reason == CONSECUTIVE_FAILURE_REASON:
                 # Not a cap and not a human pause: several of its own cycles
-                # reached a session and died in a row. Raising a bound does not
+                # reached a session and died in a row, or one met a spent usage
+                # limit, which charges the whole streak. Raising a bound does not
                 # fix the fault, so this stays in the deny path with the remedy
                 # that works — look at the error, fix the cause, re-arm; a cycle
                 # that completes clears the streak.
                 bound = (
-                    "several of its cycles reached a model session and then died "
+                    "its cycles reached a model session and then died: several "
                     "in a row (a backend error, a persistent tool failure or a "
-                    "timeout); look at the session for the error, fix the cause, "
+                    "timeout), or one on a spent usage limit; look at the session "
+                    "for the error, fix the cause or wait for the limit to reset, "
                     "then re-arm it with monitor_start"
                 )
             elif reason == STOP_SENTINEL_REASON:
@@ -840,7 +1015,11 @@ async def _structured_monitor_update(
     # holds no brief, so the field has nowhere to go here -- and an owner who is told
     # their criterion was armed, while every tick keeps firing on the typed probe
     # alone, has no way to discover that from the acknowledgement.
-    legacy_only = sorted(set(patch) & {"message", "max_cycles", "active", "banner", "judge"})
+    #
+    # ``watch`` names a prompt loop's subject (``work-ledger``); a structured monitor
+    # keeps its own kind and target, so this path never reads it either.
+    fields = set(patch)
+    legacy_only = sorted(fields & {"message", "max_cycles", "active", "banner", "judge", "watch"})
     if legacy_only:
         raise _DirectiveDenied(
             "monitor_update cannot apply legacy fields to a structured monitor: "
@@ -983,6 +1162,7 @@ async def _stop_resolved_loop(
             source="mcp-directive",
             caller="session-directive",
             user_reason=reason,
+            by_agent=True,
         )
         if error is not None:
             raise _DirectiveDenied(f"Failed to stop structured monitor: {error}")

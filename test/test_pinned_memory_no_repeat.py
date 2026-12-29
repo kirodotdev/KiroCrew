@@ -108,6 +108,7 @@ def test_the_post_compaction_lessons_get_exactly_the_sent_keys(
         model_window=None,
         essentials="",
         query_text="alpha",
+        held="",
     )
 
     assert seen == [frozenset({alpha}) if pinned else frozenset()]

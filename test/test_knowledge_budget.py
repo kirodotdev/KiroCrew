@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -545,40 +544,40 @@ class TestPoolSizeConfig:
         assert _get_pool_size(config) == 5
 
     def test_pool_size_clamped_to_max_10(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 99}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 10
 
     def test_pool_size_clamped_to_min_1(self):
-        from kiro_crew.knowledge.llm_pool import DEFAULT_POOL_SIZE, _get_pool_size
+        from kiro_crew.knowledge.llm_pool import _get_pool_size
         config = {"knowledge": {"extraction_pool_size": 0}}
-        assert _get_pool_size(config) == DEFAULT_POOL_SIZE
+        assert _get_pool_size(config) == 1
 
 
 # Extraction model resolution
 
 class TestExtractionModelResolution:
-    def test_empty_extraction_model_uses_agent_model(self):
+    def test_empty_extraction_model_uses_agent_model(self, tmp_path):
         """When extraction_model is empty, _install_knowledge_agent uses agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = ""
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]
                     assert written["model"] == "claude-sonnet-4.5"
 
-    def test_explicit_extraction_model_overrides(self):
+    def test_explicit_extraction_model_overrides(self, tmp_path):
         """When extraction_model is set, it overrides agent.model."""
         with patch("kiro_crew.config.loader.KiroCrewConfig.load") as mock_load:
             mock_load.return_value.knowledge.extraction_model = "claude-haiku-4.5"
             mock_load.return_value.agent.model = "claude-sonnet-4.5"
             with patch("kiro_crew.agent._atomic_json_write") as mock_write:
                 with patch("kiro_crew.agent.kiro_agents_dir_path") as mock_path:
-                    mock_path.return_value = Path("/tmp/agents")
+                    mock_path.return_value = tmp_path / "agents"
                     from kiro_crew.agent import _install_knowledge_agent
                     _install_knowledge_agent()
                     written = mock_write.call_args[0][1]

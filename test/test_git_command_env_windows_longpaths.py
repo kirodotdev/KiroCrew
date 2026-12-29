@@ -17,6 +17,7 @@ import pytest
 
 from kiro_crew.platform.update_governance import git_command_env
 from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _TOP = "d" * 40
 _DEEP = Path(*([_TOP] * 7), "f.txt")
@@ -43,6 +44,7 @@ def _git(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProc
         capture_output=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 import urllib.parse
 from collections.abc import Callable
@@ -132,21 +133,26 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         return
     # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
     # facade serves this module's names and does not own this one.
+    import socket
+
     from kiro_crew.shell_quoting import shell_quoted
 
     # Quoted, so a data home with a space in its path still pastes as one argument.
     checkout = shell_quoted(str(fetched.checkout))
+    # The same test as the `app update` refusal, so the hint never names a
+    # command that refuses on this platform.
+    if hasattr(socket, "AF_UNIX"):
+        then = f"then kirocrew app update {fetched.name}"
+    else:
+        then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(
-            f"   To update it later: git -C {checkout} pull, "
-            f"then kirocrew app update {fetched.name}"
-        )
+        print(f"   To update it later: git -C {checkout} pull, {then}")
         return
     # A tag clone fetches only that tag, so a pull would never move it.
     print(
         f"   It is pinned to a tag. To move it to another one: "
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
+        f"git -C {checkout} checkout <tag>, {then}"
     )
 
 
@@ -404,6 +410,32 @@ def _app_declares_backend(app_name: str) -> bool:
     return bool(getattr(getattr(manifest, "backend", None), "entryPoint", ""))
 
 
+def _release_app_dependencies(app_name: str) -> None:
+    """Only the gateway uninstalls dependencies, so an app removed out here keeps them all."""
+    from kiro_crew.apps.dependency_ledger import release_dependencies
+
+    warning = release_dependencies(app_name)
+    if warning:
+        print(
+            f"⚠️  {warning} To retry, run this command again with no gateway running.",
+            file=sys.stderr,
+        )
+
+
+def _leave_attached_hosts(app_name: str) -> None:
+    """Tell of the machines attached for the removed app: the gateway's sweep detaches them."""
+    from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
+    from kiro_crew.cloud.launch_job import LaunchJobStore
+
+    try:
+        told = ask_to_detach(LaunchJobStore(), app_name, write=False)
+    except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
+        told = [f"Machines attached for {app_name}: {exc}. {RETRIES}"]
+    for text in told:
+        # A label is the page's text.
+        print(f"⚠️  {safe_terminal_line(text)}", file=sys.stderr)
+
+
 def _warn_backend_not_stopped(app_name: str) -> None:
     """Report that a file-only uninstall could not stop the app's backend."""
     print(
@@ -491,15 +523,18 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
     least every ``_TIMER_POLL_SECS``, picking up externally-added jobs by
     design. ``register_app_crons_with_service`` applies the same trust gate and
     command/script vetting as the gateway paths and is idempotent (jobs already
-    present by name are skipped). Returns the newly registered job names.
+    present by name are skipped). Returns the newly registered job names; each
+    entry it refused is printed to stderr with its reason, as a gateway enable's
+    warnings are.
     """
     svc = CronService(base_dir=config_dir())
     svc._load()
+    refused: list[str] = []
     try:
         # register_app_crons_with_service is async (routes through the async
         # CronSDK mutators). The CLI is a loop-less process, so drive it with a
         # one-shot event loop. No scheduler is running here, so nothing is armed.
-        registered = asyncio.run(register_app_crons_with_service(app_name, svc))
+        registered = asyncio.run(register_app_crons_with_service(app_name, svc, refused))
         sel().log_api_access(
             caller="cli",
             operation="app_crons_register",
@@ -517,6 +552,8 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
         raise
     if registered:
         print(f"  registered {len(registered)} cron job(s) with scheduler")
+    for line in refused:
+        print(f"⚠️  {safe_terminal_line(line)}", file=sys.stderr)
     return registered
 
 
@@ -926,6 +963,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:
@@ -976,7 +1015,16 @@ def _handle_app(args: argparse.Namespace) -> None:
         # backend, swaps its tree and restarts it, and re-registers its crons
         # with the running scheduler; from a separate process the backend
         # would keep running the old tree and the scheduler the old jobs.
-        if _run_app_action_through_gateway("update", args.name, payload=payload):
+        # Local: this module's names are served by the ``cli_commands`` facade.
+        from kiro_crew import cli_app_update
+
+        approved = bool(getattr(args, "approve_permissions", False))
+        if _apply_through_gateway(
+            "update",
+            args.name,
+            lambda: cli_app_update.update(args.name, payload, approved=approved),
+            hint=_DASHBOARD_REMEDY_BY_ACTION["update"],
+        ):
             return
         print(
             "❌ No running gateway answered, so nothing was updated. Start it "
@@ -1093,6 +1141,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             cleanup = discard_app_session_pointers(args.name)
             print(f"✅ {result.message}")
             _print_pointer_cleanup(args.name, cleanup)
+            _release_app_dependencies(args.name)
+            _leave_attached_hosts(args.name)
             if declares_backend or recorded_port is not None:
                 _warn_backend_not_stopped(args.name)
             if not deregistered:
@@ -1113,6 +1163,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             # it runs here rather than only on the success path.
             if _app_already_gone(result):
                 _print_pointer_cleanup(args.name, discard_app_session_pointers(args.name))
+                _release_app_dependencies(args.name)
+                _leave_attached_hosts(args.name)
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
 
@@ -1226,6 +1278,11 @@ def _handle_app(args: argparse.Namespace) -> None:
 
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
+            if shutil.which("npm") is None:
+                print(
+                    "   ⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+                    "install Node.js (npm comes with it) from https://nodejs.org"
+                )
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
             print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")

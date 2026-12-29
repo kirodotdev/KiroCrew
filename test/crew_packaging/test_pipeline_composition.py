@@ -396,7 +396,7 @@ class TestTheSurfaceSurvivesTheSplit:
         assert declared == dict(facade._EXPORTS)
 
     def test_the_crew_name_guard_runtime_prose_points_at_still_resolves(self, facade) -> None:
-        # ``crew/runtime/container/supervisor/bundle.py`` names ``_validated_crew_name`` in
+        # ``crew_image/runtime/container/supervisor/bundle.py`` names ``_validated_crew_name`` in
         # ``packaging/pipeline/crew.py`` as the builder's copy of its own guard.
         assert facade._validated_crew_name is _owner("crew")._validated_crew_name
         with pytest.raises(facade.ExportRefused):

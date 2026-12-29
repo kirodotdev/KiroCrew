@@ -442,7 +442,7 @@ async def test_channel_over_bound_card_steers_the_oversize_cause(channel_sel):
 
 @pytest.mark.asyncio
 async def test_channel_expired_card_steers_the_timeout_cause(channel_sel, monkeypatch):
-    monkeypatch.setattr(channel_mod, "_APPROVAL_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr("kiro_crew.channel_approval_card._APPROVAL_TIMEOUT_SECS", 0.01)
     client = _ChannelClient([_perm(title="Write notes.md"), _done()])
     agent = _make_agent()
     await _stream_task(agent, _make_channel(agent, decide=None), client, "hi")
@@ -779,7 +779,9 @@ _SURFACES = {
             _Site('outcome="rejected_over_bound_title"', "host"),
             # One reject line, two provenances: the card expired (host) or the
             # reader clicked Deny (user). The steer sits under the timeout flag.
-            _Site("outcome=decision,", "mixed", steer_guard="if _approval_timed_out:"),
+            _Site("outcome=answer.decision,", "mixed", steer_guard="if answer.expired:"),
+            # The card stays open while the member goes on (``late_approvals``).
+            _Site('metadata={"reason": DENY_CAUSE_APPROVAL_DEFERRED}', "host"),
         ),
     ),
     "driver": _Surface(
@@ -794,7 +796,11 @@ _SURFACES = {
             # The decider said no. ``_steer_deny_cause`` steers ONLY when the
             # decider recorded a host cause (an expired prompt); a human's Deny
             # stays bare. Its audit row is written by the caller after the wire.
-            _Site("await self._steer_deny_cause(event)", "mixed", steer_guard="<decider>"),
+            _Site(
+                "await self._steer_deny_cause(event, answer.cause)",
+                "mixed",
+                steer_guard="<decider>",
+            ),
         ),
         orphan_spellings=("ensure_future(self.provider.reject_tool(",),
     ),
@@ -894,10 +900,8 @@ class TestEveryHostDenyOnTheMessagingSurfacesSteersFirst:
                 # The steer is inside _steer_deny_cause, gated on the decider's
                 # recorded host cause; pin that gate rather than a source line.
                 src = "\n".join(lines)
-                assert (
-                    "if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):\n"
-                    "            return"
-                ) in src
+                gate = "}.get(cause)\n        if reason is None:\n            return"
+                assert src.count(gate) == 1
                 continue
             steer = _last_match(surface.steer, lines, max(0, i - surface.window), i)
             assert steer >= 0, f"{surface.path}:{i + 1}: the host half is not steered"

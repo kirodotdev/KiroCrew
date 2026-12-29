@@ -24,6 +24,7 @@ from kiro_crew.platform.governance import (
     parse_profile,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -567,6 +568,7 @@ def _git_update_ref(repo: str, ref: str, sha: str) -> None:
         env=_fixture_git_env(repo),
         capture_output=True,
         **UTF8_TEXT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert done.returncode == 0, done.stderr
 
@@ -582,7 +584,9 @@ def _init_repo(path) -> str:
         ["git", "init", "-q", "--template=", "."],
         ["git", "commit", "-q", "--no-verify", "--allow-empty", "-m", "x"],
     ):
-        done = subprocess.run(argv, cwd=repo, env=env, capture_output=True, **UTF8_TEXT)
+        done = subprocess.run(
+            argv, cwd=repo, env=env, capture_output=True, **UTF8_TEXT, timeout=FALLBACK_TIMEOUT_SECS
+        )
         if done.returncode != 0:
             pytest.skip(f"git unusable: {(done.stderr or '').strip()[:120]}")
     return repo
@@ -597,6 +601,7 @@ def _git_config(repo: str, *args: str) -> None:
         env=_fixture_git_env(repo),
         capture_output=True,
         **UTF8_TEXT,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert done.returncode == 0, done.stderr
 
@@ -694,6 +699,7 @@ class TestGitExecNeutralizers:
                 env=env,
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
             return marker.exists()
 
@@ -789,6 +795,7 @@ class TestWorktreeRedirectRefusal:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if str(decoy) not in (proof.stdout or ""):
             pytest.skip("this git does not honour core.worktree here")
@@ -935,6 +942,7 @@ class TestRepoExecConfigRefusal:
             capture_output=True,
             env=_fixture_git_env(repo),
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if resolved.returncode != 0:
             pytest.skip("this git does not follow include.path here")
@@ -996,6 +1004,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         src_file = pathlib.Path(repo) / "a.txt"
@@ -1052,6 +1061,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         target = pathlib.Path(repo) / "tracked.txt"
@@ -1087,6 +1097,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         (pathlib.Path(repo) / "cfg.txt").write_text("same\n")
@@ -1119,6 +1130,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         run("git", "config", "core.autocrlf", "true")
@@ -1157,6 +1169,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=_fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         target = pathlib.Path(repo) / "tracked.txt"
@@ -1373,6 +1386,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=env if env is not None else _fixture_git_env(repo),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         payload = pathlib.Path(repo) / "payload.txt"
@@ -1452,6 +1466,7 @@ class TestRepoExecConfigRefusal:
                 capture_output=True,
                 env=env if env is not None else _fixture_git_env(str(cwd)),
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         sub = tmp_path / "sub"
@@ -1569,6 +1584,7 @@ class TestRepoExecConfigRefusal:
             capture_output=True,
             env=env,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.splitlines()
 
         # The repo's value survives the pin -- so the pin is not a fix.
@@ -1761,6 +1777,7 @@ class TestFixtureGitHygiene:
             env=update_governance.git_command_env(),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         subprocess.run(
             ["git", "commit", "-q", "--allow-empty", "-m", "x"],
@@ -1774,6 +1791,7 @@ class TestFixtureGitHygiene:
             },
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         if not marker.exists():
             pytest.skip("this git did not run the template post-commit hook")
@@ -1812,6 +1830,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git_update_ref(repo, "refs/remotes/origin/main", head)
         assert update_governance.commits_ahead(repo, "origin/main") == 0
@@ -1827,6 +1846,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git_update_ref(repo, "refs/remotes/origin/main", head)
         done = subprocess.run(
@@ -1835,6 +1855,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert done.returncode == 0, done.stderr
         assert update_governance.commits_ahead(repo, "origin/main") == 1
@@ -1847,6 +1868,7 @@ class TestCommitsAhead:
                 env=_fixture_git_env(repo),
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
             == ""
         ), "status sees a local commit, so this guard would be redundant"
@@ -1875,6 +1897,7 @@ class TestCommitsAhead:
             env=_fixture_git_env(repo),
             capture_output=True,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         assert update_governance.commits_ahead(repo, head) == 0
 
@@ -1957,6 +1980,7 @@ class TestGitCommandEnv:
                 env=env,
                 capture_output=True,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
             return (done.stdout or "").strip()
 

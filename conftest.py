@@ -104,8 +104,9 @@ sets a value a test can still override, and a test that sets its own
 
 Besides the floor, this file carries the two pieces of the Determinism contract
 (``docs/system-specs/common/testing-conventions.md``) that every testpath needs and
-that no test can import from ``test/``: the opt-in ``manual_clock``, ``seeded_rng``
-and ``local_tz`` fixtures (requested by name, never autouse), and the per-test
+that no test can import from ``test/``: the opt-in ``manual_clock``,
+``frozen_prompt_clock``, ``seeded_rng`` and ``local_tz`` fixtures (requested by name,
+never autouse), and the per-test
 publication of the running test's timeout to
 ``kiro_crew.testing.wait.runner_timeout_secs``, so a wait helper's default deadline is
 half of the timeout pytest-timeout enforces on that test.
@@ -243,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -269,6 +271,9 @@ def _load_floor_part(stem: str):
 
 # The guard runner both conftests' guard sets are built on; not a part of either.
 _load_floor_part("per_test_guards")
+# The test helpers' write guard, loaded under the name they import, so the run's
+# registered folders are the ones the helpers see.
+_real_data_home = _load_floor_part("real_data_home")
 for _stem in _FLOOR_PARTS:
     _load_floor_part(_stem)
 
@@ -303,12 +308,15 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _AuditState,
     _bind_unbound_kiro_crew_modules,
     _classify_kill_target,
+    _join_shared_pool_work,
     _kill_finding,
     _network_finding,
     _PackageTable,
     _pool_activity,
     _process_zone,
     _runner_timeout_secs,
+    _track_pool_calls,
+    frozen_prompt_clock,
     local_tz,
     manual_clock,
     pytest_report_header,
@@ -399,6 +407,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_install_receipt_workers,
     _join_node_compile_prewarm,
     _join_test_loop_executor,
+    _lift_truststore_injection,
     _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
@@ -412,6 +421,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _restore_logger_levels,
     _resume_crew_log_eager_fold,
     _retire_crew_log_eager_fold,
+    release_module_tracebacks,
 )
 
 # Host seams and process singletons pinned for every test.
@@ -427,6 +437,7 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_default_builtin_skills_sync,
     _no_model_download,
     _pin_agent_state_sidecar,
+    _pin_host_verdicts_not_self,
     _pin_kill_and_reap_group_probe,
     _pin_own_host_names,
     _reset_member_eventlog_singleton,
@@ -453,20 +464,29 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
 # Temp directories: run naming, the tempfile redirect, the residue report.
 from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for tests
     _SHORT_TMP_ROOT_ENV,
+    _TMP_CREATOR_BASE,
+    _TMP_CREATORS,
+    _TMP_ELSEWHERE,
     _TMP_ENV_VARS,
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
+    _TMP_RECORD_FULL,
     _TMP_RESIDUE_STRICT_ENV,
+    _TMP_TEST_STARTS,
     _check_the_checkout,
     _checkout_start,
     _CheckoutStart,
     _create_tmp_root,
+    _delete_tmp_path_with_the_real_calls,
+    _note_test_start,
+    _note_tmp_creator,
     _prefer_short_tmp_base,
     _redirect_tempfile_base,
     _remove_tree,
     _root_residue_leaves,
     _runner_owned,
     _stop_git_discovery_above_the_temp_roots,
+    _tmp_births,
     _tmp_residue,
     _tmp_residue_report,
 )
@@ -489,7 +509,9 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard
@@ -688,6 +710,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _pin_the_profile_standalone_for_the_process()
     _prefer_short_tmp_base()
     _install_short_tmp_root()
+    _delete_tmp_path_with_the_real_calls()
     _redirect_hypothesis_database()
     _redirect_bytecode_cache()
     _install_determinism_audit_hook()
@@ -1136,6 +1159,8 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
+    # After the loop join: its cancels are what let go of shielded pool work.
+    _join_shared_pool_work()
     # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
     # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
     # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
@@ -1155,6 +1180,10 @@ def pytest_runtest_teardown(item, nextitem):
     )
     _restore_session_cwd()
     yield
+    try:
+        release_module_tracebacks(item, nextitem)
+    except Exception as exc:  # noqa: BLE001 - a memory aid must not skip the checks below
+        warnings.warn(f"[traceback release] failed: {exc!r}", stacklevel=1)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:
@@ -1279,6 +1308,7 @@ def pytest_runtest_setup(item):
     every test in the run. A probe failure is swallowed either way -- a host genuinely
     without a sandbox must still run the tests that do not need one.
     """
+    _lift_truststore_injection()
     _determinism_floors_begin(item)
     _resume_crew_log_eager_fold()
     _publish_runner_timeout(_runner_timeout_secs(item))
@@ -1409,42 +1439,6 @@ _AUDIT = _AuditState()
 _AUDIT_INSTALLED = False
 
 
-#: The session temp base ``_isolate_tempfile_base`` owns while it is live, else "".
-_TMP_CREATOR_BASE = ""
-
-#: Entry name directly under that base -> (nodeid of the test running or last run when
-#: ``tempfile`` made it, whether that test was still running, the creating thread's name
-#: when it was not the main thread). The thread matters because a thread one test left
-#: running can create during a LATER test, which the nodeid alone would blame. Bounded so
-#: a suite that makes many bare temp dirs cannot grow it without limit; past the cap a
-#: residue entry is simply reported without a creator, as it was before this existed.
-_TMP_CREATORS: dict[str, tuple[str, bool, str]] = {}
-_TMP_CREATORS_CAP = 200_000
-
-
-def _note_tmp_creator(args: tuple) -> None:
-    """Record which test ``tempfile`` was serving when it made an entry under the base.
-
-    The residue report runs at SESSION teardown, so on its own it can only name the last
-    test a worker ran -- almost never the culprit -- and the per-test mode that does name
-    it changes timing enough that a leak which shows on one CI run in three never shows
-    under it. This answers the same question in the run that leaks, at the cost of a dict
-    entry per bare temp entry. Any thread counts, which is the point: an entry made after
-    its test finished names a thread or callback that test left running.
-    """
-    base = _TMP_CREATOR_BASE
-    if not base or len(_TMP_CREATORS) >= _TMP_CREATORS_CAP:
-        return
-    try:
-        head, name = os.path.split(args[0])
-    except Exception:  # noqa: BLE001 - an audit hook must never break the call it watches
-        return
-    if head == base:
-        thread = threading.current_thread()
-        thread_name = "" if thread is threading.main_thread() else thread.name
-        _TMP_CREATORS[name] = (_AUDIT.nodeid, _AUDIT.active, thread_name)
-
-
 def _install_determinism_audit_hook() -> None:
     global _AUDIT_INSTALLED
     if _AUDIT_INSTALLED:
@@ -1457,7 +1451,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
     if event not in _HOOKED_EVENTS:
         return
     if event in _TMP_AUDITED_EVENTS:
-        _note_tmp_creator(args)
+        _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
     state = _AUDIT
     if not state.active:
@@ -1485,6 +1479,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
 def _determinism_floors_begin(item) -> None:
     item.stash[_TZ_STATE] = _process_zone()
     item.stash[_POOL_STATE] = _pool_activity()
+    _track_pool_calls()
     state = _AUDIT
     state.nodeid = item.nodeid
     state.pid = os.getpid()
@@ -1492,6 +1487,7 @@ def _determinism_floors_begin(item) -> None:
     state.network_ok = item.get_closest_marker("real_network") is not None
     state.strict_net = os.environ.get(_NET_STRICT_ENV) == "1"
     state.seen = {}
+    _note_test_start(item.nodeid, time.time())  # flake-ok: compared with file times
     state.active = True
 
 
@@ -1642,7 +1638,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     * A test that patches ``tempfile.gettempdir`` or passes its own ``dir=`` still
       wins, as it should.
     """
-    # Resolve pytest's basetemp FIRST, and discard the value: the call is what matters.
+    # Resolve pytest's basetemp FIRST: the call is what matters, and helpers may write there.
     # pytest computes basetemp lazily from `tempfile.gettempdir()` on first use, so
     # forcing it now pins it OUTSIDE the redirect below. Skip this and pytest's whole
     # basetemp lands INSIDE the run's temp root, where the teardown here would delete
@@ -1651,7 +1647,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     # to every temp path in the suite, straight into the Windows 260-character cap and
     # the macOS AF_UNIX 104-byte cap. That ordering was previously accidental: an
     # unrelated fixture 300 lines above happened to call `mktemp` first.
-    tmp_path_factory.getbasetemp()
+    _real_data_home.register(tmp_path_factory.getbasetemp())
     previous_tempdir = tempfile.tempdir
     previous_env = {name: os.environ.get(name) for name in _TMP_ENV_VARS}
     parent = pathlib.Path(tempfile.gettempdir())
@@ -1662,17 +1658,19 @@ def _isolate_tempfile_base(tmp_path_factory):
     # temp root, and pruning that mirror would delete every concurrent run's bytecode.
     _RUN_TEMP_ROOTS.append(str(base))
     _redirect_tempfile_base(base)
-    global _TMP_CREATOR_BASE
     # ``tempfile.tempdir`` verbatim: it is the ``dir`` every bare call joins its name to.
-    _TMP_CREATOR_BASE = tempfile.tempdir
+    # Per-test mode names the culprit by its own base, so nothing is recorded there.
+    _TMP_CREATOR_BASE[0] = "" if _TMP_PER_TEST else (tempfile.tempdir or "")
     previous_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
     _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory)
     try:
         yield base
     finally:
-        _TMP_CREATOR_BASE = ""
-        creators = dict(_TMP_CREATORS)
-        _TMP_CREATORS.clear()
+        _TMP_CREATOR_BASE[0] = ""
+        creators, elsewhere = dict(_TMP_CREATORS), dict(_TMP_ELSEWHERE)
+        starts = list(_TMP_TEST_STARTS)
+        for record in (_TMP_CREATORS, _TMP_ELSEWHERE, _TMP_TEST_STARTS):
+            record.clear()
         if previous_ceiling is None:
             os.environ.pop("GIT_CEILING_DIRECTORIES", None)
         else:
@@ -1687,12 +1685,20 @@ def _isolate_tempfile_base(tmp_path_factory):
         # scan depth here cannot disagree with whether that fixture ever ran.
         per_test = _TMP_PER_TEST
         leaked = _tmp_residue(base, per_test=per_test)
+        births = {} if per_test else _tmp_births(base, leaked, starts)
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
         # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
         if leaked:
-            report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
+            report = _tmp_residue_report(
+                base,
+                leaked,
+                per_test=per_test,
+                creators=creators,
+                elsewhere=elsewhere,
+                births=births,
+            )
             if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
                 raise AssertionError(report)
             warnings.warn(report, stacklevel=1)

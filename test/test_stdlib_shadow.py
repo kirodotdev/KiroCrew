@@ -32,6 +32,7 @@ breaks at an arbitrary later call.
 from __future__ import annotations
 
 import ast
+import importlib
 import os
 import re
 import shutil
@@ -41,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import make_dir_link
 from kiro_crew import __version__, stdlib_shadow, version_line
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
@@ -344,6 +346,7 @@ class TestEntryRefusal:
             raise AssertionError("cli imported despite a shadowed stdlib")
 
         monkeypatch.setattr(_bootstrap, "_import_cli", _must_not_import)
+        monkeypatch.setattr(_bootstrap, "reexec_in_utf8_mode", lambda: None)
         monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor"])
         with pytest.raises(SystemExit) as exc:
             _bootstrap.main()
@@ -351,6 +354,114 @@ class TestEntryRefusal:
         err = capsys.readouterr().err
         assert "json -> '/x/json/__init__.py'" in err
         assert "(PYTHONPATH)" in err
+
+
+@pytest.mark.parametrize(
+    ("foreign", "source", "named"),
+    [
+        ("kc_own_folder.py", "raise ImportError('another project')", True),
+        ("kc_own_folder.py", "def broken(:", True),
+        ("kc_own_folder.py", "", True),
+        ("kc_own_file/__init__.py", "", True),
+        ("kc_own_file.py", "", True),
+        # Homebrew's site-packages holds links: the folder to name is not where the file lives.
+        ("linked:kc_own_folder/__init__.py", "", True),
+        ("kc_own_folder.py", "raise ValueError('not about the version')", False),
+        ("kc_only_there.py", "raise ImportError('its own fault')", False),
+    ],
+)
+def test_a_crash_on_a_package_from_pythonpath_names_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, foreign: str, source: str, named: bool
+) -> None:
+    own, other = tmp_path / "own", tmp_path / "other"
+    (own / "kc_own_folder").mkdir(parents=True)
+    (own / "kc_own_file.py").touch()
+    other.mkdir()
+    linked, foreign = foreign.startswith("linked:"), foreign.removeprefix("linked:")
+    file = (tmp_path / "cellar" if linked else other) / foreign
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(source, encoding="utf-8")
+    if linked:
+        make_dir_link(other / file.parent.name, file.parent)
+    package = foreign.split("/")[0].removesuffix(".py")
+
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(stdlib_shadow, "find_shadowed_stdlib", lambda: [])
+    monkeypatch.setattr(stdlib_shadow, "_site_packages_entries", lambda: {str(own)})
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(_SRC), str(other))))
+    monkeypatch.syspath_prepend(str(other))
+    monkeypatch.setitem(sys.modules, package, None)  # so that the import below is undone
+    del sys.modules[package]
+    stdlib_shadow.refuse_if_stdlib_shadowed()
+    try:
+        importlib.import_module(package).ClientSession
+    except Exception:
+        sys.excepthook(*sys.exc_info())
+    err = capsys.readouterr().err
+    assert "Traceback" in err
+    assert err.count("PYTHONPATH points at") == named
+    assert (f"PYTHONPATH points at {ascii(str(other))}," in err) is named
+    assert ("Take that folder out of PYTHONPATH" in err) is named
+
+
+@pytest.mark.parametrize("source", ["def broken(:", "", "ClientSession = 1"])
+def test_a_copy_that_works_is_not_blamed_and_an_earlier_crash_hook_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, source: str
+) -> None:
+    own, works, broken = (tmp_path / name for name in ("own", "works", "broken"))
+    for folder in (own, works, broken):
+        folder.mkdir()
+    for name, folder, text in (("kc_works", works, ""), ("kc_broken", broken, source)):
+        (own / f"{name}.py").touch()
+        (folder / f"{name}.py").write_text(text, encoding="utf-8")
+        monkeypatch.syspath_prepend(str(folder))
+        monkeypatch.setitem(sys.modules, name, None)  # so that the import below is undone
+        del sys.modules[name]
+    reported: list[type[BaseException]] = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, exc, tb: reported.append(kind))
+    monkeypatch.setattr(stdlib_shadow, "find_shadowed_stdlib", lambda: [])
+    monkeypatch.setattr(stdlib_shadow, "_site_packages_entries", lambda: {str(own)})
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(works), str(broken))))
+    stdlib_shadow.refuse_if_stdlib_shadowed()
+    stdlib_shadow.refuse_if_stdlib_shadowed()
+    importlib.import_module("kc_works")
+    try:
+        importlib.import_module("kc_broken").ClientSession()
+    except Exception:
+        sys.excepthook(*sys.exc_info())
+    err = capsys.readouterr().err
+    assert len(reported) == 1
+    assert err.count("PYTHONPATH points at") == 1
+    assert f"PYTHONPATH points at {ascii(str(broken))}," in err
+
+
+@pytest.mark.parametrize(
+    ("user_site_enabled", "stderr_closed", "named"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+)
+def test_a_user_site_is_own_only_when_enabled_and_a_closed_stderr_gets_no_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+    user_site_enabled: bool,
+    stderr_closed: bool,
+    named: bool,
+) -> None:
+    own, user = tmp_path / "own", tmp_path / "user"
+    for folder in (own, user):
+        folder.mkdir()
+        (folder / "kc_own_file.py").touch()
+    monkeypatch.setattr(stdlib_shadow.site, "getsitepackages", lambda: [str(own)])
+    monkeypatch.setattr(stdlib_shadow.site, "getusersitepackages", lambda: str(user))
+    monkeypatch.setattr(stdlib_shadow.site, "ENABLE_USER_SITE", user_site_enabled)
+    monkeypatch.setenv("PYTHONPATH", str(user))
+    if stderr_closed:
+        monkeypatch.setattr(sys, "stderr", None)
+    crash = SyntaxError("broken", (str(user / "kc_own_file.py"), 1, 1, ""))
+    stdlib_shadow._crash_with_pythonpath(lambda *_: None, SyntaxError, crash, None)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert ("PYTHONPATH points at" in err) is named
 
 
 class TestDoctorRow:

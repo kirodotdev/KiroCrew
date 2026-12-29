@@ -75,6 +75,57 @@ async def offer_cards_for_refused_start(
     or no card shown), and the caller keeps *exc*.
     """
     from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectServersUnroutable
+    from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+    # A held opencode / MiMo folder whose project config would RUN code refuses the start
+    # (ProjectConfigConsentRequired, wrapped as AcpError). The project-config card is only
+    # built after a successful claim, so surface it HERE for the refused start -- without
+    # it the owner has no Turn on and the folder can never run. Then word the refusal so
+    # the chat says to turn it on and resend.
+    consent = (
+        exc if isinstance(exc, ProjectConfigConsentRequired) else getattr(exc, "__cause__", None)
+    )
+    if isinstance(consent, ProjectConfigConsentRequired) and exc is not consent:
+        from kiro_crew.agent_sdk.project_config_gate import folder_hold
+        from kiro_crew.dashboard.harness_project_config_notice import _surface_for_folder
+
+        try:
+            await _surface_for_folder(state, slot, consent.work_dir, consent.backend)
+        except Exception:  # noqa: BLE001 - a card offer never fails the turn
+            logger.debug("could not surface the held project-config card", exc_info=True)
+        hold = None
+        try:
+            hold = await asyncio.to_thread(folder_hold, consent.work_dir, consent.backend)
+        except Exception:  # noqa: BLE001 - a card offer never fails the turn
+            logger.debug("could not read the held folder for the refusal wording", exc_info=True)
+        blocked = hold.blocked if hold is not None else ""
+        # Word the refusal from the HOLD, not from whether a card was surfaced THIS time: a
+        # repeat send dedups the card (it is already in the chat) but the Turn on is still
+        # there, so the right fix is still to click it. A folder that cannot be vouched for
+        # says WHY it cannot run instead of "turn it on"; a folder with no hold at all
+        # (nothing to show, e.g. too deep to check) gets the start-nearer wording.
+        if blocked:
+            msg = (
+                f"This folder's project config cannot be turned on: {blocked}. Fix it, then "
+                "start a new chat in this folder."
+            )
+        elif hold is not None:
+            msg = (
+                "This folder's project config includes plugins or tools that would run, so the "
+                "session is off. Turn it on from the project-config card above, then send your "
+                "message again."
+            )
+        else:
+            msg = (
+                "This folder's project config is off and cannot be shown here (the folder may "
+                "be too deep below the repo root). Start the chat nearer the repo root."
+            )
+        # Reuse the wrapping error's own class (client_start raises an AcpError FROM the
+        # refusal) so this dashboard module keeps the reason without importing the ACP
+        # layer (agent-sdk boundary): the error is surfaced to a chat audience, so it is
+        # user-worded and not transient.
+        factory: Any = type(exc)
+        return factory(msg, transient=False, user_worded=True)
 
     if not isinstance(exc, ClaudeHeldProjectServersUnroutable) or not exc.folder:
         return None

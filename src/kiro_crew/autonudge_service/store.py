@@ -38,7 +38,7 @@ from kiro_crew import autonudge_stop_log, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.autonudge_service.model import AutoNudgeStoreUnvetted, NudgeLoop
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
-from kiro_crew.monitoring.models import monitor_state_to_dict
+from kiro_crew.monitoring.models import monitor_state_from_dict, monitor_state_to_dict
 from kiro_crew.owner_only_files import (
     ensure_directory,
     owner_only_opener_for,
@@ -53,10 +53,14 @@ _NUDGES_FILE = "autonudge.json"
 # A build predating the ``quarantined`` key writes only ``autonudge.json``, so an
 # embedded copy dies with its next wholesale write; a sidecar it never opens survives.
 _QUARANTINE_FILE = "autonudge.quarantine.json"
-# The digest of every row the gateway committed, under ``.vault/``: the store itself is
-# agent-writable, and a sandboxed process can neither read nor write this directory.
+# The digest of every row the gateway committed, and its last committed copy of each loop's
+# row (the seal ``row_seal`` restores a changed row from), under ``.vault/``: the store itself
+# is agent-writable, and a sandboxed process can neither read nor write this directory.
 _ROW_DIGESTS_FILE = "autonudge-row-digests.json"
 _STORE_VERSION = 1
+# How long each rename of a save (sidecar, digest record, store) waits out a Windows handle
+# on either path. The default retry gives up after about 0.45 s and refuses the save.
+_REPLACE_BUDGET_SECONDS = 2.0
 
 
 def row_digest(row: Any) -> str:
@@ -77,6 +81,35 @@ def _quarantine_row_key(row: dict) -> str:
     which a failed main-store replacement then loses permanently.
     """
     return json.dumps(row, sort_keys=True, default=repr)
+
+
+def _monitor_reads(row: dict) -> bool:
+    """Whether *row* has no monitor, or one this build parses."""
+    if "monitor" not in row:
+        return True
+    try:
+        monitor_state_from_dict(row["monitor"])
+    except Exception:
+        return False
+    return True
+
+
+def _seals_of(rows: list) -> dict[str, dict]:
+    """Each row with a string id, by its digest: the copies a record seals.
+
+    A row whose monitor does not parse is kept on disk for repair but never sealed:
+    restoring it would undo the owner's repair.
+    """
+    return {
+        row_digest(row): row
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and _monitor_reads(row)
+    }
+
+
+# What ``_read_record`` returns for a record that is not there: a present ``null`` is a
+# malformed record, which verifies nothing, never a missing one, which adopts.
+_NO_RECORD = object()
 
 
 def _rows_or_empty(value: Any) -> list:
@@ -219,8 +252,8 @@ class LoopStore:
         from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
         # Atomic write (temp file in the same dir, fsync, replace) so readers never see
-        # a partial file. replace_with_retry covers Windows PermissionError while an
-        # indexer / AV holds the temp file. Blocking: async callers use an executor.
+        # a partial file. replace_with_retry waits _REPLACE_BUDGET_SECONDS while a
+        # Windows indexer / AV holds the temp file. Blocking: async callers use an executor.
         # Refuse rather than report success: callers roll back on any exception, and a
         # false success confirms a row that vanishes on restart.
         if self.load_refused:
@@ -235,6 +268,10 @@ class LoopStore:
         # Digested from the text this write commits, read back as ``_load`` will read it.
         rows = _rows_or_empty(json.loads(text).get("loops"))
         digests = frozenset(row_digest(row) for row in rows)
+        # A row the loader could not parse is kept on disk but never sealed: restoring
+        # it would keep an owner's repair of that row from loading.
+        unparsed = {row_digest(row) for row in self.unparsed_rows}
+        seals = {d: r for d, r in _seals_of(rows).items() if d not in unparsed}
         fd, tmp_path = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -249,8 +286,11 @@ class LoopStore:
                 # verifies either store. A record that cannot be written refuses the save:
                 # a committed row without a digest would load stopped at the next start.
                 superset = (self.read_row_digests() or frozenset()) | digests
-                self._write_row_digests(superset)
-                seams.replace_with_retry(tmp_path, self.path)
+                # Old and new copies side by side, like the digests: a loop with two
+                # recorded copies is not restored, since which one committed is unknown.
+                sealed_superset = {**self.read_row_seals(), **seals}
+                self._write_row_digests(superset, sealed_superset)
+                seams.replace_with_retry(tmp_path, self.path, budget_s=_REPLACE_BUDGET_SECONDS)
                 self._commits += 1
                 commit = self._commits
                 self._record_stops_committed(payload)
@@ -284,8 +324,10 @@ class LoopStore:
         # Non-fatal too: a record left a superset still verifies every committed row.
         try:
             with self.commit_lock:
-                if commit == self._commits and superset != digests:
-                    self._write_row_digests(digests)
+                if commit == self._commits and (
+                    superset != digests or sealed_superset.keys() != seals.keys()
+                ):
+                    self._write_row_digests(digests, seals)
         except Exception:
             logger.warning(
                 "autonudge: could not compact the row digest record after a committed "
@@ -293,23 +335,29 @@ class LoopStore:
                 exc_info=True,
             )
 
-    def read_row_digests(self) -> frozenset[str] | None:
-        """The digests of the rows the gateway committed, or ``None`` with no record yet.
-
-        An unreadable or malformed record reads as EMPTY, never as absent: absent adopts
-        the store's rows, and that must not be reachable by damaging the record.
-        """
+    def _read_record(self) -> Any:
+        """The digest record as JSON reads it, ``_NO_RECORD`` when absent, ``{}`` unreadable."""
         try:
-            raw = json.loads(read_bytes_with_retry(self.row_digests_path).decode("utf-8"))
+            return json.loads(read_bytes_with_retry(self.row_digests_path).decode("utf-8"))
         except FileNotFoundError:
-            return None
+            return _NO_RECORD
         except (OSError, ValueError):
             logger.warning(
                 "autonudge: the row digest record at %s is unreadable; no stored row verifies",
                 self.row_digests_path,
                 exc_info=True,
             )
-            return frozenset()
+            return {}
+
+    def read_row_digests(self) -> frozenset[str] | None:
+        """The digests of the rows the gateway committed, or ``None`` with no record yet.
+
+        An unreadable or malformed record reads as EMPTY, never as absent: absent adopts
+        the store's rows, and that must not be reachable by damaging the record.
+        """
+        raw = self._read_record()
+        if raw is _NO_RECORD:
+            return None
         digests = raw.get("digests") if isinstance(raw, dict) else None
         if not isinstance(digests, list) or not all(isinstance(d, str) for d in digests):
             logger.warning(
@@ -319,6 +367,49 @@ class LoopStore:
             return frozenset()
         return frozenset(digests)
 
+    def read_row_seals(self) -> dict[str, dict]:
+        """The rows the gateway committed, by digest; empty with none readable.
+
+        A record from a build before the seal, or one an older build rewrote, has none, so
+        a changed row then loads stopped as it did before.
+        """
+        raw = self._read_record()
+        rows = raw.get("rows") if isinstance(raw, dict) else None
+        if not isinstance(rows, dict):
+            return {}
+        return {
+            digest: row
+            for digest, row in rows.items()
+            if isinstance(row, dict)
+            and isinstance(row.get("id"), str)
+            and row_digest(row) == digest
+        }
+
+    def seal_verified_rows(self, rows: list) -> None:
+        """Seal *rows*, which the last load verified and parsed, beside the seals kept.
+
+        A start whose record has no copy of them (no record yet, or one a build before
+        the seal wrote) takes them, so a row an older build later rewrites already has a
+        copy to restore. Re-read under the commit lock, and only a row the record still
+        verifies is added, so a save that landed since keeps its own digests and copies.
+        A record that cannot be written is left as it is; the next save writes it.
+        """
+        try:
+            with self.commit_lock:
+                recorded = self.read_row_digests()
+                if not recorded:
+                    return
+                seals = self.read_row_seals()
+                added = {d: r for d, r in _seals_of(rows).items() if d in recorded}
+                if added.keys() - seals.keys():
+                    self._write_row_digests(recorded, {**seals, **added})
+        except OSError:
+            logger.warning(
+                "autonudge: could not seal the store's rows at %s; the next save retries",
+                self.row_digests_path,
+                exc_info=True,
+            )
+
     def adopt_row_digests(self, rows: list) -> frozenset[str]:
         """Record *rows* as committed: the first load on a build that keeps the record.
 
@@ -326,7 +417,8 @@ class LoopStore:
         """
         digests = frozenset(row_digest(row) for row in rows)
         try:
-            self._write_row_digests(digests)
+            # No copies yet: the load seals the rows it parses (``seal_verified_rows``).
+            self._write_row_digests(digests, {})
         except OSError:
             logger.warning(
                 "autonudge: could not record the store's rows at %s; the next save retries",
@@ -335,11 +427,11 @@ class LoopStore:
             )
         return digests
 
-    def _write_row_digests(self, digests: frozenset[str]) -> None:
-        """Atomically replace the digest record; raise if it is not in place."""
+    def _write_row_digests(self, digests: frozenset[str], seals: Mapping[str, dict]) -> None:
+        """Atomically replace the digest record and its seals; raise if it is not in place."""
         from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-        payload = {"version": _STORE_VERSION, "digests": sorted(digests)}
+        payload = {"version": _STORE_VERSION, "digests": sorted(digests), "rows": dict(seals)}
         ensure_directory(self.row_digests_path.parent)
         fd, tmp_path = tempfile.mkstemp(dir=self.row_digests_path.parent, suffix=".tmp")
         try:
@@ -347,7 +439,9 @@ class LoopStore:
                 json.dump(payload, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
-            seams.replace_with_retry(tmp_path, self.row_digests_path)
+            seams.replace_with_retry(
+                tmp_path, self.row_digests_path, budget_s=_REPLACE_BUDGET_SECONDS
+            )
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
@@ -432,10 +526,12 @@ class LoopStore:
         re-fire past its cycle cap after a restart.
         """
         try:
-            raw = json.loads(self.quarantine_path.read_text(encoding="utf-8"))
+            # Copied inside the try: a sidecar nested deeper than ``deepcopy`` follows still
+            # parses, and the copy ``_load`` takes of each row would raise out of ``start()``.
+            raw = deepcopy(json.loads(self.quarantine_path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return []
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # RecursionError: nested too deep
             logger.warning(
                 "autonudge: quarantine sidecar at %s is unreadable; refusing writes so "
                 "it is not replaced or unlinked before it can be recovered",
@@ -580,11 +676,13 @@ class LoopStore:
             raw = self.quarantine_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
-        except OSError:
+        # A byte that is not UTF-8 is unreadable too: raising here, inside the move-aside's
+        # revalidation at startup, ends the process with the sidecar still at its name.
+        except (OSError, UnicodeDecodeError):
             return None
         try:
-            data = json.loads(raw)
-        except ValueError:
+            data = deepcopy(json.loads(raw))  # too deep to copy is unreadable, as at the first read
+        except (ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None
@@ -714,7 +812,9 @@ class LoopStore:
                 json.dump(payload, fh, indent=2)
                 fh.flush()
                 os.fsync(fh.fileno())
-            seams.replace_with_retry(tmp_path, self.quarantine_path)
+            seams.replace_with_retry(
+                tmp_path, self.quarantine_path, budget_s=_REPLACE_BUDGET_SECONDS
+            )
             # Fsyncing the bytes leaves the RENAME unflushed, so a crash could drop
             # these rows from the only place still holding them.
             seams.fsync_dir(self.quarantine_path.parent)

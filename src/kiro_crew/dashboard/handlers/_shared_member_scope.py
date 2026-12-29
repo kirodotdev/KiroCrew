@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Mapping, NamedTuple
+from typing import TYPE_CHECKING, Any, Mapping, NamedTuple
 
 from aiohttp import web
 
@@ -25,8 +25,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.dashboard.handlers._shared")
 
 
-async def _audit_private_memory_denial(operation: str, error: str) -> None:
-    """Record a denial without changing it or initializing SEL on the event loop."""
+async def _audit_member_scope_decision(
+    operation: str, outcome: str, error: str, resources: str = ""
+) -> None:
+    """Record one member-scope decision without changing it or initializing SEL on the loop.
+
+    *resources* names what was decided, for example ``session=<key> job_id=<id>``.
+    It is written only when given, so a caller that names nothing writes the same
+    row as before.
+    """
+
+    # Only a caller that names what was decided adds the field.
+    named: dict[str, Any] = {"resources": resources} if resources else {}
 
     def _write() -> None:
         from kiro_crew.sel import sel as _sel
@@ -34,15 +44,21 @@ async def _audit_private_memory_denial(operation: str, error: str) -> None:
         _sel().log_api_access(
             caller="internal",
             operation=operation,
-            outcome="denied",
+            outcome=outcome,
             source="member_memory",
             error=error,
+            **named,
         )
 
     try:
         await asyncio.to_thread(_write)
     except Exception:
-        logger.debug("SEL audit for denied member operation %s failed", operation, exc_info=True)
+        logger.debug("SEL audit for member operation %s failed", operation, exc_info=True)
+
+
+async def _audit_private_memory_denial(operation: str, error: str, resources: str = "") -> None:
+    """Record a member-scope denial (see :func:`_audit_member_scope_decision`)."""
+    await _audit_member_scope_decision(operation, "denied", error, resources)
 
 
 class MemberScope(NamedTuple):

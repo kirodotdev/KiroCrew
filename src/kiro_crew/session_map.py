@@ -8,6 +8,7 @@ generic ChannelLink mirror map) for bidirectional sync.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os  # noqa: F401
 import threading
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from kiro_crew import session_map_links as _links
 from kiro_crew import session_map_selection as _selection
+from kiro_crew import session_map_sids as _sids
 from kiro_crew import session_map_store as _store
 from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
@@ -134,11 +136,24 @@ MIRROR_OPT_OUT_FLAG = "mirror_opt_out"
 #: it is consumed, by the first cold start that honours it.
 SUPPRESS_REPLAY_FLAG = "suppress_replay"
 
+#: Set on a conversation whose session started from a reset that replayed nothing:
+#: its transcript still holds the rows the reset dropped, so background compaction
+#: must not summarize them back in. Persisted so a gateway restart and a native
+#: resume keep it; cleared by the next cold start that replays the transcript.
+BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
+
 #: The on-disk copy of a session's post-compaction re-injection flag: a restart
 #: drops the in-memory flag, and the resume that follows still owes the context
 #: the compaction took. Cleared once the turn that consumed it lands, and when a
 #: claim starts fresh.
 COMPACTED_FLAG = "compacted_since_reinjection"
+
+#: A context-cap trim made while the chat was idle still owes its seed to the next
+#: cold start (``dashboard/chat_turn/context_cap.py``), which a restart can come
+#: before. Written before the trim's teardown clears the session, so a restart keeps
+#: it; cleared once a turn's provider keeps the seed, or a reset that replays nothing
+#: drops it.
+CONTEXT_CAP_SEED_FLAG = "context_cap_seed_owed"
 
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
@@ -527,7 +542,16 @@ class SessionMap:
        inbound Slack reply — behind its most expensive write. What that costs is
        a rule for the WRITERS: a structure a lock-free reader looks at is
        replaced by rebinding a finished copy, never cleared and refilled in
-       place (see :meth:`_rebuild_thread_index`).
+       place (see :meth:`_rebuild_thread_index`). The binding reads
+       ``get_mirror_link`` and ``get_slack_link`` are lock-free too, because the
+       containment probe runs them on the event loop for every queued delivery:
+       each reads one copy of a row, and the writers change those rows in an
+       order that never shows half of one binding and half of another (see
+       ``session_map_links._mirror_row`` and ``get_slack_link``). A lock-free
+       read, on any thread, can land in the middle of a ``batched_save`` and see
+       a state the batch passes through (one key changed and another not yet, or
+       a row cleared before it is set again); a caller that needs a batch's keys
+       as one state holds :data:`_MAP_LOCK` itself.
 
        Because a caller can now WAIT, what may be held under the lock is
        bounded: **no guarded method reads or parses the map file.** The longest
@@ -770,6 +794,28 @@ class SessionMap:
         """
         return self._resolve_alias(key)[1] is not None
 
+    def has_sid(self, key: str) -> bool:
+        """Read-only, in-memory probe: does *key*'s entry hold a ``sid``?
+
+        Unlike :meth:`has_hint`, an entry alone does not count, and unlike
+        :meth:`mapped_sid`, a ``discarded_sid`` does not either: a discarded
+        conversation keeps its entry and names the dropped id. No disk and no
+        prune, so it is safe inside a lock hold on the event loop.
+        """
+        entry = self._resolve_alias(key)[1]
+        return bool(entry and entry.get("sid"))
+
+    def may_resume(self, key: str) -> bool:
+        """Read-only, in-memory: is there a ``sid`` for *key* that :meth:`get` may resume?
+
+        :meth:`get` without its look at the transcript files and without its prune, so it
+        is safe on the event loop and can say yes where :meth:`get` then says no. A sid
+        that never landed its history (:data:`UNLANDED_SID_FIELD`) is a no.
+        """
+        entry = self._resolve_alias(key)[1] or {}
+        sid = entry.get("sid")
+        return bool(sid) and entry.get(UNLANDED_SID_FIELD) != sid
+
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
 
@@ -946,6 +992,7 @@ class SessionMap:
                 existing.pop(UNLANDED_SID_FIELD, None)
             if existing.get(HEAD_SID_FIELD) not in (None, sid):
                 existing.pop(HEAD_SID_FIELD, None)
+            _sids.note_replaced_sid(existing, sid)
             existing["sid"] = sid
             existing.pop(NATIVE_FORK_FIELD, None)
             if provider:
@@ -1124,6 +1171,36 @@ class SessionMap:
             return False, current_sid if isinstance(current_sid, str) else ""
         self._remove_entry(key, reason=UNBIND_REASON_ENTRY_DELETED)
         return True, expected_sid
+
+    def pointer_snapshot(self, key: str) -> dict | None:
+        """Copy *key*'s resume pointer for :meth:`restore_cleared_sid`, or None."""
+        entry = self._data.get(canonical_key(key))
+        if not entry or not (entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None):
+            return None
+        fields = ("sid", "discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD)
+        return copy.deepcopy({field: entry[field] for field in fields if field in entry})
+
+    @_guarded
+    def restore_cleared_sid(self, key: str, snapshot: dict) -> bool:
+        """Put back a pointer :func:`_stash_and_clear_sid` dropped, if nothing replaced it.
+
+        For a caller whose discard turned out to have no successor (an edit whose
+        save was refused after the native conversation was torn down). Writes only
+        while the entry still holds exactly that clear -- no ``sid``, no fork, and
+        ``discarded_sid`` naming the snapshot's -- so a sid a later start mapped is
+        never overwritten. Returns whether it was restored; the caller flushes.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry or entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None:
+            return False
+        if snapshot.get("sid") and entry.get("discarded_sid") != snapshot["sid"]:
+            return False
+        for field in ("discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD):
+            entry.pop(field, None)
+        entry.update(copy.deepcopy(snapshot))
+        entry.setdefault("sid", "")
+        self._save()
+        return True
 
     @_guarded
     def delete(self, key: str, *, reason: str = UNBIND_REASON_ENTRY_DELETED) -> None:
@@ -1539,6 +1616,7 @@ class SessionMap:
     drop_slack_link_claim = _links.drop_slack_link_claim
     _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
@@ -1561,6 +1639,7 @@ class SessionMap:
     is_mirror_paused = _links.is_mirror_paused
     get_link = _links.get_link
     set_link = _links.set_link
+    sids_by_key = _sids.sids_by_key  # every key's earlier ids too: ``session_map_sids``
 
     # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
     app_owner = _selection.app_owner
@@ -1579,6 +1658,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.session_map_store",
     "kiro_crew.session_map_links",
     "kiro_crew.session_map_selection",
+    "kiro_crew.session_map_sids",
 )
 
 

@@ -579,7 +579,6 @@ class TestChatSlot:
         url = "https://github.com/acme/widgets/pull/12"
         slot.append("assistant", url)
         slot._pr_source_links()
-        # Simulate a pre-upgrade cache entry.
         key, links = slot._source_links_cache
         slot._source_links_cache = (key, [{"provider": "github", "number": 12, "url": url}])
 
@@ -773,8 +772,14 @@ class TestSlotsGetWarmsGitLabAllowlist:
 
         monkeypatch.setattr(sp, "ensure_gitlab_hosts_loaded", fake_ensure)
         monkeypatch.setattr(sp, "schedule_check_refresh", lambda *a, **k: [])
+        monkeypatch.setattr(sp, "schedule_visibility_refresh", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.source_providers.chip_refresh.schedule_tiered_check_refresh",
+            lambda *a, **k: None,
+        )
 
         state = MagicMock()
+        state.owner_id = ""
         slot = _ChatSlot("s1")
         slot.append("assistant", f"Opened {url}", ts="t1")
 
@@ -787,7 +792,7 @@ class TestSlotsGetWarmsGitLabAllowlist:
         @web.middleware
         async def dashboard_auth_marker(request, handler):
             request["app"] = ""
-            request["user"] = ""
+            request["user"] = "local-app"  # the owner, with no owner id configured
             return await handler(request)
 
         app = web.Application(middlewares=[dashboard_auth_marker])

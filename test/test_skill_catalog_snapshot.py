@@ -200,10 +200,22 @@ class _Harness:
         return attempts
 
     def expire(self, loader: SkillsLoader, scope: str = "") -> None:
-        """Push *scope*'s in-memory deadline into the past, as the TTL would."""
+        """Push *scope*'s in-memory deadline into the past, as the TTL would.
+
+        The TTL has then passed for the walk that produced the list too, so no
+        loader's revalidation reuses that walk (``shared_walk.claim``). The walk is
+        awaited first: a build wakes its callers before it marks its walk done, and
+        a claim joins a walk that is not done whatever its age.
+        """
         with loader._catalog_lock:
             _deadline, rows = loader._iter_cache[scope]
             loader._iter_cache[scope] = (time.monotonic() - 1.0, rows)
+        # ``getattr``: prove.py also runs this file against a base with no shared walks.
+        shared = getattr(catalog_module, "shared_walk", None)
+        walk = shared._SHARED_WALKS.get(loader._catalog_scope_id(scope)) if shared else None
+        if walk is not None:
+            assert walk.done.wait(_WAIT), "the walk being expired never finished"
+            walk.started -= skills_module._ITER_CACHE_TTL_SECS + 1.0
 
     def settle(self) -> None:
         for event in self._gates:

@@ -12,16 +12,29 @@ The Amazon companion subclasses or replaces these in its composition root.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
         CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -141,6 +154,15 @@ class DefaultGatewayLifecycleProvider:
     def restart_launcher(self) -> str | None:
         return None
 
+    def overnight_target(self) -> str:
+        return ""
+
+    def overnight_supported(self) -> bool:
+        return False
+
+    def overnight_busy(self) -> str:
+        return ""
+
 
 class DefaultAgentRuntime:
     """Today's managed MCP servers + first-run setup; no repository is worked in place."""
@@ -170,6 +192,18 @@ class DefaultAgentRuntime:
     def works_in_place(self, repo: str) -> bool:
         # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
         return False
+
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        # WIRED: ``crewmate_worktree.ensure``. A Bot's workers share its one worktree.
+        return None
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree.ensure``, after ``git worktree add``.
+        return None
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree``, after each ``git worktree remove``.
+        return None
 
 
 class DefaultAgentExecutableResolver:
@@ -366,6 +400,9 @@ class DefaultMcpToolingProvider:
     def extra_skills(self) -> List[Path]:
         return []
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        return []
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         return []
 
@@ -378,7 +415,18 @@ class DefaultMcpToolingProvider:
     def launch_token_normalizer(self, token: str) -> str:
         return token
 
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        return {}
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        return ()
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
 
@@ -481,17 +529,25 @@ class DefaultCapabilityManager:
 class DefaultExternalAccessPolicy:
     """Admits every external service — today's open-source behaviour.
 
-    The public build queries skills.sh and the official MCP registry and offers
+    The public build queries skills.sh and the built-in MCP sources and offers
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
+
+    The one exception is cloud deployment on native Windows, where the deploy
+    scripts need bash. Deploy, pending confirm and verify already answered 400
+    there with a "use WSL" message, so admitting it would advertise a deploy page
+    and a Publish destination that always fail. Withholding it makes
+    ``_cloud_gated`` answer 403 ``cloud_deployment_denied`` on those routes and on
+    the deploy config save and profile add, edit and delete routes, which had no
+    Windows check. Recall, destroy and teardown stay ungated.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
         return True
 
     def admits_cloud_deployment(self, target: str) -> bool:
-        return True
+        return os.name != "nt"
 
 
 class DefaultAppRegistryPolicy:
@@ -700,6 +756,20 @@ class DefaultDashboardContributor:
         return text
 
 
+class DefaultFrontVerifier:
+    """Verifies nothing: ``signed`` mode on the trusted-front port admits no caller.
+
+    No header is declared and ``verify`` names nobody, so a ``safe_context_call``
+    fallback that degrades to the same answers cannot open the port.
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        return ()
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> None:
+        return None
+
+
 class DefaultJailProvider:
     """No jail — the public edition never re-execs into a process isolation jail."""
 
@@ -738,6 +808,55 @@ BUILTIN_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=BUILTIN_PROVISIONER_ID,
     label="AWS EC2 in your own account",
     posix_only=True,
+    # Run Command and Session Manager port forwards (``cloud/ec2_pod_transport.py``).
+    pod_transport=("run", "forward"),
+    billed_to_owner=True,
+    short_label="EC2",
+    billing=("instance",),
+    # ``cloud/sizes.py``'s tiers, held equal by a test (this module stays off the cloud
+    # import graph).
+    size_shapes=(
+        ("light", "t4g.xlarge", 4, 16),
+        ("balanced", "m7g.2xlarge", 8, 32),
+        ("power", "m7g.4xlarge", 16, 64),
+        ("light-x86", "t3.xlarge", 4, 16),
+        ("balanced-x86", "m7i.2xlarge", 8, 32),
+        ("power-x86", "m7i.4xlarge", 16, 64),
+    ),
+)
+
+#: The id a launch request names as ``provider_id`` for the Lightsail lane.
+LIGHTSAIL_PROVISIONER_ID = "aws_lightsail"
+
+#: The Lightsail lane (``cloud/lightsail_engine.py``): an app's pod host on a Lightsail
+#: instance in the owner's account, reached over Systems Manager as a hybrid-activated node;
+#: its public ports are closed as soon as Lightsail allows it after the create. Always listed; a launch whose account lacks the node role is
+#: refused at preflight with the command that prints it. ``kind`` equals the id and no
+#: Set-up renderer claims it, so the owner's Set-up tab skips it: the lane is for apps
+#: (``ctx.hosts``), and an owner's own launch on it is refused.
+LIGHTSAIL_REMOTE_PROVISIONER = RemoteProvisioner(
+    id=LIGHTSAIL_PROVISIONER_ID,
+    kind=LIGHTSAIL_PROVISIONER_ID,
+    label="Amazon Lightsail in your own account",
+    posix_only=True,
+    step_labels=(("provision", "Create the Lightsail host"), ("connect", "Check the host")),
+    pod_transport=("run", "forward"),
+    billed_to_owner=True,
+    short_label="Lightsail",
+    # The bundle by the hour, and every Run Command and session on a hybrid node.
+    billing=("instance", "run_command", "session"),
+    # ``cloud/lightsail_sizes.py``'s map, held equal by a test: Lightsail is x86_64 only,
+    # so a tier's two keys launch one bundle, and an app is offered it once.
+    size_shapes=(
+        ("light", "xlarge_3_0", 4, 16),
+        ("light-x86", "xlarge_3_0", 4, 16),
+        ("balanced", "2xlarge_3_0", 8, 32),
+        ("balanced-x86", "2xlarge_3_0", 8, 32),
+        ("power", "4xlarge_3_0", 16, 64),
+        ("power-x86", "4xlarge_3_0", 16, 64),
+    ),
+    # ``LightsailPodTransport.STEADY_KEEP_SECS``, held equal by a test.
+    status_cache_secs=600.0,
 )
 
 #: The id a launch request names as ``provider_id`` for the Fargate lane.
@@ -751,6 +870,8 @@ FARGATE_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=FARGATE_PROVISIONER_ID,
     label="AWS Fargate in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="Fargate",
 )
 
 #: The id a launch request names as ``provider_id`` for the Lambda MicroVM lane.
@@ -783,6 +904,8 @@ MICROVM_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=MICROVM_PROVISIONER_ID,
     label="AWS Lambda MicroVM in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="MicroVM",
     step_labels=(
         ("preflight", "Check the region and this lane's configuration"),
         ("provision", "Run the MicroVM and wait for the crew to enroll"),
@@ -811,6 +934,13 @@ class DefaultAcceptanceCheckProvider:
     def run_acceptance_check(self, check: str, ref: str) -> int:
         print(f"no installed edition provides the acceptance check {check!r}", file=sys.stderr)
         return 2
+
+
+class DefaultRemoteSignInProvider:
+    """No edition sign-in: the gateway presents no bearer to a remote MCP server."""
+
+    def provider_for(self, url: str) -> None:
+        return None
 
 
 class DefaultBrowserCredentialProvider:
@@ -860,6 +990,13 @@ class DefaultSpeechProviderRegistry:
         return None
 
 
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
+
+
 class DefaultCloudInstancePolicyProvider:
     """Nothing added: an EC2 crew's role carries Session Manager's policy only."""
 
@@ -902,7 +1039,7 @@ class DefaultRemoteProvisionerProvider:
     """
 
     def provisioners(self) -> List[RemoteProvisioner]:
-        rows = [BUILTIN_REMOTE_PROVISIONER]
+        rows = [BUILTIN_REMOTE_PROVISIONER, LIGHTSAIL_REMOTE_PROVISIONER]
         config = self._fargate_config()
         if config is not None:
             # The row carries the resolved credential recipient, so the operator READS it
@@ -947,6 +1084,12 @@ class DefaultRemoteProvisionerProvider:
             # ``cloud.json`` chooses what receives a credential. A value passed for it
             # is ignored rather than refused, so a caller may confirm uniformly.
             return RealLaunchEngine()
+        if provisioner_id == LIGHTSAIL_PROVISIONER_ID:
+            # Deferred for the circular import the built-in lane's branch names. Nothing in
+            # ``cloud.json`` chooses what its credential reaches, so no recipient is read.
+            from kiro_crew.cloud.lightsail_engine import LightsailLaunchEngine
+
+            return LightsailLaunchEngine()
         if provisioner_id == MICROVM_PROVISIONER_ID:
             return self._microvm_engine(confirmed_recipient=confirmed_recipient)
         if provisioner_id != FARGATE_PROVISIONER_ID:

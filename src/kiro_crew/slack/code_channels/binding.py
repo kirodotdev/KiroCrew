@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -46,8 +47,17 @@ logger = logging.getLogger(__name__)
 
 
 def live_config(orch: Any | None = None) -> Any | None:
-    """The gateway's live config (reload-aware), or None when it cannot be read."""
+    """The gateway's live config (reload-aware), or None when it cannot be read.
+
+    What ``slack.handler.slack_cfg`` answers. Before the Slack handler is loaded no
+    orchestrator has given it a config, so its other sources are read here without it.
+    """
     try:
+        if "kiro_crew.slack.handler" not in sys.modules:
+            from kiro_crew.config import KiroCrewConfig, live
+
+            cfg = getattr(orch, "_cfg", None)
+            return cfg if cfg is not None else live.snapshot() or KiroCrewConfig.load()
         from kiro_crew.slack.handler import slack_cfg
 
         return slack_cfg(orch)
@@ -340,7 +350,12 @@ async def create_bound_session(
                 ""
                 if agent_kind == "template"
                 else await pin_private_agent_store(
-                    state, key, agent, cfg, memory_mode=slot.memory_mode
+                    state,
+                    key,
+                    agent,
+                    cfg,
+                    memory_mode=slot.memory_mode,
+                    created_at=slot.created_at_for_new_record,
                 )
             )
             chosen = await asyncio.to_thread(
@@ -353,7 +368,12 @@ async def create_bound_session(
             )
             slot.agent_kind = chosen.selection_kind
             await _record_explicit_agent_selection(
-                key, slot.agent, chosen, config=cfg, memory_mode=slot.memory_mode
+                key,
+                slot.agent,
+                chosen,
+                config=cfg,
+                memory_mode=slot.memory_mode,
+                created_at=slot.created_at_for_new_record,
             )
             slot.memory_store = assigned_store or bindings.memory_store_name
             _sync_dashboard_slots(state)

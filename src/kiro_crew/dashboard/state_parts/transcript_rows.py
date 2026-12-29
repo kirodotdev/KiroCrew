@@ -12,7 +12,12 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.system_notices import is_harness_advisory_row, is_system_notice
+from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
+    is_harness_advisory_row,
+    is_system_notice,
+    newest_first_past_file_changes_row,
+)
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -232,7 +237,9 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     # it further without re-checking that meta is still absent.
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
-        payload["meta"] = {**(payload.get("meta") or {}), **direct_meta}
+        from kiro_crew.dashboard.crew_tool_data import without_tool_data
+
+        payload["meta"] = {**(payload.get("meta") or {}), **without_tool_data(direct_meta)}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -333,6 +340,10 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "automation_notice",
         "workflow",
         "heartbeat",
+        "subagent_health",
+        "terminal_run",
+        "approval_answered",
+        "webhook",
     }
 )
 
@@ -406,6 +417,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
     same refused model, so the card offers the model picker instead.
 
+    A sub-agent card under the assistant role is looked through. After a restart
+    the cards of the runs it cut land below the parent turn's interruption row, and
+    a card read as the reply would leave the chat with no resume and no Resume.
+
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
     control (the ``continuable && interrupted`` composition in
@@ -475,6 +490,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             ):
                 saw_compaction_result = True
             continue
+        if is_gateway_subagent_card(m):
+            continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
         if role == "subagent":
@@ -518,6 +535,39 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
+    """True when *messages*, a slot's window, hold a real turn to continue FROM.
+
+    The conversation's floor qualifies: a user or assistant row with content
+    (a system notice such as a compaction notice is scaffolding), or a heartbeat
+    prompt's ``inject`` row, which delivered to an unused chat is the only
+    request there. Rows are walked with the same skip rules as
+    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+
+    With *older_rows* (rows older than the window are on disk), a ``tool`` row
+    qualifies too: a long turn pushes its own opener and reply out of the window
+    and leaves its tool rows here. An error row or notices alone are no turn of
+    their own and never qualify.
+    """
+    saw_tool = False
+    for m in messages:
+        role = m.get("role")
+        meta = m.get("meta")
+        if is_system_notice(role, meta):
+            continue
+        if role in ("user", "assistant") and m.get("content"):
+            return True
+        if (
+            role == "inject"
+            and m.get("content")
+            and isinstance(meta, dict)
+            and meta.get("injectKind") == "heartbeat"
+        ):
+            return True
+        saw_tool = saw_tool or role == "tool"
+    return older_rows and saw_tool
+
+
 #: How long an interrupted turn stays on offer to the bulk Resume: a week, the
 #: same window an ``[OPTIONS:]`` ending keeps its session in Waiting. A
 #: transcript is restored with its tail on every boot, so a turn cut short once
@@ -557,13 +607,15 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
     session's row names the sign-in first, as the composer's hint does.
     ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
     """
-    for m in reversed(messages):
+    for m in newest_first_past_file_changes_row(messages):
         role = m.get("role")
         meta = m.get("meta")
         if not isinstance(meta, dict):
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

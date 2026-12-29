@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         _refuse_unrecorded,
         _sha,
         _tail,
+        _tool_argv,
         _top,
         _unlink,
         _write_git_file,
@@ -115,7 +116,10 @@ def _index_entries():
     ``--full-name``: without it ls-files names entries relative to this
     directory, and a lookup by top-relative path would miss from a subdirectory.
     """
-    out = _ask(["git", "ls-files", "-s", "-z", "--full-name", "--", ":(top)"], raw=True)[1]
+    out = _ask(
+        _tool_argv.git_output(["git", "ls-files", "-s", "-z", "--full-name", "--", ":(top)"]),
+        raw=True,
+    )[1]
     entries: dict[bytes, tuple] = {}
     for entry in out.split(b"\0"):
         meta, tab, name = entry.partition(b"\t")

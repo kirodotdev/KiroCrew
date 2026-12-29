@@ -59,6 +59,7 @@ def _channel_state(slots: dict[str, Slot], posted: list[tuple[str, str, str]]) -
     state = _state(slots)
     state.slack_client = SimpleNamespace(post_message=post_message)
     state.sessions.get_slack_link = lambda key: ("111.1", "C1")
+    state.sessions.is_slack_paused = lambda key: False
     return state
 
 
@@ -69,13 +70,23 @@ def permit_channels(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         chat_compaction_notice, "vet_and_audit", lambda *a, **k: SimpleNamespace(permitted=True)
     )
+    _hold(monkeypatch, held=False)
+
+
+def _hold(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> None:
+    async def hold_now(channel: str) -> bool:
+        return held
+
+    monkeypatch.setattr("kiro_crew.slack.wake_turns.hold_now", hold_now)
 
 
 @pytest.fixture
 def filed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
 
-    async def record(state: Any, worker_key: str, summary: str) -> str:
+    async def record(
+        state: Any, worker_key: str, summary: str, *, expect_item: str | None = None
+    ) -> str:
         calls.append((worker_key, summary))
         return "it_1"
 
@@ -171,6 +182,30 @@ def test_a_channel_only_chat_gets_the_notice_in_its_channel(
     assert len(filed) == 1
 
 
+@pytest.mark.parametrize("muted", ["thread disconnected", "channel held"])
+def test_a_muted_slack_thread_gets_no_notice(
+    filed: list[tuple[str, str]],
+    permit_channels: None,
+    monkeypatch: pytest.MonkeyPatch,
+    muted: str,
+) -> None:
+    posted: list[tuple[str, str, str]] = []
+    state = _channel_state({}, posted)
+    if muted == "thread disconnected":
+        state.sessions.is_slack_paused = lambda key: True
+    else:
+        _hold(monkeypatch, held=True)
+    wire_memory_guard(state)
+
+    async def scenario() -> None:
+        state.sessions.on_memory_guard_stop("slack:111.1", "stopped it", "summary")
+        await _drain()
+
+    asyncio.run(scenario())
+    assert posted == []
+    assert len(filed) == 1
+
+
 def test_a_channel_chat_with_a_tab_gets_the_notice_in_the_tab_only(
     filed: list[tuple[str, str]], permit_channels: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,3 +243,48 @@ def test_a_failing_channel_post_is_logged_and_the_report_still_files(
 
     asyncio.run(scenario())
     assert len(filed) == 1
+
+
+def test_the_notifier_kernel_oom_reaches_the_oom_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import session_memory_guard_oom
+
+    state = _state({})
+    seen: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(session_memory_guard_oom, "request", lambda *args: seen.append(args))
+    wire_memory_guard(state)
+    state.resource_pressure_notifier.kernel_oom(["kill"], 1)
+    assert seen == [(state.sessions, ["kill"], 1)]
+
+
+def test_a_kernel_kill_report_is_fenced_to_its_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    async def record(
+        state: Any, worker_key: str, summary: str, *, expect_item: str | None = None
+    ) -> str:
+        seen.append((worker_key, expect_item))
+        return ""
+
+    monkeypatch.setattr(memory_guard_report, "record_guard_report", record)
+    state = _state({})
+    wire_memory_guard(state)
+
+    async def scenario() -> None:
+        state.sessions.on_memory_guard_stop("dashboard:chat-2-worker", "killed", "s", "it_9")
+        await _drain()
+
+    asyncio.run(scenario())
+    assert seen == [("chat-2-worker", "it_9")]
+
+
+def test_the_binding_reader_names_the_bound_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import work_ledger
+
+    monkeypatch.setattr(
+        work_ledger,
+        "read_binding",
+        lambda key: ("chat-c", "it_3") if key == "chat-2-worker" else None,
+    )
+    state = _state({})
+    wire_memory_guard(state)
+    assert state.sessions.memory_guard_binding("dashboard:chat-2-worker") == "it_3"

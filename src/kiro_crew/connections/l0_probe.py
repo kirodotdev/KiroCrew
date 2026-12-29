@@ -63,7 +63,7 @@ from kiro_crew.connections.registry import (
     stale_l0_baselines,
     utc_today,
 )
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
 DEFAULT_CONCURRENCY = 4
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -262,6 +262,8 @@ async def _get_probe_json(
 ) -> dict[str, Any]:
     try:
         proxy = await asyncio.to_thread(resolve_proxy, url)
+    except ProxyUnavailable as exc:
+        raise ValueError(str(exc)) from None
     except (OSError, ValueError):
         raise ValueError("metadata proxy lookup failed") from None
     if proxy is None:

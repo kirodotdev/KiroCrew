@@ -26,12 +26,16 @@ from stat import S_ISREG  # noqa: F401
 from typing import TYPE_CHECKING
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat  # noqa: F401
 from kiro_crew.agent_sdk.backends import (  # noqa: F401
     agent_process_markers,
     node_adapter_entry_relpaths,
 )
-from kiro_crew.atomic_write import atomic_write  # noqa: F401
+from kiro_crew.atomic_write import (  # noqa: F401
+    append_line,
+    atomic_write,
+    retry_read_sharing_window,
+)
 from kiro_crew.config.paths import config_dir
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SANDBOX_TOOL_ENV,
@@ -901,7 +905,11 @@ def cleanup_orphaned_sessions(*, narrow_with_leaders: bool = True) -> None:
     sessions_dir = config_dir() / "sessions"
     empty_dirs = 0
     if sessions_dir.exists():
-        for d in sessions_dir.iterdir():
+        # The listing itself tells the transcripts apart, and only the rest are looked at:
+        # a stat of every chat opens every file on Windows.
+        with os.scandir(sessions_dir) as listing:
+            others = [Path(e.path) for e in listing if not e.is_file(follow_symlinks=False)]
+        for d in others:
             if d.is_dir() and not any(d.iterdir()):
                 try:
                     d.rmdir()
@@ -1191,7 +1199,7 @@ def kill_orphan_mcps(pids: list[int]) -> int:
                 # walk needs are gone.
                 if child_map is None:
                     child_map = _build_child_map()
-                subtree = _orphan_descendants(pid, child_map)
+                subtree = _orphan_descendants(pid, root_token, child_map)
                 # ── Descendants FIRST, root LAST ───────────────────────
                 # The root is the handle on this tree: it is marked and
                 # sweepable, so while it lives the whole tree stays
@@ -1436,16 +1444,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MANAGED_AGENT_MARKERS,
         _MANAGED_AGENT_RUNTIME_BASENAMES,
         _NODE_ADAPTER_ENTRY_SEGMENTS,
+        _RUNNING_PROGRAM_BY_PID,
         _SCOPE_REAP_ANCHOR_NAMES,
         _argv_tokens,
         _basename_names_a_harness,
         _basename_of,
         _cmdline_names_a_harness,
         _harness_naming_tokens,
+        _is_dynamic_loader_token,
+        _names_a_running_program_by_pid,
         _namespace_launcher_script_dir,
         _namespace_launcher_shape,
         _sandbox_launcher_wrapped_argv,
         _token_is_node_adapter_entry,
+        _without_dynamic_loader,
     )
     from kiro_crew.session_pid_mappings import (  # noqa: F401
         _LINK_NOFOLLOW,
@@ -1551,14 +1563,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_rss_pages,
         _rss_ceiling_inert_warned,
         _rss_mb_from_tree,
+        _session_and_tree,
         _session_member_pids,
         _warn_rss_ceiling_inert_once,
         _windows_tree_and_job_mb,
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,
+        windows_child_trees,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
+        _DEFAULT_PROC_ROOT,
         _FILETIME_TICKS_PER_SECOND,
         _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
         _PID_FILE,
@@ -1566,8 +1581,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROTECTED_PIDS,
         _SESSION_PID_FILE,
         SWEEP_SPAWN_GRACE_SECONDS,
+        _append_pid_entry,
         _collect_active_pids,
+        _drop_cut_entry,
+        _ledger_pairs,
         _pid_age_seconds,
+        _pid_age_unknown_logged,
+        _pid_field,
         _pid_gone_or_unmanaged,
         _protected_pids,
         _recorded_start_token,
@@ -1580,6 +1600,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _untrack_pid_if_dead,
         _untrack_root_by_identity,
         _untrack_session_pid,
+        _warn_pid_age_unknown_once,
+        recorded_session_pids,
         register_protected_pid,
         retained_gateway_pids,
         retire_windows_tree_tracking,

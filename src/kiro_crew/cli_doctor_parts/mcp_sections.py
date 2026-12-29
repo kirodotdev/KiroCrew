@@ -28,7 +28,6 @@ if TYPE_CHECKING:
         McpServerInfo,
         _agent,
         _read_agent_spec,
-        atomic_write,
         logger,
         may_skip_gate_now,
         mcp_governance_may_apply,
@@ -358,8 +357,25 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                atomic_write(agent_path, json.dumps(agent_data, indent=2) + "\n")
-                print("  → Auto-fixed agent config")
+                from kiro_crew.apps.bridges import write_owner_only
+                from kiro_crew.host_import_ledger import rewrite_spec
+
+                payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
+                try:
+                    rewrite_spec(
+                        agent_path,
+                        agent_data.get("hooks"),
+                        payload=payload,
+                        # Owner-only, as the app writer of this file writes it: the
+                        # spec carries MCP credentials. It refuses a write it cannot
+                        # keep private (on Windows, a linked agents folder).
+                        write=lambda: write_owner_only(agent_path, payload),
+                    )
+                except OSError as exc:
+                    print(f"  → Auto-fix skipped: {exc}")
+                    issues.append("agent config (auto-fix skipped: write refused)")
+                else:
+                    print("  → Auto-fixed agent config")
 
     if not probe_targets:
         return
@@ -480,6 +496,7 @@ def _doctor_mcp_governance(
     therefore still reports it healthy, so an affected host reads green here
     while `spawn_run`, `cron_add` and `learn_add` are absent from every session.
     """
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
     from kiro_crew.platform.governance import registry_mode_set_by_policy
 
     try:
@@ -496,6 +513,9 @@ def _doctor_mcp_governance(
         if by_policy
         else "kirocrew config set agent.mcp_registry_mode false"
     )
+    # The KAS start check is the host's answer, which a local identity read can
+    # miss; under a policy-set mode nobody here can start a chat with the mode off.
+    governed_answer = "" if by_policy else f"      {REGISTRY_GOVERNED_ANSWER}"
 
     # Same hardened reader as the Model section's spec reads: the agents dir is
     # user-writable, so an oversized or sensitively-symlinked spec is refused
@@ -560,9 +580,11 @@ def _doctor_mcp_governance(
             else:
                 print("  ⚠️  registry markers are present on the spec without the declaration")
             print(
-                "      run `kiro-cli whoami`. On a Builder ID or social sign-in kiro-cli "
-                f"drops these servers; fix:  {off_fix}"
+                "      run `kirocrew kas whoami`. On a Builder ID or social sign-in the "
+                f"engine drops these servers; fix:  {off_fix}"
             )
+            if governed_answer:
+                print(governed_answer)
             print(f"      affected: {', '.join(marked) if marked else names}")
             issues.append("MCP governance identity unknown")
             return
@@ -587,6 +609,8 @@ def _doctor_mcp_governance(
             print("  ❌ registry markers are present on the spec without the declaration")
         print(f"      affected: {', '.join(marked) if marked else names}")
         print(f"      fix:  {off_fix}")
+        if governed_answer:
+            print(governed_answer)
         issues.append("MCP registry mode on non-IDC account")
         return
 
@@ -603,9 +627,15 @@ def _doctor_mcp_governance(
         print("  cannot verify the registry itself — that lives with your administrator")
         print(f"      these names must be allow-listed, exactly: {names}")
         print(
-            "      if tools are still missing in sessions, the account may no longer be "
-            "registry-governed — " + (off_fix if by_policy else f"try `{off_fix}`")
+            "      if tools are still missing in sessions, the registry's catalog may not "
+            "list them (the enterprise MCP governance guide has the entries)"
         )
+        print(
+            "      turn registry mode off only on a profile that is no longer "
+            "registry-governed: " + (off_fix if by_policy else f"`{off_fix}`")
+        )
+        if governed_answer:
+            print(governed_answer)
         return
 
     print("  registry mode: off")

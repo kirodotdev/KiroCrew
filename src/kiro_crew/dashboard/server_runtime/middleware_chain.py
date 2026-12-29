@@ -8,6 +8,7 @@ the loopback-host canonicalization the chains are built with live here too.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
         relay_ingress_middleware,
         resolve_dashboard_host,
         sel,
+        sel_is_warm,
         slot_ownership_middleware,
         tailnet,
         tailnet_effective_allowed_logins,
@@ -152,7 +154,7 @@ def _install_dashboard_middlewares(
 
     The order is a security contract: route latency outermost, then the relay-path
     header rule, the client-sent relay-header strip just inside it, the entry gate,
-    the deny-audit
+    the trusted-front layer (only when that port is configured), the deny-audit
     boundary outer to every barrier that can refuse, the app web origin router, the
     host canonicalization, the ``Host`` barrier, the header policy, CSRF, token
     auth, the redaction audience, the SEL request audit and the per-slot ownership
@@ -229,31 +231,44 @@ def _install_dashboard_middlewares(
             # promise no one keeps (a cross-origin WebSocket GET refused in its
             # handler would be silently unaudited).
             mark_audit_claimed(request)
-            from kiro_crew.sel import sel
+            from kiro_crew.dashboard.origin import AUDIT_COUNTED_KEY
+            from kiro_crew.sel import sel, sel_is_warm
 
             # Every mutating /api/ call was filed under the flat
             # ``dashboard_user``, so an action a forwarder relayed on the
             # owner's behalf read exactly like the owner performing it.
             actor = audit_actor(request, "dashboard_user")
+
+            async def _audit_row(**row: Any) -> None:
+                # A cold SEL's ``sel()`` retries its blocking file setup on the calling
+                # thread, as in ``security_middleware._audit_denied``, so only a warm one
+                # is written on the loop. The token route takes no token, so any caller
+                # reaches this write.
+                forwarded = is_proxied_request(request)
+
+                def _write() -> None:
+                    sel().log_api_access(
+                        caller=actor,
+                        forwarded=forwarded,
+                        operation=f"{request.method} {request.path}",
+                        resources=request.path,
+                        **row,
+                    )
+
+                if sel_is_warm():
+                    _write()
+                else:
+                    await asyncio.to_thread(_write)
+
             try:
                 resp = await handler(request)  # type: ignore[operator]
-                sel().log_api_access(
-                    caller=actor,
-                    forwarded=is_proxied_request(request),
-                    operation=f"{request.method} {request.path}",
-                    outcome="ok" if resp.status < 400 else "error",
-                    resources=request.path,
-                )
+                # A counted refusal's record is its summary row (origin.AUDIT_COUNTED_KEY).
+                if request.get(AUDIT_COUNTED_KEY):
+                    return resp  # type: ignore[return-value]
+                await _audit_row(outcome="ok" if resp.status < 400 else "error")
                 return resp  # type: ignore[return-value]
             except Exception as exc:
-                sel().log_api_access(
-                    caller=actor,
-                    forwarded=is_proxied_request(request),
-                    operation=f"{request.method} {request.path}",
-                    outcome="error",
-                    resources=request.path,
-                    error=str(exc)[:200],
-                )
+                await _audit_row(outcome="error", error=str(exc)[:200])
                 raise
         return await handler(request)  # type: ignore[operator]
 
@@ -262,8 +277,10 @@ def _install_dashboard_middlewares(
         card_turn_arrival_middleware,
         card_turn_delegation_middleware,
     )
+    from kiro_crew.dashboard.crew_api_contract_refusals import contract_refusals_middleware
     from kiro_crew.dashboard.entry_gate import entry_gate_middleware
     from kiro_crew.dashboard.headless import HEADLESS_KEY, api_only_middleware
+    from kiro_crew.dashboard.origin import TRUSTED_FRONT_APP_KEY
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
     from kiro_crew.dashboard.shared_turn import (
         shared_turn_arrival_middleware,
@@ -272,12 +289,25 @@ def _install_dashboard_middlewares(
 
     # Read now, after the boot's adoption pass, not at import (see the helper).
     strict_internal_paths = _strict_internal_api_paths()
+    # The trusted-front layer (dashboard/trusted_front.py) exists only when the start
+    # put that port's gate holder on the app. With the feature off its module is not
+    # imported and the chain is the one below without it
+    # (no-new-work-on-gateway-boot-path).
+    trusted_front_ref = app.get(TRUSTED_FRONT_APP_KEY)
+    trusted_front_layers: list[Any] = []
+    if trusted_front_ref is not None:
+        from kiro_crew.dashboard.trusted_front import trusted_front_middleware
+
+        trusted_front_layers.append(
+            trusted_front_middleware(strict_internal_paths=strict_internal_paths)
+        )
     # Explicit middleware ordering — self-documenting and immune to future insertions
     app.middlewares[:] = [
         # Outermost: privacy-safe per-route latency. Times the FULL
         # in-gateway handling (all middleware + handler). Labels are limited to
-        # method / bounded route_template / status_class — never a real path,
-        # query, id, or body — so it cannot leak content or explode cardinality.
+        # method / bounded route_template / status_class, plus the constant
+        # ``path`` a session-control route marks — never a real path, query, id,
+        # or body — so it cannot leak content or explode cardinality.
         make_route_latency_middleware(),
         # Next, before any layer that awaits: whether the caller's session runs a
         # Dashboard card turn as the request arrives, so stopping that turn while the
@@ -287,6 +317,11 @@ def _install_dashboard_middlewares(
         # Beside it, for the same reason: which sessions a Slack shared user drives
         # as the request arrives (dashboard/shared_turn.py).
         shared_turn_arrival_middleware,
+        # Outer to every layer that can refuse, the deny-audit boundary included: on
+        # ``POST /v1/crew/chats`` and on the ``/messages``, ``/cancel``, ``/close``
+        # and ``/reopen`` of one chat alone, a refusal of any of them goes out in the Crew API's error shape
+        # (dashboard/crew_api_contract_refusals.py). Every other request passes untouched.
+        contract_refusals_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process
         # relay client handed over is verified and served with every x-kiro-relay-*
         # header removed, before any barrier or auth layer reads a header; every
@@ -301,17 +336,24 @@ def _install_dashboard_middlewares(
         # so on a request the rule admitted this layer has nothing to drop.
         relay_header_strip_middleware,
         # The entry port (dashboard/entry_gate.py): a request that arrived on it is
-        # marked and held to the Crew API. Only the five layers above run first: route
-        # latency, the card turn mark, the shared-user arrival record, the relay-path
+        # marked and held to the Crew API. Only the six layers above run first: route
+        # latency, the card turn mark, the shared-user arrival record, the error shape of
+        # the two chat POSTs, the relay-path
         # rule (which reads headers and can refuse) and the relay-header strip. Outer
         # to the deny-audit boundary, the web
         # origin routers and every barrier inside them, so each sees the request as
         # forwarded and none serves another origin on this port.
         entry_gate_middleware,
+        # The trusted-front port, at the entry gate's position for the same reason: a
+        # request that arrived on it is marked, given a peer that is no address and
+        # narrowed before the deny-audit boundary, the web origin routers and every
+        # barrier inside them read it.
+        *trusted_front_layers,
         # Outer to every barrier that can refuse, so a pre-audit 403 is recorded
         # by POSITION rather than by each deny site remembering to. Inner to the
-        # latency middleware, the card turn mark, the shared-user arrival record,
-        # the two relay-header layers and the entry gate only, which keeps the
+        # latency middleware, the card turn mark, the shared-user arrival record, the
+        # error shape of the two chat POSTs, the two relay-header layers, the entry
+        # gate and the trusted-front layer only, which keeps the
         # latency layer's "times the FULL in-gateway handling" contract intact.
         deny_audit_middleware,
         # Inner to the deny-audit boundary and outer to the host canonicalization
@@ -346,6 +388,7 @@ def _install_dashboard_middlewares(
             tailnet_trust=tailnet_trust,
             tailnet_direct=tailnet_direct,
             ssm_gate=ssm_gate,
+            trusted_front=trusted_front_ref,
         ),
         # Right after token auth, whose claims it reads: a request the owner does not
         # alone read runs its handler with every credential pass in full, whatever the
@@ -439,25 +482,38 @@ def _install_api_middlewares(
             # Same forwarder distinction as the dashboard chain's: this server is
             # reached the same way, so its records must be readable the same way.
             actor = audit_actor(request, "mcp_tool")
+            # Imported in the function: it runs on the server module's globals,
+            # which do not bind this name.
+            from kiro_crew.dashboard.origin import AUDIT_COUNTED_KEY
+
+            async def _audit_row(**row: Any) -> None:
+                # On a cold SEL the row is written on a worker, as in the dashboard
+                # chain's request audit, so no setup retry runs on the loop.
+                forwarded = is_proxied_request(request)
+
+                def _write() -> None:
+                    sel().log_api_access(
+                        caller=actor,
+                        forwarded=forwarded,
+                        operation=f"{request.method} {request.path}",
+                        resources=request.path,
+                        **row,
+                    )
+
+                if sel_is_warm():
+                    _write()
+                else:
+                    await asyncio.to_thread(_write)
+
             try:
                 resp = await handler(request)  # type: ignore[operator]
-                sel().log_api_access(
-                    caller=actor,
-                    forwarded=is_proxied_request(request),
-                    operation=f"{request.method} {request.path}",
-                    outcome="ok" if resp.status < 400 else "error",
-                    resources=request.path,
-                )
+                # A counted refusal's record is its summary row (origin.AUDIT_COUNTED_KEY).
+                if request.get(AUDIT_COUNTED_KEY):
+                    return resp  # type: ignore[return-value]
+                await _audit_row(outcome="ok" if resp.status < 400 else "error")
                 return resp  # type: ignore[return-value]
             except Exception as exc:
-                sel().log_api_access(
-                    caller=actor,
-                    forwarded=is_proxied_request(request),
-                    operation=f"{request.method} {request.path}",
-                    outcome="error",
-                    resources=request.path,
-                    error=str(exc)[:200],
-                )
+                await _audit_row(outcome="error", error=str(exc)[:200])
                 raise
         return await handler(request)  # type: ignore[operator]
 

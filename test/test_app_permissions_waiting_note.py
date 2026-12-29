@@ -28,14 +28,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from aiohttp import web
 
-from kiro_crew.apps import browser_recipes, browser_sites
+from kiro_crew.apps import (
+    browser_recipes,
+    browser_sites,
+    crew_api_grant,
+    manager,
+)
 from kiro_crew.apps import permissions_waiting_note as note_mod
-from kiro_crew.apps import routes_install
+from kiro_crew.apps import (
+    protected_app_state,
+    routes_install,
+)
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     app_dir,
@@ -132,13 +141,17 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
 
     (note,) = _notes(state)
     assert note["source"] == "system"
-    assert note["priority"] == "default"
+    from kiro_crew.notifications.bus import SYSTEM_CHANNELS
+
+    # The channel's default: passive, so no app update pops up.
+    assert note["priority"] == SYSTEM_CHANNELS["system.apps"] == "passive"
     assert note["url"] == f"/apps/detail/{APP}"
     assert note["title"] == f"{APP} has new permissions waiting"
     assert "review and approve them on the app's page" in note["body"]
     assert "Display Name" not in note["title"] + note["body"]
     assert note["i18n"] == {"id": "app_permissions_waiting", "params": {"name": APP}}
     assert not note.get("actions")
+    assert note["waits_on_person"] is True
     assert note["key"] == f"app-permissions-waiting:{APP}"
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 
@@ -255,7 +268,7 @@ async def test_a_waiting_set_that_only_shrank_keeps_the_stored_note(tmp_path, ap
 
 
 @pytest.mark.asyncio
-async def test_only_what_the_page_offers_for_approval_waits(tmp_path, app_home):
+async def test_only_what_the_page_offers_for_approval_waits(tmp_path, app_home, monkeypatch):
     browser = {"browserSites": [SITE], "browserRecipes": [SKIP_AD]}
     _installed_v1(tmp_path, **browser)
     (recipe,) = browser_recipes.browser_recipe_grant_entries(browser)["browserRecipes"]
@@ -270,11 +283,57 @@ async def test_only_what_the_page_offers_for_approval_waits(tmp_path, app_home):
     assert len(_notes(state)) == 1
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 
-    # Approving what the page offers ends the wait, with no new note for the rest.
+    # Approving what the page offers ends the wait, with no new note for the rest, and is
+    # audited as the whole approval it is.
+    audited: list[Any] = []
+    monkeypatch.setattr(
+        manager,
+        "sel",
+        lambda: SimpleNamespace(
+            log_api_access=lambda **row: audited.append((row["operation"], row["outcome"]))
+        ),
+    )
     assert enable_app(APP, grants_consent={"api": [NEW_API]}).ok
+    assert audited == [("grants_approved", "success")]
     assert await note_mod.publish(state, APP) is False
     assert _notes(state) == []
     assert state.dismissed == [f"app-permissions-waiting:{APP}"]
+
+
+def test_an_unread_crew_api_approval_is_no_answer(tmp_path, app_home, monkeypatch):
+    _installed_v1(tmp_path, crewApi=["instance:read"])
+    monkeypatch.setattr(crew_api_grant, "_approved", lambda name, declared: None)
+
+    assert note_mod.has_permissions_waiting(APP) is None
+
+
+@pytest.mark.asyncio
+async def test_an_installed_app_whose_manifest_breaks_keeps_its_note(tmp_path, app_home):
+    _installed_v1(tmp_path)
+    state = _State()
+    assert update_app(_source(tmp_path, "v2", "1.1.0", api=[OLD_API, NEW_API])).ok
+    assert await note_mod.publish(state, APP, before={})
+    (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{", encoding="utf-8")
+
+    assert note_mod.has_permissions_waiting(APP) is None
+    assert not await note_mod.publish(state, APP)
+    assert _notes(state)
+
+
+@pytest.mark.asyncio
+async def test_unread_browser_sites_do_not_silence_another_new_entry(tmp_path, app_home):
+    sites = ["https://example.com/*"]
+    _installed_v1(tmp_path, browserSites=sites)
+    record = protected_app_state._owner_sites_path(APP)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{not json", encoding="utf-8")
+
+    before = await note_mod.snapshot(APP)
+    assert before == {}
+    v2 = _source(tmp_path, "v2", "1.1.0", api=[OLD_API, NEW_API], browserSites=sites)
+    assert update_app(v2).ok
+
+    assert await note_mod.publish(_State(), APP, before)
 
 
 @pytest.mark.parametrize(
@@ -304,7 +363,12 @@ def test_a_declaration_the_page_offers_none_of_does_not_wait(
     data[section] = value
     manifest_path.write_text(json.dumps(data), encoding="utf-8")
     approved = note_mod._effective_approved_grants(APP, note_mod._read_installed(APP))
-    assert note_mod._widening_entries(APP, approved, grant_source(get_app_manifest(APP)))[family]
+    from kiro_crew.apps.app_agent_tools import tool_approval
+
+    live = get_app_manifest(APP)
+    assert note_mod._widening_entries(
+        APP, approved, grant_source(live), tools=tool_approval(APP, live)
+    )[family]
 
     assert note_mod.waiting_permissions(APP) == {"api": [NEW_API]}
 
@@ -532,7 +596,9 @@ async def test_a_store_install_over_an_installed_app_reaches_the_producer(
 
     monkeypatch.setattr(routes_mod, "install_from_registry", _reinstall)
     monkeypatch.setattr(
-        routes_mod, "register_app", lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[])
+        routes_mod,
+        "register_app",
+        lambda _n: SimpleNamespace(to_dict=dict, mcp_servers=[], left_out=[]),
     )
     monkeypatch.setattr(routes_mod, "deregister_app", route_helpers._deregister_into([]))
     monkeypatch.setattr(routes_mod, "stop_app_backend", lambda _n: None)

@@ -105,6 +105,35 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('one-step sharing', () => {
+  it('says before any press that open chats can restart, even while the status is still read', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockReturnValue(new Promise(() => {}) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [
+        server({ measure_due: false }),
+        server({ name: 'beta-mcp', can_stub: false, cwd_roots: true, measure_due: false }),
+        server({ name: 'gamma-mcp', can_stub: false, cwd_roots: true, in_allowlist: true, measure_due: false }),
+        server({ name: 'delta-mcp', stub: true, in_allowlist: true, cwd_use: null, measure_due: false }),
+        server({ name: 'epsilon-mcp', can_stub: false, cwd_roots: true, cwd_use: 'uses_cwd', measure_due: false }),
+      ],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue(launch() as never)
+    mount()
+    const line = M('share_restarts_chats')
+    expect(await screen.findByText(line, {}, { timeout: 5000 })).toBeInTheDocument()
+    // Each control that applies a change, or asks for one, reads the line too.
+    expect(await findRowSwitch()).toHaveAccessibleDescription(line)
+    expect(screen.getByRole('button', { name: rowName('cwd_unanswered_answer', 'delta-mcp') })).toHaveAccessibleDescription(line)
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'gamma-mcp') })).toHaveAccessibleDescription(line)
+    // Not marked, but answered "Keep one per chat": the press can route it again.
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'epsilon-mcp') })).toHaveAccessibleDescription(line)
+    // Neither of the two: the answer is only saved, and restarts nothing.
+    expect(screen.getByRole('button', { name: rowName('cwd_roots_not_used', 'beta-mcp') })).not.toHaveAccessibleDescription()
+    fireEvent.click(screen.getByRole('button', { name: M('enable_all') }))
+    // Chain: servers re-read -> one batched launch read -> the confirm button.
+    const all = await screen.findByRole('button', { name: M('share_all_confirm', { count: 1 }) }, { timeout: 5000 })
+    expect(all).toHaveAccessibleDescription(line)
+  })
+
   it('shares on one press, with no review dialog', async () => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: true }) as never)
     vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
@@ -225,7 +254,7 @@ describe('one-step sharing', () => {
     expect(within(details).getAllByText('MODE').length).toBe(2)
     expect(details.textContent).not.toContain('MODE=')
     // The Approve button now points at the line that says why.
-    expect(approve.getAttribute('aria-describedby')).toBe(`mcp-row-why-alpha-mcp`)
+    expect(approve.getAttribute('aria-describedby')).toBe('mcp-row-why-alpha-mcp mcp-share-restarts-chats')
     fireEvent.click(approve)
 
     await waitFor(() => expect(setStub).toHaveBeenCalledWith('alpha-mcp', true, 'pinned-identity'), { timeout: 5000 })
@@ -729,12 +758,22 @@ describe('the launch a share approves', () => {
     ['a direct server', server(), 'why_direct'],
     ['a server marked while sharing is off', server({ stub: true, in_allowlist: true }), 'why_stub_off'],
     ['a credential vendor', server({ name: 'creds-agent', can_stub: false, denylisted: true }), 'why_credentials'],
+    [
+      'a credential vendor that also asks for roots',
+      server({ name: 'creds-agent', can_stub: false, denylisted: true, cwd_roots: true }),
+      'why_credentials',
+    ],
     ['a server with no stdio pipe', server({ can_stub: false, transport: 'http' }), 'why_no_stdio'],
     ["a server that asks for the chat's session label", server({ can_stub: false, session_label: true }), 'why_session_label'],
     [
       'a server that opts into the label and also asks for roots',
       server({ can_stub: false, cwd_roots: true, session_label: true }),
       'why_session_label',
+    ],
+    [
+      'a server the edition keeps in each chat that also asks for roots',
+      server({ can_stub: false, cwd_roots: true, edition_per_chat: true }),
+      'why_edition_per_chat',
     ],
     [
       'a server whose env keeps it per chat',
@@ -754,9 +793,10 @@ describe('the launch a share approves', () => {
     mount()
     const details = await openDetails(row.name as string)
     expect(within(details).getByText(M(key))).toBeTruthy()
-    if (row.transport === 'http') {
-      // Nothing to run, so nothing is read.
+    if (row.transport === 'http' || row.denylisted) {
+      // No launch the gateway resolves, so nothing is read and nothing fails.
       expect(preview).not.toHaveBeenCalled()
+      expect(within(details).queryByText(M('details_runs_loading'))).toBeNull()
     } else {
       await waitFor(() => expect(pres(details)).toEqual(['/opt/alpha --one']), { timeout: 5000 })
     }

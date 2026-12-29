@@ -31,6 +31,9 @@
  * pinned or unpinned, or one the chat is told about. The same quiet line
  * (`PinnedMemoryRow`); a pin the chat still holds opens the side panel at it. The pins themselves live in the
  * transcript's metadata line, never in a row.
+ *
+ * A sixth surface, `received`, is memories a `memory.send` card copied into this
+ * bot's memory: the same quiet line naming the sender and the count (`MemoryReceivedRow`).
  */
 import type { ChatMessage } from '../types'
 import { useAppSelector } from '../store'
@@ -45,8 +48,10 @@ import { CardAuthorContext, cardProposer, useCardAuthor } from './cardAuthor'
 import { useCardCorners } from './cardCorners'
 import GuideOfferCard from '../guide/GuideOfferCard'
 import ErrorNotice from '../components/ErrorNotice'
+import { useHeldReadError } from '../utils/queryReadFailed'
 import SelfChangeRow, { type SelfChangeRef, type SelfField } from './SelfChangeRow'
 import LessonSavedRow, { PINNED_STATUSES, PinnedMemoryRow, type LessonSavedRef, type PinnedMemoryRef, type PinnedStatus } from './LessonSavedRow'
+import MemoryReceivedRow, { type MemoryReceivedRef } from './MemoryReceivedRow'
 
 export const CARD_ROLE = 'card'
 
@@ -59,6 +64,8 @@ export interface CardRef {
   status: string
   /** A guide's recorded end reason, when it changes the result line. */
   reason?: string
+  /** The gateway's recorded summary of how a change card ended. */
+  summary?: string
 }
 
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -136,6 +143,20 @@ export function readPinnedMemoryRef(m: Pick<ChatMessage, 'role' | 'meta'>): Pinn
   return { surface: 'pinned', id, slot: str(c.slot, 256), text, status, ...(memory ? { memory } : {}) }
 }
 
+/** The row's memories-received reference, or null when the row is not one. */
+export function readMemoryReceivedRef(m: Pick<ChatMessage, 'role' | 'meta'>): MemoryReceivedRef | null {
+  if (m.role !== CARD_ROLE) return null
+  const raw = (m.meta as { card?: unknown } | undefined)?.card
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  // An Undo that left none of the send's copies marks the row undone: no line.
+  if (c.surface !== 'received' || c.status === 'undone') return null
+  const id = str(c.id, 64)
+  const count = c.count
+  if (!id || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null
+  return { surface: 'received', id, slot: str(c.slot, 256), sender: str(c.sender, 128), count }
+}
+
 /** The row's card reference, or null when the row does not carry a usable one. */
 export function readCardRef(m: Pick<ChatMessage, 'role' | 'meta'>): CardRef | null {
   if (m.role !== CARD_ROLE) return null
@@ -146,7 +167,8 @@ export function readCardRef(m: Pick<ChatMessage, 'role' | 'meta'>): CardRef | nu
   const id = str(c.id, 64)
   if (!surface || !id) return null
   const reason = str(c.reason, 32)
-  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}) }
+  const summary = str(c.summary)
+  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}), ...(summary ? { summary } : {}) }
 }
 
 /** Whether a later row of *messages* draws the same change card again (a repeated proposal). */
@@ -169,7 +191,7 @@ export function CardRecordLine({ card, moved = false }: { card: CardRef; moved?:
   const title = card.title || card.kind
   const text = status === 'moved' ? i18nT('components.changeCards.result_moved', { title })
     : status === 'applied' ? i18nT('components.changeCards.result_applied', { title })
-    : status === 'partial' ? i18nT('components.changeCards.result_partial', { title })
+    : status === 'partial' ? card.summary || i18nT('components.changeCards.result_partial', { title })
     : status === 'undone' ? i18nT('components.changeCards.result_undone', { title })
     : status === 'cancelled' ? i18nT('components.changeCards.result_cancelled', { title })
     : status === 'failed' ? i18nT('components.changeCards.result_failed', { title })
@@ -198,7 +220,11 @@ function ChangeCardRow({ card, slot }: { card: CardRef; slot: string | null }) {
   const live = own ? cards.find(c => c.id === card.id && c.slot_key === slot) : undefined
   // The reason is labelled with whoever proposed the card: the crewmate whose
   // chat it came from, on any page, else the name this page already gives.
-  const { data: roster, error: rosterError } = useQuery({ ...membersRosterQuery, enabled: !!live })
+  const rosterRead = useQuery({ ...membersRosterQuery, enabled: !!live })
+  const roster = rosterRead.data
+  // Held through the 30s re-read of a failed roster, which clears `error`
+  // while it runs: keyed on `error`, the notice would blink out for each re-read.
+  const { error: rosterError } = useHeldReadError(rosterRead)
   const proposer = cardProposer(live?.slot_key, roster)
   // Always the same provider element, so the roster resolving only changes its
   // value: swapping a bare card for a wrapped one would remount it and drop
@@ -262,6 +288,14 @@ export default function ConversationCard({ message, slot, shownAgainBelow = fals
     return (
       <div className="min-w-0" data-testid="conversation-card" data-card-surface="pinned" data-card-id={pinned.id}>
         <PinnedMemoryRow entry={pinned} slot={here} />
+      </div>
+    )
+  }
+  const received = readMemoryReceivedRef(message)
+  if (received) {
+    return (
+      <div className="min-w-0" data-testid="conversation-card" data-card-surface="received" data-card-id={received.id}>
+        <MemoryReceivedRow entry={received} />
       </div>
     )
   }

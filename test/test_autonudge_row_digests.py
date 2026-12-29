@@ -2,7 +2,9 @@
 
 The store is agent-writable, so ``_load`` arms only a row whose digest the gateway
 recorded when it committed that row. A store with no record yet (the first start on
-a build that keeps one) adopts its rows once.
+a build that keeps one) adopts its rows once. These tests drop the record's sealed
+copies first, as a build before the seal leaves it, so a changed row has nothing to be
+restored from and loads stopped (``test_autonudge_row_seal`` covers the restore).
 """
 
 from __future__ import annotations
@@ -13,13 +15,32 @@ import time
 import pytest
 
 from kiro_crew.autonudge import AutoNudgeService
-from kiro_crew.autonudge_service.model import AUTONUDGE_STOP_REASON, UNVERIFIED_ROW_REASON
-from kiro_crew.monitoring.models import MonitorBudgets, MonitorOutcome
+from kiro_crew.autonudge_service.model import (
+    AUTONUDGE_STOP_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
+    UNVERIFIED_WATCH_HOLD_DETAIL,
+    MonitorUpdateConflict,
+)
+from kiro_crew.monitoring.models import (
+    MONITOR_STOP_INVALID_RECORD,
+    MonitorBudgets,
+    MonitorOutcome,
+    MonitorState,
+)
 
 
 @pytest.fixture(autouse=True)
 def _enable(_floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_AUTONUDGE", "1")
+
+
+def _forget_seals(base_dir) -> None:
+    """Rewrite the digest record without its sealed rows, as a pre-seal build wrote it."""
+    record = base_dir / ".vault" / "autonudge-row-digests.json"
+    data = json.loads(record.read_text())
+    data.pop("rows", None)
+    record.write_text(json.dumps(data))
 
 
 def _row(loop_id: str, slot_key: str) -> dict[str, object]:
@@ -61,6 +82,7 @@ async def test_a_row_changed_outside_the_gateway_loads_stopped_and_its_sibling_s
     stored = json.loads(store_path.read_text())
     stored["loops"][1]["message"] = "rewritten outside the gateway"
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -94,6 +116,7 @@ async def test_only_the_owners_resume_revives_a_row_loaded_stopped(tmp_path):
     stored = json.loads(store_path.read_text())
     stored["loops"][0].update(message="rewritten", active=False, stopped_reason="stop_sentinel")
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -121,6 +144,67 @@ async def test_only_the_owners_resume_revives_a_row_loaded_stopped(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_held_row_says_why_in_its_stop_record_and_its_refused_rearm(tmp_path):
+    """The stop record and a re-arm's refusal name the hold and the buttons that clear it."""
+    store_path = tmp_path / "autonudge.json"
+    store_path.write_text(json.dumps({"version": 1, "loops": [_row("eeee5555", "chat-6-600")]}))
+    first = AutoNudgeService(base_dir=tmp_path)
+    await first.start()
+    first.stop()
+
+    stored = json.loads(store_path.read_text())
+    stored["loops"][0]["message"] = "rewritten outside the gateway"
+    store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
+
+    second = AutoNudgeService(base_dir=tmp_path)
+    await second.start()
+    try:
+        lines = (tmp_path / "logs" / "autonudge_stops.jsonl").read_text().splitlines()
+        records = [json.loads(line) for line in lines]
+        held = [r for r in records if r["loop_id"] == "eeee5555"]
+        assert [r["reason"] for r in held] == [UNVERIFIED_ROW_REASON]
+        assert held[0]["detail"] == UNVERIFIED_ROW_HOLD_DETAIL
+
+        with pytest.raises(MonitorUpdateConflict) as refused:
+            await second.add(
+                slot_key="chat-6-600",
+                message="a fresh arm",
+                idle_secs=60,
+                replace_existing=False,
+                replace_stopped=True,
+            )
+        assert UNVERIFIED_ROW_HOLD_DETAIL in str(refused.value)
+        assert "Resume loop and nudge now" in str(refused.value)
+        assert second.get_by_id("eeee5555") is not None
+
+        # A gated loop whose gate state was quarantined has no monitor card to restart.
+        held_loop = second.get_by_id("eeee5555")
+        assert held_loop is not None
+        held_loop.gate = True
+        held_loop.monitor = MonitorState(
+            kind="gh-pr",
+            target="acme/widgets#83",
+            objective="review_ready",
+            created_ts=0.0,
+            outcome=MonitorOutcome.BLOCKED,
+            stopped_reason=MONITOR_STOP_INVALID_RECORD,
+        )
+        with pytest.raises(MonitorUpdateConflict) as refused_gated:
+            await second.add(
+                slot_key="chat-6-600",
+                message="a fresh arm",
+                idle_secs=60,
+                replace_existing=False,
+                replace_stopped=True,
+            )
+        assert UNVERIFIED_ROW_HOLD_DETAIL in str(refused_gated.value)
+        assert "Restart monitor" not in str(refused_gated.value)
+    finally:
+        second.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop_reason", [None, AUTONUDGE_STOP_REASON])
 async def test_a_later_stop_of_a_held_row_keeps_the_hold(tmp_path, stop_reason):
     """A pause or a source stop reaching a held row must not hand its revival to a plain caller."""
@@ -133,6 +217,7 @@ async def test_a_later_stop_of_a_held_row_keeps_the_hold(tmp_path, stop_reason):
     stored = json.loads(store_path.read_text())
     stored["loops"][0]["message"] = "rewritten outside the gateway"
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -178,6 +263,7 @@ async def test_a_structured_watch_changed_outside_the_gateway_is_held_blocked_fo
         wake_instructions="rewritten outside the gateway", wake_in_flight=True, wake_delivery="busy"
     )
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -193,5 +279,9 @@ async def test_a_structured_watch_changed_outside_the_gateway_is_held_blocked_fo
         persisted = json.loads(store_path.read_text())["loops"][0]
         assert persisted["monitor"]["outcome"] == "blocked"
         assert persisted["monitor"]["wake_in_flight"] is False
+        # Its stop record names the watch's own remedy, not the popover's resume.
+        lines = (tmp_path / "logs" / "autonudge_stops.jsonl").read_text().splitlines()
+        [record] = [r for r in map(json.loads, lines) if r["loop_id"] == loop.id]
+        assert record["detail"] == UNVERIFIED_WATCH_HOLD_DETAIL
     finally:
         second.stop()

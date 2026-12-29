@@ -1,0 +1,4 @@
++11
+The push floor reads a command that a remote workspace runs the way that workspace's sh reads it,
+on every gateway: a keyword from the callers that know where the call runs, through the deny gate
+(and its audit-free re-check that labels a refusal) to the push word views, plus its docstrings.

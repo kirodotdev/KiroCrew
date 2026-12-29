@@ -94,6 +94,17 @@ test("apply appends nothing when no allowlist is baked", () => {
   assert.deepEqual(calls, []);
 });
 
+test("the docs say a no-allowlist build follows the Windows zone policy", () => {
+  // Chromium's Windows URL security manager falls back to the zone policy when
+  // no allowlist is set, so "no host" holds only off Windows (#52054).
+  const doc = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "build", "desktop-app.md"), "utf8");
+  const row = doc.split("\n").find((l) => l.startsWith("| `KIROCREW_AUTH_SERVER_ALLOWLIST="));
+  assert.ok(row, "desktop-app.md has no KIROCREW_AUTH_SERVER_ALLOWLIST row");
+  assert.match(row, /on Windows Chromium follows the Windows security-zone policy/);
+  const src = fs.readFileSync(path.join(__dirname, "..", "auth-allowlist.js"), "utf8");
+  assert.match(src, /Chromium asks the Windows security-zone policy/);
+});
+
 test("apply never enables credential delegation", () => {
   const dir = tmpDir();
   const p = path.join(dir, BAKED_ALLOWLIST_NAME);

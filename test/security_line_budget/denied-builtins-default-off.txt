@@ -1,0 +1,2 @@
++63
+Built-in denied-command rules ship off: the opt-in arithmetic in denied_rules (owner_enabled_rule_ids, the enabled_ids argument of compute_effective_denied, the pins-only default_effective_denied and the catalog_effective_denied reading is_denied uses with no set, and a pin-only row the owner turned on), its two exports, the reworded is_denied docstrings in deny_gate, and the corrected audit_bash_exfiltration docstring in exfil_bash.
