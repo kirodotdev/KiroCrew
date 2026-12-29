@@ -263,6 +263,11 @@ class TestParseYoloAction:
         assert parse_yolo_action("") == ""
 
 
+def _no_refusal(_caller: str, _source: str) -> str:
+    """YOLO is not off in Settings, or this gateway serves none."""
+    return ""
+
+
 class TestRunYoloCommand:
     """One ladder, one set of replies, one SEL row shape for every channel."""
 
@@ -274,6 +279,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert grant.is_active() is True
@@ -300,11 +306,47 @@ class TestRunYoloCommand:
                 caller="u@example.com",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply.startswith("🟢 YOLO is already ON (")
         assert audit.rows[0]["operation"] == "teams.yolo_mode"
         assert audit.rows[0]["source"] == "teams"
+
+    @pytest.mark.parametrize("source", ["telegram", "teams", "webex"])
+    @pytest.mark.parametrize("scope", ["off", "chat"])
+    def test_on_is_refused_only_while_yolo_is_off_in_settings(
+        self,
+        grant: Any,
+        audit: _Sel,
+        monkeypatch: pytest.MonkeyPatch,
+        source: str,
+        scope: str,
+    ) -> None:
+        """Settings is the one place that turns YOLO on: with it off there, a chat app gives
+        Slack's answer and the refusal is on record."""
+        from kiro_crew import safety_override as grants
+        from kiro_crew.dashboard import chat_yolo
+
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: scope)
+        monkeypatch.setattr(grants, "sel", lambda: audit)
+        reply = asyncio.run(
+            run_yolo_command(
+                "on",
+                source=source,
+                caller="owner",
+                caller_is_owner=True,
+                phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=chat_yolo.chat_app_refusal,
+            )
+        )
+        refused = scope == chat_yolo.SCOPE_OFF
+        assert (reply == chat_yolo.YOLO_OFF_REPLY) is refused
+        assert grant.is_active() is not refused
+        assert audit.rows[-1]["operation"] == f"{source}.yolo_mode"
+        assert audit.rows[-1]["outcome"] == ("denied" if refused else "allowed")
+        assert audit.rows[-1].get("error", "") == (chat_yolo.YOLO_OFF_CODE if refused else "")
 
     def test_off_revokes_and_reports(self, grant: Any, audit: _Sel) -> None:
         grant.activate("test")
@@ -315,6 +357,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply == "🔴 YOLO OFF — tools ask for approval again."
@@ -341,6 +384,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         # Synced after the off, before the reply that confirms it.
@@ -368,6 +412,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         # Off in memory, and the answer says the disk may not keep it off.
@@ -384,6 +429,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         coded = asyncio.run(
@@ -393,6 +439,7 @@ class TestRunYoloCommand:
                 caller="u",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert plain == "🔴 YOLO is not active — use /yolo on first."
@@ -434,6 +481,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply == expected
@@ -452,6 +500,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply == "YOLO is OFF 🔴.\nUsage: /yolo on | off | renew"
@@ -467,6 +516,7 @@ class TestRunYoloCommand:
                 caller="u",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_MARKDOWN,
+                settings_refusal=_no_refusal,
             )
         )
         assert reply.startswith("YOLO is ON 🟢 (")
@@ -498,6 +548,7 @@ class TestRunYoloCommand:
                 caller="7",
                 caller_is_owner=True,
                 phrasing=YOLO_PHRASING_PLAIN,
+                settings_refusal=_no_refusal,
             )
             assert ran_on and loop_thread not in ran_on
 

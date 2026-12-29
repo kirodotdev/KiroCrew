@@ -1338,7 +1338,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
-    from kiro_crew import resource_status, work_preview  # noqa: F401
+    from kiro_crew import resource_status, work_preview, worker_ended  # noqa: F401
     from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: F401
     from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS  # noqa: F401
     from kiro_crew.config.paths import data_home  # noqa: F401

@@ -1072,6 +1072,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1081,6 +1082,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',

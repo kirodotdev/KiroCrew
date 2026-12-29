@@ -1226,6 +1226,7 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
         state,
         slot,
         person=not request_app,
+        by_agent=request.get("internal_auth") is True,
         cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
         force=force,
         cancel_key=cancel_key,
@@ -1239,6 +1240,7 @@ async def stop_slot_turn_for_person(
     slot: _ChatSlot,
     *,
     person: bool,
+    by_agent: bool = False,
     cron_cancel_of: Callable[[], Awaitable[bool]] | None = None,
     **stop_kwargs: Any,
 ) -> dict[str, Any]:
@@ -1248,9 +1250,11 @@ async def stop_slot_turn_for_person(
     (``handlers/background_tasks._stop_wake``). With *person* the Stop holds a
     Bot thread's next wake and the turn's sub-agent reports, and undoes the
     report hold when the stop did not take; an app's Stop holds neither.
+    *by_agent* is an agent's stop of its own chat, which the route takes as the person's.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
         mate_thread_wakes.hold_after_stop(state, slot)
@@ -1263,8 +1267,10 @@ async def stop_slot_turn_for_person(
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
+    stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
-        answer = await stop_slot_turn(state, slot, **stop_kwargs)
+        # Its conductor, if it has one, hears of a person's Stop at once.
+        answer = await (person_stops(slot, stop) if person and not by_agent else stop)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
