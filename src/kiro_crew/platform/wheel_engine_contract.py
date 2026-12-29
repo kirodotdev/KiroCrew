@@ -34,9 +34,10 @@ _WHEEL_MAX_BYTES = 500 * 1024 * 1024
 
 #: Free-space floor on the venv parent before a shadow build is attempted.
 #: A shadow tree is a full second install; failing before pip half-fills the
-#: disk beats an ENOSPC mid-build. Sized to a current install (~350 MiB with
-#: dependencies) plus headroom.
-_SHADOW_MIN_FREE_BYTES = 1 * 1024 * 1024 * 1024
+#: disk beats an ENOSPC mid-build. The build peaks at about 1365 MiB: the tree with
+#: the engine in it, the wheel, and pip's downloads. The number is the one cli.sh
+#: asks for on the same disk.
+_SHADOW_MIN_FREE_BYTES = 1800 * 1024 * 1024
 
 _FETCH_TIMEOUT_SECS = 30
 #: Per-read socket timeout for the wheel download.

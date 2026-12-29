@@ -23,7 +23,7 @@ retry, so every driver that re-checks a window does it the same way. It keeps no
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, TypeVar
 
 #: Captures tried before the frame is omitted: the first one and one retry.
@@ -39,6 +39,8 @@ class WindowIdentity:
     pid: int
     layer: int
     bounds: tuple[float, float, float, float]
+    #: For the target policy. A new title alone is no other window. Windows gives none.
+    title: str = field(default="", compare=False)
 
 
 def same_window(before: WindowIdentity | None, after: WindowIdentity | None) -> bool:

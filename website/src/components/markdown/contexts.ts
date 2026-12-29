@@ -63,6 +63,13 @@ export const CompactImagesCtx = createContext<boolean>(false)
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
 
 /**
+ * When true, raw HTML in the subtree's messages shows as the characters that
+ * were typed (`remarkLiteralHtml`). For a user's own message
+ * (`renderUserContent`), whose `softBreaks` renderers read it. Default false.
+ */
+export const LiteralHtmlCtx = createContext<boolean>(false)
+
+/**
  * When true, the subtree is a copy of another row's text (the sent quote
  * card), so nothing in it may load or mount: widget blocks render nothing and
  * images render as their alt text. The original row's per-row checks

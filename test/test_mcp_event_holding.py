@@ -99,3 +99,31 @@ async def test_a_busy_store_is_tried_again_while_the_broker_runs(
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert found.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_owned_servers_are_fronted_beside_the_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Any] = []
+
+    async def start(
+        orch: Any, socket_path: Any, servers: Any, *, home: Path, owned: frozenset[str]
+    ) -> _Found:
+        seen.append((servers(), owned))
+        found = _Found()
+        orch.dashboard_state._mcp_events = found
+        return found
+
+    monkeypatch.setattr(mcp_event_sink, "start_mcp_events", start)
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: Path("home-of-test"))
+    orch = _orch()
+    manager = SimpleNamespace(socket_path=Path("gw.sock"))
+    mcp_event_holding.hold_mcp_events(
+        orch, manager, frozenset({"fake"}), frozenset({"kirocrew-watch"})
+    )
+    await async_wait_until(lambda: bool(seen))
+    assert seen == [(frozenset({"fake", "kirocrew-watch"}), frozenset({"kirocrew-watch"}))]
+    task = orch._mcp_event_subscription_task
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)

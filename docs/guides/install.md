@@ -222,7 +222,8 @@ interpreter. The selected channel is recorded to `~/.kiro/crew/channel`.
 Before it downloads anything, the installer checks free space. It stops, naming
 the directory, when the disk beside the data home (where the managed venv and
 Python go) has less than about 1800 MB free or the temp directory has less than
-about 400 MB (set `TMPDIR` to use another). A step that still runs out of space
+about 400 MB (set `TMPDIR` to use another). An update of a managed venv asks for
+the same 1800 MB beside the data home before it downloads anything. A step that still runs out of space
 says so in plain words, and a failed first install removes the managed venv it
 started. The Python it downloaded to `~/.kiro/crew-python` stays, so a re-run
 does not fetch it again.
@@ -356,7 +357,9 @@ reset would discard the local commits; `kirocrew update --force` discards them
 deliberately. A clone that is only ahead is reported up to date. A detached
 checkout, such as a release tag, is on no branch: `kirocrew update` moves it to
 the first of `main`, `mainline` and `master` that `origin` has, and refuses <!-- wokeignore:rule=master -->
-when `origin` has none of them. A checkout detached exactly at a release tag can
+when `origin` has none of them. When the release has commits that branch lacks, the
+update is refused and names both ways on: `kirocrew update --force` moves to the
+branch, and the release tag keeps the release's commits. A checkout detached exactly at a release tag can
 instead take `kirocrew update --release VERSION`, which fetches only the release
 tag of VERSION and moves to it, and does nothing when the checkout is already on
 that release or a newer one; this is what **Update** runs on a cloud crew from a
