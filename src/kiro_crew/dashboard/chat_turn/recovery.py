@@ -688,6 +688,7 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
         stopping=slot._stopping,
         user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
+        soft=getattr(slot, "_stop_state", "") == "soft_pending",
     )
 
 

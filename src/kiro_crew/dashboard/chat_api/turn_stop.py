@@ -1524,7 +1524,7 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
     # _stop_state == "idle" and slip past the guard (double stop_turn +
     # double SEL audit for one logical press). /stop is race-safe because it
     # has no await between guard and claim; this makes /interrupt match.
-    slot._stop_state = "soft_pending"
+    #
     # Per-attempt identity for the claim itself. The stand-down guard below
     # cannot rely on the state VALUE alone: a concurrent /stop can escalate,
     # settle to idle, and a further press can re-claim "soft_pending" — a
@@ -1532,7 +1532,7 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
     # (`_make_stop_resolver` already establishes it as the only per-attempt
     # identity that survives card reuse); the claim above bumped it, so any
     # later initiation moves it again.
-    claim_generation = slot._stop_generation
+    claim_generation = _claim_run_now(slot)
 
     # Optionally promote a specific queue item to front. The except is not a
     # parse guard (read_bounded_json owns that): it rolls the claimed stop
@@ -1794,6 +1794,18 @@ async def _dispatch_run_now_idle(
     return None
 
 
+def _claim_run_now(slot: _ChatSlot) -> int:
+    """Claim *slot*'s stop for a Run now; the Stop count that names the claim.
+
+    A retry waiting in the queue stays there: the claim is no Stop of it.
+    """
+    from kiro_crew.dashboard.recovery_replays import replays_of
+
+    slot._stop_state = "soft_pending"
+    replays_of(slot).let_run_now_pass(slot._stop_generation)
+    return slot._stop_generation
+
+
 async def _interrupt_claimed_turn(
     state: DashboardState,
     slot: _ChatSlot,
@@ -1807,10 +1819,13 @@ async def _interrupt_claimed_turn(
 
     Shared by the queue card's route and ``session_run_queued``, so the card,
     the resolvers, the cooperative cancel with the queue kept and the audit line
-    are one spelling. The caller has claimed the stop (``claim_generation``) and
+    are one spelling. The caller has claimed the stop (:func:`_claim_run_now`) and
     promoted its entry. *after_stop* runs once ``stop_turn`` returns, before a
     ``compacting`` outcome is settled. Returns ``stop_turn``'s outcome.
     """
+    from kiro_crew.dashboard.recovery_replays import replays_of
+    from kiro_crew.messaging.dispatch import session_stop_generation
+
     # One card per press: re-arm an orphaned card in place or append a fresh
     # one (see _open_stop_event_card for why sweeping the orphan rendered two
     # chips).
@@ -1826,6 +1841,8 @@ async def _interrupt_claimed_turn(
     _unblock_pending_waits(state, slot)
 
     preparing = getattr(slot, "_preparing_turn", None)
+    counted = session_stop_generation(state.sessions, cancel_key)
+    settle_retries = replays_of(slot).expect_run_now_stop(cancel_key, counted)
     outcome = await state.sessions.stop_turn(
         cancel_key,
         force=False,
@@ -1833,6 +1850,7 @@ async def _interrupt_claimed_turn(
         on_soft=_on_soft,
         on_hard=_on_hard,
     )
+    settle_retries(session_stop_generation(state.sessions, cancel_key))
     if outcome == "idle" and not _cancel_preparing_runner(slot, preparing):
         # Either tail drains the promoted card, as at the end of any stopped turn.
         if not await _cancel_admission_wait(slot):

@@ -953,6 +953,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(slot: '_ChatSlot', turn_exit: '_TurnExit') -> 'None'",
         ),
     ),
+    "turn_end_row": (("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),),
     "queue_drain": (
         (
             "_arm_queued_delivery_settlement",
@@ -983,7 +984,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(state: 'DashboardState', parent_session_key: 'str') -> 'None'",
         ),
-        ("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),
         ("_RECOVERY_TURN_META_KEY", "value", "str"),
         (
             "_is_own_recovery",
