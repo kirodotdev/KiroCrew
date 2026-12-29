@@ -1858,7 +1858,14 @@ started in a new process, runs on whatever account the vault holds then.
   browser that never finished setup, or the read in flight) the app stays hidden
   once an early read, under its own query key, says the engine is on, for at
   most 4 s, so the settings import screen never paints and vanishes under the
-  step; off, unreadable or not answered yet, the app paints as on main.
+  step; off, unreadable or not answered yet, the app paints as on main. Nor is it
+  hidden for that wait once the session list names a chat that holds a message
+  (`useHomeInUse` in `KiroPrerequisiteHomeInUse.ts`): the gateway counts such a home
+  as set up when it starts, and its chat is on screen by then. There only first run's
+  chapters wait (`SetupUndecidedContext`, read by `shell/boot/firstRun.tsx`), so none
+  opens and vanishes under a setup screen the gateway still asks for, which replaces
+  the app as before (the chat was written on a host whose setup never finished, and
+  the gateway has not started again since).
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

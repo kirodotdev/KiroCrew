@@ -7,6 +7,7 @@ import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { reportOnboardingStep, type OnboardingStartAction } from '../lib/onboardingTelemetry'
 import FirstRunHarnessSetup from './FirstRunHarnessSetup'
 import KasLoginGate from './KasLoginGate'
+import { SetupUndecidedContext, useHomeInUse } from './KiroPrerequisiteHomeInUse'
 
 const KAS_BUNDLE_QUERY_KEY = ['kas-bundle'] as const
 // Its own key: an answer read before setup admits must never stand in for the hold's own read.
@@ -92,6 +93,10 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
  * (settings import) paints for that wait and then vanishes under the setup
  * step. The early read only decides that paint, under its own key, never the
  * hold; with the engine off, or before it answers, the app paints as on main.
+ * A home with a chat in it (`useHomeInUse`) is not hidden for that wait: its
+ * chat is on screen by then and would vanish and come back, for a setup such a
+ * home has behind it. Only first run's own chapters wait there. Should the
+ * gateway still ask for a step, it shows then.
  */
 export default function FirstRunSignInHold({ hold, status, resolved, undecided = false, children }: {
   hold: SignInHold
@@ -162,11 +167,14 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
     const timer = setTimeout(() => setWaitedOut(true), PAINT_WAIT_MS)
     return () => clearTimeout(timer)
   }, [waiting, waitedOut])
-  const shown = through && !(waiting && !engineOff && !waitedOut)
+  const homeInUse = useHomeInUse()
+  const shown = through && !(waiting && !homeInUse && !engineOff && !waitedOut)
   return (
     <>
       <HeldContext.Provider value={!shown}>
-        <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
+        <SetupUndecidedContext.Provider value={homeInUse && waiting && !waitedOut}>
+          <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
+        </SetupUndecidedContext.Provider>
       </HeldContext.Provider>
       {through ? null : needed.current === 'setup'
         ? <FirstRunHarnessSetup status={status} onDone={admit} onAnswer={answer} />
