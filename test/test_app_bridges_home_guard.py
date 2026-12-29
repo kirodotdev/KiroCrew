@@ -93,9 +93,13 @@ def test_a_foreign_owned_shared_spec_is_left_byte_identical_by_app_mcp_registrat
     manifest = _installed_manifest(tmp_path, app_env)
 
     with caplog.at_level(logging.WARNING):
-        registered = _register_mcp_servers("test-app", manifest)
+        left_out: list[str] = []
+        registered = _register_mcp_servers("test-app", manifest, left_out=left_out)
 
     assert registered == []
+    # What the install answers: which servers, and why.
+    (line,) = left_out
+    assert "'srv'" in line and "another Kiro Crew home owns" in line
     assert spec_path.read_bytes() == foreign.encode("utf-8")
     denied = [e for e in events if e.get("outcome") == "denied"]
     assert len(denied) == 1 and denied[0]["operation"] == "agent_home_write"

@@ -1484,6 +1484,9 @@ user happened to disable it.
 `agent._declined_foreign_spec_removal` for every app MCP write and removal. A
 foreign-owned shared directory is left byte-identical. The writer returns `False`,
 so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+The registration also adds a line to `RegistrationResult.left_out`, which an install, an
+enable and an update answer among their `warnings`: the servers' names and that another
+Kiro Crew home owns the shared agent settings.
 An unreadable provenance read raises `OSError`, so registration and scrub paths
 report the reconcile as unlanded and retry. A default-home instance, an instance
 whose provenance is in the specs, a private redirected target and the dedicated

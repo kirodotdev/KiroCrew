@@ -1039,7 +1039,11 @@ def _maybe_provision_backendless_deps(app_name: str, manifest: "AppManifest") ->
 
 
 def _register_mcp_servers(
-    app_name: str, manifest: AppManifest, live_port: int | None = None
+    app_name: str,
+    manifest: AppManifest,
+    live_port: int | None = None,
+    *,
+    left_out: list[str] | None = None,
 ) -> list[str]:
     """Register app-provided MCP servers into Kiro Crew's agent config.
 
@@ -1077,6 +1081,9 @@ def _register_mcp_servers(
     and never waits for the backend.
 
     stdio/command servers (no ``url``) are always registered — they have no port to be dead.
+
+    ``left_out``, when supplied, receives one line when nothing was registered because
+    another data home owns the shared agent spec, for the install's or enable's answer.
     """
     if not manifest.mcpServers:
         return []
@@ -1181,6 +1188,14 @@ def _register_mcp_servers(
             "shared agent spec",
             app_name,
         )
+        if left_out is not None:
+            from kiro_crew.apps.bridges_mcp_config import _mcp_json_path
+
+            left_out.append(
+                f"MCP server(s) {', '.join(map(repr, manifest.mcpServers))} were not "
+                "registered, so this home's agents do not have their tools: another "
+                f"Kiro Crew home owns the shared agent settings in {_mcp_json_path().parent}"
+            )
         return []
     logger.log(
         logging.INFO if changed else logging.DEBUG,

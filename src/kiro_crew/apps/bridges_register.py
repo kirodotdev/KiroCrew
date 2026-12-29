@@ -80,7 +80,8 @@ class RegistrationResult:
     mcp_servers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     #: One line per declared agent or skill that registration left out and handed back,
-    #: naming the entry and the reason. Not part of ``to_dict``: a route answers these
+    #: naming the entry and the reason, and one for the app's MCP servers when another
+    #: data home owns the shared agent spec. Not part of ``to_dict``: a route answers these
     #: as ``warnings``.
     left_out: list[str] = field(default_factory=list)
 
@@ -304,7 +305,7 @@ def register_app(
     # something else happens to rewrite it. The ordering is the whole fix — both
     # steps individually looked correct.
     try:
-        result.mcp_servers = _register_mcp_servers(app_name, manifest)
+        result.mcp_servers = _register_mcp_servers(app_name, manifest, left_out=result.left_out)
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
 
