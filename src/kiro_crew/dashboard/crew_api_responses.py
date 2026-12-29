@@ -154,6 +154,10 @@ from kiro_crew.dashboard.crew_api_response_stream import (  # noqa: F401
     Events,
     encode,
 )
+from kiro_crew.dashboard.crew_api_result_agents import (
+    NEEDS_RESULT_TOOL,
+    without_result_tool_off_loop,
+)
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.crew_api_turn_stream import _TurnStream
@@ -557,6 +561,15 @@ async def _cap_refusal(state: DashboardState, slot: Any) -> Refusal | None:
         "capability_unavailable",
         turn_credit_cap.NEEDS_CREDITS,
     )
+
+
+async def _result_refusal(parsed: ParsedRequest) -> Refusal | None:
+    """Why *parsed*'s agent cannot give its answer as data, or ``None``."""
+    if parsed.output_format is None:
+        return None
+    if not await without_result_tool_off_loop([parsed.model]):
+        return None
+    return Refusal(422, "capability_unavailable", NEEDS_RESULT_TOOL)
 
 
 async def _audit(
@@ -1251,7 +1264,11 @@ async def _run(
     lease: asyncio.Task[None] | None = None
     expiry: asyncio.Task[None] | None = None
     try:
-        refusal = await _cap_refusal(state, slot) or await _engine_refusal(request, state, slot)
+        refusal = (
+            await _result_refusal(parsed)
+            or await _cap_refusal(state, slot)
+            or await _engine_refusal(request, state, slot)
+        )
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
@@ -1542,6 +1559,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENDED_SILENT,
         _STOP_DECLINED,
         _STOPPED,
+        TIME_LIMIT,
         WAKE_SECS,
         CallerGone,
         _as_data,

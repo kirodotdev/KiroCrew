@@ -38,10 +38,12 @@ import { api } from '../api/client'
 
 describe('Settings → Connections while the config is still loading', () => {
   it('mounts the page only once the config is read, so the off layout never shows first', async () => {
-    // Readiness, not a timer: the tab's lazy module is already loaded, so once
+    // Readiness, not a timer: the tab's lazy modules are already loaded, so once
     // the config request is out and pending work is flushed, an ungated tab
-    // would have mounted the page by now.
+    // would have mounted the page by now. Both sit under one Suspense boundary,
+    // which draws neither until both have loaded.
     await import('../pages/connections/ConnectionsPage')
+    await import('../pages/settings/McpSignInsSection')
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={qc}>

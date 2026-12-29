@@ -2098,9 +2098,10 @@ while recalling the earlier turns. Measured on KAS 0.66.62 behind kiro-cli 2.34.
 the refused re-injection in the same session) and `mcp-live-remove-live.jsonl` (a
 withdrawn one). The bundle route runs the same engine over the same wire. So the
 gate is `live_sessions_apply_mcp_live` -- every live provider hot-reloads OR
-re-injects -- and when it holds, `_mcp_hot_reload_active` MARKS each re-injecting
-provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call
-that skips the reset. The provider applies the mark at its next turn boundary,
+re-injects -- and `_mcp_hot_reload_active` MARKS each re-injecting
+provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call,
+also when the answer is a reset: that one leaves a session alone while its turn or
+background job runs. The provider applies the mark at its next turn boundary,
 under the shared-turn claim and before the prompt
 (`acp/session_provider_mcp_reinject.py`): `AcpRuntime.evict_session` (the
 standard `session/close`, which keeps the stored record -- unlike KAS's own
@@ -2161,7 +2162,8 @@ change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
 fence the gate bumps in the same call and the fill loop compares across its
-start, marking that provider at its enqueue re-check.
+start, marking that provider at its enqueue re-check. One that cannot apply the
+change live (Claude Code) is discarded there instead, and the fill starts another.
 
 The MCP Servers writes that never reset a session mark the same way, through the
 same helper (`mcp_hot_reload.mark_sessions_for_mcp_change`): Apply, the server and
@@ -3809,7 +3811,7 @@ It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
 | `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
 
@@ -3878,6 +3880,35 @@ What holds:
   past it and `truncated` is true; `truncated` is also set when the floor passed the
   cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
   take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
+  For `pull_request.changed` the cursor also keeps `q`, a digest of the condition keys
+  the shared read names, and `p`, the previous view below. A version 2 cursor from
+  before them takes the current read as their baseline and sends nothing for them;
+  a change of the facts is still sent.
+- **The typed observation rides with each facts change.** `data.observation`
+  (`monitoring/observation_wire.py`) is the provider's `MonitorObservation` without
+  its text: `fingerprint`, `status`, `reason_code`, `head_changed`, `in_flight`, and
+  `conditions` as `key`, `severity`, `resets_on` (no `summary`, no `brief`), so a
+  receiver can run `decide_monitor` on it. A key is a fixed word, `red:<check>` (a
+  check name, as the facts list) or a digest. The list is cut at 8 KiB, and then
+  `conditions_complete` is false: a receiver takes such a list as not known, never
+  as a blocker gone. A shared read is built with no previous reading, so the parts
+  a previous reading decides (the head change, the one-tick `checks_settled` and
+  `person_comment` edges, the `checks_settled_head` latch and the fingerprint over
+  it) are worked out per subscription by `pull_request.with_previous_reading`,
+  against `p`: the head, draft, whether the board read settled, the latch and the
+  person digest of this subscription's last whole read (`previous_reading_view`).
+  `p` moves on every whole read, and never on a failed one, so a poll with an older
+  cursor gives the same edges and ids. What counts
+  as a change is read from the shared read, so neither a latch nor an edge alone
+  sends an occurrence. A change of the condition keys does: on a pull request with
+  a blocker the provider's fingerprint covers the blockers only, and a review bot
+  rewriting its comment moves just the `review_comment_bodies` key, which
+  `monitor_watch` wakes on. The id of such a keys-only change also hashes the keys it
+  ends at, so two rewrites sent from one cursor are two occurrences; a facts change
+  keeps the id it had. `p` moves with the watched pull request's own change, so an
+  extra left for the next page does not hold it back. The Event service leaves
+  `observation` out of the wake text the model reads (`events/mcp_source.py`), so a
+  long condition list never pushes the event's own fields past the frame's limit.
 - **A failed read is never "no change".** Any subject the provider could not read,
   a rate limit and the shared GitHub cooldown included, fails the whole poll with
   JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
@@ -3890,10 +3921,25 @@ What holds:
   and `pull_request.ended` read only the lifecycle, so it does not. The shared
   GitHub cooldown is the task coordinator's, registered in the gateway process only, so
   in this process only the server's own cooldown (above) applies. An extra whose end was sent is
-  not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
-  `unreadable` after the watch's provider-error budget, which belongs to the
-  subscriber here.
-- **It decides nothing about a wake.** Every new fingerprint is an occurrence. The
+  not read again. Without `max_extra_read_errors`, an open extra that cannot be read
+  fails the poll. With it, an extra's failed read is counted per extra in the cursor
+  (`e`, by the extra's digest) instead and the poll goes on, so the watched pull
+  request's own changes still come. A good read resets the count. At the count the
+  extra is retired: one `pull_request.changed` occurrence with `change: "ended"`,
+  `state: "unreadable"` and the failed read's `reason_code`, whose `eventId` is built
+  from the subscription and the extra, so a replay gives the same id; the extra is
+  not read again. This is `monitoring.also_wake.apply_also_wake_results`'s rule, which
+  retires at the watch's `max_provider_errors`, so a subscriber passing that number
+  retires at the same read. A failure shared by every read never retires an extra:
+  a failed read of the watched pull request still fails the whole poll and moves no
+  count, and an extra's `rate_limited` read or skipped one (the shared cooldown)
+  neither counts nor resets, as the old monitor treats a skipped read. GitHub's rate
+  limit is the whole process's here (this server's cooldown answers it with no
+  request sent), so it says nothing about the extra itself. The argument is not
+  part of the subscription key, and a cursor without `e` counts from zero. A first
+  poll sends nothing, so a failure there counts one and the retirement comes on a
+  later poll.
+- **It decides nothing about a wake.** Every new fingerprint or condition-key set is an occurrence. The
   provider's `status` and `reason_code` ride along as data; the judge is the Event
   service's.
 - `nextPollMs` is `interval_secs` (default `DEFAULT_MONITOR_CADENCE_SECS`, from
@@ -4939,7 +4985,10 @@ answers `tools/list` from):
   (`mcp_gateway/event_holder.py`), registered as the session's caller with the
   Register `describe-session` gave, as the resource holder is
   (`resource_holder.register_holder`), and kept in an owner-only
-  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. The row, the
+  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. Each start takes the launch
+  the agent overlay gives the server now (`mcp_gateway/holder_launch.py`), so the subscription
+  goes on after the server's env is edited. An entry with another command, args or folder is
+  another server and is not followed; the broker still refuses a launch nobody approved. The row, the
   server's cursor and the last 256 `eventId`s are the Event service's
   (`events/mcp_source.py`, `events.db`). A page is taken in ONE transaction: each new
   event goes into the row's outbox (table `outbox`, unique on row and event id), the

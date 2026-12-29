@@ -6,7 +6,7 @@ and exchanges the returned code at the social service:
 
   open  {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256
                         &redirect_uri=http://localhost:<port>&redirect_from=kirocli
-                        &state_ext=amp1
+                        &state_ext=amp1&signin_methods=<google|github>
   callback  http://localhost:<port>/oauth/callback?login_option=<p>&code=…&state=…
   exchange  POST {service}/oauth/token  {code, code_verifier, redirect_uri}
 
@@ -64,6 +64,16 @@ _T = TypeVar("_T")
 # can carry the auth service's response body, which never reaches the page.
 _SIGNED_IN_PAGE = (
     "Login complete. You can close this window and go back to the Kiro Crew dashboard."
+)
+# The organization sign-in that lists several Kiro profiles: approved, not stored yet.
+CHOOSE_PROFILE_PAGE = (
+    "Almost done. Go back to the Kiro Crew dashboard and choose a Kiro profile to "
+    "finish signing in."
+)
+# The organization sign-in that lists no Kiro profile: nothing is stored.
+NO_PROFILE_PAGE = (
+    "Sign-in not finished. Ask your administrator to give this sign-in a Kiro profile, "
+    "then sign in again from the Kiro Crew dashboard."
 )
 _EXCHANGE_FAILED_PAGE = (
     "Sign-in could not finish: the sign-in service did not complete it. Go back to "
@@ -204,10 +214,11 @@ def build_auth_url(
 ) -> str:
     """The portal ``/signin`` URL for this listener.
 
-    *signin_methods* narrows the choices the portal offers (``external_idp`` for the
-    organization sign-in). *external_idp* adds the portal's optional lookup hints
-    (``external_idp_domain``, ``external_idp_start_url``, ``external_idp_region``);
-    only those keys are sent, and only when non-empty. *ask_device_id* adds the
+    *signin_methods* narrows the choices the portal offers (``google`` or ``github``
+    for that button, ``external_idp`` for the organization sign-in). *external_idp*
+    adds the portal's optional lookup hints (``external_idp_domain``,
+    ``external_idp_start_url``, ``external_idp_region``); only those keys are sent,
+    and only when non-empty. *ask_device_id* adds the
     ``state_ext`` opt-in; it is for the Google and GitHub sign-in only, and the
     organization sign-in passes False (its callback never carries a device ID).
     """
@@ -367,6 +378,7 @@ async def wait_for_callback(
     timeout_secs: float = 600,
     *,
     on_idp_handoff: IdpHandoff | None = None,
+    signed_in_page: Callable[[_T], str] | None = None,
 ) -> _T:
     """Serve the pre-bound loopback socket until the portal redirects back, then finish.
 
@@ -400,6 +412,10 @@ async def wait_for_callback(
     hand-off leg again with this sign-in's own state (the dashboard's "open the
     sign-in page again" replays the first portal URL) gets the same 302 and
     changes nothing; any other hit with that state after the hand-off fails it.
+
+    *signed_in_page* picks the tab's words from what ``finish`` returned, for a
+    sign-in that still has a step left in the dashboard; without it, or when it
+    answers ``""``, they are "Login complete".
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_secs
@@ -426,7 +442,8 @@ async def wait_for_callback(
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = _EXCHANGE_FAILED_PAGE
         else:
-            text = _SIGNED_IN_PAGE
+            chosen = signed_in_page(exchange.result()) if signed_in_page else ""
+            text = chosen or _SIGNED_IN_PAGE
         return _page(text)
 
     def _matches(state: str, wanted: str) -> bool:
