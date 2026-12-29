@@ -18,11 +18,8 @@ from chat_test_helpers import _make_state
 from test_dashboard_chat import TestRunChatTransientRetry as _TransientSuite
 from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 
-from kiro_crew.dashboard.chat_utils import (
-    _AUTO_RESUME_MSG,
-    _MANUAL_CONTINUE_MSG,
-    _MANUAL_RESUME_MSG,
-)
+from kiro_crew.dashboard import chat_utils
+from kiro_crew.dashboard.chat_utils import _MANUAL_CONTINUE_MSG, _MANUAL_RESUME_MSG
 
 _CUT = "Reply with exactly MSG-2"
 
@@ -88,10 +85,11 @@ async def _press_resume(state, slot, text: str = _MANUAL_RESUME_MSG) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", [_MANUAL_RESUME_MSG, _AUTO_RESUME_MSG])
+@pytest.mark.parametrize("text_name", ["_MANUAL_RESUME_MSG", "_AUTO_RESUME_MSG"])
 async def test_each_retry_of_a_throttled_resume_carries_the_cut_request(
-    tmp_path, monkeypatch, text
+    tmp_path, monkeypatch, text_name
 ):
+    text = getattr(chat_utils, text_name)
     kas = _KasHistory(failures=2, frame=_THROTTLE_FRAME)
     state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
 
