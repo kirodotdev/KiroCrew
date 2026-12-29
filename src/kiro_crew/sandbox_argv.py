@@ -51,7 +51,7 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
-from kiro_crew.sandbox_precreate import _without_placeholders
+from kiro_crew.sandbox_precreate import _created_documents
 from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_SCRIPT_SUFFIX,
     _SANDBOX_ARTIFACT_PREFIX,
@@ -1287,32 +1287,33 @@ def _build_launcher_script(
     masked path happens here: every identity the launcher checks was observed by the
     pre-spawn passes in :func:`namespace_argv` and arrives as data.
     """
+    plan = _spawn_plan(
+        sandbox_plan.BACKEND_NAMESPACE,
+        sandbox_level,
+        strip_python_env=strip_python_env,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        extra_hidden_dirs=extra_hidden_dirs,
+        seal_hidden_dirs=seal_hidden_dirs,
+        extra_hidden_dir_ids=extra_hidden_dir_ids,
+        extra_alias_credential_ids=extra_alias_credential_ids,
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
+        extra_private_dir_ids=extra_private_dir_ids,
+        extra_readonly_windows=extra_readonly_windows,
+        extra_writable_dirs=extra_writable_dirs,
+        extra_expose_files=extra_expose_files,
+        fail_closed_file_masks=fail_closed_file_masks,
+        required_mask_targets=required_mask_targets,
+        mask_occupants=mask_occupants,
+        crew_home_aliases=crew_home_aliases,
+        published_file_record=published_file_record,
+        exec_cwd=exec_cwd,
+        project_folder=project_folder,
+        permission_rule_leaves=permission_rule_leaves,
+        configured_hooks_dirs=configured_hooks_dirs,
+    )
     return sandbox_launcher.render_namespace_launcher(
-        _spawn_plan(
-            sandbox_plan.BACKEND_NAMESPACE,
-            sandbox_level,
-            strip_python_env=strip_python_env,
-            forward_ssh_auth_sock=forward_ssh_auth_sock,
-            extra_hidden_dirs=extra_hidden_dirs,
-            seal_hidden_dirs=seal_hidden_dirs,
-            extra_hidden_dir_ids=extra_hidden_dir_ids,
-            extra_alias_credential_ids=extra_alias_credential_ids,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_private_dir_ids=extra_private_dir_ids,
-            extra_readonly_windows=extra_readonly_windows,
-            extra_writable_dirs=extra_writable_dirs,
-            extra_expose_files=extra_expose_files,
-            fail_closed_file_masks=fail_closed_file_masks,
-            required_mask_targets=required_mask_targets,
-            mask_occupants=mask_occupants,
-            crew_home_aliases=crew_home_aliases,
-            published_file_record=published_file_record,
-            exec_cwd=exec_cwd,
-            project_folder=project_folder,
-            permission_rule_leaves=permission_rule_leaves,
-            configured_hooks_dirs=configured_hooks_dirs,
-        )
+        plan, _created_documents(plan.sensitive_files)
     )
 
 
@@ -1573,9 +1574,7 @@ def namespace_argv(
         sandbox_level,
         strip_python_env=strip_python_env,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
-        extra_hidden_dirs=(
-            _without_placeholders(extra_hidden_dirs) + tuple(m.path for m in alias_masks)
-        ),
+        extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
         seal_hidden_dirs=seal_hidden_dirs,
         extra_hidden_dir_ids=extra_hidden_dir_ids,
         extra_alias_credential_ids=extra_alias_credential_ids,

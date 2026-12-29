@@ -198,7 +198,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_PRECREATE_READONLY_FILE_LEAVES _CREW_PRECREATE_HIDDEN_DIR_LEAVES
         _MD_NOTEBOOK_PRECREATE_CONTENT _LIVE_TARGET_PRECREATE_CONTENT _EMPTY_CEILING_DOCUMENT
         _CEILING_TEMP_PREFIX _move_into_place _CREW_MASKED_PLACEHOLDER_LEAVES
-        _ceiling_document _make_nested_ceiling_parent _without_placeholders
+        _ceiling_document _created_documents _make_nested_ceiling_parent
         """.split()),
     "kiro_crew.sandbox_seals": tuple("""
         _sealable_absent_ceilings SandboxCeilingUnsealable _warn_unsealed_ceiling

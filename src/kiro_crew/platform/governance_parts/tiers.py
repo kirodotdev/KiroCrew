@@ -23,7 +23,7 @@ from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from kiro_crew import edition
 from kiro_crew.config.paths import config_dir
-from kiro_crew.home_policy_placeholder import is_placeholder
+from kiro_crew.home_policy_placeholder import PLACEHOLDER, is_placeholder
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.archetypes import (
     ScopedMap,
@@ -718,9 +718,12 @@ def _read_env_policy() -> Tuple[Optional[Dict[str, object]], Optional[Path]]:
         return None, None
     env_path = Path(raw_env)
     try:
-        if is_placeholder(env_path):  # the home file, and no policy in it yet
+        data = _read_json_file(env_path)
+        # The file the launcher creates, by any path to it: no policy is there yet. Asked
+        # of the document just read, so the answer and the policy are one read.
+        if data == json.loads(PLACEHOLDER):
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(env_path))
-        return _read_json_file(env_path), env_path
+        return data, env_path
     except Exception as exc:  # fail-closed: a fleet pointed here on purpose.
         raise PlatformCompositionError(
             f"security policy at {env_path} (from {_POLICY_ENV}) is unreadable: "

@@ -187,3 +187,13 @@ def test_a_named_policy_file_with_no_policy_in_it_is_refused(home, monkeypatch):
             governance.load_security_policy()
         refusals.append(str(refused.value))
     assert refusals[0] == refusals[1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX links")
+def test_a_link_to_the_created_file_is_refused_the_same_way(home, monkeypatch, tmp_path):
+    (home / LEAF).write_bytes(PLACEHOLDER)
+    link = tmp_path / "fleet.json"
+    link.symlink_to(home / LEAF)
+    monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(link))
+    with pytest.raises(governance.PlatformCompositionError, match="No such file"):
+        governance.load_security_policy(bundled_loader=lambda: dict(_POLICY))

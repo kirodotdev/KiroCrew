@@ -1063,50 +1063,23 @@ class TestTheAppsFolderIsMadeForItsGrantFile:
 
 
 @_POSIX_ONLY
-class TestACreatedPolicyFileIsNotMasked:
-    """An enforced harness's mask hides a policy an operator wrote, not the created file."""
+class TestTheMaskOverACreatedPolicyFile:
+    """An enforced harness's mask covers the host file and still says "no policy"."""
 
     LEAVES = ("security_policy.json", "app_admission.json")
 
-    def _plan(self, *paths):
-        argv = sandbox.namespace_argv(
-            ["/bin/true"], extra_hidden_dirs=tuple(str(path) for path in paths)
-        )
-        return _written_plan(argv)
-
     @pytest.mark.parametrize("leaf", LEAVES)
-    def test_created_is_readable_and_sealed(self, crew_home, leaf):
+    def test_the_file_is_masked_and_its_document_travels(self, crew_home, leaf):
         path = crew_home / leaf
         for _spawn in range(2):
-            plan = self._plan(path)
-            assert str(path) not in plan["sensitive_dirs"] + plan["sensitive_files"]
-            assert str(path) in plan["readonly_dirs"]
+            plan = _written_plan(
+                sandbox.namespace_argv(["/bin/true"], extra_hidden_dirs=(str(path),))
+            )
+            assert str(path) in plan["sensitive_files"]
+            assert plan["created_documents"][str(path)].encode() == path.read_bytes()
 
-    @pytest.mark.parametrize("leaf", LEAVES)
-    @pytest.mark.parametrize("change", ("document", "empty", "one byte more"))
-    def test_any_other_content_is_masked(self, crew_home, leaf, change):
-        path = crew_home / leaf
-        content = {
-            "document": b'{"version": 1}\n',
-            "empty": b"",
-            "one byte more": sandbox._ceiling_document(str(path)) + b"\n",
-        }[change]
-        path.write_bytes(content)
-        plan = self._plan(path)
-        assert str(path) in plan["sensitive_dirs"] + plan["sensitive_files"]
-        assert path.read_bytes() == content
-
-    def test_every_other_hidden_path_is_kept_without_a_look(self, crew_home, monkeypatch):
-        """The mask list is long, and the spawn path must not open each entry."""
-        from kiro_crew import home_policy_placeholder
-
-        looked = []
-        monkeypatch.setattr(
-            home_policy_placeholder, "holds_exactly", lambda path, _doc: looked.append(path)
-        )
-        hidden = (str(crew_home / "trust"), str(crew_home / "app_admission.json"))
-        assert sandbox._without_placeholders(hidden) == hidden
-        assert looked == [hidden[1]]
+    def test_a_spawn_that_masks_no_policy_file_carries_none(self, crew_home):
+        assert "created_documents" not in _written_plan(sandbox.namespace_argv(["/bin/true"]))
 
 
 class TestMaskableDirsAreMaterializedBeforeTheSpawn:

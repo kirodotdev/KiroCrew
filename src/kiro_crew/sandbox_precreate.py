@@ -930,7 +930,7 @@ _LIVE_TARGET_PRECREATE_CONTENT: bytes = b'{\n  "checkout": null\n}\n'
 _EMPTY_CEILING_DOCUMENT: bytes = b"{}\n"
 
 #: Ceilings an enforced harness's credential mask hides although an empty stand-in reads
-#: as a broken policy, not as no file. See :func:`_without_placeholders`.
+#: as a broken policy, not as no file. See :func:`_created_documents`.
 _CREW_MASKED_PLACEHOLDER_LEAVES: tuple[str, ...] = ("security_policy.json", "app_admission.json")
 
 #: Prefix of the in-flight temp ``_publish_empty_ceiling`` stages in its target's
@@ -948,22 +948,20 @@ def _ceiling_document(target: str) -> bytes:
     return PLACEHOLDER if is_policy else _EMPTY_CEILING_DOCUMENT
 
 
-def _without_placeholders(hidden: tuple[str, ...]) -> tuple[str, ...]:
-    """*hidden* less each policy file that still holds only what the launcher put there.
+def _created_documents(hidden: tuple[str, ...]) -> dict[str, str]:
+    """The document the launcher creates for each policy file among the *hidden* paths.
 
-    The mask binds an empty file, which Crew's own servers inside the sandbox read as a
-    broken policy and refuse to start. Before the file was created in advance there was
-    nothing to mask, and the document says only that there is no policy, so it stays
-    readable under its read-only seal. A policy an operator wrote is masked.
+    A mask binds an empty file, which Crew's own servers inside the sandbox read as a
+    broken policy and refuse to start. So the namespace launcher compares the file it
+    pinned with this document, and when it holds nothing else, puts a read-only copy of
+    the document there in place of the empty file. The host's file is masked either way,
+    so what an operator writes into it later stays hidden.
     """
-    from kiro_crew.home_policy_placeholder import holds_exactly
-
-    return tuple(
-        path
+    return {
+        path: _ceiling_document(path).decode("ascii")
         for path in hidden
-        if os.path.basename(path) not in _CREW_MASKED_PLACEHOLDER_LEAVES
-        or not holds_exactly(path, _ceiling_document(path))
-    )
+        if os.path.basename(path) in _CREW_MASKED_PLACEHOLDER_LEAVES
+    }
 
 
 def _make_nested_ceiling_parent(target: str) -> None:

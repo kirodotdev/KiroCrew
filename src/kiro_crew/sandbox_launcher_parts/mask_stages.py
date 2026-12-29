@@ -1403,6 +1403,22 @@ def _retire_unreadable_stage(launch, sealed, what):
         pass
 
 
+def _created_document(launch, f, pinned):
+    """What Kiro Crew created at the policy file *f*, or b"" when *pinned* holds more.
+
+    Read from the pinned object, so the answer is about the file the mask covers. A copy
+    of the document says that no policy is set, where an empty file reads as a broken one.
+    """
+    document = launch.created_documents.get(f, "").encode()
+    if not document:
+        return b""
+    fd = os.open("/proc/self/fd/%d" % pinned, os.O_RDONLY)
+    try:
+        return document if os.read(fd, len(document) + 1) == document else b""
+    finally:
+        os.close(fd)
+
+
 def mask_sensitive_files(launch):
     """Bind an empty file over each sensitive file; unreadable leaves get a mode-0 one.
 
@@ -1412,8 +1428,9 @@ def mask_sensitive_files(launch):
     on it rather than carrying zero bytes out as its content: after the bind, a
     read-only remount makes chmod through the masked name fail with EROFS, and the stage
     tmpfs is detached, or covered where the detach is refused, so the read-only bind is
-    the only way left to the inode. Restores dumpability once every file mask is in
-    place.
+    the only way left to the inode. A policy file that holds only the document Kiro Crew
+    created gets a read-only copy of it (:func:`_created_document`). Restores dumpability
+    once every file mask is in place.
     """
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
@@ -1422,6 +1439,7 @@ def mask_sensitive_files(launch):
         if _file_target is None:
             continue
         _sealed = None
+        _document = b""
         try:
             if os.path.basename(f) in launch.unreadable_masks:
                 _sealed = _open_unreadable_stand_in(launch, f)
@@ -1429,7 +1447,9 @@ def mask_sensitive_files(launch):
                 _empty_st = os.fstat(_sealed[0])
                 _empty_src = ("/proc/self/fd/%d" % _sealed[0]).encode()
             else:
+                _document = _created_document(launch, f, _file_fd)
                 fd, empty_path = _stand_in_mkstemp(launch)
+                os.write(fd, _document)
                 # ``mkstemp`` hands back the descriptor of the file it created, which is
                 # the stand-in's identity pinned already; no second resolution.
                 _empty_st = os.fstat(fd)
@@ -1440,7 +1460,7 @@ def mask_sensitive_files(launch):
             _mount_or_die(
                 launch, _empty_src, _file_target, _MS_BIND, "hiding sensitive file %s" % f
             )
-            if _sealed is not None:
+            if _sealed is not None or _document:
                 # The remount names the NAME, not the pinned descriptor: that descriptor
                 # still refers to the mount underneath the bind. _verify_masked_name runs
                 # after it, so a name swapped before the remount still refuses the spawn.
@@ -1449,7 +1469,7 @@ def mask_sensitive_files(launch):
                     _path_bytes(f),
                     _path_bytes(f),
                     _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(_path_bytes(f)),
-                    "sealing unreadable mask %s" % f,
+                    "sealing the mask %s" % f,
                 )
         finally:
             os.close(_file_fd)

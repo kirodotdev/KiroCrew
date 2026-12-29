@@ -54,7 +54,7 @@ from typing import (
 from kiro_crew import edition
 from kiro_crew.config.paths import config_dir  # noqa: F401 - re-export
 from kiro_crew.constants import ENV_TRUTHY  # noqa: F401 - re-export
-from kiro_crew.home_policy_placeholder import is_placeholder  # noqa: F401 - re-export
+from kiro_crew.home_policy_placeholder import PLACEHOLDER, is_placeholder  # noqa: F401 - re-export
 from kiro_crew.mcp_provenance import is_marked
 from kiro_crew.platform.admission import (  # noqa: F401 - re-export
     canonical_signing_bytes,
