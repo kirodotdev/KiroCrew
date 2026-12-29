@@ -2376,7 +2376,7 @@ packages at all.
 | `permissions.cron` | boolean | Can create cron jobs at runtime (`ctx.cron`). Required when `crons` is non-empty |
 | `permissions.memory` | string | Memory access: `""` (none), `"app-scoped"`, or `"shared"` |
 | `permissions.network` | boolean | Can make external network requests |
-| `permissions.sessionApproval` | boolean | Controls existing local user sessions: send messages (including generated response-option choices, but not a change to the session's agent binding, persona settings, or a harness slash command), approve or deny pending tool requests, and change approval modes within the limits below |
+| `permissions.sessionApproval` | boolean | Controls existing local user sessions: send messages (including generated response-option choices, but not a change to the session's agent binding, persona settings, or a harness slash command), approve or deny pending tool requests, and change approval modes within the limits below. With a `permissions.api` entry that admits the channel agent approve route, it also answers a channel agent's pending tool request, the trust answers included (see the note below) |
 | `permissions.memberThreads` | boolean | Widens `sessionApproval` to a Bot's pinned DM thread (the live `member-*` slot the owner opened): the same actions, nothing else about the Bot. Grants nothing without `sessionApproval`; see [the scope below](#permissionsmemberthreads--a-bots-own-thread) |
 | `permissions.spawn` | boolean | May start a background agent through the host's subagent manager (`ctx.spawn`) |
 | `permissions.harnessRequirements` | string[] | Harness guarantees its background agents may require through `ctx.spawn.run(require=...)`; today only `"tools_allowlist"`. Shown in the CLI's install summary and the dashboard's install and update screens; the owner approves it on the app's page. An install approves nothing in it and an update that adds a name holds that name, both until the owner approves it; an approval stored before the host knew the key approves nothing in it. A name this host does not know is kept and grants nothing. Seam level 64; see [Required harness guarantees](api-reference.md#required-harness-guarantees) |
@@ -2486,7 +2486,9 @@ be answerable from the manifest, as `spawn` and `jobs` are.
 > the page and nothing more, so the consent click stays the user's. It is enforced for app-token
 > user-session calls, in addition to `permissions.api`. The channel agent approve route
 > (`POST /api/channels/{id}/agents/{aid}/approve`) refuses an app-token caller without it
-> too ([api-reference](api-reference.md#approvals)). The app must be enabled.
+> too ([api-reference](api-reference.md#approvals)); with it, and a `permissions.api` entry
+> that admits the route for ids the gateway issues, the consent text gains two lines about
+> Channels. The app must be enabled.
 > The grant reaches existing local user-owned sessions only; cron, system, remote
 > and other apps' sessions are denied, and a member-mode session is denied unless
 > the manifest also declares `permissions.memberThreads`, which admits a
