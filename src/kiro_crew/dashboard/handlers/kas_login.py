@@ -9,8 +9,13 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+from kiro_crew.auth.login.builder_id import (
+    BuilderIdAuthError,
+    OrganizationBlockedError,
+    StartUrlRejectedError,
+)
 from kiro_crew.auth.login.device import DeviceAuthError
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_CODE
 from kiro_crew.auth.service import (
     InvalidExternalIdpInputError,
     InvalidRegionError,
@@ -319,6 +324,9 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": str(err), "code": "invalid_start_url", "reason": err.reason}, status=400
         )
+    except OrganizationBlockedError as err:
+        await _audit(request, "kas_login_begin_device", "failed", error=str(err))
+        return web.json_response({"error": str(err), "code": ORGANIZATION_BLOCKED_CODE}, status=400)
     except StartUrlRejectedError as err:
         # AWS refused what the user typed (the URL or the region): a 400 the form
         # can fix, not an auth-service failure. A bare answer names neither field.

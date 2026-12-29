@@ -452,6 +452,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
             restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
+    if getattr(exc, "organization_blocked", False) is True:
+        # No kind: a sign-in does not fix it.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
