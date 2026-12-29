@@ -33,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.constants import strip_control_comments
 from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.display_safety import joins_to_a_credential, safe_split_offset
 from kiro_crew.messaging.outbound_files import (
@@ -155,8 +156,24 @@ def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
     The sealed frame passes ``hide_partial=False``: no frame follows it, so a
     fragment still there is the assistant's own text and is kept.
+
+    The control-tag lines around the trailer are peeled on both sides, with the
+    same *hide_partial*, as :func:`render_options_as_text` does.
+
+    A live frame whose unterminated last line follows a control-tag line is
+    rendered as if it ended before those tag lines. Every frame's delivery
+    offset assumes later frames extend it, and the sealed frame drops tag lines
+    that sit just before a trailer, so whatever that last line grows into, the
+    tags must not show until a newline ends it. Its content is not inspected:
+    any prefix of a trailer, wrapped or not, gets the same treatment.
     """
+    text = strip_control_comments(text, hide_partial=hide_partial)
+    if hide_partial:
+        head = text[: text.rfind("\n") + 1].rstrip()
+        if strip_control_comments(head) != head:
+            text = strip_control_comments(head)
     body, choices = split_options_trailer(text, hide_partial=hide_partial)
+    body = strip_control_comments(body, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)

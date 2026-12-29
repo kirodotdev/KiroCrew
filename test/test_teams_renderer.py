@@ -251,6 +251,7 @@ class _EditingClient:
         self.typing: list[tuple[str, str]] = []
         self.sent: list[str] = []
         self.updates: list[tuple[str, str]] = []
+        self.cards: list[dict] = []
         self._can_edit = can_edit
         self._send_raises_after = send_raises_after
 
@@ -268,6 +269,10 @@ class _EditingClient:
             return False
         self.updates.append((activity_id, content))
         return True
+
+    async def send_card(self, conversation_id: str, card: dict, service_url: str) -> str:
+        self.cards.append(card)
+        return f"card-{len(self.cards)}"
 
 
 class TestProgressiveOutput:
@@ -289,16 +294,7 @@ class TestProgressiveOutput:
 
     @pytest.mark.asyncio
     async def test_a_chips_only_answer_settles_the_progress_message(self) -> None:
-        class _CardClient(_EditingClient):
-            def __init__(self) -> None:
-                super().__init__()
-                self.cards: list[dict] = []
-
-            async def send_card(self, conversation_id, card, service_url) -> str:
-                self.cards.append(card)
-                return f"card-{len(self.cards)}"
-
-        client = _CardClient()
+        client = _EditingClient()
         r = TeamsRenderer(client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES)
         await r.on_turn_start()
         await r.on_tool_call("t1", "fs_read")

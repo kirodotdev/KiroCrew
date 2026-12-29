@@ -893,9 +893,15 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
 
     A matched-but-EMPTY trailer (``[OPTIONS: ]``) still has the marker stripped:
     ``split_options_trailer`` returns the body without it and no choices. With no
-    match it hands back the text unchanged.
+    match it hands back the text with only its trailing control-tag lines removed.
+
+    Those lines (``<!-- keep-visible -->`` and its siblings) are peeled on both
+    sides of the trailer: a tag after it would hide it from the end anchor, and a
+    tag before it would be left as the body's last line. Complete tags only, as a
+    buffered send reads them.
     """
-    body, choices = split_options_trailer(text)
+    body, choices = split_options_trailer(strip_control_comments(text))
+    body = strip_control_comments(body)
     if not choices:
         return body
     return _append_block(body, format_overflow(choices, start=0, capabilities=capabilities))

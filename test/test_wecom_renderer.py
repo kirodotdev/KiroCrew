@@ -173,6 +173,85 @@ class TestStreaming:
         # has to learn the choices exist and can answer by typing one.
         assert c.frames[-1]["content"] == "Pick one\n\n1. A\n2. B\n3. C"
 
+    def test_a_live_frame_holds_back_control_tags_before_an_unfinished_last_line(self) -> None:
+        # A live frame must never show text the sealed frame will drop: delivery
+        # offsets assume each frame is a prefix of what follows, and the sealed
+        # frame drops tag lines just before a trailer the last line may become.
+        for last in ("[", "[OP", "**[OP", "**", "_", "`", "``", "Yes"):
+            live = f"Pick one.\n<!-- keep-visible -->\n{last}"
+            assert _render_options_as_text(live, hide_partial=True) == "Pick one.", last
+        # With no tag before it, the last line is left as it is.
+        assert _render_options_as_text("Pick one.\n[OP", hide_partial=True) == "Pick one.\n[OP"
+        assert _render_options_as_text("Code:\n```", hide_partial=True) == "Code:\n```"
+        assert _render_options_as_text("Code:\n``", hide_partial=True) == "Code:\n``"
+        # A tag followed by a complete line is not trailing, so it stays.
+        complete = "Pick one.\n<!-- keep-visible -->\nMore.\nTail"
+        assert _render_options_as_text(complete, hide_partial=True) == complete
+        # The sealed frame keeps the same tail: it is the assistant's own text.
+        assert _render_options_as_text("Pick one.\n[OP", hide_partial=False) == "Pick one.\n[OP"
+
+    @pytest.mark.asyncio
+    async def test_choices_survive_a_roll_after_a_partial_options_opener(self) -> None:
+        import time as _time
+
+        c = FakeClient()
+        r = WeComRenderer(c, "rq1", "https://resp.url", WECOM_CAPABILITIES, chat_id="chat1")
+        await r.on_turn_start()
+        await r.on_text_chunk("Pick one.\n<!-- keep-visible -->\n[OP")
+        await r._push(force=True)
+        # The bubble ages out, so the next frame rolls to a fresh one carrying
+        # only what the aged bubble did not already show.
+        r._stream_opened_at = _time.monotonic() - 10_000
+        await r.on_text_chunk("TIONS: Yes | No]")
+        await r.on_done()
+        await r.close()
+
+        delivered = "".join(f["content"] for f in c.frames if f["finish"]) + "".join(
+            p[1] for p in c.pushed
+        )
+        assert "1. Yes" in delivered
+        assert "2. No" in delivered
+
+    @pytest.mark.asyncio
+    async def test_choices_survive_a_roll_after_a_wrapper_only_line(self) -> None:
+        import time as _time
+
+        c = FakeClient()
+        r = WeComRenderer(c, "rq1", "https://resp.url", WECOM_CAPABILITIES, chat_id="chat1")
+        await r.on_turn_start()
+        await r.on_text_chunk("Pick one.\n<!-- keep-visible -->\n**")
+        await r._push(force=True)
+        r._stream_opened_at = _time.monotonic() - 10_000
+        await r.on_text_chunk("[OPTIONS: Yes | No]**")
+        await r.on_done()
+        await r.close()
+
+        delivered = "".join(f["content"] for f in c.frames if f["finish"]) + "".join(
+            p[1] for p in c.pushed
+        )
+        assert "1. Yes" in delivered
+        assert "2. No" in delivered
+
+    @pytest.mark.asyncio
+    async def test_choices_survive_a_roll_after_a_backtick_only_line(self) -> None:
+        import time as _time
+
+        c = FakeClient()
+        r = WeComRenderer(c, "rq1", "https://resp.url", WECOM_CAPABILITIES, chat_id="chat1")
+        await r.on_turn_start()
+        await r.on_text_chunk("Pick one.\n<!-- keep-visible -->\n`")
+        await r._push(force=True)
+        r._stream_opened_at = _time.monotonic() - 10_000
+        await r.on_text_chunk("[OPTIONS: Yes | No]`")
+        await r.on_done()
+        await r.close()
+
+        delivered = "".join(f["content"] for f in c.frames if f["finish"]) + "".join(
+            p[1] for p in c.pushed
+        )
+        assert "1. Yes" in delivered
+        assert "2. No" in delivered
+
     @pytest.mark.asyncio
     async def test_tool_footer_pushed(self) -> None:
         c = FakeClient()
