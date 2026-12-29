@@ -279,6 +279,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
         ),
+        ("_apply_mcp_declarations_now", "async method", "(self) -> 'bool'"),
         (
             "_init_mcp_gateway",
             "async method",

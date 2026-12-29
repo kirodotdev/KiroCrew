@@ -252,7 +252,8 @@ async def _watch_mcp_declarations(
     ``(declaration_files_stat, declared_launches, mcp_sources_fingerprint)`` the
     caller read before the apply it ran, so an edit that landed during that apply
     is not taken as already served; without it the watch reads its own. *wait* is
-    the pause between polls (``asyncio.sleep`` when omitted), injectable for a test.
+    the pause between polls, injectable for a test; when omitted it is
+    ``self._mcp_declaration_wake``'s, which a save on the MCP Servers page ends early.
     """
     from kiro_crew.mcp_gateway.auto_share import (
         CensusIncomplete,
@@ -295,8 +296,14 @@ async def _watch_mcp_declarations(
     # The share pass found a source it could not read: it runs again on every
     # poll, past the change gates, until a complete read decides.
     census_pending = False
+    wake = None
+    if wait is None:
+        from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
+
+        self._mcp_declaration_wake = wake = DeclarationWake()
+        wait = wake.pause
     while True:
-        await (wait or asyncio.sleep)(poll_secs)
+        await wait(poll_secs)
         try:
             # Before the gates: an admitted launch the store does not hold yet is
             # refused by gatewayd whatever the declarations do.
@@ -432,9 +439,17 @@ async def _watch_mcp_declarations(
             # Kept only once the pass landed, so a failed one is retried next poll.
             stat, launches, was_on, retry = now, current, True, False
         except asyncio.CancelledError:
+            if wake is not None:
+                wake.stopped()
             raise
         except Exception:  # noqa: BLE001 -- the next poll, or the next start, retries
             logger.warning("mcp auto-share: declaration watch pass failed", exc_info=True)
+
+
+async def _apply_mcp_declarations_now(self: GatewayOrchestrator) -> bool:
+    """Run one declaration pass now; whether it ended in time. No watch: ``False``."""
+    wake = self._mcp_declaration_wake
+    return wake is not None and await wake.run_pass()
 
 
 async def _init_mcp_gateway(
@@ -1635,6 +1650,7 @@ def _wire_mcp_gateway_dashboard(self: GatewayOrchestrator) -> None:
     )
     self.dashboard_state._mcp_gateway_apply = self._apply_mcp_gateway_enabled
     self.dashboard_state._mcp_gateway_apply_stub = self._apply_mcp_stub
+    self.dashboard_state._mcp_declarations_apply = self._apply_mcp_declarations_now
     self.dashboard_state._mcp_resolve_refresh = self._refresh_mcp_resolutions
     # Read by the dashboard restart handler, which execs without running
     # ``_shutdown``: the broker this process owns must still die with it.
