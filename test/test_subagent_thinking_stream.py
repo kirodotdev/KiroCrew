@@ -28,7 +28,6 @@ from kiro_crew.providers.base import (
 )
 from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor, redact
 from kiro_crew.subagent import SubagentInfo, SubagentManager
-from kiro_crew.subagent_manager.turn_support import Parts
 from kiro_crew.subagent_scale import SubagentEventCoalescer
 from kiro_crew.testing.synthetic_credentials import ALNUM, SAMPLE_AWS_SECRET, synth
 from kiro_crew.testing.wait import await_until
@@ -204,6 +203,8 @@ async def test_a_report_sets_the_runs_own_parts_apart(first, between, second, re
 
 
 def test_an_answer_that_a_fallback_replaces_takes_its_part_ends_along() -> None:
+    from kiro_crew.subagent_manager.turn_support import Parts
+
     parts = Parts()
     parts.ends = [8, 12]
     assert parts.cut("It runs.half an answer", 14) == "It runs."
