@@ -23,7 +23,8 @@ own gate model is [computer-use](../system-specs/modules/computer-use.md).
 > `kirocrew-core` / `kirocrew-cron` ever appear in a provider global, that is
 > leftover state from an older install: clean it from the dashboard MCP panel,
 > or run `kirocrew setup`, whose setup path calls the narrowly scoped
-> `mcp_cleanup.clean_stale_managed_mcp()` helper.
+> `mcp_cleanup.clean_stale_managed_mcp()` helper. One key there is not left over:
+> the `disabledTools` that `POST /api/mcp/toggle-tool` writes. Setup keeps it.
 
 ## Config file hierarchy
 
@@ -1834,7 +1835,8 @@ comments blocks only a toggle that would rewrite it.
 
 A settings file that cannot be written (the disk is full, or the file is read-only)
 answers `500` with `"code": "config_write_failed"`. From the batch apply, the custom
-add and edit, and the Discover install, `error` names the file and the system's own words for the cause, such as
+add and edit, the Discover install, the sync, `POST /api/mcp/remove`, and `PUT` and `DELETE`
+on `/api/mcp/servers/{name}`, `error` names the file (or its folder, when no file could be made there) and the system's own words for the cause, such as
 `could not write ~/.kiro/settings/mcp.json (No space left on device)`
 (`McpConfigWriteFailed`). An apply stops at that file: `error` lists the changes that
 were not saved, and the ones saved before it still go to new sessions.
@@ -2495,7 +2497,9 @@ server starts.
 On the **Sharing** view, each row's control is one switch, **Enable MCP sharing**.
 Turning it on reads the launch, then sends the stub write carrying that
 `expected_launch`. Turning a row's switch off turns a share off. A line above the
-rows says that either press can restart open chats. It is always there, also while
+rows says that either press can restart open chats. The other views have a line of
+their own, because adding, removing or switching a server replaces the broker too; it
+describes **Add** and **Apply**. The Sharing line is always there, also while
 the status is still read. It describes the row's switch and buttons, the button that
 confirms **Enable all shareable**, and **Answer**, whose question can turn a share
 off. It describes **Allow sharing (it doesn't use the folder)** on a marked row, and on
@@ -2667,7 +2671,8 @@ and fails its outstanding calls saying the server stopped being shared
 (`StubSession.target_withdrawn`), not that the gateway stopped responding. Every
 broker restart resets open chats through `reset_sessions`, including additions
 and approved launches; removing a served target also resets them. Busy chats
-reset when their turn ends (`defer_busy=True`, `keep_busy=True`), and the response
+reset when their turn ends, and an idle chat with a running KAS background job
+when that job's wake turn has been read (`defer_busy=True`, `keep_busy=True`), and the response
 reports `sessions_reset`. This applies even when an `mcp.server` card leaves
 **Restart open chats to use it** unchecked. Starting the first broker only
 refreshes defaults; the card's checked option resets open chats so they pick up
@@ -3794,8 +3799,9 @@ body -- an older gateway -- the refusal is byte-identical to what it was.
 offers the structured monitors' provider reads
 ([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
 [#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
-events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
-use it. Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
+events client. The structured monitors do not use it. With
+`mcp_gateway.event_subscriptions.enabled` on, the gateway owns it (see "Started by the
+gateway" below). Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
 [#59931](https://github.com/kirodotdev/KiroCrew/issues/59931) (the SEP-3415 rules).
 
 It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
@@ -3899,6 +3905,78 @@ What holds:
 - `test/test_kirocrew_watch_schema.py` checks real stdio answers against a pinned
   copy of the official Events schema (`test/fixtures/mcp_events_schema/`, with its
   source commit and Apache-2.0 licence).
+
+### Started by the gateway
+
+`mcp_gateway/owned_targets.py` holds the one table of servers the gateway owns
+(`kirocrew-watch`, module `kirocrew_watch`). Nothing starts it at gateway start, and it
+is in no agent spec:
+
+- **The offer.** At broker start, with `mcp_gateway.event_subscriptions.enabled` on and
+  backends shared (`mcp_gateway.enabled`: one owned backend serves every chat), the
+  gateway lists the table's names no agent spec, crewmate spec or `mcp.json` of the user
+  defines (`user_defined_names`, an unreadable file counts as defining every name) in
+  the daemon's `KIROCREW_MCP_OWNED_TARGETS`, and fronts them beside its stubs. The daemon
+  also drops a name a `KIROCREW_MCP_TARGET_` mapping serves. Either way the user's own
+  server of that name wins and is launched as theirs, with no `gh` path. The broker
+  runs only with a routed server, as every MCP event subscription needs today.
+- **describe-session.** For an offered name, and only to the owning gateway (kernel peer
+  pid), when no live connection of the session is registered for that name in any
+  state, the daemon answers with constants (`owned_register`, `owned_initialize`): only
+  the session key and the channel a live stub of the session carries come from outside
+  them. So the first holder (the chat's own `monitor_watch` call below) starts the backend.
+- **Register.** The daemon accepts a Register for an offered name only from the owning
+  gateway, as an events holder, poolable, with exactly the constant pool key
+  (`owned_register_refusal`); any other is `rejected`, with no fallback. One pooled
+  backend serves every chat.
+- **Launch.** `isolated_python_argv -P -m kirocrew_watch` on the daemon's interpreter, a
+  code constant, so no launch approval is asked. The env is the daemon's, scrubbed as for
+  any backend, with its Python settings kept (Kiro Crew's own code) and, for this backend
+  only, the `gh` handoff from `provider_cli.prevalidated_monitor_gh_env()`: at each spawn,
+  outside the sandbox and with no cached path, the file is validated under the monitor
+  rule in force (`monitoring.require_system_cli`), and its device:inode
+  (`_KIROCREW_GH_PREVALIDATED`) is passed with that rule
+  (`_KIROCREW_GH_PREVALIDATED_RULE`). The child takes it only under that rule or a looser
+  one. Without a `gh` that passes it is left out and the server answers the provider's
+  setup error, as today. It runs in the shared backend sandbox like any pooled server.
+  The resident ceiling counts it beside the routed servers, and a target swap keeps the
+  offer in the daemon's spawn map (`target_replace.replace_targets`), so a respawned
+  daemon still serves it.
+- **The way in.** A chat gets a row on it only by its own `monitor_watch` call with
+  `deliver: "events"` on a GitHub pull request (`mcp_tools.control_parts.monitor._events_watch`,
+  applied by `session_directive_apply_monitor._monitor_watch_events`). The call has passed
+  the harness's own tool limits, core dispatch's `managedToolPolicy`
+  (`mcp_shared_dispatch`) and the PreToolUse gate, and its directive applies only under
+  that call's recorded MCP identity or the record its tool parked (`session_directive`).
+  The applier then passes what a monitor loop's arm passes: the binding checks
+  `authorize_and_add_nudge` makes (`autonudge_authz.authorize_arm`; its admission check is
+  asked again as the row is saved, `McpSource.subscribe(admit=)`), a stop on the session
+  retained as evidence, and the critical audit before anything is created
+  (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
+  pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
+  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
+  answer says whether the row is live, waiting for its first read, or paused. The tool
+  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
+  and refuses while the switch is off. Without `deliver` the tool and the applier are as
+  before. The generic `subscribe` and `list(kind=event)` refuse the name, and
+  `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
+  user's own server of that name keeps its own answer.
+- **Rights of a row.** Before discovery and before each request a holder sends, for a
+  name this gateway offers, `mcp_event_sink._permitted_for` asks, after the server's own
+  `mcp` ceiling, `mcp_owned_watch.owned_watch_permitted`: which server it is (the
+  chat's holder's Register, or with no holder yet the daemon's `describe-session`
+  answer to the gateway; one that is not the owned constants is the user's own server,
+  which keeps the server's own answer), whether the tab the row sends to may host a loop
+  (`autonudge_authz.loop_hosting_refusal`), and whether the governance ceiling permits
+  `kirocrew-core/monitor_watch`, asked live every time as the PreToolUse gate asks it.
+  Like a monitor loop armed today (`monitoring.controller.MonitorController.tick`), a
+  row does not ask again whether later starts of the chat still carry the tool. No
+  credential is passed or stored: `gh` reads its own sign-in.
+- **Life.** The daemon restarts a dead backend like any pooled one (often by a
+  transparent respawn no holder sees) and each row goes on from its stored cursor. The
+  backend idles out with the pool (`mcp_gateway.idle_timeout_secs`) once the last
+  holder closes.
+- With the switch off nothing is offered, and every path is as before.
 
 ## The MCP-first rule
 
@@ -4445,7 +4523,8 @@ included), requires method, path and canonical body to equal the step (a
 equal what an earlier step's real response returned, and one marked `in: path`
 replaces its placeholder segment in the path only with a plain identifier,
 `change_card_catalog.PATH_FILL_VALUE`), re-reads the state before
-the first write (`409 changed_since_preview`; `changed_since_apply` for undo),
+the first write (`409 changed_since_preview`; `changed_since_apply` for undo;
+`goal_has_milestones` for the undo of an added goal a milestone serves now),
 runs the handler unchanged and records the step only from its own 2xx. A card
 applies once; undo restores the state before the change, and is refused once the
 thing the card made was edited afterwards: the post-apply snapshot carries a
@@ -5238,7 +5317,7 @@ change card, and the server is written to the template's additions record
   target copies it into kiro-cli's file, so an unstamped copy there does not
   hand the grant back. Switching the server off and on again on the MCP page
   mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
-  added on the MCP page itself carries no stamp and keeps its grant. The stamp
+  added on the MCP page itself carries no stamp and is granted by the rule below. The stamp
   is bookkeeping, never launch identity: alias dedup
   (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
   crewmate file's transport (`mate_capability_catalog.transport_for_file`)
@@ -5246,14 +5325,86 @@ change card, and the server is written to the template's additions record
   onto one alias, the alias stays stamped and mount-only: withholding wins.
   Switching either row off and on reads the stamp on that mount too, so it
   stays mount-only, and drops a whole-server grant an earlier enable wrote.
-  The switch grants a row only when it stands for exactly one server: no
-  second key of its config files shares the alias, the spec holds no
-  `<alias>-<n>` sibling, and a raw name (`ns/notes`) finds its alias free or
-  holding a copy of a config-file server. Otherwise the server is mounted and
-  granted nothing until the next rebuild
-  (`mcp_page_grant.row_maps_to_one_mount`).
+  The switch writes a whole-server grant only onto the row's own copy of its
+  server: every config file was read, exactly one key maps to the alias (a
+  per-tool or mute stub, as the page's switches write, counts: the rebuild
+  reconciles its values onto the same mount) and installs a server, every file
+  installing it declares the same server, no other key holding a `/` maps into
+  its `<base>-<n>` family (key normalization renames only such a key, so which
+  mount is whose is lost; slash-free `notes` beside `notes-2` are two rows, each
+  granted its own copy), no name Kiro Crew, the edition or a provider global
+  supplies maps there (`mcp_page_grant._names_supplied_elsewhere`: the rebuild
+  gives such a name its supplier's launch), and the mount is either absent (the
+  switch copies the entry in) or the row's own copy of that entry: no app or
+  provenance stamp, and the same server. A copy a build from before the
+  `COPIED_KEY` stamp wrote counts too. "The same server" is default-deny
+  (`mcp_page_grant._one_launch`): every key must match as written. Against a
+  mount in the spelling the rebuild writes, the entry's OAuth hints are compared
+  after that spelling change, and two config files are both put in it (the
+  store keeps the page's `scopes`, an Apply copies `oauthScopes` into the
+  global); an entry holding both spellings of one hint
+  matches nothing. The operator's OAuth client that the rebuild writes into a
+  Connections server's mount (`_apply_operator_oauth_client`) is left out when
+  the store owns the row and the entry names no client; any other client must
+  match. Only
+  `command`, `args` and `env` may match as the rebuild
+  renders them, by the rebuild's own test for keeping a rendering
+  (`mcp_sources._same_launch`). Kiro Crew's stamps and the settings that do not
+  change which server starts (`mcp_cleanup.NOT_LAUNCH_KEYS` but the app stamp:
+  a timeout, the mute, `disabledTools`, `autoApprove`) may differ. A new or
+  unknown key that differs gets no grant. So switching your own server off and
+  on grants it again, after a tool was switched off too. Any other mount (an
+  app's, the edition's, a hand-written or `null` entry, a copy whose launch
+  changed) is
+  turned on without a new grant, so its tools ask until the next rebuild decides
+  (`mcp_page_grant.row_maps_to_one_mount`). A whole-server grant the spec
+  already holds stays as it is; only a mount-only stamp removes it.
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
+- **The tool lists show the grant a page add writes, and Ask takes it away.**
+  `GET /api/security/tool-grants?server=` answers `agentAllows`, the tools a new chat runs
+  with no card for another reason than the per-tool grant list (`*` for every tool, said only
+  where no rule can hold one back), so the
+  MCP Servers and Connections pages show **Always allow** for them (`toolGrantState` in
+  `McpToolAlwaysAllow.tsx`, the one reading both use). `agent_spec_grants.unasked` answers it
+  tool by tool, and the check after Ask asks the same function. It reads the template a new
+  chat runs (`agent.default_agent`, through `default_template`, and a pinned file of that
+  name) with the servers a session
+  adds to its file (`agent_sdk.kas_session_spec`), as KAS is told it
+  (`kas_auto_approve.mcp_runs_unasked`: `allowedTools` with `*` spelled out, a server entry's
+  own `autoApprove`, the author's `permissions`, each under the governance ceiling, an
+  authored `ask` or `deny`, matched by `kas_skill_scope.rule_covers`, winning), and the operator's `hooks.auto_approve_tools` patterns as
+  the gate matches them, under `confirm_tools` and `auto_deny_tools`. A server a Connection
+  bridges is left out. Where
+  `agent.acp_backend` is not KAS only the operator's patterns count: the other harnesses take
+  no grant from the spec, so each call asks; `/remove` still edits the spec, for a chat on
+  KAS. `askLocked` names the tools of `agentAllows` that would run all the same without the
+  page's own grant: Ask is greyed out for them and each says it is locked. `askLockedBy` names
+  the files or settings to change for that, with where each file is, and the line above the
+  list says them; it is empty where Kiro Crew or an app decides. A pattern counts as `*`
+  only when it leaves no tool out (`@notes/*`); `@notes/[!d]*` is matched tool by tool. Choosing Ask for one tool (`/remove`,
+  `dashboard/agent_spec_grants.py` `ask_first`) stamps the store entry
+  `x-kirocrew-mount-only` with the tool in `x-kirocrew-ask-tools`
+  (`mcp_provenance.ASK_TOOLS_KEY`), and rebuilds. For a stamped entry with that list the
+  rebuild grants every other known tool by name (`operator_deny_grants.exact_tool_grants`:
+  the probe cache's list, or the remembered one after a restart), so switching the server
+  off and on, an edit, a deny rule on another tool or a tool the server gains later adds no
+  card for a tool nobody set to Ask. A card-added entry has the stamp and no list, and an
+  add body cannot carry the key (`_ALLOWED_SPEC_KEYS`). A spec somebody narrowed by hand to
+  some of the server's tools gets the stamp and no list, so it is never widened; beside a
+  deny rule, where a rebuild grants the other tools by name, a tool that asks already joins
+  the list, and the denied one does not. With no tool list at all the route
+  writes nothing, a saved grant of the tool included, and answers 409 `no_tool_list`. A
+  tool is locked where a rebuild would write the grant
+  back or the tool would run all the same: the store does not install the server (Kiro
+  Crew's own, an app's, one from another config file), the default template is one the page
+  does not write, or something other than the page's own `allowedTools` entry allows it.
+  The route then answers 409 `allowed_elsewhere`, and `askRefusal` says so when that is
+  every tool of `agentAllows`. An entry of the grant list
+  still goes, also when the spec cannot be read, and the page says why the tool still runs. The route answers 500 for such a spec and
+  when the tool would still run after the rebuild. Switching the server off drops its grants, and only
+  the rebuild knows the ones to give back, so switching on a server with that list runs it
+  (`mcp_agent_sync._rebuild_for_ask_lists`).
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

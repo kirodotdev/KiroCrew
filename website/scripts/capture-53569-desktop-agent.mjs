@@ -151,6 +151,8 @@ const REFUSED_ROWS = [
   { ...TYPED, meta: { ...TYPED.meta, output: 'Error: Notes is not responding.' } },
 ]
 const TYPE_CARD = permission('ap-1', 'Tool: Type text in Notes', { tool_name: 'computer_type_text', input: { app: 'Notes', text: 'milk' } })
+/** A helper that waits for the person's yes, as the gateway words it. */
+const SPAWN_CARD = permission('spawn:a1', '[subagent] spawn_run(Use the computer_get_state tool to read Notes, then put the open tasks into … [+212 characters not shown])', { registry: 'coordinator', source: 'subagent', approval_target: { origin: 'coordinator', id: 'spawn:a1' } })
 /** A run whose next step a security rule refused, and its override card. */
 const OVERRIDE_ROWS = [asked('Let everyone write to the shared folder'), call('c1', 'computer_launch_app', { app: 'Terminal' }, true),
   permission('ap-2', 'Tool: chmod -R 777 ~/Shared', {
@@ -692,6 +694,19 @@ const PANEL_SCENES = [
       const card = page.getByTestId('desktop-agent-approval')
       assert('ordinary card', (await card.getAttribute('data-deny-override')) === 'false')
       assert('Deny and Allow', await page.getByTestId('desktop-agent-deny').isVisible() && await page.getByTestId('desktop-agent-allow').isVisible())
+      await assertAnswersAtRightEnd(page)
+    },
+  },
+  {
+    name: 'panel-helper-card',
+    state: RUNNING,
+    running: true,
+    rows: [REQUEST, LAUNCHED, SPAWN_CARD],
+    view0: 'island',
+    check: async page => {
+      const said = await page.getByTestId('desktop-agent-approval-request').innerText()
+      assert('one plain sentence', said.startsWith('Start a helper: Use the computer_get_state tool') && said.endsWith('…?'), said)
+      assert('the rest of what came is behind Details', !(await page.getByTestId('desktop-agent-approval').innerText()).includes('[+212 characters not shown]'))
       await assertAnswersAtRightEnd(page)
     },
   },

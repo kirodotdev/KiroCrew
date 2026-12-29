@@ -44,13 +44,6 @@ def _job(job_id: str, offset: float = 0.0) -> bt.BackgroundTask:
 # ── which job a process group belongs to ──
 
 
-@pytest.fixture
-def off_macos(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Linux or Windows host, where a group no job matched one to one goes to the nearest."""
-    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
-
-
-@pytest.mark.usefixtures("off_macos")
 def test_a_moved_job_is_matched_to_the_process_that_started_a_minute_before_it():
     # KAS moved ``moved`` at 60 s, so its process is a minute older than its start.
     moved, started = _job("moved", 60.0), _job("started", 600.0)
@@ -59,7 +52,6 @@ def test_a_moved_job_is_matched_to_the_process_that_started_a_minute_before_it()
     assert relief.heaviest_job([started, moved], groups) is moved
 
 
-@pytest.mark.usefixtures("off_macos")
 def test_a_command_that_started_at_another_moment_is_no_jobs():
     # 30 s before the job, and 20 s after it: some foreground command, not this job.
     job = _job("job", 60.0)
@@ -70,21 +62,13 @@ def test_a_command_that_started_at_another_moment_is_no_jobs():
     ]
 
 
-@pytest.mark.usefixtures("off_macos")
-def test_a_group_goes_to_the_nearest_job_and_a_jobs_groups_are_summed():
+def test_a_command_no_job_matched_one_to_one_is_no_jobs():
+    # Each job's own command, and a foreground one between them.
     first, second = _job("first", 0.0), _job("second", 3.0)
-    groups = [(AT + 0.1, 5), (AT + 0.2, 300), (AT + 3.1, 40)]
-    assert relief.job_sizes([first, second], groups) == [305, 40]
+    groups = [(AT + 0.1, 5), (AT + 1.0, 300), (AT + 3.1, 40)]
+    assert relief.job_sizes([first, second], groups) == [5, 40]
 
 
-def test_a_group_no_job_matched_one_to_one_is_no_jobs_when_leftovers_are_off():
-    # The job's own command, and a command started two seconds later.
-    starts, groups = [AT], [AT + 0.1, AT + 2.0]
-    assert relief.match_groups(starts, groups) == {0: 0, 1: 0}
-    assert relief.match_groups(starts, groups, leftovers=False) == {0: 0}
-
-
-@pytest.mark.usefixtures("off_macos")
 def test_jobs_started_together_each_keep_one_group():
     # Two calls of one turn, one of them moved a minute later: both processes are as near
     # to either job, and neither job may take both.
@@ -93,34 +77,77 @@ def test_jobs_started_together_each_keep_one_group():
     assert sizes == [300, 300]
 
 
-def test_a_job_a_person_moved_to_the_background_matches_no_command(monkeypatch):
-    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+def test_a_job_a_person_moved_to_the_background_matches_its_own_command():
     # Moved by hand at 30 s: its command began at 0 s, and a foreground one at 32 s.
     moved = bt.BackgroundTask(
         id="moved", backend=bt.BACKEND_KAS, started_at=_iso(30.0), tool_call_id="call-1"
     )
     groups = [(AT + 0.1, 2048), (AT + 32.0, 3072)]
     assert relief.job_sizes([moved], groups) == [3072]  # the foreground command's memory
-    background_job_moves.note(bt.STORE, "call-1")
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(AT, AT + 30.0))
+    assert relief.job_start(moved) == AT
+    assert relief.job_sizes([moved], groups) == [2048]
+    assert relief.job_sizes([moved], groups[1:]) == [None]  # its command is gone
+    # Its start was not seen.
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(None, AT + 30.0))
     assert relief.job_start(moved) is None
     assert relief.job_sizes([moved], groups) == [None]
 
 
-@pytest.mark.usefixtures("off_macos")
-def test_off_macos_a_job_moved_by_hand_soon_after_its_command_keeps_its_size():
+def _asked(
+    starts: list[float | None], groups: list[float], asked: list[float | None]
+) -> dict[int, int]:
+    return relief.match_groups(starts, groups, asked=asked)
+
+
+def test_a_job_moved_by_hand_never_matches_the_command_that_followed_the_move():
+    # Moved 3 s in: KAS then starts the step's next command in the foreground.
+    assert _asked([AT], [AT + 0.1, AT + 3.1], [AT + 3.0]) == {0: 0}
+    # The job's own command is gone, and its end has not reached Kiro Crew yet.
+    assert _asked([AT], [AT + 3.1], [AT + 3.0]) == {}
+    # Nor when a job started a minute later is nearer to the moved job's command.
+    groups = [AT + 0.1, AT + 3.1, AT + 60.2]
+    assert _asked([AT, AT + 60.0], groups, [AT + 3.0, None]) == {0: 0, 2: 1}
+
+
+def test_a_job_moved_by_hand_never_takes_the_command_of_a_job_started_nearer_to_it():
+    # The moved job's own command is gone, and its end has not reached Kiro Crew yet.
+    assert _asked([AT, AT + 2.0], [AT + 2.1], [AT + 30.0, None]) == {0: 1}
+    # Nor does it push that job onto the foreground command that followed the move.
+    assert _asked([AT, AT + 1.0], [AT + 1.1, AT + 3.1], [AT + 3.0, None]) == {0: 1}
+    # The other way round: the job that is gone does not take the moved job's command.
+    assert _asked([AT, AT + 2.0], [AT + 0.1], [AT + 30.0, None]) == {0: 0}
+
+
+def test_a_job_moved_by_hand_matches_no_command_when_two_fit():
+    # A command of another chat on the same engine began beside it, before the move.
+    assert _asked([AT], [AT + 0.1, AT + 1.1], [AT + 12.0]) == {}
+    # Even when that one is a job's.
+    assert _asked([AT, AT + 1.0], [AT + 0.1, AT + 1.1], [AT + 12.0, None]) == {1: 1}
+    # Both moved: which is which is not known.
+    assert _asked([AT, AT], [AT + 0.1, AT + 0.2], [AT + 9.0, AT + 9.0]) == {}
+    assert _asked([AT, AT], [AT + 0.1], [AT + 9.0, AT + 9.0]) == {}
+
+
+def test_a_job_moved_by_hand_never_matches_a_command_from_a_minute_before():
+    # Only KAS's own move comes a minute after its command began.
+    assert _asked([AT + 60.0], [AT], [None]) == {0: 0}
+    assert _asked([AT + 60.0], [AT], [AT + 70.0]) == {}
+
+
+def test_a_job_moved_by_hand_soon_after_its_command_keeps_its_size():
     # A steer moved a 2 GiB command 2 s after it began; a 100 MiB job runs beside it.
     moved = bt.BackgroundTask(
         id="moved", backend=bt.BACKEND_KAS, started_at=_iso(2.0), tool_call_id="call-1"
     )
     small = _job("small", 600.0)
-    background_job_moves.note(bt.STORE, "call-1")
+    background_job_moves.note(bt.STORE, "call-1", background_job_moves.Move(AT, AT + 2.0))
     groups = [(AT + 0.1, 2048), (AT + 600.1, 100)]
     assert relief.job_sizes([small, moved], groups) == [100, 2048]
     assert relief.heaviest_job([small, moved], groups) is moved
 
 
-def test_on_macos_a_job_whose_call_is_not_named_yet_matches_no_command(monkeypatch):
-    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+def test_a_job_whose_call_is_not_named_yet_matches_no_command():
     # ``_kiro/job/update`` names the job; its call's card comes right after.
     job = bt.BackgroundTask(id="job", backend=bt.BACKEND_KAS, started_at=_iso(0.0))
     groups = [(AT + 0.1, 2048)]
@@ -130,8 +157,7 @@ def test_on_macos_a_job_whose_call_is_not_named_yet_matches_no_command(monkeypat
     assert relief.job_sizes([job], groups) == [2048]
 
 
-def test_on_macos_a_foreground_command_beside_a_small_job_is_counted_for_no_job(monkeypatch):
-    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+def test_a_foreground_command_beside_a_small_job_is_counted_for_no_job():
     # A 100 MiB job, a 3 GiB foreground command two seconds later, and a 2 GiB job.
     small, big = _job("small", 0.0), _job("big", 60.0 * 5)
     groups = [(AT + 0.1, 100), (AT + 2.0, 3072), (AT + 300.1, 2048)]
@@ -139,16 +165,26 @@ def test_on_macos_a_foreground_command_beside_a_small_job_is_counted_for_no_job(
     assert relief.heaviest_job([small, big], groups) is big
 
 
-@pytest.mark.usefixtures("off_macos")
-def test_the_engines_own_limit_stops_the_heavy_moved_job_not_the_oldest(monkeypatch):
+@pytest.mark.parametrize("by_hand", [False, True], ids=["by-kas", "by-hand"])
+def test_the_engines_own_limit_stops_the_heavy_moved_job_not_the_oldest(monkeypatch, by_hand):
+    # The heavy command began at 240 s. KAS moved it a minute later, or a person did
+    # after 20 s; either way the move is the start KAS names.
+    if by_hand:
+        move = background_job_moves.Move(AT + 240.2, AT + 260.0)
+        background_job_moves.note(bt.STORE, "call-moved", move)
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
     monkeypatch.setattr(relief, "job_groups", lambda _pid: [(AT + 0.4, 10), (AT + 240.3, 1024)])
-    for job_id, offset in (("small", 0.0), ("moved", 300.0)):
+    for job_id, offset in (("small", 0.0), ("moved", 260.0 if by_hand else 300.0)):
         bt.STORE.upsert(
-            "sid-1", bt.BACKEND_KAS, job_id, status=bt.STATUS_RUNNING, started_at=_iso(offset)
+            "sid-1",
+            bt.BACKEND_KAS,
+            job_id,
+            status=bt.STATUS_RUNNING,
+            started_at=_iso(offset),
+            tool_call_id=f"call-{job_id}",
         )
     bt.STORE.bind("sid-1", "dashboard:chat-1", None)
     state = SimpleNamespace(_background_tasks=set())
@@ -223,7 +259,12 @@ class _Host:
         offset = 10.0 * self.count
         self.count += 1
         bt.STORE.upsert(
-            sid, bt.BACKEND_KAS, job_id, status=bt.STATUS_RUNNING, started_at=_iso(offset)
+            sid,
+            bt.BACKEND_KAS,
+            job_id,
+            status=bt.STATUS_RUNNING,
+            started_at=_iso(offset),
+            tool_call_id=f"call-{job_id}",
         )
         if mb is not None:
             self.groups.setdefault(pid, []).append((AT + offset + 0.1, mb))
@@ -442,6 +483,29 @@ def test_the_guards_reading_names_each_sessions_engine():
     ]
 
 
+def test_an_engine_only_a_subagents_claim_holds_is_one_the_guard_reads():
+    """With the principal's session gone, the claim alone names the process."""
+    from kiro_crew import runtime_ownership as ro
+
+    class _Engine:
+        pid = 4242
+
+        def is_alive(self) -> bool:
+            return True
+
+    held = _Engine()
+    boundary = SimpleNamespace(session_runtime_pids=lambda: [])
+    manager = SimpleNamespace(_cleanup_boundary=lambda: boundary, _companion_runtimes=lambda: [])
+    ro._reset_for_tests()
+    try:
+        handle = ro.claim_runtime_tenancy(held, holder="subagent:x", session_key="sub-1")
+        assert session_memory_guard_hold.session_engines(manager) == [("", held, 4242)]
+        ro.release_runtime_tenancy(handle)
+        assert session_memory_guard_hold.session_engines(manager) == []
+    finally:
+        ro._reset_for_tests()
+
+
 def test_engines_that_cannot_be_read_are_none(monkeypatch):
     def broken(_manager: Any) -> Any:
         raise RuntimeError("no sessions")
@@ -502,16 +566,21 @@ def test_a_linux_job_is_its_process_group_and_the_engines_helpers_are_none(monke
         102: ProcStat(pgrp=101, start_ticks=3),  # its child, in the same group
         103: ProcStat(pgrp=100, start_ticks=4),  # an MCP server, in the engine's group
         104: ProcStat(pgrp=104, start_ticks=None),  # its start cannot be read
+        105: ProcStat(pgrp=105, start_ticks=3),  # the group ``timeout`` runs its command in
     }
-    _linux_tree(monkeypatch, stats, {100: [101, 103, 104], 101: [102]})
+    _linux_tree(monkeypatch, stats, {100: [101, 103, 104], 101: [102], 102: [105]})
     mib = (1024 * 1024) // session_pid._PAGE_SIZE
-    rss = {101: 100 * mib, 102: 50 * mib, 103: 70 * mib}
+    rss = {101: 100 * mib, 102: 50 * mib, 103: 70 * mib, 105: 900 * mib}
     monkeypatch.setattr(session_pid, "_read_rss_pages", lambda pid: rss.get(pid, 0))
-    age = lambda _ticks: 30.0  # noqa: E731 -- each group leader's age, not a wait
+    # The boot clock goes on while the process table is read; the ages must not.
+    boot, tree_of = [500.0], session_pid._build_child_map
+    monkeypatch.setattr(platform_compat, "boottime_now", lambda: boot[0])
+    monkeypatch.setattr(session_pid, "_build_child_map", lambda: boot.insert(0, 503.0) or tree_of())
+    age = lambda _ticks, now=None: (now or boot[0]) - 470.0  # noqa: E731
     monkeypatch.setattr(platform_compat, "process_age_secs", age)  # flake-ok: a fixed age
     # The subject's own clock binding, never the shared stdlib module.
     monkeypatch.setattr(relief, "time", SimpleNamespace(time=lambda: 1000.0))
-    assert relief.job_groups(100) == [(970.0, 150)]
+    assert relief.job_groups(100) == [(970.0, 1050)]
     assert relief.job_groups(1) == []
     monkeypatch.setattr(platform_compat, "read_proc_stat", lambda _pid: None)
     assert relief.job_groups(100) == []
@@ -686,7 +755,7 @@ def test_a_mark_is_written_once_and_a_gone_process_is_passed_over(tmp_path):
 
 def test_only_linux_marks(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_LINUX", False)
-    monkeypatch.setattr(relief, "_linux_job_pids", lambda _pid: pytest.fail("walked"))
+    monkeypatch.setattr(relief, "_linux_job_trees", lambda _pid: pytest.fail("walked"))
     relief.prefer_for_oom(100)
 
 

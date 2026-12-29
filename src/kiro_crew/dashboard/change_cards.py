@@ -75,6 +75,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.change_card_owner_action import ANSWERED_BY, is_outcome_unknown
+from kiro_crew.dashboard.card_store_room import StoreRoom
 from kiro_crew.dashboard.change_cards_records import (
     _INTERRUPTED_MESSAGE,
     _MAC_FIELD,
@@ -108,11 +109,13 @@ from kiro_crew.dashboard.change_cards_records import (
     STORE_MAC_PURPOSE,
     CardError,
     _jsonable,
+    _proposal,
     canonical,
     derived_fields,
     rebuild_record,
     valid_card_id,
 )
+from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
 logger = logging.getLogger("kiro_crew.dashboard.change_cards")
 
@@ -134,18 +137,6 @@ def _read_store(path: Path) -> str:
     if path.stat().st_size > STORE_FILE_MAX:
         raise OSError("change cards store exceeds its size limit")
     return path.read_text(encoding="utf-8")
-
-
-def _proposal(kind: str, params: dict[str, Any]) -> Any:
-    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce`` and
-    an ``owner.action`` card's ``request_id`` are minted afresh for every proposal, so they
-    never tell two of them apart. An owner action's arguments are an app's own values, so
-    they compare as JSON, where ``true`` is not ``1``."""
-    if kind == catalog.KIND_MEMORY_SEND:
-        return {k: v for k, v in params.items() if k != "nonce"}
-    if kind == catalog.KIND_OWNER_ACTION:
-        return canonical({k: v for k, v in params.items() if k != "request_id"})
-    return params
 
 
 class CardStore:
@@ -179,6 +170,7 @@ class CardStore:
         self._seq = 0
         self._written_seq = 0
         self._write_lock = asyncio.Lock()
+        self.room = StoreRoom()
 
     # ── persistence ──
 
@@ -325,12 +317,9 @@ class CardStore:
         return json.dumps({"version": 1, "cards": signed}, ensure_ascii=False)
 
     async def flush(self, *, strict: bool = False) -> None:
-        """Write the current state if it changed.
-
-        By default a failed write is logged and swallowed. With ``strict`` it
-        raises :class:`CardError` (``503 checkpoint_failed``): the caller is
-        about to act on this state being durable and must not.
-        """
+        """Write the current state if it changed. A failed write is logged and swallowed; with
+        ``strict`` it raises :class:`CardError` (``503 checkpoint_failed``), as the caller is
+        about to act on this state being durable and must not."""
         if self._path is None:
             return
         target = self._seq
@@ -344,15 +333,19 @@ class CardStore:
                 # Read after the await: a change made while the key loaded is in this payload.
                 seq = self._seq
                 payload = self.serialize(key)
-                await asyncio.to_thread(_write_locked, self._path, payload)
+                await run_to_completion(self._write(self._path, payload, seq))
             except Exception:
                 logger.warning("could not persist change cards", exc_info=True)
                 if strict:
                     raise CardError(
                         503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
                     ) from None
-                return
-            self._written_seq = max(self._written_seq, seq)
+
+    async def _write(self, path: Path, payload: str, seq: int) -> None:
+        """Save *payload* and note it holds change *seq*. Run to its end under the write lock:
+        its thread goes on when the caller is cancelled."""
+        await self.room.write(_write_locked, path, payload, seq)
+        self._written_seq = max(self._written_seq, seq)
 
     # ── reads ──
 
@@ -604,7 +597,7 @@ class CardStore:
                     nothing_applied=True,
                 )
                 return True
-            # No Undo: it needs rec["after"], which only complete_apply sets.
+            # No Undo: only complete_apply builds its plan.
             self.mark_needs_review(rec, CODE_STOPPED, _STOPPED_MESSAGE)
             return True
         if clear_inflight:
@@ -761,9 +754,10 @@ class CardStore:
             )
             repeat.card_id = same["id"]
             raise repeat
-        if len(self._cards) >= MAX_STORED_CARDS and not any(
-            self._evictable(r) for r in self._cards.values()
-        ):
+        oldest = None
+        if len(self._cards) >= MAX_STORED_CARDS:
+            oldest = next((r for r in self._cards.values() if self._evictable(r)), None)
+        if len(self._cards) >= MAX_STORED_CARDS and oldest is None:
             raise CardError(429, "too_many_cards", "too many cards are still open or running")
         now = self._clock()
         rec: dict[str, Any] = {
@@ -790,6 +784,8 @@ class CardStore:
             "finished_at": None,
         }
         self._apply_preview(rec, preview, before, context)
+        if not self.room.fits(rec, self._seq + 1, oldest):
+            raise CardError(429, "too_many_cards", "the change cards are full now; try again")
         if kind == catalog.KIND_OWNER_ACTION:
             # An older card that asked this and was refused offers Retry. It closes in this
             # same step, so no press can come between and act on both.
@@ -953,6 +949,11 @@ class CardStore:
     def dismiss(self, rec: dict[str, Any]) -> dict[str, Any]:
         if rec["status"] not in FINISHED_STATUSES:
             raise CardError(409, "card_open", "only a finished card can be dismissed")
+        progress = rec.get("progress") or {}
+        if rec.get("inflight") or (progress.get("op") == catalog.OP_UNDO and progress.get("done")):
+            # An Undo runs, or is between two of its steps: hidden now, a failed Undo's
+            # Retry and its reason would be out of the person's sight.
+            raise CardError(409, "card_busy", "a step of this card is still running")
         rec["dismissed"] = True
         self._dirty()
         self._answered[rec["id"]] = self._seq
@@ -977,37 +978,42 @@ class CardStore:
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
 
-    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
-        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+    def change_mark(self) -> int:
+        """The newest change's number, for :meth:`save_restored` to ask about later."""
+        return self._seq
 
-        While the write runs, memory still holds *rec* as it is (an admitted card is
-        busy, so no owner press acts on it). A failed write raises :class:`CardError`
-        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any], mark: int) -> None:
+        """Put *rec*, admitted at *mark* (:meth:`change_mark`), back to *snapshot*.
+
+        Decided once earlier saves ended: any may have written the admission. If none did,
+        memory is put back at once, so a full disk leaves the card usable. If one did,
+        *snapshot* is saved first, while memory still holds *rec* busy; a failed save raises
+        :class:`CardError` (``503 checkpoint_failed``) and leaves *rec* as it was in both.
         """
-        if self._path is None:
-            self.restore(rec, snapshot)
-            return
         async with self._write_lock:
-            try:
-                key = await asyncio.to_thread(self._store_key)
-                live = copy.deepcopy(rec)
-                # No await while *rec* reads as the snapshot: only the payload sees it.
-                rec.clear()
-                rec.update(copy.deepcopy(snapshot))
+            path = self._path if self._written_seq >= mark else None
+            if path is not None:
                 try:
-                    seq = self._seq
-                    payload = self.serialize(key)
-                finally:
+                    key = await asyncio.to_thread(self._store_key)
+                    live = copy.deepcopy(rec)
+                    # No await while *rec* reads as the snapshot: only the payload sees it.
                     rec.clear()
-                    rec.update(live)
-                await asyncio.to_thread(_write_locked, self._path, payload)
-            except Exception:
-                logger.warning("could not persist change cards", exc_info=True)
-                raise CardError(
-                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
-                ) from None
-            self._written_seq = max(self._written_seq, seq)
-        self.restore(rec, snapshot)
+                    rec.update(copy.deepcopy(snapshot))
+                    try:
+                        seq = self._seq
+                        payload = self.serialize(key)
+                    finally:
+                        rec.clear()
+                        rec.update(live)
+                    await run_to_completion(self._write(path, payload, seq))
+                except Exception:
+                    logger.warning("could not persist change cards", exc_info=True)
+                    raise CardError(
+                        503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                    ) from None
+            self.restore(rec, snapshot)
+        if path is None:
+            await self.flush()
 
     def discard(self, card_id: str) -> list[dict[str, Any]]:
         """Forget a card that was never saved (its proposal's checkpoint failed). Puts back
@@ -1498,6 +1504,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CARD_ID_RE,
         _DERIVED_KEYS,
         _PRE_APPLY_STATUSES,
+        _legacy_preview,
         _param_text_refusal,
         _same,
         check_param_text,

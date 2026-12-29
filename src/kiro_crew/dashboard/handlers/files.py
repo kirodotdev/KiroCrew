@@ -90,9 +90,14 @@ from kiro_crew.config.sections import (  # noqa: F401
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    SESSION_FAVORITES_MAX,
+    SESSION_FAVORITES_MAX_JSON_BYTES,
     all_chats_choice,
     all_chats_stored,
     link_pattern_url_ok,
+    session_favorite_from_raw,
+    session_favorite_key,
+    session_favorites_unchanged,
 )
 from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
@@ -161,6 +166,8 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
     _decoded,
+    _line_window,
+    _parse_line_window,
     _read_safe_end,
     _resolve_diff_path,
     _too_large,
@@ -374,6 +381,7 @@ from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+    _MAX_BODY_BYTES,
     _probe_persisted_session,
     read_bounded_json,
     require_owner_dashboard_request,
@@ -979,6 +987,20 @@ _FILE_KINDS_MAX_PATHS = 100
 #: here would mis-set ``X-Truncated`` on multi-byte content.
 _FILE_READ_CAP = 512_000
 
+#: The most a ``/api/file-read`` LINE WINDOW (``start`` / ``end``) returns: whole
+#: lines up to this many, and at most this many CHARACTERS of them, whichever
+#: bound is met first. Two bounds because the window's unit is the line and a
+#: single minified line can be as long as the whole read cap; a window of
+#: ordinary source fits both. The cap is fixed, not a parameter: the client that
+#: asks for a window is showing a few lines around a reference, and a body it
+#: could grow back to the full read would defeat the reason the window exists.
+_FILE_READ_WINDOW_MAX_LINES = 40
+_FILE_READ_WINDOW_MAX_CHARS = 4096
+
+#: A line number as the window parameters spell it: 1-based, decimal, unsigned.
+#: The length bound keeps ``int()`` off an input built to be slow to convert.
+_FILE_READ_LINE_PARAM_RE = re.compile(r"[1-9][0-9]{0,8}\Z")
+
 #: One credential-class character (the streaming redactor's ``_CRED_CLASS``).
 #: Matched against the REVERSED read, so finding the trailing run is linear.
 _CRED_RUN_REVERSED_RE = re.compile("[" + "".join(re.escape(c) for c in sorted(_CRED_CLASS)) + "]*")
@@ -1235,11 +1257,16 @@ _GREP_RG_OVERSIZE = "\0oversize"
 #: the reader blocks on a full queue, so a fast rg cannot buffer ahead of the
 #: deadline check.
 _GREP_RG_QUEUE_LINES = 64
-#: Largest ``rg --json`` record the reader queues. ``--max-count 1`` bounds
+#: An ``rg --json`` record over this is read after everything else, the documents
+#: too. A row is redacted whole before it is cut, so a few long ones can use up
+#: ``_GREP_TIME_BUDGET_SECS``, and no other row may go missing for them. Those that
+#: wait hold 32 times the largest size at most; one more is skipped.
+_GREP_RG_READ_LAST_BYTES = 64 * 1024
+#: Largest ``rg --json`` record that is read at all. ``--max-count 1`` bounds
 #: records per FILE and ``--max-filesize`` bounds the file, but a matching line
 #: in a minified blob is one multi-megabyte record, and a queue of those is
 #: hundreds of MB. A record past this is skipped and marks the answer short.
-_GREP_RG_MAX_RECORD_BYTES = 64 * 1024
+_GREP_RG_MAX_RECORD_BYTES = 256 * 1024
 
 #: Header ``doc_parser._extract_pptx`` writes before each slide's text.
 _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")

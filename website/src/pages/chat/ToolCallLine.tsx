@@ -1055,11 +1055,10 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const pillLabelIsVerbatimCommand =
     derived.kind === 'execute' && !derived.derived && pillLabelText === derived.title && Boolean(derived.rawTitle)
   const pillLabelFaceClass = pillLabelIsVerbatimCommand ? 'font-mono text-[0.92em]' : ''
-  // Both running and pending-approval pills shimmer — the highlight color
-  // tracks the status so pending shimmers warn-yellow (matching the approval
-  // bar) and running shimmers accent.
-  const isShimmering = !isDone
-  const shimmerHighlight = hasPendingPerm ? 'var(--warn)' : 'var(--accent)'
+  // A running pill shimmers. One that waits for an approval does not work, so it
+  // stands still in the approval card's warn tone.
+  const isShimmering = !isDone && !hasPendingPerm
+  const shimmerHighlight = 'var(--accent)'
   const shimmerBase = 'var(--muted)'
 
   // Click-to-toggle handler — kept stable so memo() short-circuits work.
@@ -1266,7 +1265,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
             transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
           >{drawnLabel}</motion.span>
         ) : (
-          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{drawnLabel}</span>
+          <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 ${hasPendingPerm ? 'text-warn-text' : 'text-muted'} hover:text-text transition-colors`}>{drawnLabel}</span>
         )}
       </button>
       {pillTipText && (

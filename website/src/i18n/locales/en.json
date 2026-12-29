@@ -180,6 +180,7 @@
   "apps": {
     "backend": {
       "server_down": "Server not running",
+      "server_starting": "Server starting…",
       "server_down_retry": "To retry now, disable and re-enable {{app}}.",
       "restart_exhausted_title": "{{app}} keeps failing to restart",
       "restart_exhausted_message_one": "{{app}} has failed to restart {{count}} time in a row and will keep retrying every few minutes. To retry now, disable and re-enable {{app}}.",
@@ -785,6 +786,13 @@
       "help_link": "How to give the files back",
       "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, so {{productName}} can't read them.",
       "unusable": "Some {{productName}} files in {{home}} can't be used by this account, so {{productName}} can't read them."
+    },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disk full: new messages are not being saved",
+      "title_quota": "Disk quota reached: new messages are not being saved",
+      "title_read_only": "Data folder is read-only: new messages are not being saved",
+      "message_free_space": "Free space on the disk that holds the {{productName}} data folder. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops.",
+      "message_read_only": "Make the disk that holds the {{productName}} data folder writable again. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops."
     },
     "crewWakeSection": {
       "cancel_new_schedule": "Cancel new schedule",
@@ -1803,6 +1811,8 @@
       "ctrl_click_to_copy": "Ctrl/Cmd+click to copy",
       "download_d": "Download (d)",
       "download_image": "Download image",
+      "file_peek_click_to_open": "Click to open",
+      "file_peek_failed_to_load": "Preview failed to load",
       "generating_diagram": "generating diagram…",
       "image_failed_to_load": "Image failed to load",
       "image_file_no_longer_exists": "Image file no longer exists",
@@ -2261,7 +2271,8 @@
       "run": "Run",
       "run_anyway": "Run anyway",
       "title": "Run in terminal",
-      "title_copy": "Copy to terminal"
+      "title_copy": "Copy to terminal",
+      "written_for_linux_or_macos": "This block is written for Linux or macOS. A Windows terminal may run it differently."
     },
     "secretField": {
       "cancel": "Cancel",
@@ -2307,7 +2318,8 @@
       "reference_in_chat": "Reference in chat",
       "rename": "Rename",
       "reveal_in_sidebar": "Reveal in sidebar",
-      "tags": "Tags…"
+      "tags": "Tags…",
+      "save_as_favorite": "Save as favorite"
     },
     "newFolderMoveDialog": {
       "cancel": "Cancel",
@@ -2411,6 +2423,7 @@
       "search": "Search",
       "search_everywhere": "Search Everywhere",
       "show_or_focus_the_kiro_crew_window": "Show or focus the {{productName}} window",
+      "split_view_read_failed": "Split View's shortcut is not listed here, because the Split View setting could not be read.",
       "use_ctrl_not_option_for_chat_1_9": "Use ⌃ Ctrl (not ⌥ Option) for chat 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Use Ctrl (not Option) for chat 1 to 9"
     },
@@ -2635,7 +2648,8 @@
       "update_available": "Update available",
       "update_ready": "Update ready",
       "update_when_i_restart": "Update when I restart",
-      "installing": "Installing update…"
+      "installing": "Installing update…",
+      "did_not_install": "Update did not install"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc to cancel, click the mic to finish",
@@ -3609,7 +3623,7 @@
       "close": "Close",
       "confirm_uninstall": "Confirm uninstall",
       "copy_command": "Copy command",
-      "cron_yes": "Cron: yes",
+      "cron_yes": "Run on a schedule",
       "desktop_app_hint": "Enabling works from here, but the app's own window needs the {{productName}} desktop app.",
       "details": "Details",
       "disable": "Disable",
@@ -3634,7 +3648,7 @@
       "memory_value": "Memory: {{value}}",
       "memory_yes": "Memory: yes",
       "min_product_version": "Min {{productName}}: v{{version}}",
-      "network_yes": "Network: yes",
+      "network_yes": "Use the network",
       "hidden_sessions_desc": "Chats it creates as its own private chats stay out of your sidebar and session list; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
       "next": "Next",
       "once_launched_the_app_will_automatically_connect": "Once launched, the app will automatically connect to this {{productName}} instance and appear in Apps.",
@@ -3658,7 +3672,7 @@
       "resources": "Resources",
       "screenshots": "Screenshots",
       "self_managed": "Self-managed",
-      "storage_yes": "Storage: yes",
+      "storage_yes": "Keep data of its own",
       "sync": "Sync",
       "sync_app_from_its_source_directory": "Sync app from its source directory",
       "trust_repository_and_update": "Trust the repository and update",
@@ -5302,7 +5316,13 @@
       "show_sessions_count_one": "Show {{n}} session",
       "show_sessions_count_other": "Show {{n}} sessions",
       "hide_sessions_count_one": "Hide {{n}} session",
-      "hide_sessions_count_other": "Hide {{n}} sessions"
+      "hide_sessions_count_other": "Hide {{n}} sessions",
+      "new_chat_with_favorite": "New chat with favorite",
+      "manage_favorites": "Manage favorites…"
+    },
+    "connectPage": {
+      "no_handler": "This version of {{productName}} can't open this link. Update {{productName}}, then open the link again.",
+      "link_used": "This connect link was already used or is incomplete. Open the link again from the app that sent it."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
@@ -8066,7 +8086,31 @@
         "default_session_folder_none": "None (unfiled)",
         "default_session_folder_deleted": "Deleted folder",
         "default_session_folder_save_failed": "The default folder could not be saved. Try again.",
-        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here."
+        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here.",
+        "session_favorites": "Favorite sessions",
+        "session_favorites_hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+        "session_favorites_empty": "No favorites yet. Add one here, or use Save as favorite in a session's menu.",
+        "session_favorites_add": "Add favorite",
+        "session_favorites_full": "At most {{max}} favorites. Remove one to add another.",
+        "session_favorites_agent": "Agent or Bot",
+        "session_favorites_default_agent": "Default agent",
+        "session_favorites_default_model": "Default model",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Agent template",
+        "session_favorites_model": "Model",
+        "session_favorites_effort": "Reasoning effort",
+        "session_favorites_memory_mode": "Memory mode",
+        "session_favorites_label": "Name in the menu",
+        "session_favorites_label_ph": "Optional",
+        "session_favorites_sets_nothing": "Pick an agent, a model, an effort or a memory mode: with none, this would start the same chat as New.",
+        "session_favorites_save": "Save favorite",
+        "session_favorites_cancel": "Cancel",
+        "session_favorites_save_failed": "The favorites could not be saved.",
+        "session_favorites_move_up": "Move favorite up",
+        "session_favorites_move_down": "Move favorite down",
+        "session_favorites_edit": "Edit favorite",
+        "session_favorites_remove": "Remove favorite",
+        "session_favorites_more": "More actions for {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "More",
@@ -8167,6 +8211,7 @@
         "holder_hint": "macOS gives this permission to the app that started {{productName}}.",
         "holder_hint_unknown": "macOS gives this permission to the app that started {{productName}}, such as Terminal or the desktop app.",
         "ask_accessibility": "Ask macOS for Accessibility",
+        "ask_screen_recording": "Ask macOS for Screen Recording",
         "grant_asked": "macOS is asking now.",
         "grant_already_granted": "Already allowed.",
         "grant_already_asked": "Already asked. Turn it on in System Settings.",
@@ -8572,9 +8617,9 @@
           "turn_all_off": "Turn all off",
           "turn_all_on": "Turn all on",
           "all_off_title": "Turn off every irreversible cloud command?",
-          "all_off_body": "These {{number}} commands will then run with no card in every chat, in Normal and Trust modes too. You can turn rows back on here one by one, or all at once with Turn all on.",
+          "all_off_body": "The commands in these {{number}} rows then follow your approval settings, like any other command. You can turn rows back on one by one, or all at once with Turn all on.",
           "cancel": "Cancel",
-          "all_off_notice": "Turned all off: these commands run with no card. Turn a row back on below, or use Turn all on.",
+          "all_off_notice": "Turned all off: a command follows your approval settings, like any other, until you turn its row back on below or use Turn all on.",
           "switch_label": "Ask first",
           "allows_title": "Allowed by you",
           "allow_exact": "This exact command",
@@ -9255,6 +9300,7 @@
         "woke": "Last message {{when}}",
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
+        "paused_program_missing": "A program it needs is missing or cannot run",
         "paused_target_gone": "Its chat, Bot or agent is gone",
         "paused_by_hand": "Paused by hand",
         "paused_after_failures": "Paused after failures",
@@ -10265,6 +10311,7 @@
       "state_failed": "Could not reach {{productName}}",
       "allow_mic": "Allow microphone in Settings",
       "busy": "Still working on the last request",
+      "start_helper": "Start a helper: {{task}}?",
       "not_taken": "Wait until this chat is free, then send again.",
       "not_taken_editor": "Finish editing the waiting message in the chat, then send again.",
       "not_taken_stopping": "Wait a moment, then send again.",

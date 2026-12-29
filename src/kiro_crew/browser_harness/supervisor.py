@@ -70,7 +70,7 @@ from kiro_crew.browser_harness import (
     user_browser_proof,
 )
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
-from kiro_crew.browser_harness.env import CDP_URL_ENV, daemon_env, relay_url_stdin
+from kiro_crew.browser_harness.env import CDP_URL_ENV, browser_env, daemon_env, relay_url_stdin
 from kiro_crew.browser_harness.helper_table import HELPERS
 from kiro_crew.browser_harness.relay import (
     CdpRelay,
@@ -753,6 +753,15 @@ class HarnessSupervisor:
 
     # ── internals ──
 
+    def forget_failed_try(self) -> None:
+        """Drop the last try's failure: an install that just finished answers it.
+
+        The same for the text that a Redownload left on the browser it stopped. A live
+        connection, a start in progress and a stop in progress keep their state.
+        """
+        if self._connection == ERROR or self._detail == CHROMIUM_REPLACING_DETAIL:
+            self._set(DISCONNECTED, "")
+
     def _set(self, connection: str, detail: str) -> None:
         self._connection = connection
         self._detail = detail
@@ -1234,9 +1243,10 @@ class HarnessSupervisor:
                 *argv,
                 _CHROMIUM_PIPE_ARG,
             ]
+            env = await asyncio.to_thread(self._env)
             proc = await self._spawn(
                 sh_argv,
-                env=await desktop_session.launch_env(self._env(), _HEADLESS_ARG not in argv),
+                env=await desktop_session.launch_env(env, _HEADLESS_ARG not in argv),
                 pipes=False,
                 pass_fds=(to_browser_r, from_browser_w),
                 stderr=stderr_w,
@@ -1285,10 +1295,11 @@ class HarnessSupervisor:
         browser never opened.
         """
         await asyncio.to_thread((profile / DEVTOOLS_PORT_FILE).unlink, missing_ok=True)
+        env = await asyncio.to_thread(self._env)
 
         def spawn(handles: tuple[int, int], named: str) -> Awaitable[asyncio.subprocess.Process]:
             on_pipes = [*argv, _CHROMIUM_PIPE_ARG, named]
-            return self._spawn(on_pipes, env=dict(self._env()), pipes=False, handles=handles)
+            return self._spawn(on_pipes, env=env, pipes=False, handles=handles)
 
         stop = functools.partial(_stop_unowned, profile=profile)
         launched = await chromium_io_pipes.launch(spawn, stop, CHROMIUM_START_TIMEOUT_SECS)
@@ -1301,7 +1312,8 @@ class HarnessSupervisor:
     ) -> tuple[asyncio.subprocess.Process, str]:
         """Windows fallback: a free debugging port, read back from ``DevToolsActivePort``."""
         await asyncio.to_thread((profile / DEVTOOLS_PORT_FILE).unlink, missing_ok=True)
-        proc = await self._spawn([*argv, _CHROMIUM_PORT_ARG], env=dict(self._env()), pipes=False)
+        env = await asyncio.to_thread(self._env)
+        proc = await self._spawn([*argv, _CHROMIUM_PORT_ARG], env=env, pipes=False)
         try:
             deadline = time.monotonic() + CHROMIUM_START_TIMEOUT_SECS
             while time.monotonic() < deadline:
@@ -1317,8 +1329,8 @@ class HarnessSupervisor:
             await _stop_unowned(proc, profile)
             raise
 
-    def _env(self) -> Mapping[str, str]:
-        return self._base_env if self._base_env is not None else os.environ
+    def _env(self) -> dict[str, str]:
+        return browser_env(self._base_env if self._base_env is not None else os.environ)
 
     def _daemon_env(self) -> dict[str, str]:
         ipc = self.ipc_dir

@@ -13,7 +13,7 @@ readers that may see such a window ask here instead.
 * :func:`handed_out` names those of an app's windows there that accessibility hands out. Many
   apps list only the windows of the current Space in ``AXWindows`` and still answer their
   ``AXFocusedWindow`` and ``AXMainWindow`` with one elsewhere, so ``snapshot_macos`` reads
-  those two as well.
+  those two as well. Any other one there is asked for by its id (:func:`_by_id`).
 * :func:`may_drive` judges a window, on any Space, by the title it has now, and
   :func:`has_keys` says whether the keys of its app go there. What could not be read is no yes.
 
@@ -130,7 +130,8 @@ def _window_of(element: Any, name: str) -> "Iterator[Any]":
 
 @contextmanager
 def by_attribute(app_elem: Any, window_ids: "Iterable[int]") -> "Iterator[tuple[Any, int]]":
-    """The app's focused window, else its main one, when its id is one of *window_ids*.
+    """The app's focused window, else its main one, when its id is one of *window_ids*, else
+    one of them that is on another Space.
 
     ``(element, id)``, the element live for the block, or ``(None, 0)``. Keys posted to an
     app go to its focused window, so that one comes first.
@@ -143,7 +144,46 @@ def by_attribute(app_elem: Any, window_ids: "Iterable[int]") -> "Iterator[tuple[
             if found in wanted:
                 yield window, found
                 return
+        for window in stack.enter_context(closing(_by_id(app_elem, wanted))):
+            yield window, macos_ffi.ax_window_id(window)
+            return
         yield None, 0
+
+
+def _by_id(
+    app_elem: Any, window_ids: "Iterable[int]", *, beside: bool = False
+) -> "Generator[Any, None, None]":
+    """Those of the app's windows *window_ids* that are on another Space, each live for its turn.
+
+    For what the app hands out nowhere. Only a window that macOS says is there is looked for,
+    since each look asks the app some hundred times (``macos_ffi.ax_windows_by_id``), and only
+    one whose title in the window list is no refused one now: without a look that title decides.
+    Those *beside* a window that is judged are looked for with any title, to be judged too.
+    """
+    from kiro_crew.computer_use import macos_skylight  # it imports ``apps_macos``, which reads us
+
+    pid, wanted = macos_ffi.ax_pid(app_elem), set(window_ids)
+    if not (pid and wanted) or macos_ffi.ax_from_token_function() is None:
+        return
+    there = macos_skylight.on_other_spaces(wanted)
+    if not beside:
+        there = frozenset(i for i in there if allowed_title_listed(i, pid) is not None)
+    found = macos_ffi.ax_windows_by_id(pid, there)
+    try:
+        # One with a title first: a panel without one does not stand for the app's document.
+        yield from sorted(found.values(), key=lambda window: not _text_now(window, AX_TITLE))
+    finally:
+        macos_ffi.release_all(list(found.values()))
+
+
+def allowed_title_listed(window_id: int, pid: int) -> "str | None":
+    """The title that the window list has now for *window_id* of *pid*, ``""`` without one.
+    ``None`` for a refused title, one that is too long to read and a window that is not there."""
+    try:
+        now = macos_ffi.window_identity(window_id)
+    except macos_ffi.TextTooLong:
+        return None
+    return now.title if now is not None and now.pid == pid and _allowed(now.title) else None
 
 
 def handed_out(pid: int, window_ids: "Iterable[int]") -> "tuple[tuple[int, str], ...] | None":
@@ -151,15 +191,16 @@ def handed_out(pid: int, window_ids: "Iterable[int]") -> "tuple[tuple[int, str],
 
     As ``((id, title),)``, at once: a later read can wait, and the title be another one by
     then. The focused window is asked for first, then the main one, then those of
-    ``AXWindows``. Without an allowed one, those with a refused title; ``None`` when the app
-    did not answer everything, so that there can be another. Never raises.
+    ``AXWindows``, then any other one by its id. Without an allowed one, those with a refused
+    title; ``None`` when the app did not answer everything, so that there can be another.
+    Never raises.
     """
     wanted, refused, unread = set(window_ids), dict[int, str](), False
     try:
         with (
             macos_ffi.ax_read_scope() as scope,
             macos_ffi.ax_application(pid) as app_elem,
-            closing(handed_windows(app_elem)) as handed,
+            closing(handed_windows(app_elem, wanted)) as handed,
         ):
             for window in handed:
                 window_id = macos_ffi.ax_window_id(window)
@@ -181,18 +222,26 @@ def handed_out(pid: int, window_ids: "Iterable[int]") -> "tuple[tuple[int, str],
     return tuple(refused.items())
 
 
-def handed_windows(app_elem: Any) -> "Generator[Any, None, None]":
-    """The app's focused window, its main one and those it lists, each live for its
-    turn. The caller closes it (``contextlib.closing``)."""
+def handed_windows(app_elem: Any, also: "Iterable[int]" = ()) -> "Generator[Any, None, None]":
+    """The app's focused window, its main one and those it lists, then those of the ids *also*
+    that are none of these and are on another Space. Each is live for its turn. The caller
+    closes it (``contextlib.closing``)."""
+    missing = set(also)
     for name in (AX_FOCUSED_WINDOW, AX_MAIN_WINDOW):
         with _window_of(app_elem, name) as window:
             if window is not None:
+                missing.discard(macos_ffi.ax_window_id(window))
                 yield window
     listed = macos_ffi.ax_retained_elements(app_elem, AX_WINDOWS, limit=MAX_AX_WINDOWS)
     try:
-        yield from listed
+        for window in listed:
+            yield window
+            if missing:
+                missing.discard(macos_ffi.ax_window_id(window))
     finally:
         macos_ffi.release_all(listed)
+    if missing:
+        yield from _by_id(app_elem, missing)
 
 
 def title_now(window: Any) -> "str | None":
@@ -247,15 +296,16 @@ def _refused_beside(window: Any) -> "str | None":
                     if _allowed(title) is not True:
                         return title
                     seen.add(macos_ffi.ax_window_id(one))
-    return _refused_in_the_list(pid, seen)
+        return _refused_in_the_list(app_elem, pid, seen)
 
 
-def _refused_in_the_list(pid: int, seen: "set[int]") -> "str | None":
+def _refused_in_the_list(app_elem: Any, pid: int, seen: "set[int]") -> "str | None":
     """:func:`_refused_beside` by the window list, for all windows of *pid*: on the screen, on
     another Space, hidden and minimized ones.
 
-    A title in this list counts also for a window in *seen*, those that accessibility named
-    with an allowed one: the two can differ. A missing title counts only for one that is not in
+    Those on another Space are asked for by their id first (:func:`_by_id`), and judged like the
+    ones in *seen*. A title in this list counts also for a window in *seen*, those that
+    accessibility named with an allowed one: the two can differ. A missing title counts only for one that is not in
     *seen*, since many apps leave out those on another Space, and only while macOS does not say
     that the window is on no Space: an app's helper, which nobody can have open."""
     from kiro_crew.computer_use import macos_skylight  # it imports ``apps_macos``, which reads us
@@ -267,12 +317,20 @@ def _refused_in_the_list(pid: int, seen: "set[int]") -> "str | None":
     except Exception:
         logger.debug("the windows of pid %s could not be listed", pid, exc_info=True)
         return None
-    unread: list[int] = []
-    for info in listed:
-        if info.pid != pid or not _is_app_window(info):
-            continue
+    mine = [info for info in listed if info.pid == pid and _is_app_window(info)]
+    for info in mine:
         if _allowed(info.title) is not True:
             return info.title
+    shortened = {info.window_id for info in mine if ELIDED in info.title}
+    with closing(_by_id(app_elem, {info.window_id for info in mine} - seen, beside=True)) as others:
+        for other in others:
+            title = _text_now(other, AX_TITLE)
+            if _allowed(title) is not True:
+                return title
+            if title or macos_ffi.ax_window_id(other) not in shortened:
+                seen.add(macos_ffi.ax_window_id(other))
+    unread: list[int] = []
+    for info in mine:
         if info.window_id in seen:
             continue
         if ELIDED in info.title:
@@ -336,8 +394,11 @@ def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
 
 
 def owner_may_be_read(element: Any, app: AppRef) -> bool:
-    """Is *element* in a window that is known, and may be read?"""
+    """Is *element* in a window that is known, and may be read? When the call names one window
+    of several, in that one."""
     with _window_of(element, AX_WINDOW) as window:
+        if app.named and (window is None or macos_ffi.ax_window_id(window) != app.window_id):
+            return False
         title = None if window is None else title_now(window)
         if title:
             return _allowed(title) is True
@@ -418,6 +479,7 @@ __all__ = [
     "ELIDED",
     "MAX_AX_WINDOWS",
     "MIN_EDGE_PT",
+    "allowed_title_listed",
     "app_windows_off_screen",
     "by_attribute",
     "find",

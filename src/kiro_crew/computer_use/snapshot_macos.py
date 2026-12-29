@@ -347,7 +347,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
             raise _no_connection(app)
 
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
@@ -470,7 +470,7 @@ def _permitted(window: object) -> "tuple[object | None, int]":
 
 
 def _frontmost_window(
-    app_elem: object, *, window_id: int = 0, window_title: str = ""
+    app_elem: object, *, window_id: int = 0, window_title: str = "", exact: bool = False
 ) -> "tuple[object | None, int]":
     """``(window_element_or_None, ax_error)`` for the window we mean to observe.
 
@@ -516,6 +516,8 @@ def _frontmost_window(
        ``'All on My Mac – 6 notes'``. An equality test would never match either;
     3. the window the app itself marks ``AXMain``;
     4. ``AXWindows[0]``, as a last resort.
+
+    With *exact*, for a call that names one window of several, only the id counts.
     """
     listed = macos_ffi.ax_retained_elements(
         app_elem, WINDOW_ATTRIBUTE, limit=MAX_WINDOWS_TO_INSPECT
@@ -546,7 +548,7 @@ def _frontmost_window(
         return None, err
 
     try:
-        chosen = _select_window(windows, window_id, window_title)
+        chosen = _select_window(windows, window_id, window_title, exact)
     except macos_ffi.TextTooLong:
         macos_ffi.release_all(windows)
         return None, AX_WINDOW_UNCONFIRMED
@@ -607,21 +609,24 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
     titles = {wid: title for wid, title in found if wid > 0}
     if not titles:
         return None
-    on_screen = [info.window_id for info in macos_ffi.window_list() if info.window_id in titles]
+    on_screen = [w.window_id for w in macos_ffi.window_list() if w.window_id in titles]
     if app.window_id in titles and app.window_id not in on_screen:
         on_screen.append(app.window_id)
+    # The names of windows are ``window_name_macos.with_windows``'s to give.
     return tuple(
-        replace(app, window_id=wid, window_title=titles[wid]) for wid in dict.fromkeys(on_screen)
+        replace(app, window_id=wid, window_title=titles[wid], named="") for wid in on_screen
     )
 
 
-def _select_window(windows: list, window_id: int, window_title: str) -> "object | None":
+def _select_window(
+    windows: list, window_id: int, window_title: str, exact: bool
+) -> "object | None":
     """Pick the window matching *window_id* / *window_title*, or ``None``; see the caller."""
     if window_id > 0:
         ids = [macos_ffi.ax_window_id(window) for window in windows]
         if window_id in ids:
             return windows[ids.index(window_id)]
-        if any(ids):
+        if exact or any(ids):
             return None
     stem = _title_stem(window_title)
     if stem:
@@ -1078,7 +1083,7 @@ def _retry_with_manual_accessibility(
     while True:
         time.sleep(macos_ffi.ELECTRON_OPT_IN_POLL_SECS)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is not None:
             elements, stats, _ = _walk(
@@ -1170,7 +1175,7 @@ def _expose_chromium_web_content(
     latest: "tuple[object, tuple[ElementRec, ...], WalkStats] | None" = None
     while True:
         window, _ = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is not None:
             elements, stats, _ = _walk(
@@ -1649,7 +1654,7 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
         return ComputerUseError(ERR_WINDOW_UNCONFIRMED.format(app=app.name))
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
-        if app.other_space:
+        if app.other_space and other_space_macos.is_elsewhere(app.window_id):
             return ComputerUseError(ERR_OTHER_SPACE_UNREADABLE.format(app=app.name))
         return ComputerUseError(
             f"the window computer use resolved for '{app.name}' (pid "
@@ -1738,7 +1743,7 @@ def resolve_element(
         if not app_elem:
             raise _no_connection(app)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is None:
             raise _no_window(app, err)

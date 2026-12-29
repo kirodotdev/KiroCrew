@@ -414,7 +414,13 @@ def _load_crew_config(path: Path) -> dict[str, Any]:
         data = loads_user_json(text)
     except (ValueError, RecursionError) as exc:
         # A syntax error, and the decoder's own limits (nesting depth, integer digits).
-        raise CrewConfigUnreadable(path, f"fix its JSON ({exc})") from exc
+        if text.strip():
+            fix = f"fix its JSON ({exc})"
+        elif path.name == "config.json":
+            fix = "it is empty: put your settings back with kirocrew config restore"
+        else:
+            fix = "it is empty: put your settings back, or write {} in it to have none"
+        raise CrewConfigUnreadable(path, fix) from exc
     if not isinstance(data, dict):
         raise CrewConfigUnreadable(path, "its top-level JSON must be an object")
     return data

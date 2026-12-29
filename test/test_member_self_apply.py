@@ -238,7 +238,7 @@ def test_a_forbidden_value_in_config_is_left_out_with_a_warning(caplog) -> None:
 
 def test_the_setting_is_nothing_a_bot_can_ask_for_or_write() -> None:
     from kiro_crew import change_card_catalog as catalog
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     # No kirocrew-mate request and no card kind names it...
     assert "self_apply" not in self_routes.SELF_PROPOSALS
@@ -877,10 +877,10 @@ def _fail_handback_write(monkeypatch, on_write=None) -> None:
     real_save, real_write = store_mod.CardStore.save_restored, store_mod._write_locked
     during = {"on": False}
 
-    async def save_restored(self, rec, snapshot):
+    async def save_restored(self, rec, snapshot, mark):
         during["on"] = True
         try:
-            return await real_save(self, rec, snapshot)
+            return await real_save(self, rec, snapshot, mark)
         finally:
             during["on"] = False
 
@@ -1050,7 +1050,7 @@ def test_a_steer_landing_before_the_write_hands_the_card_back(
         }
     status, body = _propose(state, ask)
     assert status == 200, body
-    assert calls == [1]
+    assert len(calls) == 2
     assert body["status"] == "pending" and "self_applied" not in body
     goals = member_goals.read_goals(slug, ORDINARY)
     assert _goal(goals) == OLD_GOAL
@@ -1155,6 +1155,7 @@ def test_a_bot_cannot_remove_a_goal_and_undo_restores_removed_milestones_whole(
 def test_an_owner_edit_of_only_a_hidden_part_under_the_goal_lock_keeps_the_card(
     tmp_path: Path, audit: _Sel, _floor_monkeypatch
 ) -> None:
+    from kiro_crew.dashboard.handlers import change_cards_goal_guard
     from kiro_crew.testing.synthetic_credentials import github_classic
 
     _seed()
@@ -1166,19 +1167,22 @@ def test_an_owner_edit_of_only_a_hidden_part_under_the_goal_lock_keeps_the_card(
     gid = _gid(slug, ORDINARY)
     _allow("goal")
     calls: list[int] = []
+    real_check = change_cards_goal_guard.refuse_changed_since_preview
 
-    def edit_under_lock(*_a) -> bool:
+    def edit_under_lock(*a, **kw) -> None:
         calls.append(1)
-        if len(calls) == 2:
+        if len(calls) == 1:
             # The owner saves a new hidden part between the preview check and the write.
             member_goals.set_goal(slug, ORDINARY, owner_edit, by="user", goal_id=gid)
-        return True
+        real_check(*a, **kw)
 
-    _floor_monkeypatch.setattr(sa, "_listed_now", edit_under_lock)
+    _floor_monkeypatch.setattr(
+        change_cards_goal_guard, "refuse_changed_since_preview", edit_under_lock
+    )
     state = _State(tmp_path)
     ask = {"request": "goal", "params": {"goal_id": gid, "long_term": "Ship the release notes"}}
     _status, body = _propose(state, ask)
-    assert len(calls) == 2
+    assert calls == [1]
     assert body["status"] == "pending"
     assert _goal(member_goals.read_goals(slug, ORDINARY)) == owner_edit
 
@@ -1186,6 +1190,7 @@ def test_an_owner_edit_of_only_a_hidden_part_under_the_goal_lock_keeps_the_card(
 def test_an_owner_edit_of_only_a_hidden_part_of_a_milestone_keeps_the_card(
     tmp_path: Path, audit: _Sel, _floor_monkeypatch
 ) -> None:
+    from kiro_crew.dashboard.handlers import change_cards_goal_guard
     from kiro_crew.testing.synthetic_credentials import github_classic
 
     _seed()
@@ -1199,26 +1204,29 @@ def test_an_owner_edit_of_only_a_hidden_part_of_a_milestone_keeps_the_card(
     )
     _allow("key_results")
     calls: list[int] = []
+    real_check = change_cards_goal_guard.refuse_changed_since_preview
 
-    def edit_under_lock(*_a) -> bool:
+    def edit_under_lock(*a, **kw) -> None:
         calls.append(1)
-        if len(calls) == 2:
+        if len(calls) == 1:
             (kr,) = member_goals.read_goals(slug, ORDINARY)["key_results"]
             member_goals.set_key_results(
                 slug,
                 ORDINARY,
                 [{"id": kr["id"], "text": owner_edit, "target": "1", "goal_ids": [gid]}],
             )
-        return True
+        real_check(*a, **kw)
 
-    _floor_monkeypatch.setattr(sa, "_listed_now", edit_under_lock)
+    _floor_monkeypatch.setattr(
+        change_cards_goal_guard, "refuse_changed_since_preview", edit_under_lock
+    )
     state = _State(tmp_path)
     ask = {
         "request": "key_results",
         "params": {"items": [{"text": "Ship notes", "target": "1", "goal_ids": [gid]}]},
     }
     _status, body = _propose(state, ask)
-    assert len(calls) == 2
+    assert calls == [1]
     assert body["status"] == "pending"
     assert [k["text"] for k in member_goals.read_goals(slug, ORDINARY)["key_results"]] == [
         owner_edit
@@ -1300,13 +1308,15 @@ def test_a_goal_record_unreadable_under_the_lock_hands_the_card_back(
 ) -> None:
     from kiro_crew import change_card_catalog as catalog
     from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.dashboard.handlers import change_cards_goal_guard
 
-    real_state, real_allowed = cards._goal_state, sa._still_allowed
+    real_state = cards._goal_state
+    real_check = change_cards_goal_guard.refuse_changed_since_preview
     locked: list[bool] = []
 
-    def allowed_under_lock(*a):
+    def check_under_lock(*a, **kw):
         locked.append(True)
-        return real_allowed(*a)
+        return real_check(*a, **kw)
 
     def unreadable(*a):
         if locked:
@@ -1320,7 +1330,9 @@ def test_a_goal_record_unreadable_under_the_lock_hands_the_card_back(
     _allow(request_name)
     # Only the read under the goal writer's lock fails; the earlier preview check works.
     _floor_monkeypatch.setattr(cards, "_goal_state", unreadable)
-    _floor_monkeypatch.setattr(sa, "_still_allowed", allowed_under_lock)
+    _floor_monkeypatch.setattr(
+        change_cards_goal_guard, "refuse_changed_since_preview", check_under_lock
+    )
     state = _State(tmp_path)
     ask = (
         {"request": "goal", "params": {"goal_id": gid, "long_term": "Ship the release notes"}}

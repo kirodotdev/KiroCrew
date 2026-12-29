@@ -193,7 +193,9 @@ mechanism:
   pip installs the newest one listed, so an insider line already ahead still
   resolves to its own build. `publish-docker.yml` moves `:insider` to a stable
   release's digest as its last alias write, behind the same guard run against
-  the repo's tags, which are pushed before any run publishes them.
+  the repo's tags, which are pushed before any run publishes them. Its own
+  channel alias (`:insider`, or `:stable` and `:latest`) moves behind the guard
+  too, so a hotfix RC publishes its version tag and leaves `:insider` alone.
 
 ### Runbook: promoting an RC to stable
 

@@ -310,14 +310,12 @@ export const TAB_STATUS_COLOR: Record<TabStatus, string> = {
 }
 
 /**
- * Whether the dot animates. Only the two states that are WAITING ON SOMETHING
- * pulse — work in flight, and a gate the user must clear. A steady dot means
- * nothing will change unless the user acts, so pulsing an idle or merely
- * unread tab would spend the one attention-grabbing cue on the states that
- * least need it.
+ * Whether the mark animates: only while work is in flight. A steady mark means
+ * nothing will change unless the user acts, and that includes an approval, which
+ * can wait for hours and has its own glyph and colour.
  */
 export function tabStatusPulses(status: TabStatus): boolean {
-  return status === 'running' || status === 'permission'
+  return status === 'running'
 }
 
 /** Ellipsize a tab label. Returns the input untouched when it already fits. */

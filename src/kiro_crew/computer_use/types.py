@@ -1091,6 +1091,12 @@ class AppRef:
     other_space: bool = False
     #: Why its window is on no desktop at all: an ``OFF_*`` value, or ``""``. macOS only.
     off_screen: str = ""
+    #: What names this one window of its app in ``app`` (``TextEdit#4312``), or ``""``.
+    named: str = ""
+    #: How many more windows its app has on another desktop that cannot be named from this one.
+    more_away: int = 0
+    #: Not all of its windows could be looked at, so some may have no name in the list.
+    windows_cut: bool = False
 
     @property
     def key(self) -> str:
@@ -1245,6 +1251,9 @@ class ElementRec:
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
+    #: Windows: which child it is at every level below the window, in the app's own order.
+    #: A scrolled long list reads other rows at the same ``walk_position``.
+    walk_place: tuple[int, ...] = ()
     #: Windows: the indices of the listed containers above this element, nearest first.
     containers: tuple[int, ...] = ()
     #: Keys of the title and the value the app gave (``render.known_by``), when those here

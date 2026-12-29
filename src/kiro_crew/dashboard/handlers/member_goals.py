@@ -66,6 +66,7 @@ from kiro_crew.dashboard.external_turns import (
     external_turn_active,
 )
 from kiro_crew.dashboard.guide_runs import GuideError
+from kiro_crew.dashboard.handlers import change_cards_goal_guard
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,8 @@ def _deny(status: int, code: str, message: str) -> web.Response:
 _GOAL_ERROR_STATUS = {
     "changed_meanwhile": 409,
     "stale_undo": 409,
+    change_cards_goal_guard.GOAL_HAS_MILESTONES: 409,
+    "goals_unreadable": 500,
     "undo_unavailable": 410,
     "slug_collision": 409,
     "no_goal": 409,
@@ -406,6 +409,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
     saved: list[dict[str, Any]] = []
 
     def fn(slug: str, member: str) -> dict[str, Any]:
+        change_cards_goal_guard.check(request, slug, member)
         result = member_goals.set_goal(
             slug,
             member,
@@ -416,6 +420,7 @@ async def api_member_goals_long_term(request: web.Request) -> web.Response:
             restore_from=restore_from,
             heartbeat_offer=heartbeat_offer,
         )
+        change_cards_goal_guard.keep_left(request, member)
         saved.append({"slug": slug, "member": member, **result})
         return result["record"]
 
@@ -540,6 +545,7 @@ async def api_member_goals_key_results(request: web.Request) -> web.Response:
     written: list[tuple[str, str]] = []
 
     def fn(slug: str, member: str) -> dict[str, Any]:
+        change_cards_goal_guard.check(request, slug, member)
         if restore is not None:
             # A key-results card's Undo: what the card removed comes back from
             # the pre-change records; what it kept stays as it is now. An empty
@@ -562,6 +568,7 @@ async def api_member_goals_key_results(request: web.Request) -> web.Response:
             expected_ids=expected_ids,
             expected_links=expected_links,
         )
+        change_cards_goal_guard.keep_left(request, member)
         replaced.append(result["before"])
         written.append((slug, member))
         return result["record"]

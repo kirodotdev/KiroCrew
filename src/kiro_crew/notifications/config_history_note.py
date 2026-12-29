@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from kiro_crew.config import config_history
+from kiro_crew.notifications import settings_notes
 
 #: Internal note key. Underscore-prefixed, so a pushed note's meta can never set it.
 NOTE_KEY = "_config_history"
@@ -21,9 +22,6 @@ NOTE_KEY = "_config_history"
 #: Whether this process has raised the note for the current run of failures: a note the
 #: owner deleted leaves no record in the log.
 _raised = False
-#: Whether the notes changed and the log could not be written: the disk that takes no copy may
-#: not take the log either, and a restart would forget the change.
-_unsaved = False
 
 
 def _raised_at(note: dict) -> float:
@@ -35,8 +33,9 @@ def _raised_at(note: dict) -> float:
 
 async def publish(state: Any) -> None:
     """Raise or acknowledge the note. Called from the heartbeat's config sync."""
-    global _raised, _unsaved
-    changed = _unsaved
+    global _raised
+    # The disk that takes no copy may not take the log either.
+    await settings_notes.save_again(state, "history")
     reason = config_history.failure()
     opened = [
         note
@@ -53,26 +52,13 @@ async def publish(state: Any) -> None:
             # unread. A note the owner already read is written too, for its record. A failed
             # write leaves the note as it was, so the next sync tries again.
             resolved = {NOTE_KEY: {**note[NOTE_KEY], "resolved": True}}
-            if await state.ack_notification(note["ts"], fields=resolved):
-                # That rewrite saved the whole log, earlier changes with it.
-                changed = False
+            await state.ack_notification(note["ts"], fields=resolved)
     elif not opened and not _raised:
-        _raised = changed = True
-        _push(state, reason)
-    _unsaved = changed and await state._rewrite_notifications_async() is False
-
-
-def _push(state: Any, reason: str) -> None:
-    from kiro_crew.notifications.bus import NotificationPayload
-
-    note = state.notification_bus.push(
-        NotificationPayload(
-            source="system",
-            # The channel users cannot mute: a missing copy is only noticed when needed.
-            channel="system.approval",
-            # Not the channel's critical default: no agent turn waits on this.
-            priority="default",
-            kind="agent",
+        _raised = True
+        await settings_notes.push(
+            state,
+            "history",
+            {NOTE_KEY: {"resolved": False}},
             title="Earlier versions of your settings are not being kept",
             body=(
                 "Your settings are saved, but Kiro Crew could not keep a copy of config.json in "
@@ -82,6 +68,3 @@ def _push(state: Any, reason: str) -> None:
             ),
             group_key="config-history",
         )
-    )
-    # The delivery already queued its row; the caller persists the record with it.
-    note[NOTE_KEY] = {"resolved": False}

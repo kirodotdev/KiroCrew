@@ -51,6 +51,9 @@ ORIGIN_PEER = "peer"
 #: (``channel_host.deliver.deliver_to_session``). Reserved: a client that could write
 #: it would make a message that never ran read as taken.
 DELIVERY_ID_META_KEY = "inboxDeliveryId"
+#: The row meta of a wake-up: the row is not the person's words, and ``envelope`` says where
+#: the gateway's own words sit in it (``channel_host.wake_receiver.row_meta``).
+WAKE_META_KEY = "wake"
 
 #: What :func:`deliver` did with the text.
 DELIVERED_TURN = "turn"
@@ -112,6 +115,11 @@ class Origin:
     #: listed sender, a crew teammate, the host's note of such a post), or a session whose
     #: own turn takes none sent it (``outside_text.sender_is_outside``).
     outside_text: bool = False
+    #: With *outside_text*: a listed sender's proven live channel message, or a wake-up its
+    #: turn set (``channel_host.deliver``). Its turn may give a wake-up it sets the grants it
+    #: takes itself (``deny_override.turn_is_listed_senders``). Host-set only; a queue entry
+    #: does not carry it, so a turn a later drain starts sets wake-ups that ask.
+    listed: bool = False
     #: The id of the webhook connection the text came on, so what it queued ends with it
     #: (``dashboard.webhook_queue``).
     connection: str = ""
@@ -160,6 +168,7 @@ def peer(
     start_only: bool = False,
     caller_key: str = "",
     outside_text: bool = False,
+    listed: bool = False,
     owner: bool = False,
     replies_to: frozenset = frozenset(),
 ) -> Origin:
@@ -175,6 +184,7 @@ def peer(
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
     *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
+    *listed* says a listed channel sender's message is that text (:attr:`Origin.listed`).
     *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
     *replies_to* is where a channel message came from (:attr:`Origin.replies_to`).
     """
@@ -190,6 +200,7 @@ def peer(
         start_only=start_only,
         caller_key=caller_key,
         outside_text=outside_text,
+        listed=listed,
         owner=owner,
         replies_to=replies_to,
     )
@@ -782,6 +793,7 @@ async def _deliver_peer(
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
                 _outside_text=origin.outside_text,
+                _listed_sender=origin.listed,
                 _channel_replies=origin.replies_to,
             )
 

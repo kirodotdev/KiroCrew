@@ -9,8 +9,11 @@ import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
- *  server the code that refuses its grants ('' when they may be given). */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string }
+ *  server the code that refuses its grants ('' when they may be given), the tools a
+ *  new chat runs without asking for another reason ('*' is every tool), the ones of
+ *  them that cannot be set to Ask, the files or settings to change for that (none where
+ *  Kiro Crew or an app decides), and a code when that is all of them. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string }
 
 /** One machine-readable ground for a sharing verdict.
  *

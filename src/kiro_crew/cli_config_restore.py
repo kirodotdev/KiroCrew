@@ -29,6 +29,7 @@ import sys
 from typing import NoReturn
 
 from kiro_crew import sandbox_launch_mark
+from kiro_crew.cli_config_values import _parse_value
 from kiro_crew.config import config_history, config_put_back, migration
 from kiro_crew.config.bot_loss import holdings
 from kiro_crew.config.config_history import Copy
@@ -98,7 +99,7 @@ def _named(documents: dict[Copy, dict], wanted: str) -> Copy | None:
     current = config_put_back.in_effect() if len(same) > 1 else None
     if current is not None and config_history.digest(current) == wanted:
         for copy in same:
-            if not config_put_back.same_template(documents[copy], current):
+            if not config_put_back.in_effect_as(documents[copy], current):
                 return copy
     return same[0] if same else None
 
@@ -114,7 +115,7 @@ def _ask(documents: dict[Copy, dict], *, every: bool) -> Copy | None:
             for copy in listed
             if current is not None
             and copy.digest == now_id
-            and config_put_back.same_template(documents[copy], current)
+            and config_put_back.in_effect_as(documents[copy], current)
         ),
         None,
     )
@@ -149,6 +150,10 @@ def _when(copy: Copy) -> str:
     return copy.since.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def _restore(copy: Copy, document: dict) -> None:
     from kiro_crew.cli_config import _MISSING, _print_restart_hint, _sandboxed_config_write_hint
     from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
@@ -165,7 +170,8 @@ def _restore(copy: Copy, document: dict) -> None:
     _audit("allowed", copy.digest)
     bots, stores = map(len, holdings(document))
     print(
-        f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
+        f"✅ config.json is back as it was from {_when(copy)}: "
+        f"{_count(bots, 'Bot')}, {_count(stores, 'memory store')}."
     )
     kept = {kept_copy.digest for kept_copy in _kept()}
     if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:
@@ -207,11 +213,20 @@ def _print_template_undo(brings: str | None, brought: str | None) -> None:
         else "Chats without a Bot no longer use the default Bot's template."
     )
     name = migration.DEFAULT_KIRO_TEMPLATE if brought is None else dispatch_kiro_agent(brought)
+    # `config set` reads true, false and numbers first, then JSON: a name such as 007 arrives
+    # as text only as a JSON string. That one shows letters such as é as they are, and escapes a
+    # name with a character that does not print.
+    as_json = json.dumps(name, ensure_ascii=not name.isprintable())
+    value = name if _parse_value(name) == name else as_json
     # On Windows cmd takes only double quotes, in which PowerShell reads a few signs itself.
-    quoted = shlex.quote(name) if IS_POSIX or shlex.quote(name) == name else f'"{name}"'
-    if not name.isprintable() or not (IS_POSIX or re.fullmatch(r"[\w .+-]+", name)):
-        # A name the terminal cannot show or take as typed is not put in a command to copy.
-        print(f"{now} To undo this, set agent.default_agent back with `kirocrew config edit`.")
+    quoted = shlex.quote(value) if IS_POSIX or shlex.quote(value) == value else f'"{value}"'
+    if not name.isprintable() or not (IS_POSIX or re.fullmatch(r"[\w .+-]+", value)):
+        # A name the terminal cannot show or take as typed is not put in a command to copy. The
+        # file takes the JSON string.
+        print(
+            f"{now} To undo this, set agent.default_agent back to {as_json} "
+            "with `kirocrew config edit`."
+        )
         return
     print(f"{now} To undo this: kirocrew config set agent.default_agent {quoted}")
 
