@@ -885,12 +885,36 @@ shutdown budget) for an in-flight renewal to finish
 than consumed at the issuer and lost to the hard exit.
 
 The callback (`acp/kas_host_auth.answer_get_access_token`) retries a renewal
-that failed on the network (an aiohttp connection error such as DNS or connect,
-or a timeout) twice, 0.5s then 1.5s later, and starts no retry 10s past the
-first try. A refused or blocked renewal is never retried. The engine caches the
-token it was served until that token's expiry and never asks again when Kiro
-refuses it, so the runtime keeps a one-way digest of the last token it served
-(never the token). When a Crew-owned start fails because the host fail-closed
+that failed in transit (an aiohttp connection error such as DNS or connect, or a
+timeout) or that the issuer answered with a 5xx or 429 (`RefreshError.status`),
+twice, 0.5s then 1.5s later, and starts no retry 10s past the first try. A
+refused or blocked renewal, or any other 4xx, is never retried. When the last
+try failed in transit or on a 5xx/429, the engine is told the sign-in service is
+unavailable and the login was kept; another 4xx names its status and says the
+login was kept. Neither records a refusal marker; a kept 4xx clears any existing
+marker for that identity under its refresh lock. A 4xx that kept the login is
+answered from memory for 30s (`refresh.KEPT_FAILURE_HOLD_SECS`, keyed on the
+refresh token), so an engine re-asking about twice a second does not reach the
+issuer each time. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
+classed by its status the same way and is never a refusal, and an error page
+that does not decode keeps its status.
+
+A renewal is refused (`RefreshRejected`) only on proof the grant is dead. For
+SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
+`unauthorized_client`, `expired_token`, `invalid_grant` or `invalid_client`, read
+from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
+kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
+`invalid_scope` keeps the login. The social service names no OAuth error, so
+there a 400/401/403 is refused only if its body is readable and does not ask the client to wait.
+
+The engine caches the token it was served until that token's expiry. After
+Kiro rejects it, the engine asks again with `{"forceRefresh": true}`; the
+runtime keeps a one-way digest of the last token it served (never the token)
+and hands it to the callback with that request, which renews the token through
+`rejected_access_token` while the vault still holds it (under the refresh lock,
+so many runtimes refused at once make one refresh; a token a peer already
+replaced is served as it is). A pod that borrows its host's sign-in does not
+pass the hint to the host. When a Crew-owned start fails because the host fail-closed
 its governance read (`KasGovernanceOffError`),
 `kas_host_auth.sign_in_refused` renews that token
 (`rejected_access_token`, under the same lock, so many starts at once make one
@@ -1368,8 +1392,8 @@ started in a new process, runs on whatever account the vault holds then.
   (`KasToken.refresh_blocker`: stored client credentials, a token endpoint) -- a
   refresh that cannot even be attempted raises `auth/refresh.RefreshBlocked`, as
   permanent as a rejection but with no issuer asked and so no marker recorded.
-  When a refresh IS refused (issuer answers 400/401/403,
-  `auth/refresh.RefreshRejected`), the refresher records a token-free marker beside
+  When a refresh IS refused (the issuer names a dead grant,
+  `auth/refresh.RefreshRejected`; see the callback paragraph for the rule), the refresher records a token-free marker beside
   the vault (`TokenStore.mark_refresh_rejected`, cleared by any new credential
   landing in the slot), and that marker is what `kirocrew doctor` (`crew vault:`
   line), `KasLoginService.status()` (`refresh_rejected`) and the dashboard's
