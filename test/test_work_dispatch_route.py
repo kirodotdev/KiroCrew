@@ -21,6 +21,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import agent_scratch, mcp_work, validation, work_bar_path
 from kiro_crew import work_ledger as wl
+from kiro_crew.config.loader_locations import workspace_root
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_conductor
 
@@ -108,8 +109,13 @@ async def test_a_report_file_in_a_scratch_folder_is_refused_before_anything_is_m
     status, body = await _record({**_dispatch_create(), "acceptance": bar})
     assert (status, body["code"]) == (400, "acceptance_path_in_scratch")
     # The refusal names the path and a place that works.
-    assert path in body["error"] and "a path in the project folder, or under" in body["error"]
+    assert path in body["error"]
+    use = f"Name a path in the project folder, or under {workspace_root(create=False)} when"
+    assert use in body["error"]
     assert wl.list_work_items(CONDUCTOR) == []
+    # A path taken from that advice is dispatched.
+    bar = {"kind": "file", "path": str(workspace_root(create=False) / "report.md")}
+    assert (await _record({**_dispatch_create(), "acceptance": bar}))[0] == 200
 
 
 @pytest.mark.parametrize("spelling", ["dots", "home"])

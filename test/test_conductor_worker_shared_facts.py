@@ -37,6 +37,12 @@ def test_a_conductor_keeps_what_the_person_asked_its_worker_for(conductor):
     assert "Never correct what a row the person typed asked for" in conductor
 
 
+def test_keeping_the_persons_change_never_stops_the_person_from_stopping_the_worker(conductor):
+    """What the person tells the conductor itself still decides."""
+    rule = "Never correct what a row the person typed asked for, "
+    assert rule + "but when the person tells you to stop or change that worker, do it" in conductor
+
+
 def test_a_worker_does_and_reports_what_the_person_typed():
     prompt = _flat(worker_prompt())
     assert "The person may type here too, and that outranks the item's words" in prompt

@@ -321,7 +321,7 @@ each open item's worker with `since` at the cursor you stored (none stored: no
 when the new lines drift from the item's title, acceptance or the goal,
 `session_send` a correction with `steer: true` and record it with
 `action=decide`. On track, say nothing. Never correct what a row the person typed
-asked for.
+asked for, but when the person tells you to stop or change that worker, do it.
 
 """,
     "close_item": """`work_ledger_record` `action=close` with the item's `state` is what ends an item.
