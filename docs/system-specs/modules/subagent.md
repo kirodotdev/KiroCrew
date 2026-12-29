@@ -2465,9 +2465,11 @@ daemon threads (`_line_read`, at most `LINE_THREADS_MAX`), never on the loop's d
 executor, and is awaited for at most `LINE_READ_TIMEOUT_S`; a read that finds every
 line thread busy is dropped, not queued, and so is its line. That holds with no probe
 hung: the threads may be busy only with ordinary few-ms reads, so when several different
-checkout agents start at once only 2 lines are said then (measured: 3 at once, 2 said;
-10 at once, 2 said; 200 at once, 2 said). A dropped (agent, backend) is said at a later
-start of it that finds a free thread; one that never starts again is never said. One
+checkout agents are delegated at once only 2 lines are said then (measured: 3 at once, 2 said;
+10 at once, 2 said; 200 at once, 2 said). A dropped (agent, backend) is tried again at
+its next start, which can drop it the same way; one that never starts again is never
+said. The drop is the delegated line's alone: the mirrored chat notice reads the
+session's spec in memory and never drops. One
 task per (agent, backend) is pending at a time, at most `LINE_TASKS_MAX` in all
 (measured peak 10-15 with 200 agents in waves of 50), and a pair worked out to the end
 is not worked out again for `LINE_REPEAT_S`. Configuration gives a chat a backend through the configured default,
