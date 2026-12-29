@@ -459,6 +459,27 @@ async def test_a_message_on_an_apps_connection_takes_neither_mode(chat_of, mode)
     assert chat.approved == []
 
 
+@both_modes
+@pytest.mark.parametrize("who", ["app", "webhook"])
+@pytest.mark.asyncio
+async def test_an_apps_own_turn_and_a_webhooks_under_shared_crew_take_a_mode_for_ordinary_calls(
+    chat_of, monkeypatch, who, mode
+):
+    """An app's turn in its own chat (``chat_api/chat_send.py``), and a webhook's while the
+    Shared Crew preview is on: no card for an ordinary call, and a denied command is refused
+    with no override card.
+    """
+    if who == "webhook":
+        monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: True)
+    chat = chat_of(WEBHOOK_MESSAGE if who == "webhook" else Kind("app_turn", {}), mode)
+    opener = {}
+    if who == "app":
+        chat.slot._app, opener = "made-up-app", {"_turn_actor": "app"}
+    await chat.turn(_edit(1), shell(2, CHMOD), **opener)
+    assert chat.cards == {}
+    assert chat.approved == ["req-1"]
+
+
 @pytest.mark.asyncio
 async def test_a_finished_terminal_command_approves_nothing_in_a_chat_on_neither_mode(chat_of):
     chat = chat_of(TERMINAL_RUN, NORMAL)
