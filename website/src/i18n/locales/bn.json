@@ -20287,7 +20287,7 @@
       "warm_start_p50": "ওয়ার্ম স্টার্ট (p50)",
       "was_value": "আগে {{value}}",
       "window_tokens_col": "উইন্ডো (টোকেন)",
-      "off_body": "সক্রিয় করুন <settingRef/> দিয়ে।",
+      "off_body": "<settingRef/> দিয়ে চালু করো।",
       "gauges": "গেজ",
       "gauges_latest": "সর্বশেষ নমুনা",
       "credits_by_origin": "উৎস অনুযায়ী ক্রেডিট",
