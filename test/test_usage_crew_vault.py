@@ -167,11 +167,17 @@ class TestRefreshFromVault:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "refusal",
-        [api.AUTH_NO_CREDENTIAL, api.AUTH_REJECTED, api.AUTH_OTHER],
+        ("refusal", "reason"),
+        [
+            (api.AUTH_NO_CREDENTIAL, "api_key"),
+            (api.AUTH_REJECTED, "api_key_no_credits"),
+            (api.AUTH_OTHER, "api_key"),
+        ],
         ids=["no-key-read", "key-refused-400-or-401", "key-refused-403-or-unreachable"],
     )
-    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(self, monkeypatch, refusal):
+    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(
+        self, monkeypatch, refusal, reason
+    ):
         """With agent.kas_api_key_sign_in the engine signs in with the key and the
         vault is empty. When Kiro gives no reading for the key, the pill and /usage
         say Kiro Crew runs on a key and show no balance: never "sign in"."""
@@ -183,7 +189,7 @@ class TestRefreshFromVault:
         )
         with _stamps("s1"):
             resolve = await _run(_vault(fps=("",)))
-        assert sessions_mod._usage_cache == {"available": False, "reason": "api_key"}
+        assert sessions_mod._usage_cache == {"available": False, "reason": reason}
         assert sessions_mod._vault_signin_marker == (sessions_mod._usage_cache, "s1")
         assert sessions_mod._usage_cache_vault_fp == ""
         resolve.assert_not_called()
