@@ -118,6 +118,57 @@ def test_value_settings_accepts_is_stored(tmp_path: Path, key: str, good: object
     assert _stored(config_dir, key) == good
 
 
+#: Numbers Settings shows read-only, with the range the loader clamps each to and one
+#: value on each side of it.
+_READ_ONLY = [
+    ("agent.tool_approval_timeout_secs", 29, "between 30 and 7200"),
+    ("agent.tool_approval_timeout_secs", 99999, "between 30 and 7200"),
+    ("agent.subagent_auto_max", 2, "between 3 and 64"),
+    ("agent.subagent_auto_max", 65, "between 3 and 64"),
+    ("agent.max_subagents", 2, "between 3 and 64, or 0"),
+    ("agent.max_subagents", 65, "between 3 and 64, or 0"),
+    ("agent.subagent_timeout_secs", 5, "60 or more, or 0"),
+]
+
+
+@pytest.mark.parametrize(("key", "bad", "allowed"), _READ_ONLY)
+def test_number_the_loader_would_clamp_is_refused(
+    tmp_path: Path, capsys, key: str, bad: int, allowed: str
+) -> None:
+    """Settings has no rule for these, so the command stored the value, printed it as
+    set, and the next load used another one and warned of a tampered file."""
+    assert _editable_config_spec(key) is None
+    config_dir = _config(tmp_path)
+
+    with pytest.raises(SystemExit) as exc:
+        _run(config_dir, key, str(bad))
+
+    assert exc.value.code == 1
+    assert f"{key}: must be {allowed}" in capsys.readouterr().err
+    assert _stored(config_dir, key) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "good"),
+    [
+        ("agent.tool_approval_timeout_secs", 30),
+        ("agent.tool_approval_timeout_secs", 7200),
+        ("agent.subagent_auto_max", 3),
+        ("agent.max_subagents", 0),
+        ("agent.max_subagents", 64),
+        ("agent.subagent_timeout_secs", 0),
+        ("agent.subagent_timeout_secs", 60),
+        ("agent.subagent_timeout_secs", 100000),
+    ],
+)
+def test_number_the_loader_keeps_is_stored(tmp_path: Path, key: str, good: int) -> None:
+    config_dir = _config(tmp_path)
+
+    _run(config_dir, key, str(good))
+
+    assert _stored(config_dir, key) == good
+
+
 def test_object_value_is_checked_leaf_by_leaf(tmp_path: Path, capsys) -> None:
     key = "session.max_per_creator"
     bad = _outside(key)[1]

@@ -269,7 +269,11 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     forgotten = AsyncMock()
     monkeypatch.setattr(wakes, "_forget", forgotten)
     ended: list[str] = []
-    monkeypatch.setattr(wakes, "_end", lambda event_id, _outcome: ended.append(event_id))
+
+    async def settle(_chat: Any, row_id: str, _event: Any, **_kw: Any) -> None:
+        ended.append(row_id)  # the end the Receiver owes Scheduling
+
+    monkeypatch.setattr(wakes.reader, "_settle", settle)
     event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "Pay", "due": DUE}}
     message = Message("d1", "crew", event)
 
