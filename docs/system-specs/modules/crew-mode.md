@@ -3045,7 +3045,9 @@ It is the shared `ChatInput` (text, attachments, Stop while work runs and the
 composer is empty, and an ordinary Send icon -- never the steer/queue split --
 once the person types), in responsive mode without the session toolbar line: no agent, model or effort chip, no context
 meter, no approval picker, and no prompt optimizer (as in the pop-out crew
-window). With that line gone the toolbar holds only attach, mic and send, so
+window). What is typed, attached or quoted and not sent is parked per slot
+(`useChatPaneDraft`) and comes back with the chat, after a reload too. With that
+line gone the toolbar holds only attach, mic and send, so
 the box is ONE row -- a capsule: attach, the text, mic, send on a single line
 -- while the draft fits on that line (`ChatInput`'s `inlineToolbarWhileFits`).
 The text wrapping, a newline, or a staged file, quote or session ref moves the
