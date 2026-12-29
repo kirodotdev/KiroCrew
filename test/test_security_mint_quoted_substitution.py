@@ -1207,16 +1207,24 @@ def test_a_body_the_text_reads_as_data_is_unchanged_in_the_twin() -> None:
     assert security.is_denied(f"python3 - <<{_Q}PY{_Q}\n{body}PY") is None
 
 
-# The twin is judged under its own substitution budget, so a long value used twice is
-# not counted twice because it holds an apostrophe.
-def test_the_twin_has_its_own_substitution_budget() -> None:
+# The twin spends the call's one substitution budget, but a resolution the call already
+# charged in its quote-free form is not charged again, so a long value used twice is not
+# counted twice more because it holds an apostrophe.
+def test_the_twin_does_not_recharge_a_resolution_the_call_already_charged() -> None:
     text = ("This change keeps the guard's reading as it was and adds one check. " * 70)[:4500]
     cmd = f'BODY="{text}"; gh pr create --title "fix: x" --body "$BODY" && gh pr comment 1 --body "$BODY"'
     assert security.is_denied(cmd.replace(_Q, "")) is None
     assert security.is_denied(cmd) is None
 
 
-# When the twin's own budget runs out, the call is refused, as the twin itself is.
+# What the twin resolves anew is charged to the same budget (the 20 KiB limit is summed
+# over every reading), so the readings together cannot spend it more than once.
+def test_a_twin_resolution_spends_the_call_budget() -> None:
+    cmd = f'A="{"a" * 3 * 1024}"; T=$(: "{_Q}"; echo x); echo "$A" "$A"'
+    assert security.is_denied(cmd)
+
+
+# When the budget runs out, the call is refused, as the twin itself is.
 def test_a_twin_past_its_own_budget_is_refused() -> None:
     cmd = f': "{_Q}"; A="{"a" * 12 * 1024}"; echo "$A" "$A"'
     assert security.is_denied(literal_quotes_off(cmd)), "main refuses the quote-free twin"

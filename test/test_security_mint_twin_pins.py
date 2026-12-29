@@ -167,6 +167,39 @@ def test_a_path_write_keeps_the_twin_refusal(command: str) -> None:
     assert security.is_denied(command) is not None
 
 
+_COUNT = 'N=$(grep -c "can\'t refresh token" gateway.log)'
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'T=$(: "\'"; echo token); : ${PATH:=/tmp/w}; kirocrew logs $T',
+        'T=$(: "\'"; echo token); for PATH in /tmp/w; do kirocrew logs $T; done',
+        'T=$(: "\'"; echo token); let path=1; kirocrew logs $T',
+        'T=$(: "\'"; echo token); hash -p /tmp/w kirocrew; kirocrew logs $T',
+        'T=$(: "\'"; echo token); alias $a=x; kirocrew logs $T',
+    ],
+)
+def test_a_parsed_lookup_change_keeps_the_twin_refusal(command: str) -> None:
+    assert security.is_denied(command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f'N=$(grep -c "can\'t refresh token" ~/logs/path/gateway.log) && kirocrew logs -n "$N"',
+        f'echo path; {_COUNT}; kirocrew logs -n "$N"',
+        f'hash -t git; {_COUNT}; kirocrew logs -n "$N"',
+        f'enable -p; {_COUNT}; kirocrew logs -n "$N"',
+        f"alias ll='ls $args'; {_COUNT}; kirocrew logs -n \"$N\"",
+    ],
+)
+def test_a_word_that_changes_no_lookup_keeps_the_carve_out(command: str) -> None:
+    # The word path as an argument or a directory, a hash or enable that binds no
+    # name, and an alias not named like the CLI leave the literal CLI word as is.
+    assert security.is_denied(command) is None
+
+
 _NOTES = "\n".join(f"Use `step{i}` here." for i in range(70)) + "\nRotate the token.\n"
 
 

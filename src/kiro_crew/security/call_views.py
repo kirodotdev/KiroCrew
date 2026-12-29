@@ -25,6 +25,7 @@ from collections.abc import Callable, Hashable
 from contextvars import ContextVar
 from typing import Any, TypeVar, cast
 
+_T = TypeVar("_T")
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 #: One gate call's answers; unset outside a call. The redirect views key on the plain
@@ -104,9 +105,17 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
     views = _CALL_VIEWS.get()
     if views is None:
         return _covered
-    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set()})
-    first = key not in state["seen"]
+    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set(), "quote_free": set()})
+    quote_free = _quote_free_key(key)
+    if _SECOND_READING.get():
+        # A second reading of the same command (the mint floor's quote-literal twin)
+        # resolves the same substitutions with quotes swapped: one already charged
+        # under its quote-free form is not charged again; anything new is.
+        first = quote_free not in state["quote_free"]
+    else:
+        first = key not in state["seen"]
     state["seen"].add(key)
+    state["quote_free"].add(quote_free)
 
     def charge(added: int) -> bool:
         if first and state["spent"] <= SUBSTITUTION_BUDGET_CHARS:
@@ -116,24 +125,40 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
     return charge
 
 
-def own_substitution_budget(read: Callable[[], bool]) -> bool:
-    """*read()* under a fresh budget of the same size, leaving the call's own untouched.
+#: Set while a second reading of the current command charges the call's one budget.
+_SECOND_READING: ContextVar[bool] = ContextVar("second_substitution_reading", default=False)
 
-    A second reading of the same command (the mint floor's quote-literal twin) resolves
-    the same values again under other keys; it is not charged to the first reading. If
-    it spends its own budget the call is spent, so the gate refuses it."""
-    views = _CALL_VIEWS.get()
-    if views is None:
-        return read()
-    saved = views.pop(_BUDGET, None)
+
+def _quote_free_key(key: object) -> object:
+    """*key* with every quote, backslash and twin letter removed from the text it holds.
+
+    The twin writes the letter ``x`` where bash reads a literal quote, so the same
+    substitution read in both forms has one quote-free key.
+    shortcut: two keys that differ only in quotes and ``x`` letters are one key for a
+    second reading, so that reading is charged once for both; upgrade to a per-offset
+    map from the twin if a reader ever keys on such near-identical texts."""
+    if isinstance(key, str):
+        return key.translate(_QUOTE_FREE)
+    if isinstance(key, tuple):
+        return tuple(_quote_free_key(part) for part in key)
+    return key
+
+
+_QUOTE_FREE = str.maketrans("", "", "'\"\\`xX")
+
+
+def second_reading(read: Callable[[], _T]) -> _T:
+    """*read()* charged to the call's one substitution budget as a second reading.
+
+    The twin and the frame readings resolve the substitutions of the same command
+    again. They spend the same budget as the first reading (the 20 KiB limit is summed
+    over every reading), and a resolution the call already charged in its quote-free
+    form adds nothing again."""
+    token = _SECOND_READING.set(True)
     try:
         return read()
     finally:
-        own = views.pop(_BUDGET, None)
-        if saved is not None:
-            views[_BUDGET] = saved
-        if own is not None and own["spent"] > SUBSTITUTION_BUDGET_CHARS:
-            views.setdefault(_BUDGET, {"spent": 0, "seen": set()})["spent"] = own["spent"]
+        _SECOND_READING.reset(token)
 
 
 def substitution_budget_spent() -> bool:

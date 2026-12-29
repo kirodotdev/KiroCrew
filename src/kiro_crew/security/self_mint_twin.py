@@ -15,7 +15,7 @@ import re
 import shlex
 from typing import Callable
 
-from .call_views import own_substitution_budget
+from .call_views import second_reading
 from .self_mint_twin_frames import (  # noqa: F401  re-exported
     _READ_LEADING_KEYWORDS,
     _STDIN_PATH_RE,
@@ -1049,27 +1049,6 @@ def _extra_shell_frames(
     return extra, extra_bound, extra_shell, source_runs, shell_fed
 
 
-def _unmetered_binding_read(read: "Callable[[], list[str]]") -> "list[str]":
-    """Run a binding probe without charging the gate call's substitution budget.
-
-    Frame bindings are an auxiliary reading of the same command. Charging them to
-    the call would refuse a command whose own twin already fits the budget.
-    """
-    from .call_views import _BUDGET
-    from .shell_commands import _CALL_VIEWS
-
-    views = _CALL_VIEWS.get()
-    if views is None:
-        return read()
-    saved = views.pop(_BUDGET, None)
-    try:
-        return read()
-    finally:
-        views.pop(_BUDGET, None)
-        if saved is not None:
-            views[_BUDGET] = saved
-
-
 def _binding_info(
     text_lower: str,
     sources: "list[str]",
@@ -1100,9 +1079,7 @@ def _binding_info(
         probes: "list[str]" = []
         for name in ordered:
             probes.extend((f"${name}", ";"))
-        resolved = _unmetered_binding_read(
-            lambda: _resolve_local_assignments(tokens + [";", *probes])
-        )
+        resolved = second_reading(lambda: _resolve_local_assignments(tokens + [";", *probes]))
         tail = resolved[-(2 * len(ordered) + 1) :]
         for index, name in enumerate(ordered):
             value = tail[1 + 2 * index]
@@ -1179,9 +1156,7 @@ def _bindings_before(
         probes: "list[str]" = []
         for name in ordered:
             probes.extend((f"${name}", ";"))
-        resolved = _unmetered_binding_read(
-            lambda: _resolve_local_assignments(tokens + [";", *probes])
-        )
+        resolved = second_reading(lambda: _resolve_local_assignments(tokens + [";", *probes]))
         tail = resolved[-(2 * len(ordered) + 1) :]
         for index, name in enumerate(ordered):
             value = tail[1 + 2 * index]
@@ -1265,7 +1240,52 @@ def _exported_names(prefix: str) -> "set[str]":
     return names
 
 
-_PATH_NAME_RE = re.compile(r"(?<![\w$])path\b")
+# A word that assigns PATH: a prefix or export/declare operand, ``let`` or
+# arithmetic, or a ``${PATH:=...}`` default.
+_PATH_WRITE_RE = re.compile(r"(?<![\w$.-])path\s*[-+*/%^|&]?=(?!=)|\$\{path:?=")
+# Builtins whose bare operand names a variable they write (or unset).
+_NAME_WRITERS = frozenset(
+    {
+        "read",
+        "export",
+        "declare",
+        "typeset",
+        "local",
+        "readonly",
+        "unset",
+        "printf",
+        "getopts",
+        "mapfile",
+        "readarray",
+        "for",
+        "select",
+        "let",
+    }
+)
+
+
+def _writes_path(words: "list[str]", program_index: int) -> bool:
+    """Whether one parsed command can change PATH, so a CLI lookup can resolve elsewhere."""
+    if any(_PATH_WRITE_RE.search(word) for word in words):
+        return True
+    if program_index >= len(words):
+        return False
+    program = words[program_index].rsplit("/", 1)[-1]
+    if program in _NAME_WRITERS and "path" in words[program_index + 1 :]:
+        return True
+    return False
+
+
+def _rebinds_lookup(program: str, operands: "list[str]") -> bool:
+    """Whether ``hash -p`` or ``enable -f`` binds a name that can be the CLI."""
+    flag = {"hash": "-p", "enable": "-f"}.get(program)
+    if flag is None or not any(word.startswith("-") and flag[1] in word for word in operands):
+        return False
+    from .vocabulary import _SELF_NAME_RE
+
+    return any(
+        "$" in word or _SELF_NAME_RE.search(word) for word in operands if not word.startswith("-")
+    )
 
 
 def _mint_frame_view_uncached(text_lower: str, raw_text: "str | None" = None) -> _MintFrameView:
@@ -1320,9 +1340,10 @@ def _mint_frame_view_uncached(text_lower: str, raw_text: "str | None" = None) ->
         )
         raw_bindings = _binding_info(submitted, raw_sources, raw_read_bindings)[0]
 
-    # A write to PATH (a prefix, export, read, declare...) can put another
-    # program behind the literal CLI word, so the carve-out does not apply.
-    danger = source_runs or shell_fed or bool(_PATH_NAME_RE.search(text_lower))
+    # A parsed write to PATH (a prefix, export, read, declare...) can put another
+    # program behind the literal CLI word, so the carve-out does not apply; the
+    # word ``path`` as an argument or a directory name writes nothing.
+    danger = source_runs or shell_fed
     context_sources = [
         sources[0],
         *[source for source, shell in zip(extra, extra_shell) if shell],
@@ -1339,15 +1360,21 @@ def _mint_frame_view_uncached(text_lower: str, raw_text: "str | None" = None) ->
         for command in source_commands:
             words = _frame_words(command)
             program_index = _frame_program_index(words)
+            if _writes_path(words, program_index):
+                danger = True
+                break
             if program_index >= len(words):
                 continue
             program = words[program_index].rsplit("/", 1)[-1]
-            if program in {"hash", "enable"} and len(words) > program_index + 1:
+            if _rebinds_lookup(program, words[program_index + 1 :]):
                 # A lookup rebind can name the CLI through a variable.
                 danger = True
             if program == "alias":
                 for word in words[program_index + 1 :]:
-                    if "$" in word or _SELF_NAME_RE.search(_resolve_direct_text(word, direct)):
+                    # Only an alias whose name can be the CLI word, or whose
+                    # text names the CLI, can change what the literal word runs.
+                    name = word.split("=", 1)[0]
+                    if "$" in name or _SELF_NAME_RE.search(_resolve_direct_text(word, direct)):
                         danger = True
             sourced = (
                 words[program_index + 1 : program_index + 2]
@@ -1723,7 +1750,7 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
             if plain == text:
                 return False
             plain_raw = None if raw is None else _without_variables(raw, used)
-            return not own_substitution_budget(
+            return not second_reading(
                 lambda: predicate(plain, *args, raw_text=plain_raw, frame_only=frame_only, **kw)
             )
 
@@ -1735,7 +1762,7 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
         ) -> bool:
             if twin == original:
                 return False
-            if not own_substitution_budget(
+            if not second_reading(
                 lambda: predicate(twin, *args, raw_text=raw_twin, frame_only=frame_only, **kw)
             ):
                 return False
@@ -1808,7 +1835,7 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
                         raw_source = None
                 if (
                     i >= view.base_count
-                    and own_substitution_budget(
+                    and second_reading(
                         lambda: predicate(source, *args, raw_text=raw_source, frame_only=True, **kw)
                     )
                     and not argument_only_allows(source, raw_source, True)
