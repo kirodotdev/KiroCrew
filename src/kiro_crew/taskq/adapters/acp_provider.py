@@ -188,7 +188,9 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
     if not is_acp_error(exc):
         return None
     effective_scope = scope_for(exc, scope)
-    if getattr(exc, "auth_required", False) or getattr(exc, "sign_in_needed", False):
+    if any(
+        getattr(exc, tag, False) for tag in ("auth_required", "sign_in_needed", "signed_in_refused")
+    ):
         return DependencySignal(
             kind=KIND_AUTH_FAILED,
             dependency_scope=effective_scope,

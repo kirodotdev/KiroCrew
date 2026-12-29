@@ -44,6 +44,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.constants import strip_control_comments
 from kiro_crew.messaging.approval import approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
@@ -850,7 +851,9 @@ class TeamsRenderer(Renderer):
         """
         # Sent once, from ``on_done``: an unclosed [OPTIONS: tail is the
         # assistant's own text, so the buffered default keeps it.
-        body, choices = split_options_trailer("".join(self._buf).strip())
+        # Control-tag lines are protocol on either side of the trailer.
+        body, choices = split_options_trailer(strip_control_comments("".join(self._buf).strip()))
+        body = strip_control_comments(body)
         if not body and not choices:
             return "", [], []
         body = self._adapt_tables(body)

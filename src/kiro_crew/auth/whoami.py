@@ -146,6 +146,11 @@ def whoami_document_for(identity: str, provider: str, start_url: object) -> dict
     present only when *start_url* is a non-empty string.
     """
     doc = {"accountType": account_type_for(identity, provider)}
+    if identity == "social" and provider:
+        # kiro-cli's own key (``cli/user.rs``). ``accountType`` keeps Crew's
+        # ``Social<Provider>``: the LTS gate, the cloud login target and the
+        # dashboard's provider label read that prefix. Spelled as kiro-cli prints it.
+        doc["provider"] = "GitHub" if provider == "Github" else provider
     if isinstance(start_url, str) and start_url:
         doc["startUrl"] = start_url
     return doc
@@ -154,8 +159,8 @@ def whoami_document_for(identity: str, provider: str, start_url: object) -> dict
 def whoami_document(token: KasToken) -> dict[str, str]:
     """The ``kiro-cli whoami --format json`` document the stored *token* stands for.
 
-    Keys are kiro-cli's own camelCase, and only the two the parser reads:
-    ``accountType`` always, ``startUrl`` when the sign-in recorded one. Never the
+    Keys are kiro-cli's own camelCase: ``accountType`` always, ``provider`` for a
+    social sign-in, ``startUrl`` when the sign-in recorded one. Never the
     token itself, never the refresh token, never the profile ARN.
     """
     return whoami_document_for(token.identity, token.provider, recorded_start_url(token))
