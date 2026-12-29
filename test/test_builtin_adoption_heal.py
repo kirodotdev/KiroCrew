@@ -19,6 +19,8 @@ from builtin_adoption_helpers import (
 
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import (
+    builtin_adoption_apply,
+    builtin_adoption_gate,
     builtin_adoption_heal,
     manager,
     manager_adopt,
@@ -183,13 +185,33 @@ async def test_a_refused_grant_swaps_nothing(world):
     assert _backups(world.home) == []
 
 
-async def test_an_app_with_host_grants_is_not_healed(world, monkeypatch):
+@pytest.mark.parametrize(("grants", "started"), [({"x": 1}, []), (None, [NAME])])
+async def test_a_healed_app_with_host_grants_waits_for_the_next_boot(
+    world, monkeypatch, grants, started
+):
     await _adopt()
     _drop(world.home, *_TRUST_KEYS)
-    monkeypatch.setattr(builtin_adoption_heal, "frozen_limit_input", lambda _pin, _key: {"x": 1})
+    calls: list[str] = []
 
-    assert await _stage() == {NAME: "skipped"}
-    assert _trusted(world.home) == []
+    async def _record(name, *, state):
+        calls.append(name)
+
+    monkeypatch.setattr(builtin_adoption_apply, "frozen_limit_input", lambda _pin, _key: grants)
+    monkeypatch.setattr(builtin_adoption_apply, "wheel_copy_ships", lambda _name: False)
+    monkeypatch.setattr(builtin_adoption_apply, "_start_swapped", _record)
+
+    assert await _stage() == {NAME: "healed"}
+    assert _trusted(world.home) == [NAME]
+    await builtin_adoption_apply._start_healed(NAME, state=None)
+    assert calls == started
+
+
+async def test_an_adopted_record_is_known_without_its_grant(world):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+
+    assert not builtin_adoption_gate.adopted_under_pin_trust(NAME)
+    assert builtin_adoption_gate.adopted_record(NAME)
 
 
 async def test_old_files_that_cannot_be_moved_are_not_swept(world, monkeypatch):
@@ -227,7 +249,8 @@ async def test_a_kill_before_the_old_files_move_keeps_them(world, monkeypatch):
         killing.setattr(manager_install.shutil, "move", killed)
         with pytest.raises(_Kill):
             await _stage()
-    monkeypatch.setattr(manager_adopt, "pid_exists", lambda _pid: False)
+    # The killed process was this one, which the sweep always reads as alive.
+    monkeypatch.setattr(manager_adopt, "_leftover_owner_dead", lambda _stem: True)
     manager.sweep_completed_swap_leftovers(NAME)
 
     [kept] = dest.parent.glob(f".kirocrew-update/.{NAME}-kept-*")

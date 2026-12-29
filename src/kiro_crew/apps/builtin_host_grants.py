@@ -363,8 +363,21 @@ def config_top_keys() -> frozenset[str]:
 
 
 def strict_internal_paths() -> frozenset[str]:
-    """Exact strict-internal paths the pin rows contribute."""
-    return frozenset(p for g in _adopted_frozen_grants() for p in g.strict_internal_paths)
+    """Exact strict-internal paths the pin rows contribute.
+
+    For an adopted record, granted or not (``adopted_record``): the tier only restricts.
+    """
+    frozen = frozen_host_grants()
+    if not frozen:
+        return frozenset()
+    from kiro_crew.apps.builtin_adoption_gate import adopted_record, adopted_under_pin_trust
+
+    return frozenset(
+        p
+        for g in frozen
+        if adopted_under_pin_trust(g.app) or adopted_record(g.app)
+        for p in g.strict_internal_paths
+    )
 
 
 def held_api_entries(name: str) -> frozenset[str] | None:

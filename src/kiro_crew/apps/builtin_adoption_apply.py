@@ -368,7 +368,7 @@ async def staging_loop(
         outcomes = await staging_pass(
             now=clock,
             staged=partial(_bring_back, state=state),
-            healed=partial(_start_swapped, state=state),
+            healed=partial(_start_healed, state=state),
         )
         wait = await asyncio.to_thread(_seconds_until_next, clock())
         errored = "error" in outcomes.values()
@@ -743,6 +743,20 @@ def _republish_manifest_facts() -> None:
     refresh_frame_sources()
 
 
+async def _waits_for_boot(name: str) -> bool:
+    """Whether a swapped-in *name* is started by the next boot, not by this gateway."""
+    if await asyncio.to_thread(wheel_copy_ships, name):
+        return True  # the shipped copy's routes, modules and stores are in use
+    # Read by the gateway once, at its start (``strict_internal_paths``).
+    return bool(frozen_limit_input(load_adoption_pins().get(name), HOST_GRANTS_KEY))
+
+
+async def _start_healed(name: str, *, state: Any) -> None:
+    """Start the healed *name* now, unless :func:`_waits_for_boot`."""
+    if not await _waits_for_boot(name):
+        await _start_swapped(name, state=state)
+
+
 async def _bring_back(name: str, state: Any) -> None:
     """Swap in the staged *name* now, when this build ships no copy of it, and start it.
 
@@ -759,10 +773,8 @@ async def _bring_back(name: str, state: Any) -> None:
     from kiro_crew.platform import PlatformCompositionError
 
     try:
-        if await asyncio.to_thread(wheel_copy_ships, name):
+        if await _waits_for_boot(name):
             return
-        if frozen_limit_input(load_adoption_pins().get(name), HOST_GRANTS_KEY):
-            return  # the gateway read them once, at its start (``strict_internal_paths``)
         if (await apply_all(only=name)).get(name) != "applied":
             return
     except PlatformCompositionError:

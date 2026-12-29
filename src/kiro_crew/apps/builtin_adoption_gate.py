@@ -109,6 +109,25 @@ def _server_ceiling(name: str, wheel_root: Path | None) -> object:
     return shipped.mcpServers if shipped.name == name else None
 
 
+def adopted_record(name: str) -> bool:
+    """Whether *name*'s active record was adopted from its pin, trusted to run or not.
+
+    For what only restricts an app (its strict internal paths): a lost or withdrawn
+    grant must not lift it, and the gateway reads the set once, before a lost grant
+    is put back (``builtin_adoption_heal``). Never raises (unreadable is False).
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+        from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+        from kiro_crew.apps.manager import _read_installed
+
+        pin = adoption_pin(name)
+        return pin is not None and record_is_adopted_from(_read_installed(name), pin.repository)
+    except Exception:  # noqa: BLE001 - unknown provenance is no adopted record
+        logger.warning("app %s: adopted record unreadable", name, exc_info=True)
+        return False
+
+
 def adopted_under_pin_trust(name: str) -> bool:
     """Whether *name*'s active record is the former built-in adopted from its pin.
 

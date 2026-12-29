@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from kiro_crew.apps.builtin_adoption_fetch import AdoptionRefused, adoption_dir, stage_pin
-from kiro_crew.apps.builtin_adoption_pins import HOST_GRANTS_KEY, AdoptionPin, frozen_limit_input
+from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import (
     MARKER_KEY,
     AdoptionLedger,
@@ -48,10 +48,6 @@ def heal_candidate(pin: AdoptionPin) -> bool:
     from kiro_crew.apps.registry_pipeline.catalog import _version_newer
     from kiro_crew.config import loosening_provenance
 
-    if frozen_limit_input(pin, HOST_GRANTS_KEY):
-        # The gateway reads these once, at its start (``strict_internal_paths``), and a
-        # heal runs after that: the app would serve without its strict paths.
-        return False
     ledger = read_ledger(pin.name)
     if ledger is None or ledger.state != "adopted" or needs_newer_sdk(pin):
         return False
