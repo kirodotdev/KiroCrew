@@ -1780,7 +1780,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Link Previews",
     "labelKey": "pages.settings.chatPanel.link_previews",
     "description": "Each linked site sees a request from your IP address.",
-    "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, and each linked site sees a request from your IP address.",
+    "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, and each linked site sees a request from this machine's IP address.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
