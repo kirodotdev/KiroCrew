@@ -1726,6 +1726,7 @@
         "harness": {
           "values": [
             "antigravity",
+            "antigravity-cli",
             "claude",
             "claude_code",
             "codex",

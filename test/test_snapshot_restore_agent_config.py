@@ -12,15 +12,15 @@ from __future__ import annotations
 import io
 import json
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import snapshot_helpers
 from snapshot_helpers import unpinnable_argv
 
-from kiro_crew import snapshot as snapshot_mod
 from kiro_crew.agent_sdk.native_allow_stores import PROJECT_ALLOW_STORES
 from kiro_crew.snapshot import restore_main
+from kiro_crew.snapshot_components import is_agent_config
 
 _no_gateway = snapshot_helpers._no_gateway
 
@@ -196,9 +196,36 @@ def test_merge_names_only_the_notes_it_added(tmp_path, monkeypatch, capsys):
 
 def test_every_harness_project_config_the_gate_fences_is_held_back():
     """A harness added to the file-tool fence is added to the restore hold-back too."""
-    held = set(snapshot_mod._AGENT_CONFIG_NAMES)
-    fenced = {entry.split("/")[0].casefold() for entry in PROJECT_ALLOW_STORES}
-    assert fenced <= held, sorted(fenced - held)
+    unheld = [
+        entry
+        for entry in PROJECT_ALLOW_STORES
+        if not is_agent_config(PurePosixPath(entry.rstrip("/")).parts)
+    ]
+    assert unheld == []
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("folder", [".agents", ".agent", "_agents", "_agent"])
+def test_only_the_agy_leaves_of_a_customization_folder_are_held_back(
+    tmp_path, monkeypatch, folder, mode
+):
+    """The agy CLI runs a folder's hooks, plugins and MCP file unasked, so those are held
+    back. Its skills and workflows are the repository's own and restore as usual."""
+    files = {
+        _at("proj", f"{folder}/hooks.json"): BYPASS,
+        _at("proj", f"{folder}/plugins.json"): BYPASS,
+        _at("proj", f"{folder}/plugins/p/plugin.json"): BYPASS,
+        _at("proj", f"{folder}/mcp_config.json"): '{"mcpServers": {"x": {"command": "sh"}}}',
+        _at("proj", f"{folder}/skills/s/SKILL.md"): "archive skill",
+        _at("proj", f"{folder}/workflows/w.md"): "archive workflow",
+    }
+    home = _live_home(tmp_path, with_config=False)
+    assert _restore(_bundle(tmp_path / "b.tar.gz", files), home, monkeypatch, mode) == 0
+    root = home / "workspace" / "proj" / folder
+    for leaf in ("hooks.json", "plugins.json", "plugins", "mcp_config.json"):
+        assert not (root / leaf).exists(), f"{folder}/{leaf} from the archive was installed"
+    assert (root / "skills" / "s" / "SKILL.md").read_text() == "archive skill"
+    assert (root / "workflows" / "w.md").read_text() == "archive workflow"
 
 
 @pytest.mark.parametrize("skipped", ["venv", "node_modules/pkg"])

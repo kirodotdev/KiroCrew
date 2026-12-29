@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -465,6 +465,23 @@ _AGENT_CONFIG_NAMES = (
     "mimocode.json",
     "mimocode.jsonc",
 )
+
+#: The agy CLI's customization folders, at any depth, and the entries in them that run
+#: code unasked: lifecycle hooks, plugins and the workspace MCP file (the leaves
+#: ``acp/harness/antigravity_cli.py`` refuses and masks). Only these leaves: the rest of
+#: such a folder (skills, workflows) is the repository's own and restores as usual.
+_AGENT_CONFIG_LEAF_FOLDERS = (".agents", ".agent", "_agents", "_agent")
+_AGENT_CONFIG_LEAVES = ("hooks.json", "plugins.json", "plugins", "mcp_config.json")
+
+
+def is_agent_config(parts: Sequence[str]) -> bool:
+    """Whether a path below a workspace tree, given as its *parts*, is agent config a
+    restore holds back or lies inside some."""
+    folded = [part.casefold() for part in parts]
+    return any(part in _AGENT_CONFIG_NAMES for part in folded) or any(
+        folder in _AGENT_CONFIG_LEAF_FOLDERS and leaf in _AGENT_CONFIG_LEAVES
+        for folder, leaf in zip(folded, folded[1:])
+    )
 
 
 def is_named_workspace_tree(name: str) -> bool:

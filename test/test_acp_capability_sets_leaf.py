@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -193,6 +194,9 @@ def test_membership_is_unchanged_by_the_move() -> None:
             # Antigravity's live session/new result is the accepted vocabulary:
             # there is no separate catalog endpoint to spell its model ids from.
             ACP_BACKEND_ANTIGRAVITY,
+            # The agy CLI's session/new carries the same models block and select
+            # (``acp_frames/antigravity-cli``).
+            ACP_BACKEND_AGY,
             ACP_BACKEND_CLAUDE,
             ACP_BACKEND_CODEX,
             ACP_BACKEND_OPENCODE,

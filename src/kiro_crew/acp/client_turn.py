@@ -28,7 +28,7 @@ Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_process``, ``_registered_session``, ``_resolved_model_id``,
 ``_retryable_stderr_line``,
 ``_scratch_dir``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
-``_session_key``, ``_session_mcp_cache``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
+``_session_key``, ``_session_mcp_cache``, ``_spawn_work_dir``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
 from __future__ import annotations
@@ -79,7 +79,12 @@ from kiro_crew.acp.client_turn_control import format_command_result, parse_slash
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
-from kiro_crew.acp.failure_text_hold import hold_failure_text, hold_read_receipts
+from kiro_crew.acp.failure_text_hold import (
+    hold_failure_text,
+    hold_read_receipts,
+    raise_executor_error,
+)
+from kiro_crew.acp.harness.antigravity_cli import PROFILE_HOME_ATTR, prompt_issue
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.oauth_offline import with_google_offline_access
@@ -139,8 +144,10 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.acp.types_stop import engine_stop_reason
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
+    ACP_BACKENDS_FAILURE_TEXT_AS_REPLY,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
@@ -977,6 +984,9 @@ async def stream_events(
     if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A credential failure's text arrives as a reply just before its error.
         _turn_events = hold_failure_text(hold_read_receipts(_turn_events, self))
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_AS_REPLY:
+        # A failed model call arrives as marked reply text and ``end_turn``.
+        _turn_events = raise_executor_error(_turn_events)
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
@@ -1797,6 +1807,19 @@ async def _send_prompt(
             # allowlist refusal below does.
             self._turn_done.set()
             raise
+    if self.backend == ACP_BACKEND_AGY:
+        # The CLI runs its profile's grants and hooks and a workspace's lifecycle hooks
+        # without asking, and either can be written mid-session, so the spawn's checks
+        # are repeated before every prompt. Off-loop: they read a few small files.
+        home = getattr(self, PROFILE_HOME_ATTR, None)
+        hooks_issue = await asyncio.to_thread(prompt_issue, home, self._spawn_work_dir)
+        if hooks_issue:
+            self._turn_done.set()
+            raise AcpError(
+                f"Kiro Crew stopped this turn before sending it: {hooks_issue}.",
+                transient=False,
+                user_worded=True,
+            )
     if self.backend in ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST:
         issue = prompt_command_issue(
             self.backend,

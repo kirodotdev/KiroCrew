@@ -36,11 +36,11 @@ from kiro_crew.portability_archive import (
 )
 from kiro_crew.portability_templates import _UNREADABLE_MEMBER
 from kiro_crew.snapshot import (
-    _AGENT_CONFIG_NAMES,
     EXPORT_MANIFEST_VERSION,
     _is_host_local,
     _may_hold_host_local,
     _windows_cannot_write,
+    is_agent_config,
 )
 from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory
 
@@ -183,7 +183,7 @@ def _count_import_members(
     chats = 0
     for rest, info in files.items():
         if rest[0] == "workspace":
-            held = any(part.casefold() in _AGENT_CONFIG_NAMES for part in rest[1:])
+            held = is_agent_config(rest[1:])
             if not held and not folded_sidecar(rest):
                 workspace += 1
         elif rest[0] == "plan_memory":

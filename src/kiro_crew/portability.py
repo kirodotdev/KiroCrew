@@ -156,7 +156,6 @@ from kiro_crew.portability_vetting import (
 )
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
-    _AGENT_CONFIG_NAMES,
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
     CRONS_HOME_FILE,
@@ -181,6 +180,7 @@ from kiro_crew.snapshot import (
     _windows_cannot_write,
     adopt_archive_crons_name,
     host_local_installable,
+    is_agent_config,
 )
 from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting, strip_utf8_bom

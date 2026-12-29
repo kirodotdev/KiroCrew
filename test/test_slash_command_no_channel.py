@@ -24,6 +24,7 @@ from chat_test_helpers import _make_state
 from test_workflows_library_remove import _Sel, _service_on_claimed_slug
 
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -201,6 +202,7 @@ _NO_NATIVE_CLEAR = (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_AGY,
 )
 
 # claude-agent-acp reports nothing back for a ``/clear`` handed to it as prompt
@@ -496,6 +498,7 @@ class TestCodexCommands:
             ACP_BACKEND_GOOSE: frozenset({"/clear", "/compact"}),
             ACP_BACKEND_COPILOT: frozenset({"/compact", "/context", "/usage"}),
             ACP_BACKEND_ANTIGRAVITY: frozenset({"/usage"}),
+            ACP_BACKEND_AGY: frozenset(),
         }
 
     @pytest.mark.asyncio

@@ -21,9 +21,9 @@ from kiro_crew import platform_compat
 from kiro_crew.pinned_fs import omits_wanted_data
 from kiro_crew.snapshot_archive import _safe_name
 from kiro_crew.snapshot_components import (
-    _AGENT_CONFIG_NAMES,
     _facade,
     archive_member_path,
+    is_agent_config,
     is_named_workspace_tree,
 )
 
@@ -144,9 +144,7 @@ def never_missed(name: str) -> bool:
     first, *rest = PurePosixPath(name).parts
     if name.rpartition("/")[2] in _VIEW_FILES:
         return True
-    return (first == "workspace" or is_named_workspace_tree(first)) and any(
-        part.casefold() in _AGENT_CONFIG_NAMES for part in rest
-    )
+    return (first == "workspace" or is_named_workspace_tree(first)) and is_agent_config(rest)
 
 
 def _is_plain(name: str) -> bool:
