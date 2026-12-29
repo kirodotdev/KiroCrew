@@ -24,7 +24,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger
+from kiro_crew import conductor_patrol, session_ledger, work_bar_path
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
@@ -208,7 +208,7 @@ async def _batch_record(
 
     For the batch dispatch (``work_dispatch_batch``), which writes as the conductor
     from the gateway and has no request of its own: the schema, the crew-log field
-    screen, the acting unit and the dirty-cache refusal, then
+    screen, a dispatched create's report file (``work_bar_path``), the acting unit and the dirty-cache refusal, then
     :func:`~kiro_crew.dashboard.handlers.work_ledger_conductor._record_conductor_write`. A bind also passes the bind checks the route
     applies under ``HANDOFF_LOCK``, the ownership one included: a handoff may have moved
     the right to bind the session since the batch opened it. A create
@@ -221,6 +221,10 @@ async def _batch_record(
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except (ValidationError, crew_log_emit.WorkFieldError) as exc:
         return 400, {"error": str(exc), "code": work_ledger.CODE_INVALID_VALUE}
+    if dispatch and cleaned.get("action") == "create":
+        scratch = await asyncio.to_thread(work_bar_path.scratch_refusal, cleaned.get("acceptance"))
+        if scratch:
+            return 400, {"error": scratch, "code": work_bar_path.CODE_BAR_IN_SCRATCH}
     if guidance:
         cleaned["guidance"] = guidance
     action = str(cleaned.get("action") or "")
@@ -645,7 +649,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 {
                     "index": index,
                     "code": str(payload.get("code") or status),
-                    "error": str(payload.get("error") or "the reply named no item")[:300],
+                    "error": str(payload.get("error") or "the reply named no item")[:600],
                 }
             )
             continue
