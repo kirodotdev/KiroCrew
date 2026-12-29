@@ -1662,7 +1662,10 @@ async def self_review(
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
-        prompt = step_review_prompt(task, diff, await git_coord.ignored_paths(run))
+        ignored = await git_coord.ignored_paths(run)
+        # Ignored paths, or an unreadable list: the reviewer must say that nothing is lost.
+        need_verdict = bool(need_verdict or unexplained or ignored or ignored is None)
+        prompt = step_review_prompt(task, diff, ignored)
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1726,8 +1729,8 @@ async def self_review(
         if unfinished is not None:
             raise unfinished
         verdict = result or {}
-        if (unexplained or need_verdict) and "ok" not in verdict:
-            raise ValueError("no verdict on a step that changed nothing")
+        if need_verdict and "ok" not in verdict:
+            raise ValueError("no verdict on a step that may lack its work")
         ok = verdict.get("ok", True)
         # The reviewer can quote a secret from the diff, and task.error is shown and saved.
         issue = redact_via_context(str(verdict.get("issue", "Review found issues")))

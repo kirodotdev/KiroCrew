@@ -397,10 +397,6 @@ def format_completion_summary(run: Project) -> str:
         lines.append(f"Folder: `{run.worktree_path}`")
         lines.append("Not committed: a step's commit failed, so its work is only in this folder")
         lines.append(f"Branch: `{run.branch_name}` (checked out in that folder)")
-    elif run.left_branch:
-        lines.append(f"Folder: `{run.worktree_path}`")
-        lines.append("A step left the run's branch: what it made is only in this folder")
-        lines.append(f"Branch: `{run.branch_name}`")
     else:
         lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")
         if run.branch_name:

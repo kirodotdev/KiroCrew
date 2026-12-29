@@ -588,7 +588,8 @@ class TestScenarioReplanWithGitState:
 
         with (
             patch.object(git_coord, "get_state_summary", return_value=git_summary),
-            patch.object(git_coord, "left_run_branch", AsyncMock(return_value=False)),
+            patch.object(git_coord, "on_run_branch", AsyncMock(return_value=True)),
+            patch.object(git_coord, "ignored_paths", AsyncMock(return_value=[])),
             patch.object(runner, "self_review", return_value=True),
         ):
             result = await runner._try_replan(run, failed)
@@ -1036,8 +1037,11 @@ class TestScenarioProcessCrashWithGit:
         step = Step(index=1, title="Crashy", description="d")
         run.tasks = [step]
 
-        # No git answers there, so the branch check is not asked.
-        with patch("kiro_crew.git_coord.left_run_branch", AsyncMock(return_value=False)):
+        # No git answers there, so what a step needs git to say is said here.
+        with (
+            patch("kiro_crew.git_coord.on_run_branch", AsyncMock(return_value=True)),
+            patch("kiro_crew.git_coord.ignored_paths", AsyncMock(return_value=[])),
+        ):
             success = await runner._execute_single_task(run, step)
         assert success
         assert step.status == StepStatus.PASSED

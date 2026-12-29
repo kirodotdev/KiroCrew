@@ -13,6 +13,7 @@ model stream are scripted.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -24,10 +25,9 @@ from conftest import requires_git
 from kiro_crew import context as context_mod
 from kiro_crew import git_coord, task_executor, task_review_verdict
 from kiro_crew.task_executor import build_task_prompt
-from kiro_crew.task_reporter import format_completion_summary
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 
-Turn = Callable[[Step], Awaitable[None]]
+Turn = Callable[[Step], Awaitable[bool | None]]
 Judge = Callable[[str], dict]
 
 
@@ -78,7 +78,8 @@ async def _execute(
     prompts: list[str] = []
 
     async def execute_task(_run, step, *_a, **_k) -> bool:
-        await turn(step)
+        if await turn(step) is False:
+            return False
         step.status = StepStatus.PASSED
         return True
 
@@ -429,19 +430,134 @@ async def test_a_step_that_leaves_the_runs_branch_ends_the_run_and_a_retry_gets_
     assert len(turns) == attempt and len(prompts) == attempt - 1
     assert (step.status, after.status) == (StepStatus.FAILED, StepStatus.PENDING)
     assert run.status == "failed" and run.worktree_path in run.error
-    assert run.worktree_path in format_completion_summary(run)
     assert not run.commit_hashes
     assert await _branch_files(run) == {"seed.txt", "users_last_commit.txt"}
+    kept = run.worktree_path
     await git_coord.finalize(run)
-    assert (Path(run.worktree_path) / "a.txt").exists() is edits
+    listed = await git_coord._git(run.repo_root, "worktree", "list", "--porcelain")
 
     runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
     assert await runner._ensure_resumable_workspace(run, "retry")
 
-    assert not run.left_branch and not (Path(run.worktree_path) / "a.txt").exists()
-    aside = list(Path(run.worktree_path).parent.glob("*.kirocrew-stale-*"))
-    assert len(aside) == 1 and (aside[0] / "a.txt").exists() is edits
+    assert run.work_dir == run.worktree_path != kept
+    assert not (Path(run.worktree_path) / "a.txt").exists()
     await git_coord.finalize(run)
+    assert not Path(run.worktree_path).exists()
+    # What the step left is as it was, its registration and its detached HEAD included.
+    assert (Path(kept) / "a.txt").exists() is edits
+    assert await git_coord._git(run.repo_root, "worktree", "list", "--porcelain") == listed
+
+
+def _detach(run: TaskRun) -> None:
+    """``git checkout --detach``, without an event loop."""
+    pointer = (Path(run.work_dir) / ".git").read_text().partition("gitdir: ")[2].strip()
+    ref = Path(run.repo_root) / ".git" / "refs" / "heads" / run.branch_name
+    (Path(run.work_dir) / pointer / "HEAD").write_text(ref.read_text())
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["pause", "cancel", "review"])
+async def test_a_folder_off_the_runs_branch_is_kept_whatever_ends_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    step = Step(index=1, title="write a", description="a.txt")
+    after = Step(index=2, title="write b", description="b.txt")
+    # A cancel goes through to the driver when the step runs on its own.
+    run = await _git_run(tmp_path, *([step] if how == "cancel" else [step, after]))
+    turns: list[int] = []
+
+    async def turn(at: Step) -> bool:
+        turns.append(at.index)
+        (Path(run.work_dir) / "a.txt").write_text("made")
+        if how != "review":
+            _detach(run)
+        if how == "cancel":
+            raise asyncio.CancelledError
+        if how == "pause":
+            step.status, run.status = StepStatus.PENDING, "paused"
+        return how != "pause"
+
+    def judge(_prompt: str) -> dict:
+        _detach(run)
+        return {"ok": True}
+
+    with contextlib.suppress(asyncio.CancelledError):
+        await _execute(monkeypatch, tmp_path, run, turn, judge)
+        assert how != "cancel"
+
+    assert turns == [1] and after.status is StepStatus.PENDING
+    if how == "review":
+        assert run.status == "failed" and "Task 2 did not start" in run.error
+    runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    saved = AsyncMock()
+    monkeypatch.setattr(runner, "_apersist_runs", saved)
+    await runner._finalize_git(run)
+    assert (Path(run.worktree_path) / "a.txt").exists()
+    assert run.error.count(run.worktree_path) == 1
+    assert saved.await_count == (0 if how == "review" else 1)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_retry_names_the_folder_that_has_the_runs_branch(tmp_path: Path) -> None:
+    run = await _git_run(tmp_path, Step(index=1, title="write a", description="a.txt"))
+    _detach(run)
+    elsewhere = tmp_path / "elsewhere"
+    await git_coord._git(run.repo_root, "worktree", "add", str(elsewhere), run.branch_name)
+    runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+
+    assert not await runner._ensure_resumable_workspace(run, "retry")
+
+    assert run.status == "failed" and "could not be restored before retry" in run.error
+    assert elsewhere.name in run.error and run.branch_name in run.error
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignored", [[], ["report.csv"], None])
+async def test_a_review_that_gives_no_verdict_fails_a_step_that_left_ignored_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignored: list[str] | None
+) -> None:
+    step = Step(index=1, title="write a", description="a.txt")
+    run = await _git_run(tmp_path, step)
+    monkeypatch.setattr(git_coord, "ignored_paths", AsyncMock(return_value=ignored))
+
+    async def turn(_step: Step) -> None:
+        (Path(run.work_dir) / "a.txt").write_text("made")
+
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {})
+
+    assert step.status is (StepStatus.PASSED if ignored == [] else StepStatus.FAILED)
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_only_the_sandboxed_git_reads_the_index_for_a_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step can make its index a link to a file that only the gateway may read."""
+    run = await _git_run(tmp_path, Step(index=1, title="t", description="d"))
+    index = Path((await git_coord._git(run.work_dir, "rev-parse", "--git-path", "index")).strip())
+    index = Path(run.work_dir) / index
+    private = tmp_path / "private"
+    private.write_text("only for the gateway")
+    index.unlink()
+    index.symlink_to(private)
+    real_git, copies = git_coord._git, []
+
+    async def sandboxed(work_dir: str, *args: str, **kwargs: object) -> str:
+        if "copy-index" in args:
+            copies.append(args)
+            raise RuntimeError("cp: Permission denied")
+        return await real_git(work_dir, *args, **kwargs)
+
+    monkeypatch.setattr(git_coord, "_git", sandboxed)
+
+    assert await git_coord.snapshot(run) == ""
+    assert len(copies) == 1
+    assert not list(index.parent.glob("*.kirocrew-*"))
 
 
 @requires_git

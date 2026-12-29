@@ -271,6 +271,8 @@ async def _execute_single_task(
     history_key: str = "",
     session_key: str = "",
 ) -> bool:
+    if not await git_coord.mark_step_start(run, task):
+        return False
     service = self._workflow_service
     # Admission FIRST: the step holds no session and no slot until the
     # lane grants one, so a queued step costs a row and a future, nothing
@@ -346,8 +348,6 @@ async def _execute_single_task(
                 await service.step(run.workflow_run_id, task.index, task.title, status="running")
             except Exception:
                 logger.debug("TaskRunner workflow step start publication failed", exc_info=True)
-        if run.branch_name:
-            await git_coord.mark_step_start(run, task)
         success = await execute_single_task(
             run=run,
             task=task,

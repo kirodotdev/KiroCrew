@@ -199,9 +199,6 @@ class Project:
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )
-    # A step left the run's branch (git_coord.left_run_branch), so what it made is only in
-    # the worktree. A retry may set that folder aside. Persisted with the run.
-    left_branch: bool = False
     lessons_learned: list[str] = field(default_factory=list)
     mode: str = "quick"  # "quick" (text only) | "spec" (has spec file/content)
     source_spec: str = ""  # original input text or spec content

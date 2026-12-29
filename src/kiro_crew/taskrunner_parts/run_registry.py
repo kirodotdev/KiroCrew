@@ -204,7 +204,6 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "repo_root": run.repo_root,
                     "git_enabled": run.git_enabled,
                     "commit_hashes": run.commit_hashes,
-                    "left_branch": run.left_branch,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
                     # durable in the lesson store, but that corpus is
@@ -518,7 +517,6 @@ def _load_runs(self: TaskRunner) -> None:
                 # that is not identified.
                 git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
                 commit_hashes=list(item.get("commit_hashes", [])),
-                left_branch=item.get("left_branch") is True,
                 lessons_learned=list(item.get("lessons_learned", [])),
                 original_input=item.get("original_input", ""),
                 source=item.get("source", ""),

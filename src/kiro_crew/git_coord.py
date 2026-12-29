@@ -9,7 +9,6 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import stat
 import uuid
 import weakref
@@ -190,19 +189,28 @@ def _commit_lock(run: Project) -> asyncio.Lock:
     return lock
 
 
-async def mark_step_start(run: Project, step: Task) -> None:
-    """Record where the run's branch (``start_sha``) and files (``start_tree``) are."""
+async def mark_step_start(run: Project, step: Task) -> bool:
+    """Record where the run's branch (``start_sha``) and files (``start_tree``) are.
+
+    False, with *run* failed, when the worktree is not on the run's branch: *step* must not
+    start there. An earlier step, or its review, left it so.
+    """
     step.start_sha = step.start_tree = ""
     if not run.branch_name or not _git_runs_in_own_worktree(run):
-        return
+        return True
+    if not await on_run_branch(run):
+        run.status = "failed"
+        run.error = f"Task {step.index} did not start. {_off_branch(run)}"
+        return False
     step.start_tree = await snapshot(run)
     try:
         step.start_sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     except Exception:
         logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+    return True
 
 
-async def _on_run_branch(run: Project) -> bool:
+async def on_run_branch(run: Project) -> bool:
     """True only when git says that ``HEAD`` is the run's branch.
 
     False for a detached or unreadable ``HEAD``: a commit made there would be on no branch
@@ -218,20 +226,22 @@ async def _on_run_branch(run: Project) -> bool:
     return head.strip() == f"refs/heads/{run.branch_name}"
 
 
+def _off_branch(run: Project) -> str:
+    return (
+        "The run's folder is not on the run's git branch, so what was made there is not in "
+        f"the result. It is in {run.worktree_path}"
+    )
+
+
 async def left_run_branch(run: Project, step: Task) -> bool:
     """True, with *step* and *run* failed, when *step* left the run's branch.
 
-    Asked before each commit and each reset. The run ends, so no later step works there,
-    and ``Project.left_branch`` keeps the folder (:func:`finalize`) until a retry sets it
-    aside (:func:`reinit_workspace_for_retry`).
+    Asked before each commit and each reset. The run ends, so no later step works there.
     """
-    if not run.branch_name or await _on_run_branch(run):
+    if not run.branch_name or await on_run_branch(run):
         return False
-    step.status, run.status, run.left_branch = TaskStatus.FAILED, "failed", True
-    step.error = (
-        "The step or its review left the run's git branch, so what it made is not in the result. "
-        f"It is in {run.worktree_path}"
-    )
+    step.status, run.status = TaskStatus.FAILED, "failed"
+    step.error = _off_branch(run)
     run.error = f"Task {step.index} failed: {step.error}"
     return True
 
@@ -264,7 +274,9 @@ async def snapshot(run: Project) -> str:
         name = git_path_output(await _git(run.work_dir, "rev-parse", "--git-path", "index"))
         index = os.path.join(run.work_dir, name)
         copy = f"{index}.kirocrew-{uuid.uuid4().hex[:12]}"
-        await asyncio.to_thread(shutil.copyfile, index, copy)
+        # A git alias, so that the copy runs in git's own sandbox: the step can make its
+        # index a link to a file that only the gateway may read.
+        await _git(run.work_dir, "-c", "alias.copy-index=!cp", "copy-index", index, copy)
         await _git(run.work_dir, "add", "-A", errors="replace", partial=True, index=copy)
         return (await _git(run.work_dir, "write-tree", index=copy)).strip()
     except Exception:
@@ -678,8 +690,8 @@ def keeps_worktree(run: Project) -> bool:
 async def finalize(run: Project) -> str:
     """Clean up worktree if used. Return branch name.
 
-    Kept: one that :func:`keeps_worktree` names, and one whose step left the run's branch
-    (:func:`left_run_branch`), since its work is nowhere else.
+    Kept: one that :func:`keeps_worktree` names, and one that is not on the run's branch,
+    whatever ended the run, since what was made there may be nowhere else.
     """
     if keeps_worktree(run):
         logger.warning(
@@ -687,12 +699,10 @@ async def finalize(run: Project) -> str:
             run.task_id,
             run.worktree_path,
         )
-    elif run.worktree_path and run.left_branch:
-        logger.warning(
-            "run %s: keeping its worktree %s, which a step moved off the run's branch",
-            run.task_id,
-            run.worktree_path,
-        )
+    elif await asyncio.to_thread(_is_folder, run.worktree_path) and not await on_run_branch(run):
+        logger.warning("run %s: keeping its worktree. %s", run.task_id, _off_branch(run))
+        if run.status != "completed" and run.worktree_path not in run.error:
+            run.error = f"{run.error} {_off_branch(run)}".strip()
     elif run.worktree_path:
         try:
             await _git_effect(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
@@ -705,6 +715,10 @@ async def finalize(run: Project) -> str:
                 reason.partition("\n")[0],
             )
     return run.branch_name
+
+
+def _is_folder(path: str) -> bool:
+    return bool(path) and os.path.isdir(path)
 
 
 def _same_dir(a: str, b: str) -> bool:
@@ -1030,8 +1044,7 @@ async def _leftover_dir_is_ours(run: Project, path: str | None = None) -> bool:
     """True only when *path* identifies this run's worktree.
 
     A live checkout must belong to the original repository (same
-    ``--git-common-dir``) and remain on the run's branch, unless the run recorded
-    that a step left it (``Project.left_branch``).  A broken checkout
+    ``--git-common-dir``) and remain on the run's branch.  A broken checkout
     must retain Git's regular ``.git`` pointer to a now-missing admin entry
     directly under that repository's ``worktrees`` directory -- proven
     lexically against the repo-owned path before the pointer target is
@@ -1077,7 +1090,28 @@ async def _leftover_dir_is_ours(run: Project, path: str | None = None) -> bool:
         branch = (await _git(path, "branch", "--show-current")).strip()
     except (RuntimeError, OSError):
         return False
-    return branch == run.branch_name or run.left_branch
+    return branch == run.branch_name
+
+
+async def _is_off_branch_worktree(run: Project) -> bool:
+    """True when a working checkout of the run's repository, not on its branch, is there."""
+    path = run.worktree_path
+    if not await asyncio.to_thread(_is_folder, path) or not run.repo_root:
+        return False
+    try:
+        top = git_path_output(await _git(path, "rev-parse", "--show-toplevel"))
+        here = git_path_output(await _git(path, "rev-parse", "--git-common-dir"))
+        theirs = git_path_output(await _git(run.repo_root, "rev-parse", "--git-common-dir"))
+        branch = (await _git(path, "branch", "--show-current")).strip()
+    except (RuntimeError, OSError):
+        return False
+    return (
+        branch != run.branch_name
+        and await asyncio.to_thread(_same_dir, top, path)
+        and await asyncio.to_thread(
+            _same_dir, str(Path(path) / here), str(Path(run.repo_root) / theirs)
+        )
+    )
 
 
 async def reinit_workspace_for_retry(run: Project) -> bool:
@@ -1092,6 +1126,9 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
     run's EXISTING branch: ``finalize()`` only ever removes the worktree,
     never the branch, so creating a fresh branch of the same name would fail
     with "already exists".
+
+    A worktree of the run that is not on the run's branch is left alone, and the run gets
+    a new one at another path.
 
     Returns True if the workspace is valid to resume against afterward;
     False means the caller must not resume and should fail the run instead
@@ -1113,7 +1150,12 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
             run.branch_name,
         )
         return False
-    if run.worktree_path:
+    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
+    if await _is_off_branch_worktree(run):
+        # Its files, its HEAD and its registration stay as they are: work somewhere else.
+        wt_dir = f"{wt_dir}-{uuid.uuid4().hex[:6]}"
+        logger.warning("run %s goes on in %s. %s", run.task_id, wt_dir, _off_branch(run))
+    elif run.worktree_path:
         path_exists = await asyncio.to_thread(os.path.exists, run.worktree_path)
         if path_exists and not await _leftover_dir_is_ours(run):
             logger.warning(
@@ -1235,10 +1277,11 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
                 run.worktree_path,
                 doomed,
             )
-    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
     try:
         await _git_effect(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
-    except Exception:
+    except Exception as exc:
+        # git's own words: they name the folder that has the branch checked out, if one has.
+        run.error = str(exc).rpartition(" failed: ")[2].strip()
         logger.debug("worktree re-add on retry failed", exc_info=True)
         return False
     run.work_dir = wt_dir
@@ -1271,7 +1314,6 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
             )
         run.git_enabled = False
         return False
-    run.left_branch = False
     return True
 
 
