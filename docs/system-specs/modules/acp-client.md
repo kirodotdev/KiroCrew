@@ -5296,7 +5296,13 @@ with background jobs on read such a turn. Design record:
   as a reply there, from the crash and from every stop path (`background_stop_notices.tell_slack_thread`). A stop
   waits up to 2 seconds for these posts, after its records are saved (`threads_told`). A thread
   the dashboard disconnected, or whose channel holds a wake reply, gets none, and an open tab
-  on a disconnected one shows the line. A killed gateway posts nothing. KAS tells the model itself: the
+  on a disconnected one shows the line. A killed gateway posts nothing
+  there. In a tab, the next start after a kill or a crash writes a row that asks to look at how
+  the jobs ended (`dashboard/crash_jobs.py`):
+  while jobs run, their chats' rows are kept in the signed record of the open approval cards
+  (`approval_news.note_open_cards`), written again just after a job starts or ends, a stop of
+  one begins or fails, or a worker gets another conductor or none, and deleted by a stop. No turn starts and no job runs again. A worker's conductor also gets a row and a note
+  in its next prompt that says that the worker does not go on by itself. KAS tells the model itself: the
   chat's next `session/load` sends a `bufferOnly` `[JOB NOTIFICATION]` that the next turn
   reads. But nothing starts that turn, so an idle chat that waits for the job would wait
   forever. `dashboard/interrupted_job_turns.py` starts one hidden gateway turn there
