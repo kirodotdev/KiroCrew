@@ -5218,7 +5218,7 @@
       "code_channel_crew_done_one": "{{count}} of {{total}} done",
       "code_channel_crew_done_other": "{{count}} of {{total}} done",
       "code_channel_crew_done_plain": "Done",
-      "remote_instances_list_unavailable": "Remote crews did not load",
+      "remote_instances_list_unavailable": "Remote crews did not load.",
       "clean_up_empty_folders": "Clean up empty folders",
       "clean_up_empty_folders_menu": "Clean up empty folders…",
       "empty_folders_explainer": "Deletes folders that hold no open session and no settings. Old sessions inside them stay in Older Sessions.",

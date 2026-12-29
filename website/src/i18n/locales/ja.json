@@ -11900,7 +11900,7 @@
       "members_page_chip": "Bots ページ",
       "opened_sessions_count_other": "このセッションが開いたセッション {{count}} 件",
       "opens_on_crew_switches_there": "{{name}} で開きます — その Crew に切り替わり、ここでは開きません",
-      "remote_instances_list_unavailable": "リモートのクルーを読み込めませんでした",
+      "remote_instances_list_unavailable": "リモートのクルーを読み込めませんでした。",
       "model_list_failed": "モデル一覧を読み込めませんでした。表示中の内容は不完全または古い可能性があります。",
       "hidden_folder_count_other": "非表示フォルダー {{count}} 件",
       "sort_filter_sessions_hidden_other": "セッションの並べ替えと絞り込み — 非表示フォルダー {{count}} 件は表示されません",

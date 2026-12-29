@@ -12208,7 +12208,7 @@
       "opened_sessions_count_one": "इस सत्र द्वारा खोला गया {{count}} सत्र",
       "opened_sessions_count_other": "इस सत्र द्वारा खोले गए {{count}} सत्र",
       "opens_on_crew_switches_there": "{{name}} पर खुलता है — उस क्रू पर स्विच करता है, यहाँ नहीं",
-      "remote_instances_list_unavailable": "रिमोट क्रू लोड नहीं हुए",
+      "remote_instances_list_unavailable": "रिमोट क्रू लोड नहीं हुए।",
       "model_list_failed": "मॉडल सूची लोड नहीं हो सकी। जो दिख रहा है वह अपूर्ण या पुराना हो सकता है।",
       "hidden_folder_count_one": "{{count}} छिपा फ़ोल्डर",
       "hidden_folder_count_other": "{{count}} छिपे फ़ोल्डर",

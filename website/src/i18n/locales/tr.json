@@ -12962,7 +12962,7 @@
       "release_locally": "Bu makineden kaldır",
       "release_locally_hint": "{{peer}} üzerinde çalışır durumda kalır ve kenar çubuğunda {{peer}} altında listelenir.",
       "release_locally_hint_generic": "Yalnızca bu bilgisayardan kaldırır. Oturum diğer makinede çalışır durumda kalır ve kenar çubuğunda o makinenin altında listelenir.",
-      "remote_instances_list_unavailable": "Uzak ekipler yüklenmedi",
+      "remote_instances_list_unavailable": "Uzak ekipler yüklenmedi.",
       "remote_sessions_not_shown_in_board_view_one": "{{count}} uzak oturum pano görünümünde gösterilmiyor — pano sütunları yalnızca yerel oturumları yönetir.",
       "remote_sessions_not_shown_in_board_view_other": "{{count}} uzak oturum pano görünümünde gösterilmiyor — pano sütunları yalnızca yerel oturumları yönetir.",
       "remove_merged_cr_chips": "Birleştirilmiş PR çiplerini kaldır",

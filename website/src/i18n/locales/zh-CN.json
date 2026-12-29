@@ -11900,7 +11900,7 @@
       "members_page_chip": "Bots 页面",
       "opened_sessions_count_other": "此会话开启了 {{count}} 个会话",
       "opens_on_crew_switches_there": "在 {{name}} 上打开 —— 切换到该 Crew，而不是在此处",
-      "remote_instances_list_unavailable": "远程团队未能加载",
+      "remote_instances_list_unavailable": "远程团队未能加载。",
       "model_list_failed": "无法加载模型列表。当前显示的内容可能不完整或已过期。",
       "hidden_folder_count_other": "{{count}} 个隐藏的文件夹",
       "sort_filter_sessions_hidden_other": "排序和筛选会话 — {{count}} 个隐藏的文件夹未显示",

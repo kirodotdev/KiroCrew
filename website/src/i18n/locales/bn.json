@@ -12208,7 +12208,7 @@
       "opened_sessions_count_one": "এই সেশন দ্বারা খোলা {{count}}টি সেশন",
       "opened_sessions_count_other": "এই সেশন দ্বারা খোলা {{count}}টি সেশন",
       "opens_on_crew_switches_there": "{{name}} এ খোলে — সেই Crew-এ চলে যায়, এখানে নয়",
-      "remote_instances_list_unavailable": "রিমোট ক্রু লোড হয়নি",
+      "remote_instances_list_unavailable": "রিমোট ক্রু লোড হয়নি।",
       "model_list_failed": "মডেলের তালিকা লোড করা যায়নি। যা দেখানো হচ্ছে তা অসম্পূর্ণ বা পুরনো হতে পারে।",
       "hidden_folder_count_one": "{{count}}টি লুকানো ফোল্ডার",
       "hidden_folder_count_other": "{{count}}টি লুকানো ফোল্ডার",

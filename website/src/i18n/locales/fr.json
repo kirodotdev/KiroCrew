@@ -12516,7 +12516,7 @@
       "opened_sessions_count_many": "{{count}} sessions ouvertes par celle-ci",
       "opened_sessions_count_other": "{{count}} sessions ouvertes par celle-ci",
       "opens_on_crew_switches_there": "S'ouvre sur {{name}} — bascule vers ce Crew, pas ici",
-      "remote_instances_list_unavailable": "Les équipes distantes ne se sont pas chargées",
+      "remote_instances_list_unavailable": "Les équipes distantes ne se sont pas chargées.",
       "model_list_failed": "Impossible de charger la liste des modèles. Ce qui est affiché peut être incomplet ou obsolète.",
       "hidden_folder_count_one": "{{count}} dossier masqué",
       "hidden_folder_count_many": "{{count}} dossiers masqués",

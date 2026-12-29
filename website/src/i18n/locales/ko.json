@@ -11900,7 +11900,7 @@
       "members_page_chip": "Bots 페이지",
       "opened_sessions_count_other": "이 세션이 열은 세션 {{count}}개",
       "opens_on_crew_switches_there": "{{name}}에서 엽니다 — 해당 Crew로 전환하며 여기서는 열지 않습니다",
-      "remote_instances_list_unavailable": "원격 크루를 불러오지 못했습니다",
+      "remote_instances_list_unavailable": "원격 크루를 불러오지 못했습니다.",
       "model_list_failed": "모델 목록을 불러올 수 없습니다. 표시된 내용이 불완전하거나 오래된 것일 수 있습니다.",
       "hidden_folder_count_other": "숨긴 폴더 {{count}}개",
       "sort_filter_sessions_hidden_other": "세션 정렬 및 필터 — 숨긴 폴더 {{count}}개는 표시되지 않습니다",

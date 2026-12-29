@@ -12824,7 +12824,7 @@
       "opened_sessions_count_many": "{{count}} сессий, открытых этой",
       "opened_sessions_count_other": "{{count}} сессии, открытые этой",
       "opens_on_crew_switches_there": "Откроется на {{name}} — переключит на этот Crew, а не здесь",
-      "remote_instances_list_unavailable": "Не удалось загрузить удалённые команды",
+      "remote_instances_list_unavailable": "Не удалось загрузить удалённые команды.",
       "model_list_failed": "Не удалось загрузить список моделей. Показанное может быть неполным или устаревшим.",
       "hidden_folder_count_one": "{{count}} скрытая папка",
       "hidden_folder_count_few": "{{count}} скрытые папки",

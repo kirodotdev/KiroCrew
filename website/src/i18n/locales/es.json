@@ -12516,7 +12516,7 @@
       "opened_sessions_count_many": "{{count}} sesiones abiertas por esta",
       "opened_sessions_count_other": "{{count}} sesiones abiertas por esta",
       "opens_on_crew_switches_there": "Se abre en {{name}} — cambia a ese Crew, no aquí",
-      "remote_instances_list_unavailable": "No se cargaron los equipos remotos",
+      "remote_instances_list_unavailable": "No se cargaron los equipos remotos.",
       "model_list_failed": "No se pudo cargar la lista de modelos. Lo que se muestra puede estar incompleto o desactualizado.",
       "hidden_folder_count_one": "{{count}} carpeta oculta",
       "hidden_folder_count_many": "{{count}} carpetas ocultas",

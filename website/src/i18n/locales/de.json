@@ -12208,7 +12208,7 @@
       "opened_sessions_count_one": "{{count}} von dieser Sitzung geöffnete Sitzung",
       "opened_sessions_count_other": "{{count}} von dieser Sitzung geöffnete Sitzungen",
       "opens_on_crew_switches_there": "Öffnet auf {{name}} — wechselt zu dieser Crew, nicht hier",
-      "remote_instances_list_unavailable": "Entfernte Crews wurden nicht geladen",
+      "remote_instances_list_unavailable": "Entfernte Crews wurden nicht geladen.",
       "model_list_failed": "Die Modellliste konnte nicht geladen werden. Die Anzeige ist möglicherweise unvollständig oder veraltet.",
       "hidden_folder_count_one": "{{count}} ausgeblendeter Ordner",
       "hidden_folder_count_other": "{{count}} ausgeblendete Ordner",
