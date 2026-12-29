@@ -5,13 +5,16 @@ from ``metrics/sessions.record_session_started`` to its end record. Its lifecycl
 events are short spans in a trace of their own::
 
     kirocrew.session.open           the root, zero length: a session joined the registry
-      kirocrew.session.compaction   an automatic compaction between turns, its real length
+      kirocrew.session.compaction   an automatic compaction between turns, its real length,
+                                    or a background compaction's switch at a turn start
       kirocrew.session.switch       an agent, conductor, model, workspace or effort switch
       kirocrew.session.adopt        another session took it over (the session tree edge)
       kirocrew.session.close        it left the registry; ``kirocrew.session.reset`` for a reset
 
 Every span carries the session's ``session.id`` and ``kirocrew.session_key_hash``,
-the same values its turns carry, so a backend's session view shows the lifecycle
+the same values its own turns carry (a conductor-mode worker turn joined to its
+board item's trace wears the conductor's ``session.id``, so the worker's own spans
+are found by ``kirocrew.session_key_hash``), so a backend's session view shows the lifecycle
 trace beside the turn traces, and an ACP recycle (a new ACP session id under the
 same key) keeps one ``session.id``. A worker, a fork or a channel-linked slot's
 open span carries ``kirocrew.parent_session_key_hash`` and
@@ -211,6 +214,9 @@ def note_lineage(
     elif slot_key and slot_key != session_key:
         parent, relation = slot_key, RELATION_LINKED
     else:
+        # A parentless admission: a reused key must not keep its old chat's parent.
+        with _lock:
+            _lineage.pop(session_key, None)
         return
     with _lock:
         _bounded_put(_lineage, session_key, (parent, relation, provider.off_epoch()))
@@ -297,6 +303,24 @@ def compaction(session_key: str) -> Iterator[Compaction]:
         raise
     finally:
         _end_compaction(span, box.outcome)
+
+
+def compacted(session_key: str, *, generation: "_Generation | None" = None) -> None:
+    """``kirocrew.session.compaction`` for a background compaction's switch that landed.
+
+    The background path swaps in a summary-seeded session at a turn start instead of
+    running :func:`compaction`'s between-turn funnel. Recorded once the discard took
+    the session, in *generation* (from :func:`current`, read before the discard).
+    """
+    state = provider.peek()
+    if state is None or not session_key:
+        return
+    try:
+        _end_compaction(
+            _start(state, session_key, EVENT_COMPACTION, {}, generation=generation), "ok"
+        )
+    except Exception:
+        logger.debug("session compaction span failed", exc_info=True)
 
 
 def _end_compaction(span: Any, outcome: str) -> None:

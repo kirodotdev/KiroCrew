@@ -739,3 +739,46 @@ def test_an_agent_switch_that_commits_records_one_switch(spans, tmp_path, monkey
     (switch,) = [s for s in _lifecycle(spans) if s.name == "kirocrew.session.switch"]
     assert switch.attributes["kirocrew.session.switch_kind"] == "conductor"
     assert switch.attributes["kirocrew.acp_session_id"] == "acp-r"
+
+
+def test_an_agent_switch_that_re_picks_the_bound_agent_records_no_switch(
+    spans, tmp_path, monkeypatch
+):
+    """The reset still lands, so the trace keeps the reset; the agent did not change."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    state, slot, target = _agent_switch_env(tmp_path, monkeypatch)
+    slot.agent = target
+    sessions.opened("dashboard:r", _Source("acp-r", "dashboard:r"), T0)
+    caller = ch.SlotAgentSwitchCaller(app="", remote="", owner=True)
+    resp = asyncio.run(ch.switch_slot_agent(state, slot, "r", target, "template", caller))
+    assert resp.status == 200, resp.text
+    state.sessions.reset.assert_awaited()
+    assert [s for s in _lifecycle(spans) if s.name == "kirocrew.session.switch"] == []
+
+
+def test_a_parentless_admission_clears_a_reused_keys_old_parent(spans):
+    sessions.note_lineage("dashboard:worker-1", creator=CONDUCTOR, slot_key="dashboard:worker-1")
+    sessions.note_lineage("dashboard:worker-1", slot_key="dashboard:worker-1")
+    sessions.opened("dashboard:worker-1", _Source("acp-w", "dashboard:worker-1"), T1)
+    (span,) = _lifecycle(spans)
+    assert "kirocrew.parent_session_key_hash" not in span.attributes
+    assert "kirocrew.session.relation" not in span.attributes
+
+
+def test_a_background_compaction_switch_records_a_compaction_in_its_generation(spans):
+    sessions.opened(CHAT, _Source("acp-1"), T0)
+    torn_down = sessions.current(CHAT)
+    sessions.closed(CHAT, "discarded", T0)
+    sessions.opened(CHAT, _Source("acp-2"), T1)
+    sessions.compacted(CHAT, generation=torn_down)
+    (compaction,) = [s for s in _lifecycle(spans) if s.name == "kirocrew.session.compaction"]
+    assert compaction.attributes["kirocrew.session.compaction_outcome"] == "ok"
+    assert compaction.attributes["kirocrew.acp_session_id"] == "acp-1"
+    assert compaction.context.trace_id == ids_int(
+        ids.trace_id(NS, "session", CHAT, sessions.generation_of(T0))
+    )
+
+
+def test_a_background_compaction_switch_records_nothing_while_tracing_is_off():
+    sessions.compacted(CHAT)  # no provider installed: returns at its first line

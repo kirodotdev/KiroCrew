@@ -1722,8 +1722,9 @@ async def switch_slot_agent(
                     thread_agent = session_agent_from_metadata(recorded) or thread_agent
             adopt_dashboard_thread_agent(session_key, thread_agent)
 
-        # Past the last rollback point: the reset's switch span is true now.
-        if reset_ok or teardown_incomplete:
+        # Past the last rollback point: the reset's switch span is true now. A
+        # re-pick of the bound agent keeps only its reset span.
+        if (reset_ok or teardown_incomplete) and agent_changed:
             trace_sessions.switched(traced_key, switch_kind, generation=torn_down)
         # The switch is committed and the session reset: mark the boundary in
         # the transcript, still inside both locks. A re-pick of the bound agent
