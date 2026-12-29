@@ -1691,12 +1691,7 @@ class PersonalDriveProvider(PublishProvider):
         if conflict:
             return PushResult(
                 conflict=True,
-                error=(
-                    (
-                        "The copy in the drive changed since the last push. Press Pull latest, "
-                        "or Overwrite remote."
-                    )
-                ),
+                error=("The copy in the drive changed since the last push."),
             )
         return PushResult(version_number=0, concurrency_token=digest)
 

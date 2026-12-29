@@ -1757,9 +1757,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "approval_hold_release_failed")
         return web.json_response(
             {
-                "error": (
-                    "The loop is paused for approval and could not be resumed. Try again."
-                ),
+                "error": ("The loop is paused for approval and could not be resumed. Try again."),
                 "code": "approval_hold_release_failed",
             },
             status=503,

@@ -663,6 +663,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             ]
             agent_raw["apps_trusted_repositories"] = repositories
 
+        next_step = "Install the app again to trust it."
         try:
             await _mutate_agent_config(_undo)
         except (ConfigCorruptError, TrustSettingOverlayOwned):
@@ -670,15 +671,14 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             # that is both live and orphaned — this needs an operator, and the
             # snapshot in the response shows the entry that is still there.
             logger.warning("could not roll back the orphaned grant for %r", name)
+            next_step = (
+                "It may still be trusted. Press Remove trust next to it under "
+                "Third-party apps in Settings › Security."
+            )
         _audit(request, operation=op, outcome="denied", resources=f"{name}=uninstalled_mid_grant")
         return web.json_response(
             {
-                "error": (
-                    (
-                        f"{name} was uninstalled while its grant was being saved. "
-                        "Install the app again to trust it."
-                    )
-                ),
+                "error": f"{name} was uninstalled while its grant was being saved. {next_step}",
                 "code": "app_uninstalled_mid_grant",
             },
             status=409,
