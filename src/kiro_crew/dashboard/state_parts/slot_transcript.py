@@ -355,11 +355,13 @@ def live_choice(self: _ChatSlot) -> str:
     thinking reads as the list reads it.
     """
     from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.slot_row_memo import summarize_rows
 
+    rows = summary_rows(self)
     summary = summarize_rows(
-        summary_rows(self),
+        rows,
         transient_roles=_TRANSIENT_ROLES,
         redact=_redact,
         parse_options=_parse_options,
@@ -368,7 +370,9 @@ def live_choice(self: _ChatSlot) -> str:
         last_message_preview=lambda text: "",
         retry_kind=TRANSIENT_RETRY_KIND,
     )
-    return summary.options_ts if summary.has_options else ""
+    if not summary.has_options or offered_above_cut(rows, cut_turn_end(rows), summary.options_ts):
+        return ""
+    return summary.options_ts
 
 
 def append(
