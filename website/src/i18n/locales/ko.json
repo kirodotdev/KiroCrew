@@ -23121,6 +23121,7 @@
       "state_failed": "{{productName}}에 연결할 수 없습니다",
       "allow_mic": "설정에서 마이크를 허용하세요",
       "busy": "이전 요청을 아직 처리하는 중입니다",
+      "start_helper": "도우미를 시작할까요: {{task}}",
       "not_taken": "이 채팅이 비면 다시 보내세요.",
       "not_taken_editor": "채팅에서 대기 중인 메시지 수정을 마친 뒤 다시 보내세요.",
       "not_taken_stopping": "잠시 기다린 뒤 다시 보내세요.",

@@ -23121,6 +23121,7 @@
       "state_failed": "无法连接 {{productName}}",
       "allow_mic": "请在设置中允许使用麦克风",
       "busy": "仍在处理上一个请求",
+      "start_helper": "启动一个助手：{{task}}？",
       "not_taken": "请等这个对话空闲后再发送。",
       "not_taken_editor": "请先编辑完对话中等待发送的消息，然后再发送。",
       "not_taken_stopping": "请稍等片刻再发送。",

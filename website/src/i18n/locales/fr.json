@@ -24185,6 +24185,7 @@
       "state_failed": "Impossible de joindre {{productName}}",
       "allow_mic": "Autorise le micro dans les Paramètres",
       "busy": "Toujours occupé par la demande précédente",
+      "start_helper": "Lancer un assistant : {{task}} ?",
       "not_taken": "Attends que ce chat soit libre, puis renvoie.",
       "not_taken_editor": "Termine la modification du message en attente dans le chat, puis renvoie.",
       "not_taken_stopping": "Attends un instant, puis renvoie.",

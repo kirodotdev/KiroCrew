@@ -24185,6 +24185,7 @@
       "state_failed": "Impossibile raggiungere {{productName}}",
       "allow_mic": "Consenti il microfono in Impostazioni",
       "busy": "Sta ancora lavorando alla richiesta precedente",
+      "start_helper": "Avviare un assistente: {{task}}?",
       "not_taken": "Aspetta che questa chat sia libera, poi invia di nuovo.",
       "not_taken_editor": "Finisci di modificare il messaggio in attesa nella chat, poi invia di nuovo.",
       "not_taken_stopping": "Aspetta un momento, poi invia di nuovo.",
