@@ -1299,6 +1299,14 @@
       "try_again": "Yeniden dene",
       "we_could_not_scan_agent_setup": "Ajan kurulumu taranamadı",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Mevcut {{productName}} kurulumunuz etkilenmeyecek.",
+      "came_over": "Aktarıldı",
+      "not_new": "Yeni değil",
+      "not_brought_over": "Aktarılmadı",
+      "skills_came_over_one": "{{n}} beceri aktarıldı.",
+      "skills_came_over_other": "{{n}} beceri aktarıldı.",
+      "instructions_came_over": "{{tools}} talimatları aktarıldı.",
+      "no_new_instructions": "{{tools}} kaynağından yeni talimat gelmedi.",
+      "nothing_new_came_over": "Yeni beceri veya talimat aktarılmadı.",
       "your_selected_setup_is_ready_in_kiro_crew": "Seçtiğiniz kurulum {{productName}} içinde hazır."
     },
     "agentLabel": {
@@ -3719,7 +3727,9 @@
       "timeout": "Zaman aşımı",
       "timestamp": "Zaman damgası",
       "trigger": "Tetikleyici",
-      "held": "Kullanım sınırı"
+      "held": "Kullanım sınırı",
+      "not_run": "Çalıştırılmadı",
+      "stopped": "Durduruldu"
     },
     "exportSessionItem": {
       "export_json": "İçe aktarma için dışa aktar (JSON)",
@@ -4903,6 +4913,8 @@
       "remedy_spec_rejected_update": "{{productName}} uygulamasını güncelleyin. Kiro CLI, bu sürümün yazmayı bilmediği bir belirtim biçimine geçtiyse çözüm budur.",
       "remedy_userns_cap_zero": "Sınırı yükseltin, ardından yeniden başlatmadan sonra da geçerli kalması için /etc/sysctl.d/ içinde kalıcı hale getirin.",
       "remedy_userns_denied": "Çekirdek, kullanıcı ad alanını oluşturmayı reddetti. Debian ailesi ana makinelerde bu eski ayarı denetleyin ve yeniden başlatmadan sonra da geçerli kalması için değeri /etc/sysctl.d/ içinde kalıcı hale getirin. Kapsayıcı içinde ise genellikle kapsayıcının kendi seccomp filtresi unshare çağrısını engeller; bu, ana makine ayarlarıyla değil kapsayıcı çalıştırma bayraklarıyla düzeltilir.",
+      "remedy_wsl_no_user_ns": "WSL 1 kullanıcı ad alanlarını desteklemez; özel bir WSL 2 çekirdeği CONFIG_USER_NS içermelidir. Dosyalarınızı yedekleyin, ardından aşağıdaki komutu Windows PowerShell'de çalıştırın. <distribution name> yerine wsl -l -v komutunun listelediği bir adı yazın.",
+      "remedy_wsl_no_user_ns_named": "WSL 1 kullanıcı ad alanlarını desteklemez; özel bir WSL 2 çekirdeği CONFIG_USER_NS içermelidir. Dosyalarınızı yedekleyin, ardından {{distro}} dağıtımını WSL 2'ye geçirmek için aşağıdaki komutu Windows PowerShell'de çalıştırın.",
       "remote_only_failed": "Bağlantı formu açılamadı. Yeniden deneyin.",
       "remote_only_question": "Ekipleriniz başka bir bilgisayarda mı çalışıyor?",
       "remote_only_skip": "Başka bir makinedeki ekibe bağlan",
@@ -14426,6 +14438,8 @@
       "save": "Kaydet",
       "saved_switched_off": "Bu kanca kapalı olarak kaydedilecek — henüz hiçbir şey bu tetikleyiciyi tetiklemiyor.",
       "saved_switched_off_never": "Bu kanca kapalı olarak kaydedilecek — bu tetikleyici kendiliğinden hiç tetiklenmez.",
+      "changed_elsewhere_refused": "Düzenlemelerinizi kopyalayın, İptal düğmesine basın, ardından kancayı yeniden açın. Siz açtıktan sonra başka bir yerde değiştirildi ve hiçbir şey kaydedilmedi.",
+      "deleted_elsewhere_refused": "Düzenlemelerinizi kopyalayın, ardından İptal düğmesine basın. Bu kanca başka bir yerde silindi ve hiçbir şey kaydedilmedi.",
       "scope_all_chats": "Tüm sohbetler",
       "scope_bot": "Bot",
       "scope_bot_deleted": "Botu silindiği için bu kanca çalışmıyor. Başka bir bot veya klasör seçin.",
@@ -23742,6 +23756,7 @@
     "open_ask_app_failed": "“{{productName}} uygulamasına sorun” açılamadı",
     "turn_on": "Aç",
     "panel": {
+      "routine": "Rutin: {{name}}",
       "steps": "Adımlar",
       "deny": "Reddet",
       "allow": "İzin ver",

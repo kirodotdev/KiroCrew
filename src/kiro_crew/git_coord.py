@@ -268,8 +268,11 @@ def _is_sharing_violation(exc: Exception) -> bool:
     return any(sign in text for sign in _SHARING_VIOLATION_SIGNS)
 
 
-async def revert_step(run: Project, step: Task | None = None) -> None:
+async def revert_step(run: Project, step: Task | None = None) -> bool:
     """Revert the last commit (failed step). No-op if git-disabled or nothing to revert.
+
+    Returns whether the commit was undone. When it was not, what the step did is still
+    in the worktree.
 
     *step* names the failed step, whose own commit (``Task.commit_sha``) is the one to
     take back. Steps of one parallel group share the worktree, so a sibling may have
@@ -288,11 +291,10 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
     from "revert refused" instead of silently proceeding on an un-reverted tree.
     """
     if not run.commit_hashes or not _git_runs_in_own_worktree(run):
-        return
+        return False
     sha = step.commit_sha if step is not None else ""
     if not sha:
-        await _reset_last_commit(run)
-        return
+        return await _reset_last_commit(run)
     async with _commit_lock(run):
         if sha not in run.commit_hashes:
             logger.debug(
@@ -300,7 +302,7 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 sha,
                 run.work_dir,
             )
-            return
+            return False
         try:
             head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
         except Exception:
@@ -310,15 +312,16 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
         if head == sha:
-            await _reset_last_commit(run, sha)
-        else:
-            await _revert_commit(run, sha)
+            return await _reset_last_commit(run, sha)
+        return await _revert_commit(run, sha)
 
 
-async def _reset_last_commit(run: Project, sha: str = "") -> None:
-    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger."""
+async def _reset_last_commit(run: Project, sha: str = "") -> bool:
+    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger.
+
+    Returns whether the reset took effect."""
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
             await _git_effect(run.work_dir, "reset", "--hard", "HEAD~1", "--")
@@ -326,7 +329,7 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.commit_hashes.remove(sha)
             else:
                 run.commit_hashes.pop()
-            return
+            return True
         except Exception as exc:
             if _is_sharing_violation(exc) and attempt < _REVERT_MAX_ATTEMPTS - 1:
                 logger.debug(
@@ -347,15 +350,17 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
+    return False
 
 
-async def _revert_commit(run: Project, sha: str) -> None:
+async def _revert_commit(run: Project, sha: str) -> bool:
     """Undo step commit *sha*, which is below ``HEAD``, with ``git revert``.
 
     The caller holds the run's commit lock: the revert commits in the index the
     parallel group's steps share. A revert that fails is aborted and logged, and
-    the ledger is left unchanged, as a failed reset leaves it.
+    the ledger is left unchanged, as a failed reset leaves it. Returns whether the
+    commit was undone.
     """
     try:
         # A commit that raised after its ``git add -A`` leaves the index staged, and
@@ -370,7 +375,7 @@ async def _revert_commit(run: Project, sha: str) -> None:
             sha,
             exc_info=True,
         )
-        return
+        return False
     try:
         # Like any ``git revert``, this commit does not run the pre-commit hook.
         await _git_effect(run.work_dir, "revert", "--no-edit", sha)
@@ -385,8 +390,9 @@ async def _revert_commit(run: Project, sha: str) -> None:
             await _git_effect(run.work_dir, "revert", "--abort")
         except Exception:
             logger.debug("git revert --abort failed for %s", run.work_dir, exc_info=True)
-        return
+        return False
     run.commit_hashes.remove(sha)
+    return True
 
 
 async def _changed_names(run: Project, revision: str) -> set[str]:

@@ -56,8 +56,8 @@ STORE_DIRNAME = "scheduling-store"
 _KEY_PREFIX = "wakes:"
 #: A chat with no transcript this long after its wake-up was due is a deleted one.
 _GONE_SECS = 86400
-#: A due time from the year 9999 on is none: no clock shows it in every time zone.
-_DUE_MAX = 253_370_764_800
+#: A due time from 3000-01-01 UTC on is none: Windows converts no time after that year.
+_DUE_MAX = 32_503_680_000
 #: The longest file name, in bytes, that the usual file systems take.
 _FILE_NAME_MAX = 255
 #: How long before the run's deadline a fire stops waiting, so it ends on its own terms.

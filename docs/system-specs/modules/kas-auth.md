@@ -903,6 +903,14 @@ with exactly the stored scope, and only the second answer is recorded or held. A
 5xx, or an answer naming `slow_down`, `temporarily_unavailable` or `expired_token` starts
 no second request. An answer that names no scope stores the scope that was sent.
 
+A profile lookup that Kiro refuses after the approval ends the poll as the company
+sign-in's does: `profile_lookup_failed` or `profile_lookup_throttled`, with `refusal`.
+A lookup that gets no answer, from a relay viewer host included, stays `loopback_failed`
+with the text that names it.
+
+The browser has `EXTERNAL_IDP_TIMEOUT_SECS` (10 minutes) to come back. Google and GitHub
+keep `LOOPBACK_TIMEOUT_SECS` (5 minutes), after which they show a code instead.
+
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a
 dashboard served from a loopback address), the begin answers 409
@@ -1142,6 +1150,7 @@ auth/
   refresh.py         # per-identity refresh + cross-process single-flight lock
   store.py           # SecretVault adapter (kas/.vault) + identity priority resolver
   service.py         # KasLoginService: begin/poll/cancel/logout state machine for the API
+  sign_in_input.py   # checks on typed start URLs, e-mail domains and Regions
   shape.py           # install-shape detection -> transport selection
   login/
     endpoints.py     # endpoint constants (mirror consts.rs; env-overridable)

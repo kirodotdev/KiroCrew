@@ -1127,7 +1127,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             # Imported here: this body runs on the chat runner module's globals.
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
-            forget_turn_requester(slot)
+            forget_turn_requester(slot, queued=True)
         # The message that started the Slack thread this session joined
         # (``chat_slack._seed_thread_parent``), handed to build_message as the
         # fenced ``[SLACK THREAD CONTEXT — UNTRUSTED DATA]`` block, the same block
