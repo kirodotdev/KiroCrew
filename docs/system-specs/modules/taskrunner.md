@@ -79,6 +79,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── taskrunner_parts/ (TaskRunner member bodies, bound back by name)
 ├── task_models.py   (data models + constants)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
+├── task_prompt.py (the step prompt)
 ├── task_executor.py (task execution + retries + tests + self-review)
 ├── task_review_verdict.py (how a self-review reply's verdict is read)
 ├── task_test_program.py (the test command's pre-spawn check)
@@ -91,7 +92,8 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 |--------|----------------|----------------|
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
-| `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_prompt.py` | `build_task_prompt()`, `task_trigger_text()` | What a step is told; `task_executor` re-exports both |
+| `task_executor.py` | `execute_task()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
 | `task_review_verdict.py` | `read_review_verdict()`, `no_diff_review_prompt()`, `rejected_step_hint()` | Reads the verdict of a self-review reply, asks for one when there is no diff, and tells a rejected step's re-run what is already done (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
 | `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
@@ -278,7 +280,8 @@ caller so chat can complete normally without exposing an orphaned run.
 
 ```
 task_models ← task_planner
-task_models ← task_executor (+ task_planner for parallel grouping)
+task_models ← task_prompt (+ task_planner for parallel grouping)
+task_models ← task_executor (+ task_prompt)
 task_models ← task_reporter (+ task_planner for parallel grouping)
 task_models ← taskrunner_parts (+ all above modules)
 taskrunner_parts ← taskrunner (an owner never imports taskrunner at run time)
@@ -1411,7 +1414,7 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 
 ## Step Prompt Context
 
-`task_executor.build_task_prompt()` assembles context for each step (async):
+`task_prompt.build_task_prompt()` assembles context for each step (async):
 
 1. **Role prompt** — autonomous execution agent identity + git branch awareness
 2. **Git context** (git runs) — `git_coord.get_state_summary()` (log + diff stat)

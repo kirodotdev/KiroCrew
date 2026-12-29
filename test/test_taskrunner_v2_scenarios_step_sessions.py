@@ -574,7 +574,7 @@ class TestScenarioBuildStepPromptFallback:
         step = Step(index=1, title="Next", description="d")
         run.tasks = [step]
 
-        with patch("kiro_crew.task_executor.git_coord") as mock_gc:
+        with patch("kiro_crew.task_prompt.git_coord") as mock_gc:
             mock_gc.get_state_summary = AsyncMock(
                 return_value="## Git Log\n```\nabc1234 step 1: setup\n```"
             )

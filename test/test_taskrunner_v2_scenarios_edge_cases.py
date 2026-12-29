@@ -694,7 +694,7 @@ class TestScenarioBuildStepPromptGitContext:
         step = Step(index=1, title="Code", description="write code")
         run.tasks = [step]
 
-        with patch("kiro_crew.task_executor.git_coord") as mock_git:
+        with patch("kiro_crew.task_prompt.git_coord") as mock_git:
             mock_git.get_state_summary = AsyncMock(return_value="## Git Log\nstep 1: setup")
             prompt = await runner._build_task_prompt(run, step, attempt=1)
 
