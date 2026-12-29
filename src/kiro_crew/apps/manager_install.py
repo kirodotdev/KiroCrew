@@ -59,10 +59,10 @@ from kiro_crew.apps.manager_records import (
     refresh_app_config_keys,
 )
 from kiro_crew.apps.manager_tree import (
-    _keep_mark,
     InstalledTreeRefused,
     _check_path_safety,
     _copy_app_tree,
+    _keep_mark,
     _lstat_pinned,
     _min_version_refusal_code,
     _move_in_new_entries,
