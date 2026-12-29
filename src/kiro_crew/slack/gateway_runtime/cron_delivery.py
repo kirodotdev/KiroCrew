@@ -427,18 +427,26 @@ async def _deliver_cron_agent_result(
                 # uncaptioned reply (post_reply_text): the mrkdwn caption
                 # and the ack button share the first part's section.
                 #
-                # The name is redacted raw, then escaped: a tag-delimited
-                # credential pattern matches ``<``/``>``, never their entities.
-                # The sink's ``@`` defang breaks a bare ``@here``, which Slack
+                # The raw name is masked alone, then the raw caption around it,
+                # and the escape comes last: a credential pattern matches ``<``
+                # and ``>``, never their entities. A ``password=<value>`` that
+                # ends the name reads as a placeholder alone; the caption's
+                # closing ``*`` is what lets the mask see it as a value. The
+                # sink's ``@`` defang breaks a bare ``@here``, which Slack
                 # parses in a mrkdwn section.
+                from kiro_crew.messaging.display_safety import redact_for_display
                 from kiro_crew.messaging.renderer import display_safe_for
                 from kiro_crew.platform.context import redact_via_context
                 from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
-                shown_name = display_safe_for(
-                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
+                masked_name, _ = redact_for_display(job.name, redact_via_context)
+                default_header = escape_mrkdwn(
+                    display_safe_for(
+                        f"⏰ *Cron: {masked_name}*\n\n",
+                        SLACK_CAPABILITIES,
+                        redactor=redact_via_context,
+                    )
                 )
-                default_header = f"⏰ *Cron: {escape_mrkdwn(shown_name)}*\n\n"
                 if caption is None:
                     slack_header = default_header
                 else:
@@ -602,15 +610,21 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
                 # A table stays bullets here too: the mrkdwn caption leads the post.
-                # The name is redacted raw, then escaped, as the result caption.
+                # The name and caption are masked raw, then escaped, as the result
+                # caption.
+                from kiro_crew.messaging.display_safety import redact_for_display
                 from kiro_crew.messaging.renderer import display_safe_for
                 from kiro_crew.platform.context import redact_via_context
                 from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
-                shown_name = display_safe_for(
-                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
+                masked_name, _ = redact_for_display(job.name, redact_via_context)
+                header = escape_mrkdwn(
+                    display_safe_for(
+                        f"⏰ *Reminder: {masked_name}*\n\n",
+                        SLACK_CAPABILITIES,
+                        redactor=redact_via_context,
+                    )
                 )
-                header = f"⏰ *Reminder: {escape_mrkdwn(shown_name)}*\n\n"
                 parts = render_for_slack(text, limit=_CRON_MSG_LIMIT, header=header)
                 root = await self.slack.post_message(channel, parts[0], job.thread_ts)
                 for part in parts[1:]:

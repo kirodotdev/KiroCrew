@@ -87,6 +87,39 @@ async def test_the_default_slack_caption_escapes_the_jobs_name(name, shown) -> N
     assert gw.slack.post_message.await_args.args[1].splitlines()[0] == f"⏰ *Reminder: {shown}*"
 
 
+_PW = "Hunter2SuperSecret99"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        # Alone, a ``<...>`` value ending the name reads as a placeholder; the caption's
+        # closing ``*`` is what the mask needs, and it takes the ``*`` with the value.
+        (f"password=<{_PW}>", "password=[REDACTED: credential]"),
+        (f"token=<{_PW}>", "token=[REDACTED: credential]"),
+        # Inside the caption a ``key: value`` hides from the mask; alone it does not.
+        (f"password: {_PW}", "password: [REDACTED: credential]*"),
+        # Raw, a quoted ``<...>`` value is a placeholder too. Only render_for_slack's
+        # header pass masks it, reading the escaped ``&lt;``/``&gt;`` form: this row
+        # goes red when that pass or the escape moves.
+        (f'password="<{_PW}>"', 'password="[REDACTED: credential]"*'),
+    ],
+)
+async def test_the_default_slack_caption_masks_a_secret_in_the_jobs_name(name, shown) -> None:
+    gw = _orchestrator()
+    await _deliver(gw, _job(name=name))
+    sent = gw.slack.post_blocks.await_args.args[2]
+    assert sent.splitlines()[0] == f"⏰ *Cron: {shown}"
+    assert _PW not in sent
+    await gateway.GatewayOrchestrator._deliver_cron_reminder(
+        gw, _job(name=name, message="remind", notify_only=True)
+    )
+    sent = gw.slack.post_message.await_args.args[1]
+    assert sent.splitlines()[0] == f"⏰ *Reminder: {shown}"
+    assert _PW not in sent
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "header, sent",
