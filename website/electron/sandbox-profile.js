@@ -26,6 +26,9 @@
 
 "use strict";
 
+// LAUNCHER_PROFILE_NAME in src/kiro_crew/service/apparmor.py.
+const LAUNCHER_PROFILE = "kirocrew-launcher";
+
 /**
  * Decide whether this launch needs the sandbox profile advisory.
  *
@@ -38,14 +41,17 @@
  * @param {Record<string,string|undefined>} opts.env - `process.env`.
  * @param {(path: string) => string|null} opts.readSysctl - returns the sysctl
  *   contents, or null when it cannot be read (not Ubuntu, no AppArmor).
+ * @param {() => string|null} [opts.readLabel] - this process's AppArmor label
+ *   (`/proc/self/attr/current`). Not passed or unreadable reads as unconfined.
  * @param {string} [opts.cliBin] - absolute path to the bundled `kirocrew` CLI.
  *   REQUIRED in practice: this persona installed no CLI, so there is no
  *   `kirocrew` on their PATH and a bare command would be `command not found`.
  * @returns {{appImagePath: string, command: string, reason: string}|null}
  *   null when nothing is needed — a non-Linux host, a host that does not
- *   restrict user namespaces, or a launch that is not a direct AppImage.
+ *   restrict user namespaces, a launch that is not a direct AppImage, or one
+ *   that already runs under the profile the command installs.
  */
-function describeSandboxProfileNeed({ platform, env, readSysctl, cliBin }) {
+function describeSandboxProfileNeed({ platform, env, readSysctl, readLabel, cliBin }) {
   if (platform !== "linux") return null;
 
   // $APPIMAGE is set by the AppImage runtime to the absolute path of the file
@@ -65,6 +71,17 @@ function describeSandboxProfileNeed({ platform, env, readSysctl, cliBin }) {
     return null;
   }
   if (String(sysctl || "").trim() !== "1") return null;
+
+  // The kernel attached the profile when it started this AppImage, and the
+  // backend inherits it. The label, not the file in /etc/apparmor.d: a profile
+  // installed after this launch, or for a file that has moved, does not apply.
+  let label = null;
+  try {
+    label = readLabel ? readLabel() : null;
+  } catch {
+    // No label to read: advise as before.
+  }
+  if (String(label || "").trim().split(" ")[0] === LAUNCHER_PROFILE) return null;
 
   // Name the CLI by absolute path. The AppImage is documented as needing "no
   // Python, pip, npm, or Node", so the CLI exists only INSIDE this bundle —
