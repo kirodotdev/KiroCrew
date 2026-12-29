@@ -763,7 +763,9 @@ _GOV_WEST_HOSTS = [
         ("", "eu-central-1", "eu-central-1", _COMMERCIAL_HOSTS[::-1]),
         ("", None, "us-east-1", _COMMERCIAL_HOSTS),
         ("", "us-gov-west-1.evil.com/", "us-east-1", _COMMERCIAL_HOSTS),
+        # A Region with no control plane: its partition's default.
         ("", "ap-south-1", "us-east-1", _COMMERCIAL_HOSTS),
+        ("", "us-gov-north-9", "us-gov-west-1", _GOV_WEST_HOSTS),
         # Inside one partition the typed Region wins.
         ("us-gov-east-1", "us-gov-west-1", "us-gov-east-1", _GOV_WEST_HOSTS[::-1]),
         ("us-gov-west-1", None, "us-gov-west-1", _GOV_WEST_HOSTS),
@@ -807,7 +809,13 @@ async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "typed, returned", [("us-east-1", "us-gov-west-1"), ("us-gov-west-1", "us-east-1")]
+    "typed, returned",
+    [
+        ("us-east-1", "us-gov-west-1"),
+        ("us-gov-west-1", "us-east-1"),
+        # No control plane of its own, but its partition is known.
+        ("us-gov-west-1", "ap-south-1"),
+    ],
 )
 async def test_external_idp_stops_when_the_typed_region_is_in_the_other_partition(
     tmp_path, loopback_shape, typed, returned
