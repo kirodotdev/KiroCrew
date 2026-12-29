@@ -1014,6 +1014,10 @@ failure count, the task queue) treat it as they treat a sign-in error.
 
 ### Proxy
 
+This section is about the gateway's own requests. What the engine itself sends with
+`fetch` goes through the same proxy by a preload of its own, `acp/kas_engine_proxy.py`
+([mcp](../../architecture/mcp.md), "Behind an HTTP proxy").
+
 Every request this module sends to the sign-in service (device authorization and
 its polls, the portal and external IdP code exchanges, SSO-OIDC registration,
 device authorization and token polls, the control-plane profile lookup, and all
