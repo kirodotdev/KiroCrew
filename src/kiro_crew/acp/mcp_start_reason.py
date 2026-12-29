@@ -6,12 +6,13 @@ launch fails, that text is ``MCP error -32000: Connection closed``: the launcher
 line on stderr names the cause, but the engine logs only the byte count of a
 server's stderr (#62458). So this module checks the launch itself, once per
 failure, against the entry the session sent: the command the launcher runs, read
-back from its snapshot (``kas_env_launch.launched_from``), resolved the way the
-gateway resolves an MCP command (``env.mcp_search_path``).
+back from its snapshot (``kas_env_launch.launched_from``), resolved on the PATH the
+launcher gets and the way it searches it.
 
-What it can say is narrow on purpose. A command that is certainly missing or
-cannot run, a launch file Crew can no longer read, and a server that started but
-closed its pipe before it answered. Anything else keeps the engine's text.
+What it can say is narrow on purpose, and only for that closed pipe. A command that
+is certainly missing or cannot run, a launch file Crew can no longer read, and a
+server that started but closed its pipe before it answered. Any other host text, a
+Connection bridge, and a command written with spaces keep the engine's text.
 
 Each case has two texts. The ROW text is what the chat's MCP panel shows next to the
 row's "Ask the agent" button, so its step is that button. The HINT is the technical
@@ -22,7 +23,7 @@ the command as written, never an argument or an env value.
 
 The report calls :class:`StartReasons` from the frame fold, on the event loop. The
 check reads one small owner-only file and stats one command, once per server and
-host error, so the cost is bounded by the number of failed servers.
+host error, and none past :data:`_CACHE_CAP` failures, so the cost is bounded.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.mcp_session_report import ERROR_CAP, McpSessionReport, sanitize_sink_text
 from kiro_crew.env import mcp_search_path
-from kiro_crew.kas_env_shim import SHIM_MODULE
+from kiro_crew.kas_env_shim import BRIDGE_LEAF, SHIM_MODULE, windows_child_resolution
 
 logger = logging.getLogger(__name__)
 
@@ -122,44 +123,69 @@ def _env_path(env: Any) -> str:
     return ""
 
 
+def _is_bridge(entry: Mapping[str, Any]) -> bool:
+    """Whether *entry* starts a Connection bridge: its snapshot is in the bridge leaf."""
+    names = kas_env_launch.batch_snapshot_names([{"mcpServers": {"_": entry}}])
+    bridges = kas_env_launch.snapshot_dir(BRIDGE_LEAF)
+    return any(os.path.lexists(bridges / name) for name in names)
+
+
 def _launch(entry: Mapping[str, Any]) -> tuple[str, str] | None:
-    """``(command, PATH)`` the entry runs, ``("", "")`` for none, ``None`` if unreadable."""
+    """``(command, search PATH)`` the entry runs; ``("", "")`` to keep the host's text;
+    ``None`` when its launch file cannot be read."""
     if entry.get("url"):
         return "", ""
     args = entry.get("args")
-    if isinstance(args, list) and SHIM_MODULE in args:
+    if not (isinstance(args, list) and SHIM_MODULE in args):
+        command, path = entry.get("command"), mcp_search_path(_env_path(entry.get("env")))
+    elif _is_bridge(entry):
+        # A Connection bridge: its failures are the Connection's, not a command's.
+        return "", ""
+    else:
         launch = kas_env_launch.launched_from(entry)
         if launch is None:
             return None
-        command, env = launch.get("command"), launch.get("env")
-    else:
-        command, env = entry.get("command"), entry.get("env")
-    return (command if isinstance(command, str) else ""), _env_path(env)
+        # The launcher runs the command on its snapshot's PATH when that sets one,
+        # else on the engine's, which Crew builds as ``mcp_search_path`` builds it.
+        command = launch.get("command")
+        path = _env_path(launch.get("env")) or mcp_search_path("")
+    return (command if isinstance(command, str) else ""), path
+
+
+def _found(command: str, path: str) -> bool:
+    """Whether the launcher would find bare *command* on *path*, the way it searches."""
+    if os.name == "nt":
+        return windows_child_resolution(command, {"PATH": path})[0] is not None
+    return shutil.which(command, path=path) is not None
 
 
 def start_failure(entry: Any, host_error: str) -> StartFailure | None:
-    """The named cause of *entry*'s failed start, or ``None`` to keep *host_error*. Blocking."""
-    if not isinstance(entry, Mapping):
+    """The named cause of *entry*'s failed start, or ``None`` to keep *host_error*. Blocking.
+
+    Only a closed pipe is explained: a server that never started closes it at once,
+    and any other host text (a timeout, a refused sign-in) is the host's to say."""
+    if not isinstance(entry, Mapping) or not _CLOSED.search(host_error):
         return None
     launch = _launch(entry)
     if launch is None:
         return StartFailure(LAUNCH_UNREADABLE, "")
     command, path = launch
-    if not command:
+    if not command or any(c.isspace() for c in command):
+        # A whole command line written as the command may hold an argument.
         return None
     if os.path.isabs(command):
-        if not os.path.lexists(command):
-            return StartFailure(NO_SUCH_FILE, command)
+        # ``which`` first: on Windows it finds ``uvx.exe`` for ``C:\tools\uvx``.
         if not shutil.which(command):
-            return StartFailure(CANNOT_RUN, command)
+            if not os.path.exists(command):
+                return StartFailure(NO_SUCH_FILE, command)
+            # The execute bit is POSIX; a Windows file that will not run keeps the host text.
+            return StartFailure(CANNOT_RUN, command) if os.name != "nt" else None
     elif os.sep in command or (os.altsep and os.altsep in command):
         # Relative to a directory the engine chose: not this check's to judge.
         return None
-    elif not shutil.which(command, path=mcp_search_path(path)):
+    elif not _found(command, path):
         return StartFailure(NOT_ON_PATH, command)
-    if _CLOSED.search(host_error):
-        return StartFailure(CLOSED_EARLY, command)
-    return None
+    return StartFailure(CLOSED_EARLY, command)
 
 
 def sent_entries(custom_agents: Any, agent: str, wire_servers: Any) -> dict[str, dict[str, Any]]:
@@ -198,6 +224,9 @@ class StartReasons:
         said = self._said.get(key)
         if said is not None:
             return said[0]
+        if len(self._said) >= _CACHE_CAP:
+            # Full: no more checks or log lines, as each new frame would repeat them.
+            return host_error
         try:
             failure = start_failure(self._entries.get(name), host_error)
         except Exception:  # an explanation must never cost the report its frame
@@ -216,8 +245,7 @@ class StartReasons:
         logger.warning(
             "MCP server %r failed to start in this session: %s", name, logged or "no reason given"
         )
-        if len(self._said) < _CACHE_CAP:
-            self._said[key] = (row, detail)
+        self._said[key] = (row, detail)
         return row
 
     def details(self, failures: Mapping[str, str]) -> dict[str, str]:

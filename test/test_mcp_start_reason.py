@@ -33,6 +33,7 @@ from kiro_crew.acp.mcp_start_reason import (
     start_failure,
 )
 from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, JsonRpcMessage
+from kiro_crew.kas_env_shim import BRIDGE_LEAF
 
 CLOSED = "MCP error -32000: Connection closed"
 SECRET = "s3cret-62458-value"
@@ -115,6 +116,38 @@ class TestCause:
         assert start_failure(entry, CLOSED) == StartFailure(CLOSED_EARLY, "tiny-mcp")
         entry["command"] = "tiny-mcp-62458-missing"
         assert start_failure(entry, CLOSED) == StartFailure(NOT_ON_PATH, "tiny-mcp-62458-missing")
+
+    def test_only_a_closed_pipe_is_explained(self, home):
+        entry = _launcher_entry("tiny-mcp-62458-missing")
+        assert start_failure(entry, "MCP error -32001: Request timed out") is None
+
+    def test_a_connection_bridge_keeps_the_host_error(self, home):
+        # A bridge's snapshot sits in the bridge leaf, which launched_from does not read.
+        entry = _launcher_entry("tiny-mcp-62458-missing")
+        bridges = home / BRIDGE_LEAF
+        bridges.mkdir(mode=0o700, exist_ok=True)
+        for snapshot in (home / "kas-mcp-launch").iterdir():
+            snapshot.rename(bridges / snapshot.name)
+        assert start_failure(entry, CLOSED) is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="the launcher's Windows search differs")
+    def test_a_path_the_snapshot_sets_is_the_only_one_searched(self, home, tmp_path):
+        # The launcher runs on exactly that PATH: no built-in folder is added to it.
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        entry = _launcher_entry("sh", path=str(empty))
+        assert start_failure(entry, CLOSED) == StartFailure(NOT_ON_PATH, "sh")
+
+    def test_a_command_written_with_spaces_keeps_the_host_error(self, home):
+        entry = _launcher_entry(f"tiny-mcp-62458-missing --token {SECRET}")
+        assert start_failure(entry, CLOSED) is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+    def test_a_broken_symlink_does_not_exist(self, home, tmp_path):
+        link = tmp_path / "tiny-mcp"
+        link.symlink_to(tmp_path / "gone")
+        entry = _launcher_entry(str(link))
+        assert start_failure(entry, CLOSED) == StartFailure(NO_SUCH_FILE, str(link))
 
     def test_entries_it_cannot_judge_keep_the_host_error(self):
         assert start_failure(None, CLOSED) is None
@@ -279,6 +312,17 @@ class TestReport:
         explain = StartReasons({"tiny": {"command": "x"}})
         assert explain("tiny", CLOSED) == CLOSED
         assert explain.details({"tiny": CLOSED}) == {}
+
+    def test_past_the_cache_cap_it_neither_checks_nor_logs(self, monkeypatch, caplog):
+        calls = []
+        monkeypatch.setattr(mcp_start_reason, "_CACHE_CAP", 1)
+        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, h: calls.append(h))
+        explain = StartReasons({})
+        with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
+            explain("a", "first")
+            assert explain("b", "second") == "second"
+        assert calls == ["first"]
+        assert len(caplog.records) == 1
 
     def test_a_report_without_entries_is_unchanged(self):
         report = McpSessionReport()
