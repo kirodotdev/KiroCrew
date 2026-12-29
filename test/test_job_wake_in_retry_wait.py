@@ -19,12 +19,21 @@ from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import chat_runner, slot_buffers
 from kiro_crew.dashboard.chat import _run_chat
-from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_NOTE, TURN_END_WIRE_CLS
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
+from kiro_crew.dashboard.chat_utils import (
+    STEER_POSSIBLY_DELIVERED_NOTE,
+    SYNTHETIC_RECOVERY_KIND,
+    TURN_END_WIRE_CLS,
+    effective_session_key,
+)
+from kiro_crew.dashboard.recovery_replays import ReplayFamily
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.session import SessionManager
 
 
 class _JobEndsInTheWait(_KasHistory):
@@ -45,6 +54,7 @@ class _JobEndsInTheWait(_KasHistory):
         self.turns: list[tuple[int, dict, object]] = []
         self.slot = None
         self.cancelled = False
+        self.in_the_wake = lambda: None
 
     def _note_turn(self) -> None:
         slot = self.slot
@@ -74,11 +84,14 @@ class _JobEndsInTheWait(_KasHistory):
         self._note_turn()
         self.order.append("job")
         self.frames.append("job")
+        self.in_the_wake()
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="the job is done, next step taken")
         yield LLMEvent(kind=EVENT_COMPLETE)
 
 
-async def _run(tmp_path, monkeypatch, kas: _JobEndsInTheWait, reader=contextlib.nullcontext):
+async def _run(
+    tmp_path, monkeypatch, kas: _JobEndsInTheWait, reader=contextlib.nullcontext, sessions=None
+):
     state = _TransientSuite._make_state(tmp_path, monkeypatch)
     client = _TransientSuite._client(kas.stream)
     client.discard_unanswered_prompt = AsyncMock(side_effect=kas.discard_unanswered_prompt)
@@ -88,6 +101,9 @@ async def _run(tmp_path, monkeypatch, kas: _JobEndsInTheWait, reader=contextlib.
         side_effect=lambda model: (kas.models.append(model), setattr(client, "served_model", model))
     )
     client._client = client
+    if sessions is not None:
+        state.sessions.stop_generation = sessions.stop_generation
+        state.sessions.keep_stops_recordable = sessions.keep_stops_recordable
     monkeypatch.setattr(bt, "provider_waiting_turn", lambda _p: kas if kas.waiting else None)
     client.last_prompt_stats = None
     _TransientSuite._wire_sessions(state, client)
@@ -185,6 +201,110 @@ async def test_the_jobs_turn_leaves_the_retry_budget_and_the_note_to_the_retry(
     assert kas.order == ["prompt"] * TRANSIENT_RETRIES + ["job", "prompt", "prompt"]
     assert kas.models == ["fallback-model"]
     assert kas.history[-1].startswith(STEER_POSSIBLY_DELIVERED_NOTE)
+
+
+def _stop(slot, _sessions):
+    slot._stopping = True
+    slot._stopping = False
+
+
+def _channel_stop(slot, sessions):
+    sessions.note_stop(effective_session_key(slot))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("press", [_stop, _channel_stop])
+@pytest.mark.parametrize("when", ["at-its-start", "during-it", "as-the-retry-starts"])
+async def test_a_stop_from_the_jobs_turn_on_ends_the_failed_message_too(
+    tmp_path, monkeypatch, when: str, press
+):
+    """The person stops the chat, and the message that waits is what they wait for. A first
+    Stop keeps the queue, so only the replay ledger tells the retry of it: at the drain, and
+    once more as the retry's turn starts."""
+    kas = _JobEndsInTheWait(attempt=1, kept=True)
+    sessions = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    sessions.keep_stops_recordable("dashboard:s1")
+    if when == "at-its-start":
+        spawn = chat_runner._spawn_agent_turn
+        monkeypatch.setattr(
+            chat_runner,
+            "_spawn_agent_turn",
+            lambda state, slot: (spawn(state, slot), press(slot, sessions)),
+        )
+    elif when == "during-it":
+        kas.in_the_wake = lambda: press(kas.slot, sessions)
+    else:
+        refresh = chat_runner._refresh_genuine_turn_allowances
+
+        async def _late(slot, *args, **kwargs):
+            if "job" in kas.order:
+                press(slot, sessions)
+            await refresh(slot, *args, **kwargs)
+
+        monkeypatch.setattr(chat_runner, "_refresh_genuine_turn_allowances", _late)
+
+    slot = await _run(tmp_path, monkeypatch, kas, sessions=sessions)
+
+    assert kas.order.count("prompt") == 1
+    assert slot._queue == []
+    assert not slot.replays.armed(ReplayFamily.ENGINE_RETRY)
+    notices = [m["content"] for m in slot.messages if m.get("role") == "notice"]
+    assert notices == ["ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."]
+    # The next message gets the whole retry budget.
+    if when == "during-it":
+        assert slot._transient_5xx_retries == 0
+
+
+def _retry_waits(monkeypatch, state, slot, **marks) -> str:
+    """The failed turn's own retry at the head, with a job's turn started before it."""
+    qid = slot.queue_insert(
+        0,
+        "the message",
+        kind=SYNTHETIC_RECOVERY_KIND,
+        meta={TURN_ACTOR_META_KEY: "user", chat_runner._RECOVERY_TURN_META_KEY: "t1"},
+    )
+    slot._queue[0].update(marks)
+    wake = object()
+    monkeypatch.setattr(chat_runner, "_waiting_job_wake", lambda *_a: wake)
+    monkeypatch.setattr(chat_runner, "_spawn_agent_turn", lambda *_a: None)
+    assert chat_runner._start_waiting_job_wake(state, slot, ("user", "t1")) is True
+    return qid
+
+
+@pytest.mark.parametrize("unread", [True, False])
+def test_a_stop_never_drops_a_subagents_result_the_model_has_not_read(
+    tmp_path, monkeypatch, unread: bool
+):
+    state = _TransientSuite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    marks = {chat_runner._REPLAYS_COMPLETION_KEY: True} if unread else {}
+    qid = _retry_waits(monkeypatch, state, slot, **marks)
+
+    assert slot.replays.entry_ids(ReplayFamily.ENGINE_RETRY) == (() if unread else (qid,))
+
+
+def test_a_retry_that_has_a_record_keeps_what_it_was_charged(tmp_path, monkeypatch):
+    state = _TransientSuite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    arm = slot.replays.arm
+    insert = slot.queue_insert
+
+    def _charged(*args, **kwargs):
+        qid = insert(*args, **kwargs)
+        arm(
+            ReplayFamily.ENGINE_RETRY,
+            entry_id=qid,
+            session_key="",
+            stop_gen=0,
+            session_stop_gen=0,
+            charged="_acp_pipe_death_retries",
+        )
+        return qid
+
+    monkeypatch.setattr(type(slot), "queue_insert", lambda _s, *a, **kw: _charged(*a, **kw))
+    qid = _retry_waits(monkeypatch, state, slot)
+
+    assert slot.replays.take_charge(qid) == "_acp_pipe_death_retries"
 
 
 def _waiting_slot(monkeypatch, *, kas: bool = True):

@@ -5303,7 +5303,14 @@ with background jobs on read such a turn. Design record:
   that the text may already have been acted on. The failed turn goes on through the job's
   turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, its
   retry budgets are not reset, its re-send counts and first-token clock wait on the retry's
-  entry, and a Stop that names it (a Slack resume notice) reaches both turns. The wait
+  entry, and a Stop that names it (a Slack resume notice) reaches both turns.
+  A Stop pressed from the job's turn on ends the failed prompt too: the retry gets an
+  `ENGINE_RETRY` record in the replay ledger before the job's turn is started, with the
+  chat's and the session's Stop counts of that moment, so the drain and the retry's own
+  start both drop it. The exception is a sub-agent's result the model has not read, which a
+  Stop sets aside. Pause all revokes the retry as a Stop does, and Resume all goes on with
+  the message by a Continue; a Bot's job turn gets no Continue, so the pause leaves the
+  retry there and Resume all sends it (`_keep_retry_past_pause`). The wait
   before the first fallback model does the same.
   Not covered, so KAS cancels the job's turn there: a retry whose answer a caller still
   reads from the slot's output (`pending_has_consumer`: an app's stream, the OpenAI and

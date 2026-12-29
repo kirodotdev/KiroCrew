@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
 from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
+from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
@@ -35,7 +36,12 @@ if TYPE_CHECKING:
         logger,
         spawn_guarded_turn,
     )
-    from kiro_crew.dashboard.chat_turn.queue_drain import _is_own_recovery, _mark_turn_end
+    from kiro_crew.dashboard.chat_turn.queue_drain import (
+        _REPLAYS_COMPLETION_KEY,
+        _is_own_recovery,
+        _mark_turn_end,
+    )
+    from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: The crew-log actor of a turn the agent started (``crew_log.emit_turn.ACTORS``).
@@ -304,6 +310,39 @@ def _goes_on_after_job_turn(slot: _ChatSlot, ended: tuple[str, str]) -> tuple[st
     return failed
 
 
+def _let_a_stop_end(state: DashboardState, slot: _ChatSlot, retry: dict[str, Any]) -> None:
+    """Have a Stop pressed from now on cancel *retry*, which waits at the head of the queue.
+
+    A first Stop keeps the queue, so the replay ledger's counts are what tells it. What the
+    retry was charged stays on its record. A sub-agent's result the model has not read is
+    never cancelled: a Stop sets it aside (``stop_report_hold``).
+    """
+    if retry.get(_REPLAYS_COMPLETION_KEY):
+        return
+    replays = replays_of(slot)
+    entry_id = str(retry.get("id") or "")
+    session_key = effective_session_key(slot)
+    replays.arm(
+        ReplayFamily.ENGINE_RETRY,
+        entry_id=entry_id,
+        session_key=session_key,
+        stop_gen=slot._stop_generation,
+        session_stop_gen=_session_stop_generation_for(state.sessions, session_key),
+        charged=replays.take_charge(entry_id),
+    )
+
+
+def _keep_retry_past_pause(state: DashboardState, slot: _ChatSlot) -> None:
+    """Have Resume all still send the message that waits behind a job's turn a pause stopped.
+
+    Resume all does not continue a Bot's job turn, so nothing stands in for the message a
+    person typed before it, and the pause is no Stop of that message.
+    """
+    retry = slot._queue[0] if slot._queue else None
+    if retry is not None and retry.get(_AFTER_JOB_TURN_KEY):
+        _let_a_stop_end(state, slot, retry)
+
+
 def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple[str, str]) -> bool:
     """Read the turn KAS began for a background job before *slot*'s queue starts a prompt.
 
@@ -316,7 +355,9 @@ def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple
     *ended* is the actor and the id of the turn whose end drains the queue, empty with
     none. That end is marked here, unless the head is that turn's own retry: it still goes
     on (:func:`_goes_on_after_job_turn`), and a Stop that names it reaches the job's turn
-    and the retry alike. The engine can still hold the prompt, and the agent answers it in
+    and the retry alike: the replay ledger holds the retry with the Stop counts of now,
+    before the job's turn exists, so the drain and the start of the retry's turn both drop
+    it after a Stop (:func:`_let_a_stop_end`). The engine can still hold the prompt, and the agent answers it in
     the job's turn, so the retry goes out with ``STEER_POSSIBLY_DELIVERED_NOTE`` before its
     text.
 
@@ -343,6 +384,7 @@ def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple
     retry = slot._queue[0]
     retry[_AFTER_JOB_TURN_KEY] = (ended, slot._turn_retries, slot._carried_ttft_clock)
     retry["meta"] = {**retry["meta"], STEER_POSSIBLY_DELIVERED_META: True}
+    _let_a_stop_end(state, slot, retry)
     lineage = slot._turn_lineage_generation()
     _spawn_agent_turn(state, slot)
     slot._turn_lineage = (slot._turn_generation, lineage)
