@@ -89,6 +89,8 @@ With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel
 
 `cron_expr` uses five fields: `min hour dom month dow`; the MCP schema documents numeric day-of-week values `0=Sun` through `6=Sat`.
 
+**Run now** on a one-shot before its time is an extra run: the job stays and still runs at its set time, unless the job's script ends it with `Done` or the failed run reaches the job's auto-pause limit.
+
 Once a one-shot has run, its dashboard notification offers **Done** instead of Acknowledge: the job is not run again, and Done dismisses the notification. With [Smart notification](configuration.md) on, that notification waits in the bell, and so does the result of a one-shot that is kept after its run, such as an imported one; the result of a recurring job is stored and not shown. A one-shot whose run had already failed when its notification was raised is kept and paused, and its notification keeps Acknowledge. A run that fails after its notification, such as a reminder only (`notify_only`) whose Slack message then fails, is kept and paused too, but its notification already offers Done; Done only clears the notification, and the paused job stays on the Schedule page.
 
 A job's `timezone` (CLI `--timezone`) is the zone its wall clock is read in: a `cron_expr`'s hour and minute fields, and a clock time given as `at_time` / `--at` such as `"9am"` or `"tomorrow 17:30"`. Without one, both are read in the global config timezone, and with no config timezone in `local`. `cron_add(at_time="9am", timezone="America/Los_Angeles")` therefore fires at 9am in Los Angeles even on a gateway whose config timezone is UTC.
