@@ -303,7 +303,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, content: 'str', kind: 'str' = '', meta: 'dict | None' = None, *, "
         "directive_user_origin: 'bool' = False, directive_channel_origin: 'bool' = "
         "False, directive_owner_origin: 'bool' = False, directive_teammate_origin: "
-        "'tuple[str, ...]' = (), source_channels: 'tuple[str, ...]' = ()) -> 'str'",
+        "'tuple[str, ...]' = (), source_channels: 'tuple[str, ...]' = (), "
+        "directive_direct_owner: 'bool' = False) -> 'str'",
     ),
     "queue_depth": ("property", False, False, "(self) -> 'int'"),
     "queue_edit_by_id": (
@@ -313,7 +314,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, queue_id: 'str', content: 'str', *, directive_user_origin: "
         "'bool' = False, directive_channel_origin: 'bool' = False, "
         "directive_owner_origin: 'bool' = False, directive_teammate_origin: "
-        "'tuple[str, ...]' = ()) -> 'bool'",
+        "'tuple[str, ...]' = (), directive_direct_owner: 'bool' = False) -> 'bool'",
     ),
     "queue_insert": (
         "function",
@@ -325,7 +326,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "None' = None, directive_user_origin: 'bool' = False, "
         "directive_channel_origin: 'bool' = False, directive_owner_origin: 'bool' = "
         "False, directive_teammate_origin: 'tuple[str, ...]' = (), source_channels: "
-        "'tuple[str, ...]' = ()) -> 'str'",
+        "'tuple[str, ...]' = (), directive_direct_owner: 'bool' = False) -> 'str'",
     ),
     "queue_persist_pending": ("property", False, False, "(self) -> 'bool'"),
     "queue_pop": ("function", False, False, "(self, index: 'int' = 0) -> 'dict[str, Any]'"),
