@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
+from kiro_crew.dashboard.mate_limited_reports import note_limit_refusal
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
@@ -526,6 +527,8 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             and not _stop_pressed(turn)
         ):
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
+        # A limit that refuses a wake carrying worker reports leaves them owed.
+        note_limit_refusal(state, slot, _unentitled_meta or {})
         slot.append(
             "error",
             _card_text,
@@ -919,6 +922,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         logger.exception("Dashboard chat error in slot %s", slot.key)
     _crew_log_error = type(exc).__name__
     turn._crew_log_error = _crew_log_error
+    turn._gave_up = True
     # A prompt timeout from the shared runtime (AcpRequestTimeout) and any
     # other non-AcpError end land here: keep what streamed as the
     # interrupted reply, with its footer and usage row, like every other
@@ -1032,3 +1036,27 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     )
     if not (isinstance(exc, MemoryStartupUnavailable) and not _memory_preparation_admitted):
         await state.sessions.record_failure(session_key)
+
+
+def _tell_conductor_not_started(turn: _ChatTurn) -> None:
+    """Tell a worker's conductor that this turn failed before the agent got its prompt.
+
+    Only for a turn that gave up on its own: one that goes on in a retry, one a person
+    stopped and one the agent began itself are left out. Never raises.
+    """
+    slot = turn.slot
+    try:
+        if not (turn.died_notice or turn._gave_up) or turn._agent_started:
+            return
+        if slot._handoff_generation == slot._turn_generation or _stop_pressed(turn):
+            return
+        from kiro_crew import worker_ended
+        from kiro_crew.undelivered_call_watch import worker_turn_not_started
+
+        key = turn.session_key or ""
+        earlier = worker_ended.current(key)
+        task = asyncio.create_task(worker_turn_not_started(key, asyncio.current_task(), earlier))
+        turn.state._background_tasks.add(task)
+        task.add_done_callback(turn.state._background_tasks.discard)
+    except Exception:  # noqa: BLE001 -- bookkeeping must not cost the turn's end
+        logger.debug("a failed start was not told to the conductor", exc_info=True)

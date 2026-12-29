@@ -48,11 +48,13 @@ export function appActionNotice(name: string, result: unknown, action: 'enable' 
   return joinSentences([refused, warned])
 }
 
-/** The gateway's words when it stored an approval that may not be in effect, else ''. */
-export function approvalNotInEffect(result: unknown): string {
-  const body = result && typeof result === 'object' ? (result as { notice?: unknown; warnings?: unknown }) : undefined
-  if (body?.notice !== 'approval_not_in_effect' || !Array.isArray(body.warnings)) return ''
-  return joinSentences(body.warnings.filter((w): w is string => typeof w === 'string'))
+/** An enable *result* split in two: the gateway's words for an approval it stored that is not in
+ *  effect yet ('' when there is none), and the result without that line in its `warnings`. */
+export function splitApprovalHeld(result: unknown): { held: string; rest: unknown } {
+  const body = result && typeof result === 'object' ? (result as { approval_held?: unknown; warnings?: unknown }) : undefined
+  const held = typeof body?.approval_held === 'string' ? body.approval_held : ''
+  if (!held || !Array.isArray(body?.warnings)) return { held, rest: result }
+  return { held, rest: { ...body, warnings: body.warnings.filter(w => w !== held) } }
 }
 
 /** The Bot slugs whose chat a stop could not end, from a response's `bot_chat_stop_failed`. */

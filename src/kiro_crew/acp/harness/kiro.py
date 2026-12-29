@@ -282,7 +282,9 @@ class KiroHarness(MembershipHarness):
         """None. kiro-cli holds its own credential and asks Crew for nothing."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         raise NotImplementedError(f"kiro-cli answers its own requests; {method!r} is not Crew's")
 
     # ── Seam 5: notification aliases ──

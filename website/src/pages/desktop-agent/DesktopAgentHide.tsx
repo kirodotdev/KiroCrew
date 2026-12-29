@@ -29,17 +29,24 @@ export const HIDE_TIP_MS = 500
 /** The live button, not one of a still copy the surface shows. */
 const HIDE_SELECTOR = '[data-desktop-agent-face] [data-desktop-agent-hide]'
 
-/** The click that activated the panel's window presses this button and nothing
- *  else, when it went down and came up on it: the page gets no event of it, only
- *  the two places. *actAt*: what the control the person sees at a place does. */
-export function useFirstClick(actAt: (x: number, y: number) => string | null): void {
+/** The click that activated the panel's window hides the panel or opens the run (*open*),
+ *  and does nothing else, when it went down and came up on what does that: the page gets
+ *  no event of it, only the two places. *actAt*: what the control the person sees at a
+ *  place does. */
+export function useFirstClick(actAt: (x: number, y: number) => string | null, open: () => void): void {
   const bridge = desktopAgentBridge()
+  const opens = useRef(open)
+  opens.current = open
   useEffect(() => {
-    let pressed = false
+    let pressed: string | null = null
     return bridge?.onFirstClick?.(({ down, x, y }) => {
-      const on = actAt(x, y) === 'hide'
-      if (!down && pressed && on) document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
-      pressed = down && on
+      const act = actAt(x, y)
+      const on = act === 'hide' || act === 'open' ? act : null
+      if (!down && on && pressed === on) {
+        if (on === 'open') opens.current()
+        else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
+      }
+      pressed = down ? on : null
     })
   }, [bridge, actAt])
 }

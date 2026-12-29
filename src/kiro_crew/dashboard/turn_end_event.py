@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.llm_helpers import usage_has_billing
+from kiro_crew.model_registry import CLAUDE_CODE_PASSTHROUGH_ALIASES, catalog_key
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
@@ -109,13 +110,45 @@ def _engine_ended(event: Any) -> bool:
     return not reason.startswith("error:")
 
 
+def _one_claude_model(a: str, b: str) -> bool:
+    """Whether the ``catalog_key`` forms *a* and *b* name one model: they are equal, or one adds
+    only a release date or a revision, which the other leaves open."""
+    short, long = sorted((a, b), key=len)
+    if not long.startswith(short):
+        return False
+    glue, *tail = long[len(short) :].split("-")
+    return not glue and all(
+        (len(part) == 8 and part.isdigit())
+        or (part[:1] == "v" and part[1:].replace(":", "").isdigit())
+        for part in tail
+    )
+
+
+def _claude_model(setting: str | None, answered: object) -> str | None:
+    """The model of a Claude Code turn: *setting* while it names the model that
+    *answered*, else the one that answered. *setting* alone when none was told,
+    and None when what was told is no usable name."""
+    if not isinstance(answered, str):
+        return setting
+    if not answered:
+        return None
+    if setting:
+        wanted, got = catalog_key(setting), catalog_key(answered)
+        if _one_claude_model(wanted, got) or (
+            wanted in CLAUDE_CODE_PASSTHROUGH_ALIASES and wanted in got.split("-")
+        ):
+            return setting
+    return answered
+
+
 def served_by(client: object) -> dict[str, str]:
     """The ``model``, ``engine`` and ``engine_version`` *client*'s last prompt ran on, each
     left out when it is not known. Never raises.
 
     The model is one the engine confirmed: the one it moved the prompt onto, else the one
-    its session serves. Never the one that was only asked for, and not ``auto``. A name the
-    redactor changed, or one too long to be real, is left out whole: part of it is not a name.
+    its session serves (for Claude Code, see ``_claude_model``). Never the one that was only
+    asked for, and not ``auto``. A name the redactor changed, or one too long to be real, is
+    left out whole: part of it is not a name.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, config_option_value
     from kiro_crew.agent_sdk.kas_engine import reported_version
@@ -147,6 +180,9 @@ def served_by(client: object) -> dict[str, str]:
             # Its name for "no model was set", which says as little as ``auto``.
             if model and model.lower() == "default":
                 model = None
+            told = client if hasattr(client, "last_prompt_stats") else held
+            stats = getattr(told, "last_prompt_stats", None)
+            model = _claude_model(model, getattr(stats, "answered_by", None))
         found = {
             "model": model,
             "engine": "" if harness in (HARNESS_UNKNOWN, HARNESS_OTHER) else harness,

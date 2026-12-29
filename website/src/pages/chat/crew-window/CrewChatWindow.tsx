@@ -77,7 +77,7 @@ import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type A
 import { useUserRowSpeaker } from '../shared-crew/MessageByline'
 import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
 
-interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
+interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string; more?: PeerApproval[] }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
@@ -477,7 +477,10 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const approval = slotQ.data?.pending_approval_info
   // Only a native approval names its transcript row, and the peer's strict
   // check needs that row's id so a stale card cannot decide a newer request.
-  const nativeApproval = approval?.origin === 'native' && approval.request_id && approval.request_mid ? approval : null
+  // The peer may wait on several; the transcript offers the newest one's row.
+  const nativeApprovals = useMemo(() => (approval ? [approval, ...(approval.more ?? [])] : [])
+    .filter(a => a.origin === 'native' && a.request_id && a.request_mid), [approval])
+  const nativeApproval = nativeApprovals[nativeApprovals.length - 1] ?? null
   // The shared permission row answers by its `approval_id`. A peer reuses
   // request ids, so the id alone cannot say WHICH request a card showed: each
   // row's own `meta.mid` rides in the id it hands back, and only the row the
@@ -632,13 +635,13 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     let row: unknown
     try { row = JSON.parse(approvalId) } catch { row = null }
     const [id, mid] = Array.isArray(row) ? row : []
-    if (!nativeApproval || id !== nativeApproval.request_id || !mid || mid !== nativeApproval.request_mid || (decision !== 'approved' && decision !== 'rejected')) {
+    if (!mid || !nativeApprovals.some(a => a.request_id === id && a.request_mid === mid) || (decision !== 'approved' && decision !== 'rejected')) {
       return Promise.reject(new Error('approval not pending on ' + name))
     }
     return api.crewPeerPost(instanceId, slotPath + '/approve', {
       action: decision, request_id: id, request_mid: mid, origin: 'native',
     }).finally(settle)
-  }, [nativeApproval, instanceId, slotPath, settle, name])
+  }, [nativeApprovals, instanceId, slotPath, settle, name])
   // The newest turn row: an opener the regenerate scan stops at (a user row, a
   // turn-opening inject) or a reply drawn as a bubble, which a system notice and
   // a say-nothing reply (`isHiddenReplyAt`) are not. A press re-runs that turn.

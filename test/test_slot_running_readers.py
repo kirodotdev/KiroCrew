@@ -265,6 +265,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
+                # What waited for a Resume starts at its end only on an unreserved slot.
+                ("handlers/crew_pause.py", "_drain_waiting"),
                 ("chat_api/slot_note.py", "deliver_note"),
                 # A held merge card is delivered at once only to a slot no turn owns.
                 ("chat_api/slot_note.py", "_flush_held_notes_if_idle"),
@@ -292,6 +294,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # slot while its bindings are read.
                 ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The context cap's idle check trims only a chat no turn runs in
+                # or has reserved, and reads it again under the switch lock.
+                ("chat_turn/context_cap.py", "_idle_cap_held"),
                 # The launch route lands an owed reset only while no turn holds
                 # or has reserved the chat, as the background start does.
                 ("handlers/kas_workflows.py", "_live_chat_provider"),
@@ -316,10 +321,13 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_deliver.py", "deliver"),
                 # A peer's steer needs a running turn to cut into.
                 ("session_deliver.py", "_deliver_peer"),
+                # A resource steer that did not land queues as deliver's
+                # running path does, and only while that path still applies.
+                ("session_deliver.py", "_steer_resource_wake"),
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
-                ("ready_worker.py", "take"),
+                ("ready_worker.py", "_fresh"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),
@@ -374,6 +382,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A conductor's close asks whether the turn that runs answers the person.
+                ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),

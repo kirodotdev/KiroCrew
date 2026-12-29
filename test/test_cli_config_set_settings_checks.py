@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew.dashboard.handlers.config_all_settings import _TEXT_CHECKS
+from kiro_crew.dashboard.config_all_settings import _TEXT_CHECKS
 from kiro_crew.dashboard.handlers.core import _editable_config_spec
 
 

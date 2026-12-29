@@ -1044,6 +1044,36 @@ async def test_stop_with_no_turn_running_closes_the_run(panel: _Panel, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_resume_all_does_not_continue_the_turn_on_screen_a_stop_ended(
+    panel: _Panel, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers
+
+    _s, asked = await panel.call("POST", f"{BASE}/ask")
+    slot = panel.state._slots[asked["slot"]]
+    sources: list[str] = []
+
+    async def stop_slot_turn(_state: Any, _slot: Any, **kwargs: Any) -> dict[str, Any]:
+        sources.append(kwargs["source"])
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    await panel.call("POST", f"{BASE}/stop")  # ends the run, so the panel owns no turn now
+    crew_pause.forget_stop(slot)
+    sources.clear()
+    await panel.call("POST", f"{BASE}/stop")  # a pause may have stopped its turn already
+    assert sources == [] and crew_pause.stop_pressed(slot)
+    crew_pause.forget_stop(slot)
+    slot._task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
+    try:
+        status, _body = await panel.call("POST", f"{BASE}/stop")
+    finally:
+        slot._task = None
+    assert status == 200 and sources == ["desktop_agent"]
+    assert crew_pause.stop_pressed(slot)
+
+
+@pytest.mark.asyncio
 async def test_no_ask_is_taken_until_a_stop_has_ended_all_of_its_run(
     panel: _Panel, monkeypatch
 ) -> None:

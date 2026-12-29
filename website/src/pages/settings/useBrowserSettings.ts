@@ -130,13 +130,17 @@ export function useBrowserSettings() {
     // the status read says so at once.
     onSettled: () => { invalidateConfig(); invalidateStatus() },
   })
-  const install = useMutation({
-    mutationFn: (req: BrowserInstallRequest = {}) => api.installBrowserHarness(req),
-    onSuccess: (fresh) => qc.setQueryData(BROWSER_STATUS_KEY, fresh),
-    onSettled: invalidateStatus,
-  })
   const test = useMutation<BrowserTestData>({
     mutationFn: () => api.testBrowser(),
+    onSettled: invalidateStatus,
+  })
+  const install = useMutation({
+    mutationFn: (req: BrowserInstallRequest = {}) => api.installBrowserHarness(req),
+    onSuccess: (fresh) => {
+      qc.setQueryData(BROWSER_STATUS_KEY, fresh)
+      // A Connect that failed before this install says nothing about the browser after it.
+      test.reset()
+    },
     onSettled: invalidateStatus,
   })
   const disconnect = useMutation({
