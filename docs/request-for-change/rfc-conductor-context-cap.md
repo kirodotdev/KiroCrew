@@ -179,6 +179,13 @@ The inputs:
   carried it), is left on its session. The chat's slot names a Bot, so with
   nothing live the agent is the one the turn resolved and starts. Rules,
   damping and holds are the same.
+- **Before the turn** (amended 2026-12-28). A session loaded before its turn
+  (the resume prefetch) has no reading yet and an idle clock that begins at the
+  load, so the check would leave it whole. A chat whose stored reading is over
+  the line is therefore not loaded ahead of its turn
+  (`_context_cap_owns_start`), a warm one included: such a session waits up to
+  600 s for its message, longer than the cache lives. Its turn starts the
+  session, as without the prefetch.
 - **Damping:** a session that a trim started is not trimmed again until its
   reading has grown 50K past its own first reading. A trim that lands higher
   than planned cannot then repeat on every cold turn.
