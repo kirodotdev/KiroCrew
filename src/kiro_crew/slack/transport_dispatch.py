@@ -1231,15 +1231,23 @@ async def handle_message_transport(
         # event's raw_tool_params so the arg-derived scopes (filesystem.write,
         # network.egress) are evaluated, matching native.
         def _tool_gate(event: Any) -> str:
-            if provider_wake_request(client, getattr(event, "request_id", None), session_key):
-                # An ask of a job-end turn this prompt's drain took over: no message
-                # opened it, so it is refused before any rung, as a wake turn's is.
+            # An ask of a job-end turn this prompt's drain took over: answered as that
+            # turn's own reader would (``wake_turns.follows_thread_settings``).
+            _wake_ask = provider_wake_request(
+                client, getattr(event, "request_id", None), session_key
+            )
+
+            def _unopened() -> str:
                 _tool_gate.last_deny_rule = "wake_turn_unattended"  # type: ignore[attr-defined]
                 _tool_gate.last_deny_reason = wake_turns.UNOPENED_REASON  # type: ignore[attr-defined]
                 return "deny"
+
+            if _wake_ask and not wake_turns.follows_thread_settings(client, session_key):
+                return _unopened()
             _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
+            _asks_nobody = _wake_ask and not (_yolo_live() or is_slack_session_trusted(session_key))
             if context_builder is None:
-                return ""
+                return _unopened() if _asks_nobody else ""
             result = context_builder.hooks.on_tool_call(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
@@ -1256,7 +1264,7 @@ async def handle_message_transport(
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
-            return ""
+            return _unopened() if _asks_nobody else ""
 
         # ── Drive the turn (renderer already started above) ──
         # The Slack renderer gets every event first and exactly as before; an open

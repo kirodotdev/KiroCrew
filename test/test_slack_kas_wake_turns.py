@@ -350,7 +350,7 @@ async def test_a_credential_split_across_chunks_never_reaches_the_thread(wake):
 
 @pytest.mark.asyncio
 async def test_an_approval_a_wake_turn_raises_is_denied_and_the_thread_is_told(wake, monkeypatch):
-    # Trust and YOLO are on: a wake still takes neither.
+    # Trust and YOLO are on, but no owner's message opened a turn here: neither answers.
     monkeypatch.setattr(handler, "is_session_trusted", lambda key: True)
     monkeypatch.setattr(handler, "is_yolo_mode", lambda: True)
     ask = LLMEvent(kind="permission_request", title="rm -rf build", request_id="req-1")
@@ -499,7 +499,7 @@ async def test_a_typed_turn_that_took_over_a_wake_refuses_its_asks(wake, monkeyp
     w = wake.start(provider)
     typed = wake_turns._wake_turn(wake_turns._WATCHED[_KEY], provider, w.slack, "1.5")
     typed._wake = False  # a person's message opened it
-    typed.answer = SimpleNamespace(accumulated="")
+    typed.answer = wake_turns._SilentAnswer()
     provider._client = SimpleNamespace(_handle=SimpleNamespace(wake_request_ids=("req-t",)))
     ask = LLMEvent(kind="permission_request", title="ls", request_id="req-t")
     await _answer_permission_request(typed, provider, ask)
@@ -1239,7 +1239,9 @@ async def test_a_failed_compaction_in_a_wake_is_a_failure_and_resets_the_session
 
 @pytest.mark.parametrize("mode", ["auto", "interactive"])
 @pytest.mark.asyncio
-async def test_every_ask_in_a_wake_is_denied_before_any_rung(wake, monkeypatch, mode):
+async def test_every_ask_in_a_wake_no_owners_turn_started_is_denied_before_any_rung(
+    wake, monkeypatch, mode
+):
     monkeypatch.setattr(handler, "is_session_trusted", lambda key: True)
     monkeypatch.setattr(handler, "is_yolo_mode", lambda: True)
     ask = LLMEvent(kind="permission_request", title="ls", request_id="req-a")

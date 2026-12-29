@@ -395,6 +395,9 @@ class _Session:
     #: A job's wake turn runs in the engine now, whoever reads it (or nobody yet): from
     #: its ``turn_start`` to its ``turn_end``, the engine's exit or the session's end.
     wake_running: bool = False
+    #: Every job that may still run here comes from a turn the owner's own message opened
+    #: (:meth:`BackgroundTaskStore.note_opener`). A session no owner opened yet reads False.
+    owner_opened: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
 
@@ -722,6 +725,27 @@ class BackgroundTaskStore:
             for sess in list(self._records.values())
             if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
+
+    def note_opener(self, session_key: str, *, owner: bool) -> None:
+        """A person's message opens a turn on *session_key*, or enters its running one.
+
+        Anyone but the owner (*owner* False) marks it: a job that turn starts is not the
+        owner's. The owner's message ends the mark only once no job is left whose turn is
+        still to come, since the jobs from then on are the owner's. As a dashboard chat's
+        ``end_outside_mark``. In memory: no job outlives the engine that runs it.
+        """
+        for sess in list(self._records.values()):
+            if sess.session_key != session_key:
+                continue
+            if not owner:
+                sess.owner_opened = False
+            elif not (sess.running() or _holds_wake(sess)):
+                sess.owner_opened = True
+
+    def owner_opened(self, session_id: str) -> bool:
+        """Whether every job that may still run on *session_id* is the owner's own turns'."""
+        sess = self._records.get(session_id)
+        return sess is not None and sess.owner_opened
 
     def holds_job_wake(self, session_id: str, frame: object) -> bool:
         """Whether *frame* is a job's wake :meth:`is_job_wake` has not taken yet."""

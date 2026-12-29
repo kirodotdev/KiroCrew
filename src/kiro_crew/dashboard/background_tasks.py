@@ -1108,7 +1108,7 @@ def end_outside_mark(state: Any, slot: Any, message: str) -> None:
 
 def wake_has_no_asker(slot: Any) -> bool:
     """Whether a job's wake turn in *slot* is answered by nobody: a Bot's chat, or a
-    native Slack thread's session read here (its wake's asks are refused in Slack too,
+    native Slack thread's session read here (its wake shows no card in Slack either,
     ``slack.wake_turns``). Unreadable reads as nobody. Never raises."""
     if is_bot_slot(slot):
         return True

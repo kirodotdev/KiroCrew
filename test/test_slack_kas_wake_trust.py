@@ -1,0 +1,180 @@
+"""What a native Slack thread's job-end turn takes: the thread's Trust, YOLO and hook verdicts.
+
+The native Slack rows of the Trust and YOLO table (``test_trust_yolo_rule_table.py``):
+the turn Kiro Agent starts when a background job ends runs its tools as the owner's own
+message in the thread does and shows no card, while a job left from a turn someone else
+opened keeps its refusals (``slack.wake_turns.follows_thread_settings``).
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+import test_slack_midturn_steer as steer
+from slack_events_coverage_helpers import _isolated_home_fixture  # noqa: F401
+from slack_events_coverage_helpers import _mock_sel_fixture  # noqa: F401
+from slack_handler_helpers import _clean_approval_state  # noqa: F401
+from test_slack_kas_wake_turns import (  # noqa: F401 - fixtures
+    _KEY,
+    _SID,
+    _Provider,
+    _thread_text,
+    _typed_turn_ran_it_unbound,
+    wake,
+)
+
+from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.providers.base import LLMEvent
+from kiro_crew.slack import channel_yolo, handler, turn_requester, wake_turns
+
+_OWNER, _SHARED, _BOT = "UOWNER", "USHARED", "UBOTFRIEND"
+
+
+@pytest.fixture
+def thread(wake, monkeypatch):  # noqa: F811 - the fixture
+    """A thread whose KAS session is bound, with a shared user and a mode to set."""
+    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
+    monkeypatch.setattr(handler, "is_shared_listed", lambda user: user == _SHARED)
+    monkeypatch.setattr(turn_requester, "_shared_sessions", set())
+    monkeypatch.setattr(turn_requester, "_write_if_due", lambda: None)
+    modes = {"trust": False, "yolo": False}
+    monkeypatch.setattr(handler, "is_session_trusted", lambda key: modes["trust"])
+    monkeypatch.setattr(handler, "is_yolo_mode", lambda: modes["yolo"])
+    monkeypatch.setattr(channel_yolo, "live", lambda channel: False)
+    wake.modes = modes
+    return wake
+
+
+def _ask(title: str = "rm -rf build", request_id: str = "req-1") -> LLMEvent:
+    return LLMEvent(kind="permission_request", title=title, request_id=request_id)
+
+
+def _start(thread: Any, *asks: LLMEvent, **over: Any) -> _Provider:
+    provider = _Provider([*asks, LLMEvent(kind="text_chunk", text="Next step.")])
+    thread.start(provider, **over)
+    return provider
+
+
+def _job(status: str, job: str = "job-1") -> None:
+    bt.STORE.upsert(_SID, bt.BACKEND_KAS, job, status=status)
+
+
+def _cards(slack: Any) -> list[Any]:
+    return [a for a in slack.actions if a[0] == "blocks" and "Approve" in str(a[1])]
+
+
+@pytest.mark.parametrize("mode", ["trust", "yolo"])
+@pytest.mark.asyncio
+async def test_an_owners_job_end_takes_the_threads_trust_and_yolo(thread, mode):
+    provider = _start(thread, _ask())
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    thread.modes[mode] = True
+    await thread.fire()
+    assert provider.approved == ["req-1"] and provider.rejected == []
+    assert _cards(thread.slack) == []
+    assert "Kiro Crew denied" not in _thread_text(thread.slack)
+
+
+@pytest.mark.asyncio
+async def test_on_normal_a_call_that_needs_a_card_is_declined_with_no_card_and_said(thread):
+    text = LLMEvent(kind="text_chunk", text="The job ended. ")
+    provider = _start(thread, text, _ask())
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    await thread.fire()
+    assert provider.rejected == ["req-1"] and provider.approved == []
+    assert _cards(thread.slack) == [] and not handler._pending_approvals
+    # The line reaches the thread also when the answer was streamed before it.
+    assert "no message in this thread started this turn" in _thread_text(thread.slack)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "approved"), [(handler.TOOL_AUTO_APPROVE, True), (handler.TOOL_DENY, False)]
+)
+@pytest.mark.asyncio
+async def test_the_hook_verdict_answers_as_on_a_typed_turn(thread, monkeypatch, verdict, approved):
+    from kiro_crew.hooks import ToolHookResult
+
+    async def _clean(event):
+        return None
+
+    monkeypatch.setattr(handler.name_grant, "refusal_for_event", _clean)
+    hooks = MagicMock()
+    hooks.on_tool_call.return_value = ToolHookResult(action=verdict, reason="a rule")
+    builder = SimpleNamespace(hooks=hooks)
+    provider = _start(thread, _ask("Read file"), context_builder=builder)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    thread.modes["trust"] = not approved  # a denied call is refused under Trust too
+    await thread.fire()
+    assert bool(provider.approved) is approved and bool(provider.rejected) is not approved
+
+
+@pytest.mark.parametrize("sender", [_SHARED, _BOT, ""])
+@pytest.mark.asyncio
+async def test_a_job_someone_else_started_takes_neither_mode(thread, sender):
+    provider = _start(thread, _ask())
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    turn_requester.note_slack_turn(_KEY, sender)
+    thread.modes.update(trust=True, yolo=True)
+    await thread.fire()
+    assert provider.rejected == ["req-1"] and provider.approved == []
+
+
+@pytest.mark.asyncio
+async def test_the_owners_message_ends_it_only_once_no_job_is_left(thread, monkeypatch):
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _BOT)
+    _job("running")
+    turn_requester.note_slack_turn(_KEY, _OWNER)  # the other person's job still runs
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+    _job("completed")
+    turn_requester.note_slack_turn(_KEY, _OWNER)  # and now its end's turn may still come
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0.0)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    assert wake_turns.follows_thread_settings(provider, _KEY)
+    _job("running", "job-2")  # the owner's own
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    assert wake_turns.follows_thread_settings(provider, _KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_tab_or_a_mark_that_withholds_the_owners_grants_refuses(thread, monkeypatch):
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+    tab = SimpleNamespace(key="chat-1", linked_session_key=_KEY, _wake_card_wrote=False)
+    monkeypatch.setattr(
+        handler, "get_dashboard_state", lambda: SimpleNamespace(_slots={"chat-1": tab})
+    )
+    monkeypatch.setattr(dash_bt, "wake_withholds_grants", lambda slot: slot._wake_card_wrote)
+    assert wake_turns.follows_thread_settings(provider, _KEY)
+    tab._wake_card_wrote = True  # a Dashboard card's reply ran there
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+    tab._wake_card_wrote = False
+    turn_requester._shared_sessions.add(turn_requester.session_mark_key(_KEY))
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_cannot_be_read_takes_neither_mode(thread, monkeypatch):
+    provider = _start(thread)
+    turn_requester.note_slack_turn(_KEY, _OWNER)
+
+    def _broken(_provider):
+        raise RuntimeError("made up")
+
+    monkeypatch.setattr(bt, "provider_session", _broken)
+    assert not wake_turns.follows_thread_settings(provider, _KEY)
+
+
+@pytest.mark.parametrize("owner", [True, False])
+@pytest.mark.asyncio
+async def test_a_message_someone_else_steers_in_leaves_the_turns_jobs_nobodys(monkeypatch, owner):
+    noted: list[bool] = []
+    monkeypatch.setattr(bt.STORE, "note_opener", lambda key, *, owner: noted.append(owner))
+    monkeypatch.setattr(handler, "is_owner", lambda user: owner)
+    await steer._route(steer._busy_orch(steer._provider()), "also check the tests")
+    assert noted == ([] if owner else [False])
