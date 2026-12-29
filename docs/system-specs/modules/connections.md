@@ -181,7 +181,8 @@ cadence. Approval-URL ownership stays with the mint engine.
 Both are behind the owner gate (`require_owner_dashboard_request`): the GET's
 view carries the row `token` and the consent `oauth_url`, so a caller the POST
 refuses is refused the poll too, and a Shared Crew teammate passes both. Each
-refusal writes a `denied` audit row (`connections_mint_state`). The Connections
+refusal writes a `denied` audit row: `connections_mint` for the POST,
+`connections_mint_state` for the GET. The Connections
 page stops asking when the GET answers the gate's refusal, read from the body
 code alone. A 403 `owner_only` without `X-Auth-Required` stops that provider's
 read; a 401 `stale_session_reauth` stops them all. Every other failure keeps
@@ -199,9 +200,9 @@ the two-second poll. The page has no timer for a refused tab. It asks again:
 - after a 403, once for a provider whose sign-in waits again.
 
 Some changes send no such signal, so a provider the gate now lets this tab see
-shows no approval link until you reload the tab or press its Connect: the owner
-id changing while the tab is open, and a sign-in by a `?token=` link opened on a
-page that is not the dashboard.
+shows no approval link until you reload the tab (or, once that sign-in no longer
+waits, press its Connect): the owner id changing while the tab is open, and a
+sign-in by a `?token=` link opened on a page that is not the dashboard.
 
 The POST, like `POST /api/connections/test`, refuses a registry provider the
 gallery hides (`registry.is_visible`, the predicate behind `get_visible_providers`)
