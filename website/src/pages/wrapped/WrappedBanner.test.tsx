@@ -4,6 +4,7 @@ import '../../i18n/all'
 import { renderWithProviders } from '../../test/helpers'
 import { LAZY_ROUTE_CHUNK } from '../../test/lazyRouteChunk'
 import { LazyWrappedHost, WrappedBanner } from './WrappedBanner'
+import { wrappedQuery } from './wrappedData'
 
 // The story's chunk fails to load: the host never mounts.
 vi.mock('./WrappedHost', () => { throw new TypeError('Importing a module script failed.') })
@@ -20,6 +21,20 @@ vi.mock('../../api/client', async (orig) => {
       }),
     },
   }
+})
+
+describe('the one-time banner and first run', () => {
+  beforeEach(() => { localStorage.clear() })
+
+  it('waits, unseen, while first run holds the page, then shows', async () => {
+    const page = renderWithProviders(<WrappedBanner held />)
+    expect(screen.queryByTestId('wrapped-open')).not.toBeInTheDocument()
+    // Held, it does not even ask for the totals.
+    expect(page.queryClient.getQueryState(wrappedQuery.queryKey)?.fetchStatus).toBe('idle')
+    expect(localStorage.getItem('kirocrew.wrapped.seen')).toBeNull()
+    page.rerender(<WrappedBanner />)
+    expect(await screen.findByTestId('wrapped-open')).toBeInTheDocument()
+  })
 })
 
 describe('Wrapped story that fails to load', () => {

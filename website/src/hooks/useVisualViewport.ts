@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { userPinchScale } from '../utils/viewportScale'
 
 /**
  * The VISUAL viewport -- the part of the window the user can actually see.
@@ -31,8 +32,8 @@ export interface VisualViewport {
  * margin keeps a scale that rounds a hair over 1 from counting as zoomed.
  */
 export function pinchZoomed(): boolean {
-  const scale = typeof window !== 'undefined' ? window.visualViewport?.scale : undefined
-  return typeof scale === 'number' && scale > 1.01
+  // Relative to Zoom Level's page scale on a touch browser, which is not a pinch.
+  return userPinchScale() > 1.01
 }
 
 const read = (): VisualViewport => {
