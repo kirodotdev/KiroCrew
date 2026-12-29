@@ -6735,7 +6735,19 @@ composition instead of saying no entry matches. The note decides nothing.
 `kas_spec_denies`, `platform/spec_denied_gate`) — a `toolsSettings.shell.deniedCommands`
 or write `deniedPaths` beside a grant does not keep that grant at the prompt
 when Crew can read every entry of the deny list itself
-(`allowed_commands.parse_deny`, `allowed_paths.parse`). `parse_deny` refuses an
+(`allowed_commands.parse_deny`, `allowed_paths.parse`) and the list is within its
+bound: 1,024 distinct `deniedCommands` entries (`kas_spec_denies._MAX_CHECKED_DENIES`,
+the `allowedCommands` bound), 64 `deniedPaths`. A longer list lifts nothing, so its
+grants keep the prompt; when a shorter `deniedCommands` list would lift its
+`allowedCommands`, the session-start notice names the list and its length as the
+reason (`kas_spec_denies.commands_held_by_bound`,
+`kas_unread_commands._denies_over_limit_notice`). The refusal row matches a list of
+64 entries or fewer as one group in written order, and a longer one in three groups,
+each on a match budget of its own (`spec_denied_gate.refusal_groups`): its first 64
+entries, its first 64 entries the row refuses on its own when KAS misses one
+(`spec_denied_gate.refusable_deny`), and the rest. So a long list never leaves an
+entry a 64-entry list refused less budget than that list gave it.
+`parse_deny` refuses an
 entry holding `\<`, `\>` or `\b{`, or a top-level alternation
 (`Pattern.top_level_alternates`: Rust reads `\Aa|b\z` as "starts with a or ends
 with b"; a `|` inside a group, `(a|b) .*`, reads alike in both and is read, and

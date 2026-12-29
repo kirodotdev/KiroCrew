@@ -188,6 +188,9 @@ from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
 from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
+from kiro_crew.acp.kas_spec_denies import (
+    commands_held_by_bound,
+)
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
 from kiro_crew.acp.kas_spec_denies import (
     denied_command_items,
@@ -205,7 +208,11 @@ from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
     _KAS_DISCARDED_ENTRY_KEYS,
 )
 from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions as _disabled_tool_exclusions
-from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_over_limit_items
+from kiro_crew.acp.kas_unread_commands import (
+    DENIES_OVER_LIMIT_HEAD,
+    name_unreadable_entries,
+    trusted_over_limit_items,
+)
 from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
@@ -408,6 +415,12 @@ def spec_keys_without_carrier(
             if isinstance(tools_settings.get(key), dict)
             and tools_settings[key].get("allowedCommands")
         )
+        # A deny list too long for the gate to check is named when it is why.
+        held = commands_held_by_bound(spec)
+        if held:
+            lost.append(
+                f"toolsSettings.{as_authored(raw, held[0])}{DENIES_OVER_LIMIT_HEAD}: {held[1]}"
+            )
     for tool, keys, answered in (
         ("fs_write", ("fs_write", "write"), crew_answered_paths),
         ("fs_read", ("fs_read", "read"), crew_answered_read_paths),

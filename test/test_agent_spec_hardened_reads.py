@@ -1401,6 +1401,8 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # factory; it reads the snapshot so a warm call re-parses nothing, and keeps
     # the label its per-file hardened read carried.
     "kiro_crew/config/loader_config.py": [("load_config", "unknown")],
+    # Which agents can answer as ``json_schema``: a refused spec withholds nothing.
+    "kiro_crew/dashboard/crew_api_result_agents.py": [("crew_api_capabilities", "dashboard")],
     "kiro_crew/dashboard/handlers/_shared_skill_listing.py": [
         ("skills_loaded_by_agents", "dashboard")
     ],
