@@ -1,7 +1,13 @@
 # Strands captures: how each drive is rebuilt
 
-The drives are not in the repo. Each `_meta.note` says what its drive did; this page
-holds what a re-take has to know beyond that.
+The eight scripted-model drives are in the repo: `scripts/capture_strands_frames.py`
+(the six stdio drives, `cancel-*` and `mcp-relaunch-*`) and
+`scripts/capture_strands_recorder_frames.py` (the two in-product recorder drives). Each
+writes to `build/strands-captures/`; review a capture and move it in by hand. The
+Bedrock drives (`cancel-midturn`, `mcp-stdio-mount`, `permission-deny-allow`,
+`session-load`, `user-project-tools`) need a sign-in and are not in the repo. Each
+`_meta.note` says what its drive did; this page holds what a re-take has to know beyond
+that.
 
 ## Common to every drive
 
@@ -21,6 +27,13 @@ holds what a re-take has to know beyond that.
   `STRANDS_CLI_SKILL_DISCOVERY=off`.
 - A stdio MCP server for a drive: the lane's environment has `mcp` 2.x, where
   `FastMCP` is `mcp.server.mcpserver.MCPServer`.
+- The harness adds to each turn: the user message carries a `<system-reminder>` text
+  block after the prompt, and after a turn its memory calls the model again with
+  "Extract facts from the following transcript". A scripted model has to take the
+  prompt from the text before the reminder, and answer the memory call (it answers `[]`).
+- A drive hook (an interrupt before a tool) goes on with `agent.hooks.add_hook(...)`
+  after `create_harness`; its `plugins` option takes `Plugin` objects, not hook
+  providers.
 
 ## Drives through Crew's gate module
 
@@ -52,3 +65,14 @@ The CLI's project-mode files (`cli/acp-python.js`, `cli/acp.js`, `cli/acp-events
 strands-harness 0.7.0's defaults: a project built with `builtin_tools=[]` is also offered
 `manage_background_task` and `search_memory` (0.6.0 offered `retrieve_context` and
 `skills`), which the relaunch captures' tool lists show.
+
+## What 0.7.1 changed in these files
+
+The CLI's ACP and project-mode files are byte-identical between 0.7.0 and 0.7.1, and
+strands-harness 0.8.0 offers the same tools as 0.7.0. The six stdio captures re-taken on
+0.7.1 carry the same frames as on 0.7.0 but for `agentInfo.version`.
+
+In `side-read-only-live.jsonl` the harness's `read` result changed: 0.8.0 no longer adds
+an empty numbered line after a file's last line (`"     1\tkumquat-6"`, was
+`"     1\tkumquat-6\n     2\t"`). `saved-spec-projection-live.jsonl` changed only in
+`agentInfo.version`.
