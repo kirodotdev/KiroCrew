@@ -6494,6 +6494,14 @@ so absence clears it.
   in `session_run_queued`'s running path, goes out to every tab as a
   `queue_reorder` frame (`announce_queue_order`) before the stop waits on the
   turn, so a reorder arrow pressed afterwards PUTs the promoted order.
+  A Run now on a running parent is no Stop of an engine retry that waits in the queue
+  (`ReplayFamily.ENGINE_RETRY`: the retry of a turn whose engine died, or one behind a
+  background job's turn). It moves the slot's and the session's Stop counts, so both doors
+  claim through `_claim_run_now`, which moves the waiting records along
+  (`RecoveryReplays.let_run_now_pass`), and `_interrupt_claimed_turn` does the same for the
+  session's count before it sends the stop (`expect_run_now_stop`), because the ended turn
+  can drain the queue while that is still awaited. A Stop before or after the Run now still
+  cancels the retry, and every other replay is cancelled by a Run now as by a Stop.
   This explicit action bypasses only the background-subagent user-message hold;
   an active stage, a stop in progress, or a relay archive still refuses it.
   Attached subagents keep running, and their later completion injections use the

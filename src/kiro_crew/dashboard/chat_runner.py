@@ -169,6 +169,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
     _close_event_stream,
+    _keep_retry_past_pause,
     _note_kas_wake,
     _send_owed_agent_cancel,
     agent_origin_meta,
