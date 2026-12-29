@@ -1159,18 +1159,13 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
-    # Before the pool join: a debounced checkpoint write the test armed sits on the
-    # ``mc-maint`` pool for CHECKPOINT_DEBOUNCE_SECS, so the join would wait out that
-    # debounce in every test that appends a crew-log entry. Cancelled, it returns at once;
-    # the call below the fold stop still cancels one armed after this.
-    _cancel_session_tree_checkpoints()
     # After the loop join: its cancels are what let go of shielded pool work.
+    _cancel_session_tree_checkpoints()  # else the join waits out each armed 1 s debounce
     _join_shared_pool_work()
-    # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
-    # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
-    # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
-    # fresh daemon nothing holds a handle to. Stopping the worker once its producers are
-    # quiescent is what makes the stop final.
+    # LAST, and the order is load-bearing: everything above cancels tasks, joins executor jobs and
+    # drains the crew-log writer, and the ``finally`` blocks that run as they unwind APPEND -- which
+    # reaches ``note_commit``, and an enqueue after a stop starts a fresh daemon nothing holds a
+    # handle to. Stopping the worker once its producers are quiescent is what makes the stop final.
     wedged_eager_fold = _retire_crew_log_eager_fold()
     # After the fold worker is stopped: it is the fold that arms these, so a write armed
     # by its last entries is cancelled here rather than re-armed after the cancel.
