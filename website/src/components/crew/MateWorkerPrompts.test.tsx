@@ -70,7 +70,7 @@ describe("a crewmate's chat: its sessions' tool approvals", () => {
   })
 
   it("shows only this mate's session, worded for a session, and decides through the mate root", async () => {
-    api.crewWorkers.mockResolvedValue({ root: MATE, root_kind: 'mate', workers: [{ key: 'm1', summary: 'Check the alarms' }] })
+    api.crewWorkers.mockResolvedValue({ root: MATE, root_kind: 'mate', workers: [{ key: 'm1', task: 'Check the alarms' }] })
     api.crewWorkerApprove.mockResolvedValue({ ok: true })
     await mount(<MateApprovalCards root={MATE} />, SLOTS)
     const card = screen.getByTestId('crew-approval-card')

@@ -1685,6 +1685,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _CHILD_STOP_GRACE_SECS,
+        _CHILD_STOP_POLL_SECS,
         _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
         _MAX_TAIL_READ,
@@ -1699,6 +1701,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _read_so_far,
         _read_what_it_holds,
         _resolve_safe_pgid,
+        end_children,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
@@ -1719,6 +1722,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

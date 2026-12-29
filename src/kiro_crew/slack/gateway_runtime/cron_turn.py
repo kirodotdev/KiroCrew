@@ -541,6 +541,7 @@ async def _cron_run_single(
         _prompt_dispatched = True
         # This run's session reads the turns its jobs start once its turn ends.
         _jobs_on = _jobs_settle.track(session_key, client)
+        _jobs_note = ""  # what became of the run's jobs, when it ended before them
 
         # Read from the scheduler's current record of the job, so a switch off Trust
         # asks at the next call, here and in what this run starts.
@@ -728,13 +729,14 @@ async def _cron_run_single(
                     )
             except asyncio.TimeoutError:
                 logger.warning("Cron '%s': a wake turn's Stop hook ran out of time", job.name)
+            _jobs_note = _jobs_stopped
             result_text = "\n\n".join(
-                part for part in (result_text, *_wake_texts, *_failed_wake, _jobs_stopped) if part
+                part for part in (result_text, *_wake_texts, *_failed_wake) if part
             )
         elif _jobs_on:
             # Nothing to wait for; a job whose engine stopped is still named, and the
             # run, its outcome unknown, did not finish (a failure already known stays).
-            _lost = _jobs_settle.lost_note(session_key, client)
+            _lost = _jobs_note = _jobs_settle.lost_note(session_key, client)
             if _lost and stop_reason_landed(_turn_stop["reason"]):
                 # The prompt itself landed: its Stop hook fires for its reply, and it
                 # keeps what it received inline.
@@ -742,7 +744,6 @@ async def _cron_run_single(
                 await _hook_turn.stop(result_text)
                 _stop_hook_fired = True
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
-            result_text = "\n\n".join(p for p in (result_text, _lost) if p)
         _turn_returned = True
 
         # The prompt reached the model and the turn completed, so the
@@ -754,7 +755,11 @@ async def _cron_run_single(
         _stopped_early = _cron_stopped_early(
             _turn_stop["reason"],
             teardown=self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else "",
+            jobs_note=_jobs_note,
         )
+        if _jobs_note and _jobs_note not in _stopped_early:
+            # The run's reason is another one, so its result says this at its end.
+            result_text = "\n\n".join(p for p in (result_text, _jobs_note) if p)
         if _turn_landed:
             # This turn's release confirms what it received inline; a turn the
             # deadline, a stop or a reap ends first never gets here.
@@ -768,7 +773,8 @@ async def _cron_run_single(
         # swaps the placeholder for its count-free twin only when the
         # placeholder was substituted here, never over model prose.
         _empty_reply = not result_text
-        if _empty_reply:
+        if _empty_reply and not _jobs_note:
+            # A run cut before its jobs did not complete: its reason below is the result.
             result_text = _gate.empty_reply_placeholder()
 
         if _model_downgraded:
@@ -784,7 +790,7 @@ async def _cron_run_single(
         # one that did not.
         result_text = _annotate_partial_block(result_text, _gate)
         if _stopped_early:
-            result_text = f"{_stopped_early}\n\n{result_text}"
+            result_text = f"{_stopped_early}\n\n{result_text}".rstrip()
         # The spec notices for this run's session, as a dashboard chat says them.
         # The same notices lead every run, so the dedup key is taken without them.
         # The MCP warning prints only when its set changes, so the key carries
