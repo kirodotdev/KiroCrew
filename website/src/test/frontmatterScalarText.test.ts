@@ -109,17 +109,24 @@ describe('frontmatter scalars read as written', () => {
     expect(tags.items!.map((i) => i.text)).toEqual(['1', '1.0', '0x1F', 'true'])
   })
 
-  it('keeps item positions with a written null item and drops an empty one, as the reader does', () => {
-    const raw = doc(['owner: beta', 'tags:', '  - alpha', '  - null', '  - ', '  - beta'])
+  it('keeps item positions with a written null item', () => {
+    const raw = doc(['owner: beta', 'tags:', '  - alpha', '  - null', '  - beta'])
     const tags = splitFrontmatter(raw).entries.find((e) => e.key === 'tags')!
     expect(parseFrontmatter(raw).meta.tags).toBe('alpha, null, beta')
     expect(tags.value).toBe('alpha, null, beta')
-    // `beta` the item is on line 7, not `owner: beta` on line 2.
+    // `beta` the item is on line 6, not `owner: beta` on line 2.
     expect(tags.items).toEqual([
       { text: 'alpha', sourcepos: '4:5-4:10' },
       { text: 'null', sourcepos: '5:5-5:9' },
-      { text: 'beta', sourcepos: '7:5-7:9' },
+      { text: 'beta', sourcepos: '6:5-6:9' },
     ])
+  })
+
+  it('leaves the block unsplit when a list holds an empty item the strip would drop', () => {
+    const raw = doc(['owner: beta', 'tags:', '  - alpha', '  - null', '  - ', '  - beta'])
+    const r = splitFrontmatter(raw)
+    expect(r.hasFrontmatter).toBe(false)
+    expect(r.body).toBe(raw)
   })
 
   it('shows a written null as written and a missing value as empty, in both strips', () => {

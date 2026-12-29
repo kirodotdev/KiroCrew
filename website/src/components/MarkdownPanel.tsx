@@ -20,7 +20,7 @@ import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
 import { indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
-import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
+import { ContentRenderer, MD_EXTS, extOf, langFor, rendersMarkdownPreview, wrapCode } from './ContentRenderer'
 import { STRIP_SELECTOR, frontmatterAnchor, frontmatterLayout, frontmatterLocator } from './markdownPanelFrontmatterAnchor'
 import { downloadFileName } from '../utils/fileReadUrl'
 import { commentsSaveFailed, dropDeliveredComments, forgetCommentsSaveFailure, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
@@ -436,6 +436,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const ext = extOf(filePath)
   const fileType = detectFileType(filePath)
   const isMarkdown = MD_EXTS.has(ext)
+  const markdownPreview = isMarkdown && rendersMarkdownPreview(filePath, !!placeholder)
   const isRichType = RICH_FILE_TYPES.includes(fileType)
   const canEditRich = TEXT_EDITABLE_RICH_TYPES.has(fileType) && !readOnly
   // The editor is on screen: a code or markdown buffer in source mode, or a
@@ -488,7 +489,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const lang = langFor(ext)
   const displayContent = isMarkdown ? content : wrapCode(content, ext)
   // The leading frontmatter block's size, for placing comments around the strip.
-  const layout = useMemo(() => frontmatterLayout(isMarkdown ? displayContent : ''), [isMarkdown, displayContent])
+  const layout = useMemo(() => frontmatterLayout(markdownPreview ? displayContent : ''), [markdownPreview, displayContent])
 
   const {
     diskReadAbortRef, readFromDisk, setMissingOnDisk, partialCopy, partialCopyRef, bufferIsLastCopy,
@@ -681,7 +682,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           } catch { /* leave both undefined */ }
           // Which part of the preview the reader selected in, and in the strip
           // which field, kept with the comment so its restore finds it there.
-          const fm = isMarkdown ? frontmatterAnchor(root, range, startOffset, renderedQuote ?? anchor, layout) : {}
+          const fm = markdownPreview ? frontmatterAnchor(root, range, startOffset, renderedQuote ?? anchor, layout) : {}
           return { anchor, rect, range: range.cloneRange(), line: coords?.line, column: coords?.column, startOffset, renderedQuote, ...fm }
         }
       }
@@ -692,7 +693,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       return { anchor: fallbackText, rect: new DOMRect(0, 0, 0, 0), range: undefined, line: coords?.line, column: coords?.column }
     }
     return undefined
-  }, [content, displayContent, isMarkdown, layout])
+  }, [content, displayContent, isMarkdown, markdownPreview, layout])
 
   // Where an in-progress comment lives between teardowns the toolbar cannot
   // guard (a chat-slot switch replaces the side panel wholesale). Per file,
@@ -1636,7 +1637,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             )}
             {viewBuilt && previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {viewBuilt && isMarkdown && !editing && <MarkdownOutlineRail containerRef={sidePanelScrollRef} />}
         </div>}
@@ -1736,7 +1737,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} pagedPath={pagedDiffPath} pagedView={pagedDiffView} gatewayPath={gatewayPairPath} />}
             {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} placeholder={placeholder} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
-              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
+              previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} frontmatterStrip={markdownPreview} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
           {isMarkdown && !editing && <MarkdownOutlineRail containerRef={fullscreenBodyRef} />}
         </div>

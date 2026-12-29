@@ -29,13 +29,17 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 export const MD_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', ''])
 
-/** A `.txt` file opens in the preview, but its author never wrote markdown:
- *  each line of the file is a line, a blank line stays blank, and a line that
- *  starts with `#` or `-` is text, not a heading or a list item. So its preview
- *  shows the text as written instead of parsing it, each line stamped with its
- *  `data-sourcepos` so comments and Edit land on the line the reader was on. */
-function isPlainText(filePath: string | undefined): boolean {
-  return !!filePath && extOf(filePath) === '.txt'
+/** Whether the preview renders markdown. False only for a `.txt` file, which
+ *  opens in the preview but whose author never wrote markdown: each line of the
+ *  file is a line, a blank line stays blank, and a line that starts with `#` or
+ *  `-` is text, not a heading or a list item. So its preview shows the text as
+ *  written instead of parsing it, each line stamped with its `data-sourcepos`
+ *  so comments and Edit land on the line the reader was on. It has no
+ *  frontmatter strip either, so the strip, its layout and its comment anchors
+ *  all follow this one check. A missing-file placeholder is host-authored
+ *  markdown, including for `.txt`. */
+export function rendersMarkdownPreview(filePath: string | undefined, placeholder = false): boolean {
+  return placeholder || !filePath || extOf(filePath) !== '.txt'
 }
 
 export function extOf(fp: string): string {
@@ -243,7 +247,7 @@ export const ContentRenderer = memo(function ContentRenderer({
         // other. Collapsing hides the rows without unmounting them (FrontmatterCard),
         // which keeps every stored offset stable.
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
-          {!placeholder && isPlainText(filePath) ? (
+          {!rendersMarkdownPreview(filePath, placeholder) ? (
             // `unicode-bidi: plaintext`: each line picks its own direction, so a
             // right-to-left line keeps its punctuation at its end.
             <div data-testid="plain-text-preview" className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]">

@@ -176,6 +176,33 @@ describe('MarkdownPanel: the frontmatter strip in fullscreen', () => {
 })
 
 describe('MarkdownPanel: a comment stays on the line it was made on', () => {
+  it('keeps a plain-text comment visible after frontmatter-looking separators are removed', async () => {
+    const before = '---\nStatus: ready\n---\nnotes\n'
+    const after = 'Status: ready\nnotes\n'
+    const props = {
+      embedded: true,
+      filePath: '/tmp/status.txt',
+      onContentChange: vi.fn(),
+      onSave: vi.fn(async () => {}),
+      onClose: vi.fn(),
+      onSubmitComments: vi.fn(),
+      initialDiffMode: false,
+    }
+    const { rerender } = render(<MarkdownPanel {...props} content={before} />, { wrapper })
+    const plain = await screen.findByTestId('plain-text-preview')
+    select(textNodeWith(plain, 'Status: ready'), 'Status: ready')
+    await addComment('on status')
+    const saved = JSON.parse(localStorage.getItem('mc-comment-drafts') || '{}')['/tmp/status.txt'][0]
+    expect(saved).not.toHaveProperty('inFrontmatter')
+
+    rerender(<MarkdownPanel {...props} content={after} />)
+    await waitFor(() => {
+      const painted = registeredRanges('mc-comment')
+      expect(painted).toHaveLength(1)
+      expect(painted[0].startContainer.textContent).toContain('Status: ready')
+    })
+  })
+
   it('restores a saved heading comment on the heading, not on a strip value with the same words', async () => {
     // Saved before the strip existed: offset 0 is nearer the strip's `Hello`,
     // but its line (5) is a body line, so it stays on the heading.

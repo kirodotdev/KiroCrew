@@ -122,13 +122,14 @@ const NO_FRONTMATTER: FrontmatterSplit = { entries: [], body: '', hasFrontmatter
 /** A top-level pair of the block's map, as the `yaml` parser gives it. */
 type TopPair = { key: unknown; value: unknown }
 
-/** Whether a top-level value is a list holding an item `parseFrontmatter`
- *  cannot show: one that is not a plain value, or an explicit empty string (`""`),
- *  which the shared reader drops, so the strip would show a shorter list than the
- *  file holds. (A bare `-` is a null with nothing written, dropped on purpose.)
+/** Whether a top-level value is a list the strip cannot show without
+ *  losing information: an empty list, an item that is not a plain value, or an
+ *  item with no display text (an explicit empty string or bare `-`). The shared
+ *  reader drops such items, so the strip would show a shorter list than the file
+ *  holds, or make an empty list indistinguishable from a missing value.
  *  This only checks shape; values still come from the shared reader. */
 function hasUnshownValue(block: string, pairs: TopPair[]): boolean {
-  return pairs.some((pair) => isSeq(pair.value) && pair.value.items.some((item) => !isScalar(item) || (item.value === '' && scalarDisplayText(item, block) === '')))
+  return pairs.some((pair) => isSeq(pair.value) && (pair.value.items.length === 0 || pair.value.items.some((item) => !isScalar(item) || scalarDisplayText(item, block) === '')))
 }
 
 /** Where each line of the last block asked about starts, so a position costs a

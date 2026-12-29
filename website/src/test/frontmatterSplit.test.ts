@@ -74,12 +74,24 @@ describe('splitFrontmatter', () => {
     }
   })
 
+  it('leaves the document unchanged when a list is empty or holds an item with no display text', () => {
+    for (const raw of [
+      '---\ntags: []\n---\n# Body',
+      '---\ntags:\n  - alpha\n  -\n  - beta\n---\n# Body',
+      '---\ntags:\n  - alpha\n  - ""\n  - beta\n---\n# Body',
+    ]) {
+      const r = splitFrontmatter(raw)
+      expect(r.hasFrontmatter).toBe(false)
+      expect(r.body).toBe(raw)
+      expect(r.entries).toEqual([])
+    }
+  })
+
   it('still strips a block whose lists hold only plain values', () => {
-    const r = splitFrontmatter('---\ntags: [a, b]\nempty: []\n---\n# Body')
+    const r = splitFrontmatter('---\ntags: [a, b]\n---\n# Body')
     expect(r.hasFrontmatter).toBe(true)
     expect(r.entries).toEqual([
       { key: 'tags', value: 'a, b', keySourcepos: '2:1-2:5', sourcepos: '2:7-2:13', items: [{ text: 'a', sourcepos: '2:8-2:9' }, { text: 'b', sourcepos: '2:11-2:12' }] },
-      { key: 'empty', value: '', keySourcepos: '3:1-3:6' },
     ])
   })
 
