@@ -244,10 +244,16 @@ async def _stop_inside_the_write(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replace_stopped", [False, True], ids=["new_watch", "replaces_stopped"])
 async def test_a_stop_inside_the_write_still_activates_and_commits_the_grant(
-    replace_stopped: bool,
+    monkeypatch: pytest.MonkeyPatch, replace_stopped: bool
 ) -> None:
     import asyncio
 
+    audits: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        autonudge_authz,
+        "sel",
+        lambda: SimpleNamespace(log_tool_invocation=lambda **kwargs: audits.append(kwargs)),
+    )
     svc = _HeldService()
     monitor, outcome = await _stop_inside_the_write(svc, replace_stopped=replace_stopped)
 
@@ -257,6 +263,61 @@ async def test_a_stop_inside_the_write_still_activates_and_commits_the_grant(
         loop_id, "chat-1", monitor.kind, monitor.target
     ), "the grant the write prepared was activated"
     assert autonudge_authz._DETACHED_ARMS == set()
+    success = [a for a in audits if a.get("outcome") == "success"]
+    assert [a["metadata"]["loop_id"] for a in success] == [loop_id], "the audit names the watch"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_the_write_until_its_grant_is_activated(
+    monkeypatch: pytest.MonkeyPatch, svc: AutoNudgeService
+) -> None:
+    import asyncio
+    import threading
+
+    from kiro_crew.testing.wait import await_until
+
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    activate = trust.activate_monitor_owner_credentials
+
+    def _held_activation(monitor_id: str) -> None:
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(timeout=60)
+        activate(monitor_id)
+
+    monkeypatch.setattr(trust, "activate_monitor_owner_credentials", _held_activation)
+    monitor = MonitorState(
+        kind="bitbucket_pull_request",
+        target="bitbucket.org/acme/widgets#10",
+        objective="review_ready",
+        created_ts=1_000.0,
+        budgets=MonitorBudgets(max_runtime_secs=600),
+        cadence_secs=60,
+    )
+    arm = asyncio.ensure_future(
+        autonudge_authz.authorize_and_add_nudge(
+            svc=svc,
+            state=_state(),
+            slot_key="chat-1",
+            message="watch",
+            monitor=monitor,
+            source="dashboard",
+            creation_surface=MonitorCreationSurface.DASHBOARD,
+            grant_owner_provider_credentials=True,
+        )
+    )
+    try:
+        await await_until(entered, what="the grant activation to start")
+        # The store write has committed; what shutdown drains must still hold the arm.
+        assert [f for f in svc._inflight_adds if not f.done()], "shutdown would wait for it"
+    finally:
+        release.set()
+    watch, error, status = await await_until(arm, what="the arm to finish")
+    assert (error, status) == (None, 200)
+    assert trust.is_monitor_owner_credentials_recorded(
+        watch.id, "chat-1", monitor.kind, monitor.target
+    )
+    assert not [f for f in svc._inflight_adds if not f.done()]
 
 
 @pytest.mark.asyncio

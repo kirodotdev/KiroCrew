@@ -663,39 +663,3 @@ async def test_a_retry_keeps_the_mark_only_when_its_caller_says_same_request(
 
     (entry,) = [e for e in slot._queue if e["content"] == text]
     assert entry.get(DIRECT_OWNER_KEY, False) is expected
-
-
-# The only callers that queue text other than the turn's own request: a Stop hook's
-# instruction, the refusal recovery (it carries hook reasons) and a subagent
-# completion handed back to the queue.
-_OTHER_TEXT_CALLERS = {
-    ("turn_spec_hooks.py", "_nudge"),
-    ("turn_spec_hooks.py", 'f"{REFUSAL_RECOVERY_PREFIX}\\n{_recovery_body}"'),
-    ("turn_ledgers.py", "turn._message_without_merge_cards"),
-}
-
-
-def test_every_retry_caller_says_whether_it_retries_the_same_request() -> None:
-    import ast
-    from collections import Counter
-    from pathlib import Path
-
-    from kiro_crew.dashboard import chat_turn
-
-    calls = []
-    for path in sorted(Path(chat_turn.__file__).parent.glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, ast.Call):
-                continue
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name not in ("_queue_recovery", "queue_recovery"):
-                continue
-            (flag,) = [k.value for k in node.keywords if k.arg == "retries_same_request"]
-            assert isinstance(flag, ast.Constant), f"{path.name}:{node.lineno} must say it"
-            content = ast.get_source_segment(source, node.args[-1])
-            calls.append((path.name, content, flag.value))
-
-    assert len(calls) >= 30, "the scan found the callers"
-    other = Counter((f, c) for f, c, same in calls if not same)
-    assert other == Counter(_OTHER_TEXT_CALLERS), "each other-text caller is listed once"

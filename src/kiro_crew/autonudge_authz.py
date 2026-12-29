@@ -1882,37 +1882,42 @@ async def authorize_and_add_nudge(
                 )
                 return None, f"monitor credential authorization unavailable — {restored}", 503
             svc.commit_monitor_replacement(loop.id)
+        try:
+            success_metadata = (
+                {"loop_id": loop.id, **_audit_metadata()}
+                if monitor is not None
+                else {
+                    "loop_id": loop.id,
+                    "idle_secs": loop.idle_secs,
+                    "max_cycles": loop.max_cycles,
+                    "caller": caller,
+                }
+            )
+            sel().log_tool_invocation(
+                session_key=slot_key,
+                source=source,
+                tool_name=audit_tool,
+                outcome="success",
+                metadata=success_metadata,
+            )
+        except Exception:  # noqa: BLE001 - armed loop already covered by ``invoked``
+            logger.warning(
+                "autonudge success audit failed (invoked event covers the arm)", exc_info=True
+            )
         return loop, None, 200
 
     write = asyncio.ensure_future(_write_and_activate())
+    # Gateway shutdown drains ``_inflight_adds``, so it waits for the grant's
+    # activation or rollback too, not only for the store write inside it. Only
+    # the real service has that drain; a stand-in without it skips this.
+    inflight = getattr(svc, "_inflight_adds", None)
+    if isinstance(inflight, set):
+        inflight.add(write)
+        write.add_done_callback(inflight.discard)
     try:
         loop, error, status = await asyncio.shield(write)
     except asyncio.CancelledError:
         _DETACHED_ARMS.add(write)
         write.add_done_callback(_settle_detached_arm)
         raise
-    if status != 200 or error is not None:
-        return loop, error, status
-    try:
-        success_metadata = (
-            {"loop_id": loop.id, **_audit_metadata()}
-            if monitor is not None
-            else {
-                "loop_id": loop.id,
-                "idle_secs": loop.idle_secs,
-                "max_cycles": loop.max_cycles,
-                "caller": caller,
-            }
-        )
-        sel().log_tool_invocation(
-            session_key=slot_key,
-            source=source,
-            tool_name=audit_tool,
-            outcome="success",
-            metadata=success_metadata,
-        )
-    except Exception:  # noqa: BLE001 - armed loop already covered by ``invoked``
-        logger.warning(
-            "autonudge success audit failed (invoked event covers the arm)", exc_info=True
-        )
-    return loop, None, 200
+    return loop, error, status

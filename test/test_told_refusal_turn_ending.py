@@ -97,6 +97,8 @@ async def _drive(
     preamble: str = "",
     on_ended: Callable[[DashboardState, _ChatSlot], None] | None = None,
     then: str = "",
+    direct: bool = False,
+    marks: list[bool] | None = None,
 ):
     """Run ``_PROMPT`` against a model whose call is blocked, then ends with *tail*.
 
@@ -107,6 +109,8 @@ async def _drive(
     ``then`` is a second message sent once the chat is idle. ``silent_unless_continued``
     has every turn blocked and silent, except that a runner's continuation is answered, and
     ``signed_out_at`` is the number of the prompt that finds the CLI signed out.
+    ``direct`` sends ``_PROMPT`` as the owner typing it here, and ``marks`` collects
+    each turn's direct-owner mark.
     Returns the slot and every prompt the model received, the recovery turns'
     included.
     """
@@ -130,6 +134,8 @@ async def _drive(
 
     async def _stream(message, *_args, **_kwargs):
         prompts.append(str(message))
+        if marks is not None:
+            marks.append(slot._turn_direct_owner_sent)
         assert len(prompts) < 20, "the turns keep each other going"
         # Only what still waits can be taken back, never the prompt that was sent.
         armed = {slot.replays.entry_id(f) for f in ENTRY_FAMILIES} - {""}
@@ -165,7 +171,15 @@ async def _drive(
 
     client.stream = _stream
     with _patch_stats():
-        await _run_chat(state, slot, _PROMPT, _directive_user_origin=True)
+        await _run_chat(
+            state,
+            slot,
+            _PROMPT,
+            _directive_user_origin=True,
+            **(
+                {"_directive_owner_origin": True, "_directive_direct_owner": True} if direct else {}
+            ),
+        )
         while slot.task and not slot.task.done():
             await slot.task
         if then:
@@ -237,6 +251,17 @@ async def test_an_unconfirmed_notice_still_takes_the_refusal_recovery_alone(tmp_
     assert len(prompts) == 2
     assert prompts[1].startswith(REFUSAL_RECOVERY_PREFIX)
     assert _empty_turn_cards(slot) == []
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_recovery_turn_is_never_the_owners_direct_send(tmp_path) -> None:
+    """The recovery carries hook reasons, not the owner's words, so a monitor directive
+    it leads to records no owner-credential grant."""
+    marks: list[bool] = []
+    _slot, prompts = await _drive(tmp_path, [], echo=False, direct=True, marks=marks)
+
+    assert prompts[1].startswith(REFUSAL_RECOVERY_PREFIX)
+    assert marks == [True, False]
 
 
 @pytest.mark.asyncio
