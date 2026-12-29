@@ -18,10 +18,9 @@ The service holds its bridges in ``AutoNudgeService._bridges``. Each routed writ
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from kiro_crew.autonudge_service.model import (
     CONSECUTIVE_FAILURE_REASON,
@@ -44,6 +43,8 @@ if TYPE_CHECKING:
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
+
+T = TypeVar("T")
 
 #: The stops the old engine announces as ``expired`` (``firing._timer``), which tells the
 #: owner the loop ran out.
@@ -79,7 +80,7 @@ class Bridge(Protocol):
 
     def start_failed(self, slot_key: str) -> None: ...
 
-    async def failed(self, loop_id: str) -> None: ...
+    async def failed(self, loop_id: str, *, spent_limit: bool = False) -> None: ...
 
     def landed(self, slot_key: str) -> None: ...
 
@@ -109,6 +110,15 @@ def admitted(svc: AutoNudgeService, admission: _MutationAdmission | None = None)
     """Whether a write may still start: the guard every service writer passes, so a bridge
     loop is not changed after shutdown closed admission either."""
     return svc._mutation_allowed(admission)
+
+
+async def drained(svc: AutoNudgeService, work: Awaitable[T]) -> T:
+    """Run a bridge loop's admitted *work* as one of *svc*'s public mutations: registered
+    where ``shutdown`` drains them, and done to its end when the caller is cancelled."""
+    task = asyncio.ensure_future(work)
+    svc._inflight_adds.add(task)
+    task.add_done_callback(svc._inflight_adds.discard)
+    return await asyncio.shield(task)
 
 
 def admit(svc: AutoNudgeService, admission: _MutationAdmission | None = None) -> None:
@@ -146,7 +156,9 @@ async def update(
         raise AutoNudgeStaleBaseline(loop_id)
     if patch.get("judge") is not None or str(patch.get("watch") or "").strip():
         raise ValueError("this loop takes no judge and no watch")
-    return await bridge.update(loop_id, patch)
+    # Taken again under the loop's own edit lock, so two editors of one read cannot both
+    # write.
+    return await bridge.update(loop_id, {**patch, "expect_fingerprint": expect_fingerprint})
 
 
 async def remove(
@@ -172,18 +184,31 @@ async def remove(
 # ── The quiet-time schedule's loops ──
 
 
-def join_loop_jobs(svc: AutoNudgeService, find: Callable[[], ChatWakes | None]) -> None:
+def join_loop_jobs(
+    svc: AutoNudgeService, find: Callable[[], ChatWakes | None], *, started: bool = False
+) -> None:
     """Have *svc* answer for the loop jobs of the gateway's schedule, which *find* returns
     (None until it starts), and hear their changes once it runs. Called when the service
-    is built and when the schedule starts, in either order; the second call only joins
-    the schedule that started."""
+    is built or *started* (its store loaded) and when the schedule starts, in any order.
+    Once both run, a chat that holds a loop in each is settled, once
+    (:meth:`ScheduleBridge.settle`)."""
     bridge = next((b for b in svc._bridges if isinstance(b, ScheduleBridge)), None)
     if bridge is None:
         bridge = ScheduleBridge(svc, find)
         svc._bridges.append(bridge)
+    bridge.loaded = bridge.loaded or started
     wakes = find()
-    if wakes is not None:
-        bridge.attach(wakes)
+    if wakes is None:
+        return
+    bridge.attach(wakes)
+    if bridge.loaded and not bridge.settling:
+        bridge.settling = True
+        try:
+            task = asyncio.ensure_future(bridge.settle())
+        except RuntimeError:
+            return
+        svc._inflight_adds.add(task)
+        task.add_done_callback(svc._inflight_adds.discard)
 
 
 class ScheduleBridge:
@@ -194,6 +219,33 @@ class ScheduleBridge:
         self._svc = svc
         self._find = find
         self._attached: ChatWakes | None = None
+        #: The service's store is loaded, and its settling at start has begun.
+        self.loaded = False
+        self.settling = False
+
+    async def settle(self) -> int:
+        """At start, a chat holding a loop of the service's own and a loop job keeps the one
+        armed last, and the other is removed with a ``replaced`` stop record: what an arm
+        that replaced it and stopped before its removal left. How many went."""
+        wakes, svc = self._find(), self._svc
+        if wakes is None:
+            return 0
+        gone = 0
+        for job in list(wakes.loops.jobs_of(None)):
+            view = _view(wakes, job)
+            own = svc._find_by_slot(view.slot_key)
+            if own is None:
+                continue
+            try:
+                if own.created_ts >= job.created_ts:
+                    await self.remove(view.id, "replaced")
+                else:
+                    await svc.remove(own.id, stop_reason="replaced")
+            except Exception:  # noqa: BLE001 - one chat's leftover must not stop the rest
+                logger.warning("AutoNudge: chat %s keeps two loops for now", view.slot_key)
+                continue
+            gone += 1
+        return gone
 
     def attach(self, wakes: ChatWakes) -> None:
         """Tell the service each change of *wakes*' loops, as its own loops' changes are
@@ -250,12 +302,15 @@ class ScheduleBridge:
             if name in patch
         }
         if edits:
-            await wakes.loops.edit(job.id, **edits)
+            token = patch.get("expect_fingerprint")
+            await wakes.loops.edit(job.id, **edits, expect_token=token)
         if patch.get("active") is False:
-            await wakes.loops.stop(job.id, patch.get("stopped_reason") or MANUAL_STOP_REASON)
+            reason = patch.get("stopped_reason") or MANUAL_STOP_REASON
+            # On until its reason is on disk; a write that fails raises with it still on.
+            await wakes.loops.stop(job.id, reason, saved_first=True)
         elif patch.get("active") is True and not job.enabled:
             # A finished loop (its stop file) or one with no reason is not resumed: the
-            # old engine's update answers it unchanged too.
+            # old engine's update answers it unchanged too. A write that fails raises.
             await wakes.loops.resume(job.id, fresh=patch.get("fresh_run") is True)
         return self.by_id(loop_id)
 
@@ -302,6 +357,9 @@ class ScheduleBridge:
             logger.debug("AutoNudge: no event loop for %s's loop job", slot_key)
             return
         wakes._keep(task)
+        # Drained by the service's shutdown as its own producers' writes are.
+        self._svc._inflight_adds.add(task)
+        task.add_done_callback(self._svc._inflight_adds.discard)
 
     def hold(self, slot_key: str) -> None:
         self._later(slot_key, lambda loops, job: loops.hold(job))
@@ -309,19 +367,13 @@ class ScheduleBridge:
     def start_failed(self, slot_key: str) -> None:
         self._later(slot_key, lambda loops, job: loops.start_failed(job))
 
-    async def failed(self, loop_id: str) -> None:
+    async def failed(self, loop_id: str, *, spent_limit: bool = False) -> None:
         found = self._job(loop_id)
         if found is not None:
-            await found[0].loops.turn_failed(found[1].id)
+            await found[0].loops.turn_failed(found[1].id, spent_limit=spent_limit)
 
     def landed(self, slot_key: str) -> None:
         self._later(slot_key, lambda loops, job: loops.turn_landed(job))
-
-
-def _goal_token(job: CronJob) -> str:
-    """What names the loop's text: it changes with the text, as ``new_goal_token`` does on
-    an edit, so an edit from a stale read is refused."""
-    return hashlib.sha256(f"{job.id}\0{job.message}".encode()).hexdigest()[:16]
 
 
 def _view(wakes: ChatWakes, job: CronJob) -> NudgeLoop:
@@ -348,10 +400,12 @@ def _view(wakes: ChatWakes, job: CronJob) -> NudgeLoop:
         max_cycles=row.max_cycles,
         cycle_count=loops.wakes(job.id),
         active=job.enabled,
-        last_fire_ts=end,
+        # When its last wake started its turn, as the old engine stamps its fire.
+        last_fire_ts=row.fired_at or end,
         created_ts=start,
         stop_sentinel_path=row.stop_file,
-        goal_token=_goal_token(job),
+        goal_token=loops.goal_token(job),
+        config_generation=row.generation,
         max_runtime_secs=row.max_runtime_secs,
         stopped_reason=row.stopped_reason,
         approval_stalled=row.held,

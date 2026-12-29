@@ -412,6 +412,7 @@ async def _add_unserialized(
         # persist=False: the offloaded write below persists the combined
         # removal+add atomically, avoiding a duplicate blocking save here.
         existing = self._find_by_slot(slot_key)
+        replaced_bridge: Any = None
         if existing is None:
             # A bridge loop holds the slot the same way: one loop per slot across stores.
             held = schedule_bridge.view_by_slot(self, slot_key)
@@ -422,9 +423,10 @@ async def _add_unserialized(
                     # A directive re-arm over the bridge loop's stop: the same evidence
                     # rule as below. It holds no default patrol, monitor or credentials.
                     _refuse_retained_stop(held, default_patrol=default_patrol)
-                bridge = schedule_bridge.by_slot(self, slot_key)
-                if bridge is not None:
-                    await bridge.remove(held.id, "replaced")
+                replaced = schedule_bridge.by_slot(self, slot_key)
+                # Left as it is until the new loop is on disk: a failed arm changes
+                # nothing of it (``schedule_bridge.join_loop_jobs`` settles a leftover).
+                replaced_bridge = (replaced, held) if replaced is not None else None
         restore_existing_provider_credentials = False
         detached_timer: Any = None
         # An agent's own create-only arm replaces the gateway's ACTIVE default
@@ -605,6 +607,15 @@ async def _add_unserialized(
         )
         if not finished:
             self._arm_from_deadline(loop)
+        if replaced_bridge is not None:
+            try:
+                await replaced_bridge[0].remove(replaced_bridge[1].id, "replaced")
+            except Exception:  # noqa: BLE001 - the arm is stored; its leftover goes at start
+                logger.warning(
+                    "AutoNudge: loop job %s stays until the next start (its removal failed)",
+                    replaced_bridge[1].id,
+                    exc_info=True,
+                )
         if existing is not None:
             # Committed: the displaced row is gone from the store, so its
             # self-arm entry is revoked now, not before the write.
@@ -667,14 +678,17 @@ async def update(
             "judge": judge,
             "watch": watch,
         }
-        return await schedule_bridge.update(
-            bridge,
-            loop_id,
-            {**{k: v for k, v in patch.items() if v is not None}, "fresh_run": fresh_run},
-            expected_generation=expected_generation,
-            expect_fingerprint=expect_fingerprint,
-            precondition=precondition,
-            on_absent=on_absent,
+        return await schedule_bridge.drained(
+            self,
+            schedule_bridge.update(
+                bridge,
+                loop_id,
+                {**{k: v for k, v in patch.items() if v is not None}, "fresh_run": fresh_run},
+                expected_generation=expected_generation,
+                expect_fingerprint=expect_fingerprint,
+                precondition=precondition,
+                on_absent=on_absent,
+            ),
         )
     admission = self._admit_mutation()
     # CANCELLATION SAFETY: same contract as add(). The mutate+persist runs
@@ -1471,13 +1485,16 @@ async def remove(
     bridge = schedule_bridge.by_id(self, loop_id)
     if bridge is not None:
         schedule_bridge.admit(self)
-        return await schedule_bridge.remove(
-            bridge,
-            loop_id,
-            stop_reason,
-            stop_detail,
-            precondition=precondition,
-            on_absent=on_absent,
+        return await schedule_bridge.drained(
+            self,
+            schedule_bridge.remove(
+                bridge,
+                loop_id,
+                stop_reason,
+                stop_detail,
+                precondition=precondition,
+                on_absent=on_absent,
+            ),
         )
     admission = self._admit_mutation()
     return await _run_admitted_transaction(
@@ -1537,7 +1554,9 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
     if bridge is not None:
         schedule_bridge.admit(self)
         view = bridge.by_slot(slot_key)
-        return await bridge.remove(view.id, "session_closed") if view is not None else None
+        if view is None:
+            return None
+        return await schedule_bridge.drained(self, bridge.remove(view.id, "session_closed"))
     lock = _maintenance_lock(self._base_dir)
     async with lock:
         _claim_mutation_lock(lock)
