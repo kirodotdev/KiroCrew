@@ -27,7 +27,7 @@ import pytest
 
 from kiro_crew.history import transcript_stem
 from kiro_crew.messaging import session_resume as core
-from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.messaging.link import ChannelLink, legacy_dashboard_mirror_key
 from kiro_crew.session_map import ConversationOwnershipConflict
 from kiro_crew.teams.cards import KIND_SESSION
 from kiro_crew.teams.client import TeamsInbound, TeamsSendError
@@ -221,6 +221,9 @@ class _Sessions:
 
     def clear_mirror_link(self, key, *, reason: str = "") -> bool:
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def is_mirror_paused(self, key, *, origin: bool = False) -> bool:
         return False

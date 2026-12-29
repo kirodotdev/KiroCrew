@@ -322,6 +322,13 @@ def clear_mirror_link(
     return self._session_map.clear_mirror_link(key, reason=reason)
 
 
+def clear_older_mirror_spelling(
+    self: SessionManager, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED
+) -> bool:
+    """Clear the mirror on *key*'s older ``dashboard:`` spelling, unless it is another chat's."""
+    return self._session_map.clear_older_mirror_spelling(key, reason=reason)
+
+
 def clear_mirror_link_if(
     self: SessionManager,
     key: str,

@@ -29,6 +29,7 @@ from kiro_crew.dashboard.channel_handoff import (
     REFUSED_UNSAVED_CLOSE,
     ResumedBusyOutcome,
 )
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.messaging.session_resume import RoutingDecision
 from kiro_crew.teams.client import TeamsInbound
 from kiro_crew.teams.commands import COMMAND_SPEC, build_help_text, parse_command
@@ -163,6 +164,9 @@ class _Sessions:
 
     def clear_mirror_link(self, key, *, reason="") -> bool:
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def is_mirror_paused(self, key, *, origin=False) -> bool:
         return False

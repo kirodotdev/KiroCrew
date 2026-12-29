@@ -1679,6 +1679,7 @@ class SessionMap:
     clear_mirror_row_if = _links.clear_mirror_row_if
     clear_mirror_links_at = _links.clear_mirror_links_at
     clear_mirror_link = _links.clear_mirror_link
+    clear_older_mirror_spelling = _links.clear_older_mirror_spelling
     clear_mirror_link_if = _links.clear_mirror_link_if
     replace_mirror_link_if = _links.replace_mirror_link_if
     clear_slack_link_if = _links.clear_slack_link_if

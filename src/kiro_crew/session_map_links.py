@@ -1099,6 +1099,23 @@ def clear_mirror_link(
     return False
 
 
+@_guarded
+def clear_older_mirror_spelling(
+    self: SessionMap, key: str, *, reason: str = UNBIND_REASON_UNSPECIFIED
+) -> bool:
+    """Clear the mirror stored under the older ``dashboard:`` spelling of *key*.
+
+    For the in-channel link and unlink, which retire that spelling. True iff one was
+    cleared. A row marked :data:`OWN_MIRROR_ONLY_FIELD` leaves it alone: it is another
+    chat's link.
+    """
+    canon = canonical_key(key)
+    entry = self._data.get(canon)
+    if entry and entry.get(OWN_MIRROR_ONLY_FIELD):
+        return False
+    return self.clear_mirror_link(legacy_dashboard_mirror_key(canon), reason=reason)
+
+
 # ── Compare-and-clear: the one way an unlink that NAMES a binding clears it ──
 # A route that reads the binding, compares it and then clears it performs two
 # steps, and a rebind landing between them -- another thread's `!sessions`

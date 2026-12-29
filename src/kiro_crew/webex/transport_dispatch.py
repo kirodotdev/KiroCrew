@@ -104,7 +104,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import (
+from kiro_crew.messaging.link import (  # noqa: F401  legacy_dashboard_mirror_key: base name
     CHAT_TYPE_DIRECT,
     CHAT_TYPE_FORUM,
     DM_SCOPE_PER_CHANNEL_PEER,
@@ -1274,9 +1274,7 @@ class WebexDispatcher:
                 # Drop any pre-unification row so a stale binding cannot outlive
                 # the rebind (reads prefer the channel key, but a leftover row
                 # would still answer a clear).
-                self.sessions.clear_mirror_link(
-                    legacy_dashboard_mirror_key(key), reason=UNBIND_REASON_ORIGIN_REBIND
-                )
+                self.sessions.clear_older_mirror_spelling(key, reason=UNBIND_REASON_ORIGIN_REBIND)
 
         await asyncio.to_thread(_rebind)
         await self._reply(

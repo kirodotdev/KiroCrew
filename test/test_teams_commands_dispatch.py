@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.safety_override import safety_override
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.client import TeamsInbound
@@ -116,6 +117,9 @@ class _Sessions:
 
     def clear_mirror_link(self, key, *, reason="") -> bool:
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(self, location, *, reason="", **kw):
         """Release every binding pointing at one location (the unlink path)."""

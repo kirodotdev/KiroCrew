@@ -134,6 +134,7 @@ def _with_real_mirror_store(state, tmp_path, monkeypatch) -> SessionMap:
         "set_mirror_link",
         "get_mirror_link",
         "clear_mirror_link",
+        "clear_older_mirror_spelling",
         "clear_mirror_links_at",
         "find_mirror_sessions",
         "mirror_accepts_inbound",

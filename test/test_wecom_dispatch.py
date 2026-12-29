@@ -14,6 +14,7 @@ from image_destination_helpers import md_image_dest
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.attachments import Attachment
 from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_REPLY_ZH
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.wecom.client import WeComInbound
 from kiro_crew.wecom.commands import ConversationState, parse_command
@@ -118,6 +119,9 @@ class FakeSessions:
         ``release_conversation_location`` counts the return value."""
         self.cleared_mirror.append(key)
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(self, location, *, reason="") -> list:
         """Sweep every binding pointing at *location* (none, in these tests)."""

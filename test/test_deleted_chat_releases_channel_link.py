@@ -36,6 +36,8 @@ from kiro_crew.messaging.link import (
     bind_origin_mirror,
     binding_token,
     legacy_dashboard_mirror_key,
+    rebind_conversation_location,
+    release_conversation_location,
 )
 from kiro_crew.session import FirstTurnState, SessionManager, _Session
 from kiro_crew.telegram.session_resume import TelegramSessionResume
@@ -864,6 +866,44 @@ async def test_a_dashboard_chat_linked_after_the_delete_keeps_its_link(env, dele
         assert bind_origin_mirror(links, key=CHANNEL_KEY, location=LINK)
         assert links.get_mirror_link(CHANNEL_KEY) == LINK
         assert links.get_mirror_link(survivor) == theirs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["open", "closed", "in use"])
+async def test_link_and_unlink_in_a_deleted_chats_conversation_keep_a_dashboard_chats_link(
+    env, state
+) -> None:
+    """Both commands retire the older spelling, unless it can only be another chat's."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    survivor, theirs = legacy_dashboard_mirror_key(CHANNEL_KEY), ChannelLink("telegram", "456")
+    env.sessions.set_mirror_link(survivor, theirs, accepts_inbound=True)
+    if state != "in use":
+        async with TestClient(TestServer(env.app)) as client:
+            if state == "closed":
+                await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+            await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
+
+    def unlink() -> str:
+        return release_conversation_location(
+            env.sessions, key=CHANNEL_KEY, location=LINK, channel="telegram"
+        )[0]
+
+    # A chat that was never deleted may own that row, so both commands still clear it.
+    kept = None if state == "in use" else theirs
+    first = await asyncio.to_thread(unlink)
+    assert first.startswith("✅" if state == "in use" else "This conversation wasn't linked")
+    assert env.sessions.get_mirror_link(survivor) == kept
+    env.sessions.set_mirror_link(survivor, theirs)
+    await asyncio.to_thread(
+        lambda: rebind_conversation_location(
+            env.sessions, key=CHANNEL_KEY, location=LINK, unlink_command="/unlink"
+        )
+    )
+    assert env.sessions.get_mirror_link(CHANNEL_KEY) == LINK
+    assert env.sessions.get_mirror_link(survivor) == kept
+    env.sessions.set_mirror_link(survivor, theirs)
+    assert await asyncio.to_thread(unlink) == "✅ Unlinked."
+    assert env.sessions.get_mirror_link(survivor) == kept
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ import pytest
 
 from kiro_crew.messaging.attachments import Attachment, IngestResult
 from kiro_crew.messaging.attachments import cleanup as cleanup_attachments
+from kiro_crew.messaging.link import legacy_dashboard_mirror_key
 from kiro_crew.wecom.client import WeComInbound
 from kiro_crew.wecom.commands import (
     COMMAND_SPEC,
@@ -116,6 +117,9 @@ class FakeSessions:
 
     def clear_mirror_link(self, key, *, reason="") -> bool:
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(self, location, *, reason="") -> list:
         return []

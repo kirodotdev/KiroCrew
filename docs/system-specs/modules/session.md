@@ -6042,7 +6042,8 @@ through the older spelling, also after a new link was set and removed. The mark 
 entry through `prune`, as the link did. The delete of an open chat drops its whole entry;
 if that held a link or the mark, a bare entry with the mark stays (`row_left_by_removal`).
 It stays also when the older spelling holds no link at that moment, because a dashboard
-chat of that name can be linked later.
+chat of that name can be linked later. `/link` and `/unlink` typed in the channel retire
+the older spelling too (`clear_older_mirror_spelling`), for an entry without the mark only.
 
 Removing a deleted chat's link, alone or with its session row, queues the removal with
 the first snapshot ticket that can contain it. A destroyed row that holds no link is not

@@ -214,6 +214,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "clear_mirror_link_if": ("function", False, "1dd34978d404", "links"),
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "links"),
     "clear_mirror_row_if": ("function", True, "9e8a3f9314cc", "links"),
+    "clear_older_mirror_spelling": ("function", False, "e17394b73cfb", "links"),
     "clear_queue": ("function", False, "1c7c5164c922", "claims"),
     "clear_slack_link": ("function", False, "1eda252b53bd", "links"),
     "slack_owner_dm_mark": ("function", False, "f1d40e624ae4", "links"),

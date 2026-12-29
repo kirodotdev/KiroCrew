@@ -97,6 +97,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "clear_mirror_link_if": ("function", False, "1dd34978d404", "session_map_links"),
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "session_map_links"),
     "clear_mirror_row_if": ("function", False, "d51e0e3fd960", "session_map_links"),
+    "clear_older_mirror_spelling": ("function", False, "e17394b73cfb", "session_map_links"),
     "clear_native_fork": ("function", False, "958babeb61c8", "session_map"),
     "clear_cwd": ("function", False, "958babeb61c8", "session_map"),
     "clear_sid": ("function", False, "1eda252b53bd", "session_map"),

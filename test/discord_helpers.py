@@ -26,7 +26,7 @@ from kiro_crew.acp.types import EVENT_COMPACTION_STATUS, EVENT_COMPLETE, EVENT_T
 from kiro_crew.discord.client import DISCORD_OK, DISCORD_TRANSIENT, DiscordApiResult
 from kiro_crew.discord.transport import DiscordInboundMessage
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher, _origin_kwargs, _QueuedOrigin
-from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED
+from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, legacy_dashboard_mirror_key
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.session import _opt_out_key
 from kiro_crew.session_allocation import SessionClosingError
@@ -608,6 +608,9 @@ class FakeSessions:
         self.inbound_mirror_keys.discard(key)
         self.batched_writes.append(self.batch_depth > 0)
         return self.mirror_links.pop(key, None) is not None
+
+    def clear_older_mirror_spelling(self, key, *, reason="") -> bool:
+        return self.clear_mirror_link(legacy_dashboard_mirror_key(key), reason=reason)
 
     def clear_mirror_links_at(
         self, link: Any, *, reason: str = UNBIND_REASON_UNSPECIFIED
