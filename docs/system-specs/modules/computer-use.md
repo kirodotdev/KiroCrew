@@ -1724,7 +1724,9 @@ Three outcomes, and the third is the one that matters:
   one (a window on another virtual desktop is cloaked), so the driver also hands
   `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
   `windows_ffi.window_list(include_parked=True)` for such a window of the target,
-  matched on its display name, executable or stem, never its title. The reply is
+  matched on its display name, executable or stem, never its title. A query that no
+  catalog entry matches is asked about too (Notepad has no `App Paths` entry), and the
+  app found passes the target policy before the reply names it. The reply is
   `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
   read or drive a window the operator cannot see; it tells the model to ask the user to
   bring the window forward, then call `computer_list_apps`. A window fronted by
@@ -3826,6 +3828,12 @@ shown". Detected as `len(children) >= limit` rather than by re-reading the array
 a real count (that would reintroduce the cost the cap exists to avoid), so a node
 with exactly the cap many children is treated as truncated too — a false positive
 costs one suppressed screenshot, a false negative is the disclosure.
+On Windows the children past the cap that the parent shows now take the place of hidden
+ones from the end of the first 512 (`windows_ffi_uia._with_children_in_view`, by the
+cached rectangles), so the rows a long list was scrolled to can be read and clicked. The
+read stays capped and counts as truncated. Such a list puts another row at the same
+`walk_position` once it is scrolled, so a record also carries `walk_place`, which child it
+is at every level in the app's own order, and the lookup's drift check compares it.
 
 **The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
 Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by

@@ -2412,6 +2412,7 @@
       "search": "Search",
       "search_everywhere": "Search Everywhere",
       "show_or_focus_the_kiro_crew_window": "Show or focus the {{productName}} window",
+      "split_view_read_failed": "Split View's shortcut is not listed here, because the Split View setting could not be read.",
       "use_ctrl_not_option_for_chat_1_9": "Use ⌃ Ctrl (not ⌥ Option) for chat 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Use Ctrl (not Option) for chat 1 to 9"
     },
@@ -5306,6 +5307,10 @@
       "hide_sessions_count_other": "Hide {{n}} sessions",
       "new_chat_with_favorite": "New chat with favorite",
       "manage_favorites": "Manage favorites…"
+    },
+    "connectPage": {
+      "no_handler": "This version of {{productName}} can't open this link. Update {{productName}}, then open the link again.",
+      "link_used": "This connect link was already used or is incomplete. Open the link again from the app that sent it."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
@@ -9282,6 +9287,7 @@
         "woke": "Last message {{when}}",
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
+        "paused_program_missing": "A program it needs is missing or cannot run",
         "paused_target_gone": "Its chat, Bot or agent is gone",
         "paused_by_hand": "Paused by hand",
         "paused_after_failures": "Paused after failures",

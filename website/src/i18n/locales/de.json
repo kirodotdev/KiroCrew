@@ -5253,6 +5253,7 @@
       "search": "Suchen",
       "search_everywhere": "Überall suchen",
       "show_or_focus_the_kiro_crew_window": "{{productName}}-Fenster anzeigen oder fokussieren",
+      "split_view_read_failed": "Das Tastenkürzel für die geteilte Ansicht fehlt hier, weil die Einstellung „Geteilte Ansicht“ nicht gelesen werden konnte.",
       "use_ctrl_not_option_for_chat_1_9": "⌃ Strg (nicht ⌥ Option) für Chat 1–9 verwenden",
       "use_ctrl_not_option_for_chat_1_to_9": "Strg (nicht Option) für Chat 1 bis 9 verwenden",
       "browser_reserved_hint": "In einem Browser-Tab fängt der Browser diese Tastenkürzel ab, bevor die Seite sie sieht — die Alternativen funktionieren überall; die Desktop-App unterstützt beide.",
@@ -5800,6 +5801,7 @@
       "work_holders_more_one": "{{n}} weiteres",
       "work_holders_more_other": "{{n}} weitere",
       "work_kind_approval": "wartet auf Freigabe",
+      "work_kind_background_job": "Hintergrundjob",
       "work_kind_callback": "eingehende Nachricht",
       "work_kind_channel_handler": "Kanalnachricht",
       "work_kind_other": "andere Arbeit",
@@ -12502,6 +12504,10 @@
       "keep_sign_in_how": "Öffne mit der Schaltfläche die {{productName}}-Anmeldeeinstellung und achte darauf, dass sie eingeschaltet ist.",
       "run_on_kiro_agent_how": "Wähle unter Einstellungen → {{tab}} Kiro Agent.",
       "google_client_how": "Wähle „{{type}}“, füge jede Adresse unter „{{field}}“ hinzu und setze das Häkchen bei „{{option}}“."
+    },
+    "connectPage": {
+      "no_handler": "Diese Version von {{productName}} kann diesen Link nicht öffnen. Aktualisiere {{productName}} und öffne den Link dann erneut.",
+      "link_used": "Dieser Verbindungslink wurde bereits verwendet oder ist unvollständig. Öffne den Link erneut in der App, die ihn gesendet hat."
     },
     "contextBreakdown": {
       "axis_turn_n": "Durchlauf {{n}}",
@@ -20092,6 +20098,7 @@
         "woke": "Letzte Nachricht {{when}}",
         "last_check_failed": "Die letzte Prüfung ist fehlgeschlagen",
         "paused_needs_access": "Braucht deine Anmeldung oder Berechtigung",
+        "paused_program_missing": "Ein benötigtes Programm fehlt oder lässt sich nicht starten",
         "paused_target_gone": "Der Chat, Bot oder Agent existiert nicht mehr",
         "paused_by_hand": "Von Hand pausiert",
         "paused_after_failures": "Nach Fehlern pausiert",

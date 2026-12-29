@@ -5253,6 +5253,7 @@
       "search": "खोजें",
       "search_everywhere": "हर जगह खोजें",
       "show_or_focus_the_kiro_crew_window": "{{productName}} विंडो दिखाएँ या फ़ोकस करें",
+      "split_view_read_failed": "स्प्लिट व्यू का शॉर्टकट इस सूची में नहीं है, क्योंकि स्प्लिट व्यू सेटिंग पढ़ी नहीं जा सकी।",
       "use_ctrl_not_option_for_chat_1_9": "चैट 1–9 के लिए ⌃ Ctrl (⌥ Option नहीं) का उपयोग करें",
       "use_ctrl_not_option_for_chat_1_to_9": "चैट 1 से 9 के लिए Ctrl (Option नहीं) का उपयोग करें",
       "browser_reserved_hint": "ब्राउज़र टैब में ये शॉर्टकट पेज तक पहुँचने से पहले ब्राउज़र ले लेता है — विकल्प हर जगह काम करते हैं; डेस्कटॉप ऐप दोनों को समर्थन देता है।",
@@ -5800,6 +5801,7 @@
       "work_holders_more_one": "{{n}} और",
       "work_holders_more_other": "{{n}} और",
       "work_kind_approval": "मंज़ूरी का इंतज़ार",
+      "work_kind_background_job": "बैकग्राउंड जॉब",
       "work_kind_callback": "आने वाला संदेश",
       "work_kind_channel_handler": "चैनल संदेश",
       "work_kind_other": "दूसरा काम",
@@ -12502,6 +12504,10 @@
       "keep_sign_in_how": "बटन से {{productName}} साइन-इन सेटिंग खोलो और पक्का करो कि वह चालू है।",
       "run_on_kiro_agent_how": "सेटिंग्स → {{tab}} में Kiro Agent चुनो।",
       "google_client_how": "\"{{type}}\" चुनो, \"{{field}}\" के नीचे हर पता जोड़ो और \"{{option}}\" पर टिक करो।"
+    },
+    "connectPage": {
+      "no_handler": "{{productName}} का यह संस्करण इस लिंक को नहीं खोल सकता। {{productName}} को अपडेट करो, फिर लिंक दोबारा खोलो।",
+      "link_used": "यह कनेक्ट लिंक पहले ही इस्तेमाल हो चुका है या अधूरा है। जिस ऐप ने लिंक भेजा है, वहीं से लिंक दोबारा खोलो।"
     },
     "contextBreakdown": {
       "axis_turn_n": "टर्न {{n}}",
@@ -20092,6 +20098,7 @@
         "woke": "पिछला संदेश: {{when}}",
         "last_check_failed": "पिछली जाँच विफल रही",
         "paused_needs_access": "इसे तुम्हारे साइन-इन या अनुमति की ज़रूरत है",
+        "paused_program_missing": "इसके लिए ज़रूरी प्रोग्राम मौजूद नहीं है या चल नहीं पा रहा",
         "paused_target_gone": "इसकी चैट, Bot या एजेंट अब नहीं है",
         "paused_by_hand": "हाथ से रोका गया",
         "paused_after_failures": "विफलताओं के बाद रोका गया",

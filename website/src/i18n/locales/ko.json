@@ -5152,6 +5152,7 @@
       "search": "검색",
       "search_everywhere": "전체 검색",
       "show_or_focus_the_kiro_crew_window": "{{productName}} 창 표시 또는 포커스",
+      "split_view_read_failed": "분할 보기 설정을 읽지 못해 분할 보기 단축키가 이 목록에 없습니다.",
       "use_ctrl_not_option_for_chat_1_9": "채팅 1–9에는 ⌥ Option이 아니라 ⌃ Ctrl을 사용하세요",
       "use_ctrl_not_option_for_chat_1_to_9": "채팅 1에서 9까지는 Option이 아니라 Ctrl을 사용하세요",
       "browser_reserved_hint": "브라우저 탭에서는 이 단축키들을 페이지가 받기 전에 브라우저가 가로챕니다. 대체 조합은 어디서나 동작하며, 데스크톱 앱은 둘 다 지원합니다.",
@@ -5695,6 +5696,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "{{n}}개 더",
       "work_kind_approval": "승인 대기 중",
+      "work_kind_background_job": "백그라운드 작업",
       "work_kind_callback": "수신 메시지",
       "work_kind_channel_handler": "채널 메시지",
       "work_kind_other": "기타 작업",
@@ -12182,6 +12184,10 @@
       "keep_sign_in_how": "버튼으로 {{productName}} 로그인 설정을 열어 켜져 있는지 확인하세요.",
       "run_on_kiro_agent_how": "설정 → {{tab}}에서 Kiro Agent를 선택하세요.",
       "google_client_how": "‘{{type}}’ 유형을 선택하고 ‘{{field}}’에 주소를 하나씩 추가한 다음 ‘{{option}}’ 항목을 선택하세요."
+    },
+    "connectPage": {
+      "no_handler": "이 버전의 {{productName}}에서는 이 링크를 열 수 없습니다. {{productName}}을(를) 업데이트한 다음 링크를 다시 여세요.",
+      "link_used": "이 연결 링크는 이미 사용되었거나 불완전합니다. 링크를 보낸 앱에서 링크를 다시 여세요."
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}}번째 턴",
@@ -19630,6 +19636,7 @@
         "woke": "마지막 메시지: {{when}}",
         "last_check_failed": "마지막 확인에 실패했습니다",
         "paused_needs_access": "로그인 또는 권한이 필요합니다",
+        "paused_program_missing": "필요한 프로그램이 없거나 실행할 수 없습니다",
         "paused_target_gone": "대상 채팅, Bot 또는 에이전트가 없습니다",
         "paused_by_hand": "직접 일시중지함",
         "paused_after_failures": "실패로 일시중지됨",

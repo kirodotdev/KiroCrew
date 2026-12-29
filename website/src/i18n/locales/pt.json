@@ -5354,6 +5354,7 @@
       "search": "Pesquisar",
       "search_everywhere": "Pesquisar em tudo",
       "show_or_focus_the_kiro_crew_window": "Mostrar ou focar a janela do {{productName}}",
+      "split_view_read_failed": "O atalho da visualização dividida não aparece aqui porque não foi possível ler a configuração de Visualização dividida.",
       "use_ctrl_not_option_for_chat_1_9": "Use ⌃ Ctrl (não ⌥ Option) para os chats 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Use Ctrl (não Option) para os chats 1 a 9",
       "browser_reserved_hint": "Em uma aba do navegador, o navegador captura estes atalhos antes que a página os receba — as alternativas funcionam em qualquer lugar; o aplicativo desktop aceita ambos.",
@@ -5905,6 +5906,7 @@
       "work_holders_more_one": "mais {{n}}",
       "work_holders_more_other": "mais {{n}}",
       "work_kind_approval": "aguardando aprovação",
+      "work_kind_background_job": "tarefa em segundo plano",
       "work_kind_callback": "mensagem recebida",
       "work_kind_channel_handler": "mensagem do canal",
       "work_kind_other": "outro trabalho",
@@ -12822,6 +12824,10 @@
       "keep_sign_in_how": "Use o botão para abrir a configuração de login pelo {{productName}} e confira se ela está ativada.",
       "run_on_kiro_agent_how": "Em Configurações → {{tab}}, escolha o Kiro Agent.",
       "google_client_how": "Escolha \"{{type}}\", adicione cada endereço em \"{{field}}\" e marque \"{{option}}\"."
+    },
+    "connectPage": {
+      "no_handler": "Esta versão do {{productName}} não consegue abrir este link. Atualize o {{productName}} e abra o link novamente.",
+      "link_used": "Este link de conexão já foi usado ou está incompleto. Abra o link novamente no app que o enviou."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",
@@ -20554,6 +20560,7 @@
         "woke": "Última mensagem {{when}}",
         "last_check_failed": "A última verificação falhou",
         "paused_needs_access": "Precisa do seu login ou da sua permissão",
+        "paused_program_missing": "Um programa de que ela precisa está ausente ou não pode ser executado",
         "paused_target_gone": "O chat, Bot ou agente dela não existe mais",
         "paused_by_hand": "Pausada manualmente",
         "paused_after_failures": "Pausada após falhas",
