@@ -1231,12 +1231,18 @@ class HarnessAdapter(LaunchAdapter):
         """
 
     @abc.abstractmethod
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Build the result for one of :attr:`host_answered_methods`.
 
         Raise ``HostAuthCallbackError`` (or any exception the runtime maps to a
         JSON-RPC error) rather than returning a partial result: a host left
         hanging on a callback is worse than one told its credential expired.
+
+        *rejected_digest* is the digest of the token this runtime last served,
+        set only when the host said the service refused it, so a credential
+        answer renews that token rather than serving it again.
         """
 
     @property

@@ -47,10 +47,11 @@ import contextlib
 import json
 import logging
 import threading
+import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Awaitable, Callable, Iterable, Iterator
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
@@ -298,6 +299,13 @@ def _publish(
     still be reading. A memory-only turn whose record is gone goes with it.
     """
     global _records, _stored, _resuming, _memory_only
+    if resuming is not None:
+        # Both at once until the records are swapped: a reader on the loop never sees
+        # a stopped turn that neither a record nor a Resume all owes.
+        _resuming = {
+            root: [*_resuming.get(root, []), *resuming.get(root, [])]
+            for root in {*_resuming, *resuming}
+        }
     _stored = records
     _memory_only = _prune(_memory_only if memory_only is None else memory_only, records)
     _records = _merge(records, _memory_only) if _memory_only else records
@@ -688,6 +696,151 @@ def resume_running(root: str) -> bool:
     route, where the hand-back :func:`resume_in_flight` also counts can outlast a failed one.
     """
     return root in _resuming_roots
+
+
+def note_stop(slot: Any) -> None:
+    """A person pressed Stop on *slot*: Resume all does not continue the turn it had last.
+
+    True until the slot takes another turn, or a Continue is asked for
+    (:func:`forget_stop`). Memory only.
+    shortcut: a restart while the crew stays paused forgets a Stop pressed after the
+    pause; store it with the record if that ever shows up.
+    """
+    if resume_owes(slot) and not slot.running and slot._queue:
+        # circular import: the queue kinds' module reads the state facade.
+        from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
+
+        if is_synthetic_recovery_item(slot._queue[0]):
+            slot.queue_pop(0)  # Resume all's own Continue, queued and not started yet
+    slot._stopped_generation = getattr(slot, "_turn_generation", -1)
+    slot._stopped_turn_ended = not _runs_uncounted(slot)
+    slot._stopped_on = None
+    if not slot._stopped_turn_ended and not slot.running:
+        engine = _linked_engine(slot)
+        # None while the turn is replayed: any engine read after that is a later turn's.
+        slot._stopped_on = weakref.ref(engine) if engine is not None else lambda: None
+
+
+def note_idle_stop(slot: Any) -> None:
+    """A person pressed Stop where a stop of an idle *slot* does nothing: the turn Resume
+    all may still owe it ended before the press, and is not continued."""
+    if not slot.running and not _runs_uncounted(slot):
+        note_stop(slot)
+
+
+def _runs_uncounted(slot: Any) -> bool:
+    """Whether *slot* runs a turn its ``_turn_generation`` does not count: one on its
+    linked session, or one of its own that holds the slot and has not begun."""
+    if slot.running:
+        return getattr(slot, "turn_running", True) is False
+    return getattr(slot, "linked_turn_running", False) is True
+
+
+def linked_turn_ended(slot: Any) -> None:
+    """A turn on *slot*'s linked session ended: a Stop noted during it names no later one,
+    which starts without moving the slot's ``_turn_generation``. A session a forced Stop
+    tore down reports no end; :func:`_named_turn_over` tells that from its engine.
+    """
+    slot._stopped_turn_ended = True
+
+
+def _linked_engine(slot: Any) -> object | None:
+    """The engine of *slot*'s live linked session; None with none, while its turn is
+    replayed on another, or with no way to read it."""
+    read = getattr(slot, "_linked_session_provider", None)
+    return read(slot.linked_session_key) if callable(read) else None
+
+
+def _named_turn_over(slot: Any) -> bool:
+    """Whether the turn the Stop named, one ``_turn_generation`` does not count, is over:
+    its end was reported, or its linked session has since been replaced."""
+    if slot._stopped_turn_ended:
+        return True
+    stopped_on, engine = getattr(slot, "_stopped_on", None), _linked_engine(slot)
+    return stopped_on is not None and engine is not None and stopped_on() is not engine
+
+
+def forget_stop(slot: Any) -> None:
+    """The Stop was declined, or the person asked for a Continue: the turn may go on."""
+    slot._stopped_generation = -1
+
+
+async def stop_for_person(slot: Any, stopping: Awaitable[Any]) -> Any:
+    """Await *stopping*, a person's Stop of *slot*'s turn, and return its answer.
+
+    Noted first (:func:`note_stop`), so the stopped turn's own end already finds it, and
+    forgotten when nothing was stopped: a Stop declined, refused, or raised before it
+    moved the slot's stop state.
+    """
+    note_stop(slot)
+    before = (getattr(slot, "_stop_generation", 0), getattr(slot, "_stop_state", ""))
+    try:
+        answer = await stopping
+    except BaseException:
+        if (getattr(slot, "_stop_generation", 0), getattr(slot, "_stop_state", "")) == before:
+            forget_stop(slot)
+        raise
+    if answer and (answer.get("compacting") or answer.get("ok") is False):
+        forget_stop(slot)
+    return answer
+
+
+def stop_pressed(slot: Any) -> bool:
+    """Whether a person's Stop ended *slot*'s last turn (:func:`note_stop`)."""
+    return getattr(slot, "_stopped_generation", -1) == getattr(slot, "_turn_generation", None)
+
+
+def stopping(slot: Any) -> bool:
+    """Whether the turn *slot* runs now is the one a person's Stop is ending."""
+    return stop_pressed(slot) and not (_runs_uncounted(slot) and _named_turn_over(slot))
+
+
+def resume_owes(slot: Any) -> bool:
+    """Whether a Resume all that runs now still has to continue *slot*'s stopped turn.
+
+    False again once that turn was handed back, was stopped by a person, or the Resume
+    ended in any way: its mark (:func:`resuming_root`) always leaves with the route.
+    """
+    if stop_pressed(slot):
+        return False
+    return any(slot.key in _resuming.get(root, ()) for root in _resuming_roots)
+
+
+def holds_automatic(slot: Any) -> bool:
+    """Whether a turn no person asked for must wait on *slot*: it is paused, or Resume all
+    still owes it the turn the pause stopped, which goes first."""
+    return holds_slot(slot) or resume_owes(slot)
+
+
+def holds_send(slot: Any, *, person: bool) -> bool:
+    """Whether a send to *slot* waits: a *person*'s own waits only while it is paused."""
+    return holds_slot(slot) if person else holds_automatic(slot)
+
+
+def only_automatic_queued(slot: Any) -> bool:
+    """Whether everything queued on *slot* came from something other than a person.
+
+    A recovery at the head goes on with the stopped turn itself, so it is not that.
+    """
+    # circular import: the queue kinds' module reads the state facade.
+    from kiro_crew.dashboard.chat_utils_injected_rows import (
+        is_synthetic_recovery_item,
+        persons_send,
+    )
+    from kiro_crew.dashboard.slot_queue_repository import RESTORED_SEND_CHOSEN_KEY
+
+    queue = slot._queue
+    return (
+        bool(queue)
+        and not is_synthetic_recovery_item(queue[0])
+        and not any(persons_send(item) or item.get(RESTORED_SEND_CHOSEN_KEY) for item in queue)
+    )
+
+
+def holds_queue(slot: Any) -> bool:
+    """Whether *slot*'s queue starts nothing now: it is paused, or it holds only automatic
+    entries and Resume all still owes the slot its stopped turn."""
+    return holds_slot(slot) or (only_automatic_queued(slot) and resume_owes(slot))
 
 
 @contextmanager

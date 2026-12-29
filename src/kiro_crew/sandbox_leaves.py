@@ -881,8 +881,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # extend, or rewrite a grant no matter how the toggle is spelled (the
     # deny-list's text/argv tiers can be evaded by runtime construction —
     # ``$(printf ...)`` — but a Seatbelt/namespace write denial cannot). The
-    # gateway ensures the file exists at startup (see apply_dev_mode's
-    # reconcile) because the Linux launcher can only seal an EXISTING target.
+    # Linux launcher creates it when absent (``sandbox_precreate``), because it
+    # can only seal an EXISTING target.
     "apps/.dev-grants.json",
     # Host-exec authorization grants (``apps/host_exec_grants.py``). A top-level
     # directory holding one marker per app whose ENABLED state authorizes running

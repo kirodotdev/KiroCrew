@@ -36,7 +36,7 @@ _LOOK_SECS = 30.0
 
 
 def wake_line(message: Message, *, crew: bool, now: float) -> str:
-    """The line the model reads."""
+    """The line the model reads. *crew*: the wake has the right of the turn that set it."""
     from kiro_crew.channel_host.deliver import _framed
 
     data = message.event.get("data") or {}
@@ -61,6 +61,37 @@ def row_meta(text: str, lines: list[str]) -> dict[str, Any]:
     # What stands before the first line of a turn of several is the gateway's too.
     frames[0] = text[: text.index(lines[0])] + frames[0]
     return {WAKE_META_KEY: {ENVELOPE_KEY: envelope_spans(text, frames) or []}}
+
+
+async def _loop_turn(
+    chat: Conversation, message: Message, loop: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """A loop job's wake (``scheduling.loops``): the prompt, as the old engine's fire builds
+    it (``[auto-nudge cycle N]``, then its message with ``{{STOP_FILE}}`` filled and the
+    session ledger's snapshot), and the ``meta.nudge`` of its row with the row's text."""
+    from kiro_crew.dashboard.handlers.autonudge import compose_nudge_body, render_nudge_message
+
+    data = message.event.get("data") or {}
+    said = data.get("text")
+    stop_file = loop.get("stop_file") or None
+    # The tab's key, as a dashboard loop's ``slot_key`` names its ledger.
+    body = await compose_nudge_body(said if isinstance(said, str) else "", stop_file, chat.tab)
+    prompt = f"{loop['header']}\n{body}"
+    banner = loop.get("banner")
+    banner = banner.strip() if isinstance(banner, str) else ""
+    shown = (
+        f"[auto-nudge cycle {loop['cycle']}]\n{render_nudge_message(banner, stop_file)}"
+        if banner
+        else prompt
+    )
+    return prompt, {
+        "cycle": loop["cycle"],
+        "loop_id": loop["loop_id"],
+        "shown": shown,
+        # Skill triggers read the loop's own words, never the cycle header.
+        "trigger": said if isinstance(said, str) else "",
+        "self_armed": loop.get("self_armed") is True,
+    }
 
 
 class ReaderKind(Protocol):
@@ -259,12 +290,31 @@ class WakeReceiver:
         crew = signed is True and await asyncio.to_thread(
             wake_rights.runs_in_chat_mode, chat.inbox, message.event
         )
+        listed = signed is False and await asyncio.to_thread(
+            wake_rights.runs_as_listed, chat.inbox, message.event
+        )
         if signed is not None:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
             message = replace(message, delivery_id=str(message.event["id"]))
         # An outside sender's event is shown by the inbox's own formatter, whole.
-        line = wake_line(message, crew=crew, now=time.time()) if signed is not None else None
+        line = (
+            wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
+        )
+        meta = row_meta(line, [line]) if line is not None else None
+        loop = self._wakes.loops.wake(chat, message.event["id"]) if signed is not None else None
+        # Only a loop's wake names one, so every other call is as it was.
+        loop_wake: dict[str, Any] = {}
+        if loop is not None:
+            if not await self._wakes.loops.at_delivery(chat, loop["job"]):
+                # Its loop ended while the wake waited: taken with no turn, as a stopped
+                # nudge loop's waiting wake is dropped.
+                own_id = str(message.event["id"])
+                self._wakes._end(self._wakes.settle_id(address, store_id, own_id), {})
+                return None
+            # Its own ``nudge`` row draws it, so it carries no wake-up frame.
+            line, loop_wake["nudge"] = await _loop_turn(chat, message, loop)
+            meta = None
         left = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
@@ -272,9 +322,11 @@ class WakeReceiver:
             audited,
             message,
             own_text=line,
-            row_meta=row_meta(line, [line]) if line is not None else None,
+            row_meta=meta,
+            **loop_wake,
             signed=signed is not None,
             crew=crew,
+            listed=listed,
             tab=chat.tab,
             is_for=lambda slot: chat_wakes.conversation_of(slot) == chat,
             admit_also=wake_batch.admits(

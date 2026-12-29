@@ -12,6 +12,7 @@ import { useLiquidGlass } from '../hooks/useLiquidGlass'
 import { LIQUID_GLASS_STORAGE_KEY, liquidGlassSeeded, markLiquidGlassSeeded } from '../utils/liquidGlass'
 import { LookPreview } from './LookPreview'
 import ErrorNotice from './ErrorNotice'
+import { useGuardedLeave, useIsCurrentUrl } from './NavigationLeaveGuard'
 import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChapterShell'
 import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, saveFailureText } from '../api/apiError'
 import { api, type KasBundleStatus } from '../api/client'
@@ -301,6 +302,8 @@ export default function OnboardingFlow({
 }) {
   const ime = useImeGuard()
   const navigate = useNavigate()
+  const guardedLeave = useGuardedLeave()
+  const isCurrentUrl = useIsCurrentUrl()
   const {
     colorTheme,
     setColorTheme,
@@ -678,10 +681,14 @@ export default function OnboardingFlow({
     if (!open) return
     const pop = POPS[step]
     if (!pop) return
-    navigate(pop.route)
+    // Already there: a second entry for the same address would use up one press of Back.
+    if (!isCurrentUrl(pop.route)) navigate(pop.route)
     const t = window.setTimeout(() => positionFor(pop.navId), 120)
     return () => window.clearTimeout(t)
-  }, [open, step, navigate, positionFor])
+    // `navigate` and `isCurrentUrl` are new after each change of the address, so as dependencies
+    // they would take the user back from a page they open while the popover is up.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new step switches the page
+  }, [open, step, positionFor])
 
   // Keep the popover anchored on viewport resize.
   useEffect(() => {
@@ -806,8 +813,10 @@ export default function OnboardingFlow({
       editedProfile.current = {}
       safeRemoveSessionItem(PROFILE_DRAFT_KEY)
     }
-    if (step < LAST_STEP) setStep(step + 1)
-    else completeFlow()
+    // The page beside a popover may hold a draft, and the next popover opens its own page.
+    if (step >= LAST_STEP) completeFlow()
+    else if (POPS[step]) guardedLeave(() => setStep(step + 1), POPS[step + 1].route)
+    else setStep(step + 1)
   }
 
   // ── Step 1: Pick your look (Customize chapter — import-setup layout) ──────
@@ -1065,8 +1074,10 @@ export default function OnboardingFlow({
   const isLastPop = step === LAST_STEP
 
   const popTop = popFull ? POP_MARGIN_PX : coords.top
+  // z-[85]: above the menu it points at, below the side sheet, `Modal` and Radix dialog
+  // backdrops (z-[89] and up), so a dialog the page opens beside the popover covers it.
   return <OverlayPortal>
-    <div data-testid="onboarding-pop" data-layout={popFull ? 'full' : 'anchored'} className="@container fixed z-[120] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: popTop }}>
+    <div data-testid="onboarding-pop" data-layout={popFull ? 'full' : 'anchored'} className="@container fixed z-[85] w-[min(288px,calc(100vw-24px))] animate-rise" style={{ left: coords.left, top: popTop }}>
       <div
         ref={popCardRef}
         className="relative bg-card border border-accent p-5 @max-[200px]:p-3"

@@ -519,9 +519,17 @@ async def api_mcp_unreadable_files(request: web.Request) -> web.Response:
     ``GET /api/mcp`` and nothing there says why its servers are missing. This names
     each one with its reason, never its content. An encoding gets the fixed repair
     reason the chat notice gives (``user_json.wide_bom_reason`` or
-    ``user_json.NOT_UTF8_REASON``). The scan reads files, so it runs off the loop.
+    ``user_json.NOT_UTF8_REASON``). ``agent_config_blocked`` is there while the agent
+    config cannot be written because this account may not open Kiro Crew's own record
+    files, so no chat gets a change to the list: the reason with the repair command.
+    The scan reads files, so it runs off the loop.
     """
-    return web.json_response({"files": await asyncio.to_thread(_unreadable_mcp_files)})
+    from kiro_crew.host_import_ledger import blocked_record_files
+
+    body: dict[str, object] = {"files": await asyncio.to_thread(_unreadable_mcp_files)}
+    if why := await asyncio.to_thread(blocked_record_files):
+        body["agent_config_blocked"] = f"{why}, then restart Kiro Crew."
+    return web.json_response(body)
 
 
 #: Error code for a write refused because the file holds JSONC (see below).

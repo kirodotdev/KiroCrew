@@ -137,6 +137,7 @@ SITES: dict[str, str] = {
     "slack/gateway_runtime/nudge_dashboard_fire.py::_start_dashboard_wake_turn::_run_chat": (
         "no person: a wake"
     ),
+    "channel_host/deliver.py::_start_loop_turn::_run_chat": "no person: a loop job's wake",
     "slack/gateway_runtime/result_egress.py::_deliver_result::enqueue_or_run_prompt": (
         "channel: a result delivered back"
     ),

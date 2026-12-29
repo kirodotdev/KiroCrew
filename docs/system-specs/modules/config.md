@@ -286,7 +286,9 @@ The watcher shows it each version it loads (`loaded`), and each save of the gate
 it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
 another process. Half of them or more, one of one included, is a loss. What the gateway's own save
 removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
-**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+**Replace** import is the owner's too (`owner_replaces`). So is `kirocrew restore --mode replace`, which runs
+while the gateway is down: a replace that installs `config.json` keeps it as the newest version and ends an
+open loss (`owner_restored`), so the next start compares with the restored settings. A Bot is the same when its row, its `member_id`
 or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
 one `member_id` included. A load that ran beside
 a save says nothing, because it may hold the version from before it. At a start the version that was
@@ -331,7 +333,10 @@ seals these files, both serve the endorsed copy whenever the on-disk bytes diffe
 before the merge, so an unrelated save cannot re-endorse a tampered file. They compare their
 normalized read (one leading byte-order mark dropped, universal newlines), and a copy equal to the
 file once normalized the same way is the same file, so a restored file saved with a byte-order mark
-or CRLF is not an outside edit. Under enforcement the
+or CRLF is not an outside edit. A read beside a save can pair the old file with the new copy; the
+warning "is not the gateway's own write" is then not logged, because the note of the save names those
+bytes or a second read agrees (`_own_save_underway`), and the bytes served are the endorsed ones either
+way. Under enforcement the
 store fails closed: a failed copy write keeps the previous copy and aborts the save before
 publishing, a failed publish restores the prior copy (when that restore fails too, the process
 keeps answering the prior copy while the file still holds the unpublished bytes, so the next
@@ -452,7 +457,11 @@ OAuth client in `default_spec_commit`, and the operator's `agent.json` overrides
 `build_agent_config`) reads through `spec_build._load_crew_config`: a file that is there and
 cannot be read (with no endorsed copy standing in), is not UTF-8, does not parse or is not a
 JSON object raises `CrewConfigUnreadable` instead of reading as absent or empty, so the build
-fails and the spec on disk is kept. The model a spec is written with
+fails and the spec on disk is kept. The person is told which file and what to do
+(`unusable_agent_settings.py`): `kirocrew setup` prints it (exit 1 when no
+`kirocrew.json` exists to keep), `kirocrew doctor` lists it, and for `agent.json`
+`notifications/agent_overrides_note.py` keeps one bell note, with no `key` so that no agent can
+replace or dismiss it, from the heartbeat's config sync until the file is usable. The model a spec is written with
 (`_background_agent_model`, `knowledge_agent_model`) is read through
 `live.load_last_valid(live.snapshot())`, so a torn `config.json` keeps the saved
 `agent.role_models.background` and `knowledge.extraction_model` pins rather than `auto`;
@@ -1831,7 +1840,11 @@ kirocrew config set agent.log_level debug
 
 Both forms check the dotted key (`_refuse_unknown_key`): a key the
 loaded config does not hold and the schema does not declare exits 1 with
-`Unknown key` before anything is written. The check matters most for `--local`:
+`Unknown key` before anything is written. The keys code reads from the raw `config.json`
+and no section declares (`_SECTION_KEYS_READ_FROM_THE_FILE`: `agent.kiro_hooks`,
+`agent.kiro_hooks_autoimport`, `agent.kiro_hooks_dir`) exit 1 too, naming
+`kirocrew config edit`, which also endorses the saved file where hand edits wait for review.
+The check matters most for `--local`:
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member
@@ -2579,7 +2592,9 @@ is silent too on a field holding its own schema default (`_is_own_default`,
 which never equates a bool with a number): that value behaves exactly as an
 absent key, and the default-config writer serializes every field, so a config
 Kiro Crew has just created carries `agent.provider: "acp"` and the
-loader would otherwise warn about its own write on the first launch. For
+loader would otherwise warn about its own write on the first launch. A saved
+`agent.kas_bundle` is not announced either (`_IGNORED_AND_SELF_WRITTEN`): it changes
+nothing, and earlier builds wrote it themselves with an API key. For
 each populated field, `validation` warns once per process for each distinct
 `repr(value)`. It stores only a SHA-256 digest of that representation in the
 warning registry, so configured credentials do not stay there as raw text. A
@@ -4917,7 +4932,7 @@ class DashboardConfig:
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
-    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
+    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
@@ -6195,9 +6210,14 @@ with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
 Hangul as Korean), else, on a turn that answers at least three words the person
-typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
-or asks for, a different language, follow the user." With no language named, a model
-answered English requests in German after a tool result. Every other turn (a wake, a
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in
+a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. A line that names a language
+goes on with one exception that comes first: a reply language the user asked for, in
+the conversation or in a saved preference, the latest request first. Without it the name beat a saved "The user
+wants replies in German". It also says to skip a saved line about which language the
+assistant replies in: an older memory pass stored such lines from the assistant's own
+wrong answers. Every other turn (a wake, a
 worker report, a channel's message, a button's label, words too few or not surely the
 person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
 latest request, unless the user asked for another language.", since the English line
