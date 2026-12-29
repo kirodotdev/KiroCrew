@@ -663,6 +663,13 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             self._wake_place_waiters()
         return closed
 
+    def shared_with_others(self, session_key: str) -> OwnedRuntime | None:
+        """Main's, or the warm spare *session_key* landed on last: its next start joins it."""
+        entry = self._last_for_session.get(session_key)
+        if entry is not None and entry.spare_timer is not None and self._alive(entry):
+            return entry.runtime
+        return super().shared_with_others(session_key)
+
     def note_unconfirmed_close(self, pid: int, session_key: str, session_id: str) -> None:
         """*session_key*'s ``session/close`` of *session_id* on *pid* went unanswered, or its
         load there was given up: its next start goes back there (:meth:`_pick`)."""

@@ -292,7 +292,8 @@ the grace, before the reset's survivor check runs. Only those table paths, or a 
 claiming it, end a live spare: the reset's `_pid_is_still_held` and
 `authorize_runtime_kill` count it as held (`runtime_spare.spares_on_pid`). That covers
 a spare kept by a close, and a reset that saw another holder which then left during
-its shutdown. A SIGKILL of an engine still releasing a session's lease left an empty
+its shutdown. The owner's restart of a Bot whose last engine is now a spare closes that spare to
+joins (`shared_with_others`), so the Bot starts on another engine. A SIGKILL of an engine still releasing a session's lease left an empty
 lease lock, and the next engine refused that session for 30 s ("This session is loaded
 in another program").
 

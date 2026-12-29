@@ -61,6 +61,20 @@ async def test_the_last_chat_out_leaves_a_spare_the_next_chat_joins():
 
 
 @pytest.mark.asyncio
+async def test_a_restarted_bot_does_not_come_back_to_the_spare_it_was_on():
+    """The owner's restart of a Bot whose session ended, on the engine the last chat then left."""
+    spawn = runtime_spawner(_Runtime)
+    bot = await _place("k", "dashboard:chat-1-1", spawn)
+    other = await _place("k", "dashboard:chat-2-1", spawn)
+    assert other.runtime is bot.runtime
+    for lease in (bot.lease, other.lease):
+        await ro.table().release(lease, keep_spare=True)
+    assert ro.close_shared_chat_runtime(None, "dashboard:chat-1-1") is bot.runtime
+    back = await _place("k", "dashboard:chat-1-1", spawn)
+    assert back.runtime is not bot.runtime and not back.joined
+
+
+@pytest.mark.asyncio
 async def test_an_idle_spare_is_killed(monkeypatch):
     monkeypatch.setattr(runtime_spare, "SPARE_IDLE_SECS", 0.0)
     acq = await _place("k", "dashboard:chat-1-1", runtime_spawner(_Runtime))
