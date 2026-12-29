@@ -657,6 +657,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _print_still_starting,
         _print_token_url,
         _probe_gateway_ready,
+        _ran_as_module,
         _read_log_tail,
         _replacement_is_serving,
         _resolve_restart_ready_timeout,
