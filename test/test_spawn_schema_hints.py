@@ -191,6 +191,14 @@ def test_a_call_level_field_inside_a_task_names_where_it_goes(field) -> None:
     assert "beside `tasks`" in exc.value.message
 
 
+def test_a_per_task_list_field_is_not_said_to_apply_to_every_task() -> None:
+    # ``agents`` names one agent per task, so the hint must not say it applies to all.
+    with pytest.raises(ValidationError) as exc:
+        validate_tool_args({"tasks": [{"task": "t", "agents": ["a"]}]}, SPAWN_RUN_SCHEMA)
+    assert "`agents` is a field of the call" in exc.value.message
+    assert "every" not in exc.value.message
+
+
 def test_an_item_field_the_call_does_not_take_gets_no_call_level_hint() -> None:
     with pytest.raises(ValidationError) as exc:
         validate_tool_args({"tasks": [{"task": "t", "colour": "red"}]}, SPAWN_RUN_SCHEMA)

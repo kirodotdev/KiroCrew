@@ -323,6 +323,27 @@ class TestRefusalMessages:
         assert out.endswith(" Use the full key: `team/k`.")
         assert len(searched) == 1 and "q=k&" in searched[0] and "action=search" in searched[0]
 
+    def test_a_user_only_skill_named_by_the_hint_keeps_its_note(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from kiro_crew.mcp_tools import skills as skills_tool
+
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {"matches": [], "refusal": {"reason": "outside_scope"}},
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_get",
+            lambda *_a, **_kw: {"matches": [{"key": "team/k", "user_only": True}]},
+        )
+        out = _read("k")
+        assert out.endswith(f" Use the full key: {skills_tool._USER_ONLY_NOTE}`team/k`.")
+
     def test_a_file_the_fenced_reader_refuses_is_reported_as_unreadable(
         self, skills_root: Path, tmp_path: Path
     ):

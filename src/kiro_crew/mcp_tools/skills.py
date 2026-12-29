@@ -422,18 +422,19 @@ def _full_key_hint(key: str, session: str) -> str:
                 loader.close()
     except Exception:
         return ""
-    keys = sorted(
-        {
-            str(m.get("key"))
-            for m in found
-            if isinstance(m, dict) and m.get("key") and _leaf(str(m["key"])) == leaf
-        }
-        - {key}
-    )
+    # Each key keeps the note a search row carries for a skill its author
+    # reserved for the user, so the hint widens no one's reach to it.
+    named: dict[str, str] = {}
+    for m in found:
+        if isinstance(m, dict) and m.get("key") and _leaf(str(m["key"])) == leaf:
+            named[str(m["key"])] = _USER_ONLY_NOTE if m.get("user_only") else ""
+    named.pop(key, None)
+    keys = sorted(named)
     if len(keys) == 1:
-        return f" Use the full key: `{keys[0]}`."
+        return f" Use the full key: {named[keys[0]]}`{keys[0]}`."
     if keys:
-        return " Several full keys end in that name: " + ", ".join(f"`{k}`" for k in keys[:5]) + "."
+        listed = ", ".join(f"{named[k]}`{k}`" for k in keys[:5])
+        return f" Several full keys end in that name: {listed}."
     return ""
 
 

@@ -485,7 +485,7 @@ def _call_level_hint(
     return ValidationError(
         exc.field,
         f"{exc.message}. `{name}` is a field of the call, not of one item: set it "
-        f"once beside `{spec.name}` and it applies to every item",
+        f"beside `{spec.name}`",
     )
 
 
