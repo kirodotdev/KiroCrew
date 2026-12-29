@@ -70,6 +70,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from capture_strands_frames import installed_versions
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LANE = REPO_ROOT / "test" / "real_adapters"
 LANE_BIN = LANE / "node_modules" / ".bin"
@@ -213,12 +215,6 @@ def _load_by_path(name: str, path: Path) -> Any:
     return module
 
 
-def _dist_version(venv: Path, name: str) -> str:
-    for found in sorted(venv.glob(f"lib/python*/site-packages/{name}-*.dist-info")):
-        return found.name[len(name) + 1 : -len(".dist-info")]
-    return "?"
-
-
 def prepare(name: str, tmp_root: Path, venv: Path) -> Path:
     """Lay out a fresh throwaway root for *name*; returns it (physical, 0700)."""
     sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -231,7 +227,7 @@ def prepare(name: str, tmp_root: Path, venv: Path) -> Path:
         path.mkdir()
     records = root / "records"
     records.mkdir(mode=0o700)
-    os.chmod(records, 0o700)
+    os.chmod(records, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
     # A git root stops the harness's upward project-config walk inside *root*.
     subprocess.run(
         ["git", "-c", "init.defaultBranch=main", "init", "-q", str(work)],
@@ -258,7 +254,13 @@ def prepare(name: str, tmp_root: Path, venv: Path) -> Path:
 
 def child_env(root: Path, node: str) -> dict[str, str]:
     home = root / "home"
-    path_dirs = [str(LANE_BIN), os.path.dirname(node), "/usr/local/bin", "/usr/bin", "/bin"]
+    path_dirs = [
+        str(LANE_BIN),
+        str(Path(node).resolve().parent),
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ]
     return {
         "PATH": os.pathsep.join(path_dirs),
         "HOME": str(home),
@@ -289,7 +291,15 @@ def child_env(root: Path, node: str) -> dict[str, str]:
 
 
 def _prompt(call: dict[str, Any], work: Path) -> str:
-    text = json.dumps(call).replace("{work}", work.as_posix())
+    text = json.dumps(
+        {
+            **call,
+            "input": {
+                key: value.replace("{work}", work.as_posix()) if isinstance(value, str) else value
+                for key, value in call["input"].items()
+            },
+        }
+    )
     return f"Call the tool this names, once. CALL {text} END"
 
 
@@ -318,6 +328,7 @@ def _write_member_spec(root: Path, venv: Path) -> None:
 
 
 async def _drive(name: str, root: Path, out: dict[str, Any]) -> None:
+    from kiro_crew.acp._frame_record import flush_for_tests
     from kiro_crew.acp.harness import strands as strands_mod
     from kiro_crew.hook_runtime.hook_manager import HookManager
     from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
@@ -351,7 +362,10 @@ async def _drive(name: str, root: Path, out: dict[str, Any]) -> None:
             )
             out["replies"].append(reply)
     finally:
-        await asyncio.wait_for(provider.shutdown(), timeout=60)
+        try:
+            await asyncio.wait_for(provider.shutdown(), timeout=60)
+        finally:
+            await asyncio.wait_for(flush_for_tests(), timeout=60)
 
 
 def run_child(name: str, root: Path) -> int:
@@ -455,9 +469,10 @@ def _note(name: str, versions: dict[str, str], out: dict[str, Any]) -> str:
     cli, harness, agents = versions["cli"], versions["harness"], versions["agents"]
     stack = f"@strands-agents/cli {cli} (strands-harness {harness}, strands-agents {agents})"
     stand_in = (
-        "NOT under the enforced credential mask: the recording host has no user namespaces, "
-        "so the sandbox argv wrap and preflight were stood in for as the real-adapter "
-        "harness probe does"
+        "NOT under the enforced credential mask: the sandbox argv wrap and preflight "
+        "were stood in for as the real-adapter harness probe does"
+        if out["sandbox_stand_in"]
+        else "Under the enforced credential mask: the real sandbox argv wrap and preflight ran"
     )
     script = "Driven by scripts/capture_strands_recorder_frames.py --scenario " + name + "."
     if name == "side-read-only":
@@ -518,60 +533,62 @@ def capture(name: str, args: argparse.Namespace, node: str) -> int:
     root = prepare(name, args.tmp_root, args.venv)
     print(f"[{name}] root {root}")
     try:
-        completed = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--drive", name, str(root)],
-            env=child_env(root, node),
-            cwd=str(root / "work"),
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=DRIVE_TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired:
-        print(f"[{name}] the drive did not end within {DRIVE_TIMEOUT_S:.0f}s", file=sys.stderr)
-        return 3
-    (root / "child.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
-    out_file = root / "out.json"
-    out = json.loads(out_file.read_text(encoding="utf-8")) if out_file.exists() else {}
-    recorded = root / "records" / "strands.jsonl"
-    if not out.get("ok") or not recorded.exists():
-        print(f"[{name}] drive failed: {out.get('error', completed.stderr[-2000:])}")
-        return 3
-    out["session_new_servers"] = _session_new_servers(root / "records" / "strands.out.jsonl")
-    raw = [line for line in recorded.read_text(encoding="utf-8").splitlines() if line.strip()]
-    lines, found = reduce_lines(raw, root, SCENARIOS[name]["session_id"])
-    frames = [json.loads(line) for line in lines]
-    init = next((f["result"] for f in frames if "agentInfo" in (f.get("result") or {})), {})
-    versions = {
-        "cli": init.get("agentInfo", {}).get("version", "?"),
-        "harness": _dist_version(args.venv, "strands_harness"),
-        "agents": _dist_version(args.venv, "strands_agents"),
-    }
-    meta = {
-        "_meta": {
-            "backend": "strands",
-            "recorded": "live",
-            "date": _datetime.datetime.now(_datetime.timezone.utc).date().isoformat(),
-            "agent_version": versions["cli"],
-            "agent_name": init.get("agentInfo", {}).get("name", "@strands-agents/cli"),
-            "note": _note(name, versions, out),
+        try:
+            completed = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--drive", name, str(root)],
+                env=child_env(root, node),
+                cwd=str(root / "work"),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=DRIVE_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"[{name}] the drive did not end within {DRIVE_TIMEOUT_S:.0f}s", file=sys.stderr)
+            return 3
+        (root / "child.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
+        out_file = root / "out.json"
+        out = json.loads(out_file.read_text(encoding="utf-8")) if out_file.exists() else {}
+        recorded = root / "records" / "strands.jsonl"
+        if not out.get("ok") or not recorded.exists():
+            print(f"[{name}] drive failed: {out.get('error', completed.stderr[-2000:])}")
+            return 3
+        out["session_new_servers"] = _session_new_servers(root / "records" / "strands.out.jsonl")
+        raw = [line for line in recorded.read_text(encoding="utf-8").splitlines() if line.strip()]
+        lines, found = reduce_lines(raw, root, SCENARIOS[name]["session_id"])
+        frames = [json.loads(line) for line in lines]
+        init = next((f["result"] for f in frames if "agentInfo" in (f.get("result") or {})), {})
+        versions = {
+            "cli": init.get("agentInfo", {}).get("version", "?"),
+            "harness": args.versions["strands-harness"],
+            "agents": args.versions["strands-agents"],
         }
-    }
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    target = args.out_dir / f"{name}-live.jsonl"
-    body = "\n".join([json.dumps(meta)] + lines) + "\n"
-    target.write_text(body, encoding="utf-8")
-    print(f"[{name}] wrote {target} ({len(frames)} frames; replies {out.get('replies')})")
-    print(f"[{name}] reduced: {json.dumps({k: len(v) for k, v in found.items()})}")
-    problems = check_frames(name, frames)
-    for problem in problems:
-        print(f"[{name}] NOT AS EXPECTED: {problem}")
-    markers = host_markers(body)
-    for why in markers:
-        print(f"[{name}] host marker left: {why}")
-    if not args.keep_root:
-        shutil.rmtree(root, ignore_errors=True)
-    return 1 if problems else (5 if markers else 0)
+        meta = {
+            "_meta": {
+                "backend": "strands",
+                "recorded": "live",
+                "date": _datetime.datetime.now(_datetime.timezone.utc).date().isoformat(),
+                "agent_version": versions["cli"],
+                "agent_name": init.get("agentInfo", {}).get("name", "@strands-agents/cli"),
+                "note": _note(name, versions, out),
+            }
+        }
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        target = args.out_dir / f"{name}-live.jsonl"
+        body = "\n".join([json.dumps(meta)] + lines) + "\n"
+        target.write_text(body, encoding="utf-8")
+        print(f"[{name}] wrote {target} ({len(frames)} frames; replies {out.get('replies')})")
+        print(f"[{name}] reduced: {json.dumps({k: len(v) for k, v in found.items()})}")
+        problems = check_frames(name, frames)
+        for problem in problems:
+            print(f"[{name}] NOT AS EXPECTED: {problem}")
+        markers = host_markers(body)
+        for why in markers:
+            print(f"[{name}] host marker left: {why}")
+        return 1 if problems else (5 if markers else 0)
+    finally:
+        if not args.keep_root:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -611,6 +628,11 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if missing:
         print("missing: " + "; ".join(missing), file=sys.stderr)
+        return 2
+    try:
+        args.versions = installed_versions(args.venv)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"capture_strands_recorder_frames: cannot verify --venv: {exc}", file=sys.stderr)
         return 2
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
     codes = [capture(name, args, args.node) for name in names]

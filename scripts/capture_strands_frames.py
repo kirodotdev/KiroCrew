@@ -56,8 +56,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -267,6 +269,7 @@ class Drive:
         self.frames: list[dict[str, Any]] = []
         self._waiters: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._seen = asyncio.Event()
+        self._failure: DriveFailed | None = None
         self._reader = asyncio.ensure_future(self._read())
 
     async def _read(self) -> None:
@@ -274,6 +277,12 @@ class Drive:
         while True:
             line = await self.proc.stdout.readline()
             if not line:
+                self._failure = DriveFailed("the CLI exited before the drive finished")
+                for future in self._waiters.values():
+                    if not future.done():
+                        future.set_exception(self._failure)
+                self._waiters.clear()
+                self._seen.set()
                 break
             try:
                 frame = json.loads(line)
@@ -294,6 +303,9 @@ class Drive:
         self, rid: int, method: str, params: dict[str, Any]
     ) -> asyncio.Future[dict[str, Any]]:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        if self._failure is not None:
+            future.set_exception(self._failure)
+            return future
         self._waiters[rid] = future
         asyncio.ensure_future(
             self._write({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
@@ -318,6 +330,8 @@ class Drive:
                 if predicate(self.frames[index]):
                     return self.frames[index]
                 index += 1
+            if self._failure is not None:
+                raise self._failure
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise DriveFailed(
@@ -730,9 +744,45 @@ def _pinned(name: str) -> str:
     return "unknown"
 
 
-def write_capture(out: Path, name: str, frames: list[dict[str, Any]], version: str) -> Path:
+def installed_versions(venv: Path) -> dict[str, str]:
+    """Read the project's interpreter metadata and refuse a stack unlike the pins."""
+    completed = subprocess.run(
+        [
+            str(venv / "bin" / "python"),
+            "-c",
+            "import importlib.metadata as m, json\n"
+            "versions = {}\n"
+            "for name in ('strands-harness', 'strands-agents'):\n"
+            "    try: versions[name] = m.version(name)\n"
+            "    except m.PackageNotFoundError: versions[name] = 'not installed'\n"
+            "print(json.dumps(versions))",
+        ],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    versions = json.loads(completed.stdout)
+    mismatches = [
+        f"{name}: installed {version}, required {_pinned(name)}"
+        for name, version in versions.items()
+        if version != _pinned(name)
+    ]
+    if mismatches:
+        raise ValueError(f"--venv {venv} does not match {REQUIREMENTS}: {'; '.join(mismatches)}")
+    return versions
+
+
+def write_capture(
+    out: Path,
+    name: str,
+    frames: list[dict[str, Any]],
+    version: str,
+    versions: dict[str, str],
+) -> Path:
     stack = (
-        f"strands-harness {_pinned('strands-harness')}, strands-agents {_pinned('strands-agents')}"
+        f"strands-harness {versions['strands-harness']}, "
+        f"strands-agents {versions['strands-agents']}"
     )
     note = f"Captured off the wire from {CLI_PACKAGE} {version} ({stack}) in Python-project ACP mode, {NOTES[name]}"
     meta = {
@@ -761,7 +811,9 @@ def cli_version(strands_bin: Path) -> str:
     raise SystemExit(f"capture_strands_frames: no {CLI_PACKAGE} package.json above {strands_bin}")
 
 
-async def run(names: list[str], bench: Bench, out: Path, version: str) -> list[Path]:
+async def run(
+    names: list[str], bench: Bench, out: Path, version: str, versions: dict[str, str]
+) -> list[Path]:
     captures: dict[str, list[dict[str, Any]]] = {}
     if "cancel-approval-open" in names:
         captures["cancel-approval-open"] = await cancel_approval_open(bench)
@@ -773,7 +825,11 @@ async def run(names: list[str], bench: Bench, out: Path, version: str) -> list[P
         captures["cancel-approval-reject"] = await cancel_approval_reject(bench)
     return [
         write_capture(
-            out, name, reduce_frames(name, captures[name], _session_of(captures[name])), version
+            out,
+            name,
+            reduce_frames(name, captures[name], _session_of(captures[name])),
+            version,
+            versions,
         )
         for name in SCENARIOS
         if name in names and name in captures
@@ -802,17 +858,27 @@ def main(argv: list[str] | None = None) -> int:
     if not args.strands_bin.exists() or not (args.venv / "bin" / "python").exists():
         print("capture_strands_frames: --strands-bin or --venv does not exist", file=sys.stderr)
         return 2
+    try:
+        versions = installed_versions(args.venv)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"capture_strands_frames: cannot verify --venv: {exc}", file=sys.stderr)
+        return 2
     version = cli_version(args.strands_bin)
     args.out.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="strands-capture-", dir=args.scratch))
     bench = Bench(args.strands_bin.resolve(), args.venv.resolve(), scratch)
     try:
-        written = asyncio.run(run(list(args.scenario or SCENARIOS), bench, args.out, version))
-    except DriveFailed as exc:
-        print(
-            f"capture_strands_frames: {exc} (CLI stderr: {scratch / 'cli-stderr.log'})",
-            file=sys.stderr,
+        written = asyncio.run(
+            run(list(args.scenario or SCENARIOS), bench, args.out, version, versions)
         )
+    except DriveFailed as exc:
+        print(f"capture_strands_frames: DriveFailed: {exc}", file=sys.stderr)
+        stderr_path = scratch / "cli-stderr.log"
+        if args.keep:
+            print(f"CLI stderr: {stderr_path}", file=sys.stderr)
+        with stderr_path.open(encoding="utf-8", errors="replace") as log:
+            print("CLI stderr (last 40 lines):", file=sys.stderr)
+            print("".join(deque(log, maxlen=40)), end="", file=sys.stderr)
         return 1
     finally:
         bench.stderr.close()
