@@ -626,8 +626,11 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
     state.owed_slot_keys_known.set()
     handled: list[tuple[object, bool]] = []
 
-    def _focused(st, key, prev, *, owner):
+    at_once_of: list[bool] = []
+
+    def _focused(st, key, prev, *, owner, at_once):
         handled.append((key, st.get_slot(key) is not None if key else False))
+        at_once_of.append(at_once)
         return prev
 
     monkeypatch.setattr(ws_mod, "_handle_slot_focused", _focused)
@@ -654,8 +657,9 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
         app["allowed_origins"].add(origin)
         client.session.headers["Origin"] = origin
         sock = await client.ws_connect("/api/ws")
-        for key in ("chat-2-b", "chat-3-c", "chat-3-c"):
-            await sock.send_json({"type": "slot_focused", "slot": key})
+        # The look comes first and then the key, which leaves the start no wait once it is built.
+        for key, typed in (("chat-2-b", False), ("chat-3-c", False), ("chat-3-c", True)):
+            await sock.send_json({"type": "slot_focused", "slot": key, "typing": typed})
         await async_wait_until(lambda: len(handled) == 3, describe=lambda: handled)
         assert state.restore_front_keys == ["chat-3-c", "chat-2-b"]
         # Built in that order. Only the one still on screen is handled again, once.
@@ -671,6 +675,7 @@ async def test_a_focus_on_an_owed_tab_is_handled_once_it_is_built(tmp_path, monk
         ("chat-3-c", True),
     ]
     assert skills_read == handled[:4]
+    assert at_once_of[:4] == [True, False, True, True]
 
 
 # ── Older Sessions while the tabs come back ──

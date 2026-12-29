@@ -158,6 +158,72 @@ async def _cap_conductor_context(
     return result
 
 
+def _context_cap_scope(slot: _ChatSlot, cfg: KiroCrewConfig, runs: str) -> tuple[str, bool, int]:
+    """The agent *slot*'s chat is capped as, whether that cap is on, and its line in tokens.
+
+    *runs* is the agent the chat's session runs on, or with none live the one its next
+    turn starts. The line is 0 for a chat no cap covers.
+    """
+    from kiro_crew.autonudge_selfarm import WAKE_RESET_AGENTS
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+
+    # A Bot's own chat: its slot names the Bot, and only the agent it runs on says that
+    # it is one. The trim is the gateway's, not the model's reset_conversation, which a
+    # Bot's wake cannot call (the decision entries on a Bot's heartbeat reset and on a
+    # Bot's chat getting the conductor context cap, in docs/decisions/).
+    agent = MATE_CONDUCTOR_AGENT if runs == MATE_CONDUCTOR_AGENT else str(slot.agent or "")
+    if agent in WAKE_RESET_AGENTS or agent == MATE_CONDUCTOR_AGENT:
+        return agent, bool(cfg.session.context_cap), CONTEXT_CAP_IDLE_TOKENS
+    if agent in ("kirocrew-worker", MATE_WORKER_AGENT):
+        return agent, bool(cfg.session.worker_context_cap), CONTEXT_CAP_WORKER_TOKENS
+    return agent, False, 0
+
+
+async def _context_cap_owns_start(
+    state: DashboardState,
+    slot: _ChatSlot,
+    session_key: str,
+    kiro_agent: str | None,
+    *,
+    kept_secs: float,
+) -> bool:
+    """Whether *slot*'s saved conversation is left to its next turn, which may trim it.
+
+    Asked by a start that re-opens a chat before any message (the resume prefetch), with
+    the agent its turn would start (*kiro_agent*). The turn judges a chat that has no
+    live session by the reading its last turn stored. A session loaded ahead of it has no
+    reading yet and an idle clock that begins at the load, so the turn would find nothing
+    to trim and send the whole conversation on a cold cache.
+
+    *kept_secs* is how long such a session waits for its message: a cache that ends in
+    that time counts as cold now. What only holds a trim back (a queued reset, attached
+    subagents, the damping guard) is not asked, since it can be gone by the turn; such a
+    chat starts with its message, as every chat does without the prefetch.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HARNESS_MANAGED_COMPACTION
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    if cfg is None:
+        return False
+    _agent, on, line = _context_cap_scope(slot, cfg, str(kiro_agent or ""))
+    mapped = state.sessions.conversation_provider(session_key)
+    if not on or mapped not in ACP_BACKENDS_HARNESS_MANAGED_COMPACTION:
+        return False
+    tokens, idle_secs = await _context_cap_stored_reading(state, slot)
+    if tokens is None or idle_secs is None:
+        return False
+    if _context_cap_rule(tokens, idle_secs + kept_secs, line) is None:
+        return False
+    logger.info(
+        "Context cap: slot %s: start left to its next turn (stored reading %dK, idle %.0f s)",
+        slot.key,
+        tokens // 1000,
+        idle_secs,
+    )
+    return True
+
+
 async def _context_cap_trim(
     state: DashboardState,
     slot: _ChatSlot,
@@ -169,32 +235,17 @@ async def _context_cap_trim(
     check: _CapCheck,
 ) -> str:
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HARNESS_MANAGED_COMPACTION
-    from kiro_crew.autonudge_selfarm import WAKE_RESET_AGENTS
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
-    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
     _settle_context_cap_seed(state, session_key)
     # An unreadable config reads as off: a trim is never the fallback.
     if cfg is None:
         return "cap_off"
     provider = state.sessions.get_provider(session_key)
-    agent = str(slot.agent or "")
-    # A Bot's own chat: its slot names the Bot, and the agent it runs on is its live
-    # session's or, with none live, the one this turn resolved and starts. The trim is
-    # the gateway's, not the model's reset_conversation, which a Bot's wake cannot call
-    # (the decision entries on a Bot's heartbeat reset and on a Bot's chat getting the
-    # conductor context cap, in docs/decisions/).
     runs = read_effective_agent(provider) if provider is not None else str(kiro_agent or "")
-    if runs == MATE_CONDUCTOR_AGENT:
-        agent = MATE_CONDUCTOR_AGENT
-    check.agent = agent
-    if agent in WAKE_RESET_AGENTS or agent == MATE_CONDUCTOR_AGENT:
-        on, line = bool(cfg.session.context_cap), CONTEXT_CAP_IDLE_TOKENS
-    elif agent in ("kirocrew-worker", MATE_WORKER_AGENT):
-        on = bool(cfg.session.worker_context_cap)
-        line = CONTEXT_CAP_WORKER_TOKENS
-    else:
+    check.agent, on, line = _context_cap_scope(slot, cfg, runs)
+    if not line:
         return "out_of_scope"
     if not on:
         return "cap_off"

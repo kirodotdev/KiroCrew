@@ -5066,6 +5066,41 @@ user actually has is the opposite problem — the Bots the old sync already
 made — and that is what this migration settles.
 ## A Bot's chat
 
+### Its session is back before the first message
+
+A thread whose agent starts only when a message is sent keeps the person waiting two to four
+seconds after every gateway start and every idle end. So the thread's session is re-opened
+like any other chat's: when the page opens on it, the owner comes back to it, or a key is
+pressed in its box (session.md and learn-cron-dashboard.md, the `slot_focused` frame), under
+the same admission, caps and 600 s limit.
+
+The Bot's private memory sets one more condition (`dashboard/bot_thread_start.settled_execution`).
+A turn settles the chat's identity before its claim, and a start outside a turn may not
+guess it. So the thread starts early only where nothing is left to settle: its slot key
+carries the member's id, its execution record names that member, a store and a template, and
+the config still resolves the Bot to the same three. The start reads the record and writes
+none, takes the Bot's approval mode first as the turn does (`crewmate_approval.seed_for_turn`),
+and claims with the turn's own arguments, a linked thread's channel included
+(`dashboard/session_channel.py`). A first conversation, a Bot moved to another template or
+store, a chat that keeps nothing, an app's session, a chat of the Sessions list that runs the
+Bot and every worker wait for their turn. `test/test_bot_thread_start.py` holds the table.
+
+Four more states leave the thread of such a Bot, one with a memory of its own, to its turn.
+A thread on the shared memory starts ahead as every chat does, so only the first of them
+holds for it:
+
+- **A conversation the context cap may trim.** The cap judges a chat at its turn's start by
+  the reading its last turn stored, and a session loaded before that has none. So a thread
+  over the cap's line is not loaded ahead of its turn
+  (`chat_turn/context_cap._context_cap_owns_start`; RFC conductor context cap, 3.2). The
+  same question is asked for a goal conductor's chat and a capped worker's.
+- **A start that is staggered after a crash** (`cautious_boot.start_is_staggered`): the host
+  may still be short of memory, and nobody asked for this process yet.
+- **A paused Bot** (`crew_pause.holds_slot`): a message to it waits in the queue until Resume.
+- **Channel servers that are still coming up.** A chat mounts its Bot's channel servers and
+  bot messaging once, when its agent starts, and the gateway starts them behind the saved
+  chats. Both are Feature Previews; with them off nothing is asked.
+
 ### Where a Bot's prompt text lives
 
 Every piece of text a Bot is told lives in one file,
