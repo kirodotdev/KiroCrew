@@ -19,6 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import http_proxy
 from kiro_crew.auth import refresh
 from kiro_crew.auth.login import external_idp, portal
 from kiro_crew.auth.login.external_idp import ExternalIdpAuthError, PortalIdpHandoff
@@ -101,6 +102,11 @@ def loopback_shape(monkeypatch):
     monkeypatch.delenv("KIRO_AUTH_INSTALL_SHAPE", raising=False)
     # Ephemeral port, never one of the shared Cognito-allowlisted ports.
     monkeypatch.setattr(portal, "bind_allowed_port", _bind_ephemeral)
+    # The machine's own proxy settings never decide a test.
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
 
 def _bind_ephemeral() -> tuple[socket.socket, int]:

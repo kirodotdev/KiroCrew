@@ -1,8 +1,7 @@
 """One control-plane host that cannot be reached never ends a sign-in by itself.
 
-The hosts are real loopback servers and the client is aiohttp, so a refusal, a
-reset, a timeout, a TLS failure and a failed name lookup are the ones a person
-meets. The sign-in service's token call is the only scripted answer. Tests of the
+The client is aiohttp. A reset, a timeout and a TLS failure come from real loopback
+servers; a refusal and a failed name lookup are raised where aiohttp connects. The sign-in service's token call is the only scripted answer. Tests of the
 order of the failures use scripted hosts.
 """
 
@@ -10,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import socket
 import struct
@@ -39,15 +39,16 @@ from kiro_crew.testing.wait import await_until
 _ARN = "arn:aws:codewhisperer:eu-central-1:111122223333:profile/AAAAAAAAAAAA"
 _START = "https://acme.awsapps.com/start"
 _LISTED = {"profiles": [{"arn": _ARN, "profileName": "Alpha"}]}
+_REFUSING_HOST = "refusing-host.example"
 _DOWN = ["refused", "reset", "timeout", "tls", "dns"]
 
 
 @pytest.fixture(autouse=True)
-def _no_proxy(monkeypatch):
+def _no_proxy(_floor_monkeypatch):
     for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.lower(), raising=False)
-    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
+        _floor_monkeypatch.delenv(name, raising=False)
+        _floor_monkeypatch.delenv(name.lower(), raising=False)
+    _floor_monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
 
 class _Resolver(AbstractResolver):
@@ -71,6 +72,16 @@ class _Resolver(AbstractResolver):
         return None
 
 
+class _Connector(aiohttp.TCPConnector):
+    """Refuses one host by itself: not every OS refuses a closed port at once."""
+
+    async def connect(self, req, traces, timeout):
+        if req.url.host == _REFUSING_HOST:
+            refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+            raise aiohttp.ClientConnectorError(req.connection_key, refused)
+        return await super().connect(req, traces, timeout)
+
+
 class _Hosts:
     """Loopback control planes, each up, throttled or unreachable in one way."""
 
@@ -79,17 +90,12 @@ class _Hosts:
         self.hung = asyncio.Event()
         self._servers: list[asyncio.Server] = []
         self._runners: list[web.AppRunner] = []
-        self._held: list[socket.socket] = []
 
     async def url(self, kind: str) -> str:
         if kind == "dns":
             return "http://no-such-host.example/"
         if kind == "refused":
-            # Bound and never listening, so the port stays closed for the test.
-            sock = socket.socket()
-            sock.bind(("127.0.0.1", 0))
-            self._held.append(sock)
-            return f"http://localhost:{sock.getsockname()[1]}/"
+            return f"http://{_REFUSING_HOST}/"
         if kind in ("up", "empty", "throttled"):
             return await self._http(kind)
 
@@ -130,8 +136,6 @@ class _Hosts:
         return f"http://localhost:{runner.addresses[0][1]}/"
 
     async def close(self) -> None:
-        for sock in self._held:
-            sock.close()
         for server in self._servers:
             server.close()
         for runner in self._runners:
@@ -158,7 +162,7 @@ async def _company_sign_in(tmp_path, monkeypatch, kinds: list[str]):
 
     monkeypatch.setattr(builder_id, "poll_token_once", _approved)
     async with aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(resolver=_Resolver()),
+        connector=_Connector(resolver=_Resolver()),
         # Short only where a host hangs, so a slow machine fails no other case.
         timeout=aiohttp.ClientTimeout(
             total=2 if "timeout" in kinds else 30  # flake-ok: the hang itself is under test

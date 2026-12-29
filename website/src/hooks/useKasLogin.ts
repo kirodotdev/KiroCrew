@@ -72,11 +72,14 @@ export function refusalReason(err: unknown): string {
   }
 }
 
-/** A failed sign-in request's text: a proxy Kiro Crew cannot use is named in the
- *  user's language, anything else keeps the gateway's own words. */
+/** A failed sign-in request's text: for a proxy Kiro Crew cannot use, what to set
+ *  and, when the gateway could read its address, which proxy it is, in the user's
+ *  language. Anything else keeps the gateway's own words. */
 export function signInErrorText(err: Error): string {
-  const proxy = apiErrorCode(err) === 'proxy_unsupported' ? apiErrorField(err, 'proxy') : ''
-  return proxy ? i18nT('components.kasLogin.proxy_unsupported_body', { proxy }) : err.message
+  if (apiErrorCode(err) !== 'proxy_unsupported') return err.message
+  const step = i18nT('components.kasLogin.proxy_unsupported_body')
+  const proxy = apiErrorField(err, 'proxy')
+  return proxy ? `${step} ${i18nT('components.kasLogin.proxy_unsupported_address', { proxy })}` : step
 }
 
 /** A company sign-in whose own poll answered authorized confirms its pair:

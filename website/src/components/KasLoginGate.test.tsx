@@ -1370,9 +1370,22 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
     const notice = await screen.findByTestId(step === 'begin' ? 'kas-login-begin-error' : 'kas-login-problem-detail')
     expect(notice).toHaveTextContent(
-      "Kiro Crew can't use this proxy: socks5://proxy.example:1080. It needs an HTTP or HTTPS proxy.",
+      "Set an HTTP or HTTPS proxy, then try again. Kiro Crew can't use socks5://proxy.example:1080.",
     )
+    expect(notice).not.toHaveTextContent('Check your connection')
+    if (step === 'begin') expect(notice).toHaveTextContent('Could not start the sign-in')
     expect(notice).not.toHaveTextContent(detail)
+  })
+
+  it('a proxy whose address the gateway could not read still gets the step, not the gateway text', async () => {
+    const body = JSON.stringify({ error: 'gateway detail', code: 'proxy_unsupported', proxy: '' })
+    kasLoginBeginDevice.mockRejectedValueOnce(new ApiError(502, 'gateway detail', body))
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    const notice = await screen.findByTestId('kas-login-begin-error')
+    expect(notice).toHaveTextContent('Set an HTTP or HTTPS proxy, then try again.')
+    expect(notice).not.toHaveTextContent("can't use")
+    expect(notice).not.toHaveTextContent('gateway detail')
   })
 
   it('a dashboard not served from loopback uses the device flow even on a loopback shape', async () => {

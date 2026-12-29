@@ -770,7 +770,9 @@ function Chooser({
               ? i18nT('components.kasLogin.sso_region_invalid')
               : startUrlBad
                 ? i18nT('components.kasLogin.sso_start_url_invalid')
-                : i18nT('components.kasLogin.could_not_start_sign_in')
+                : beginErrorCode === 'proxy_unsupported'
+                  ? i18nT('components.kasLogin.proxy_unsupported_title')
+                  : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
         report={beginErrorReport}

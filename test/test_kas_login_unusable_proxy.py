@@ -79,6 +79,7 @@ def test_an_os_socks_setting_reported_as_http_is_named_socks(monkeypatch):
     monkeypatch.setattr(
         http_proxy, "_system_proxies", lambda: {"socks": "http://proxy.example:1080"}
     )
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda host: False)
     with pytest.raises(http_proxy.ProxyUnavailable) as caught:
         http_proxy.resolve_proxy("https://service.example/")
     assert caught.value.proxy == "socks://proxy.example:1080"

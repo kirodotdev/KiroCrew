@@ -118,6 +118,16 @@ describe('KiroProfileChange', () => {
     expect(kasLoginCancel).not.toHaveBeenCalled()
   })
 
+  it('says what to set when Kiro Crew cannot use the proxy', async () => {
+    const body = JSON.stringify({ error: 'gateway detail', code: 'proxy_unsupported', proxy: 'socks5://proxy.example:1080' })
+    beginProfileChoice.mockRejectedValue(new ApiError(502, 'gateway detail', body))
+    await card(COMPANY)
+    fireEvent.click(screen.getByTestId('kiro-profile-change'))
+    expect(await screen.findByTestId('kiro-profile-change-error')).toHaveTextContent(
+      "Set an HTTP or HTTPS proxy, then try again. Kiro Crew can't use socks5://proxy.example:1080.",
+    )
+  })
+
   it('keeps a reopened profile choice open when the previous pick answers late', async () => {
     let resolvePoll!: (result: Awaited<ReturnType<typeof api.kasLoginPoll>>) => void
     kasLoginPoll.mockReturnValueOnce(new Promise(resolve => { resolvePoll = resolve }))
