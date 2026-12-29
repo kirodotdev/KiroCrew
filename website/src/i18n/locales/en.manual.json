@@ -1081,7 +1081,7 @@
         "desktop_capability_screen_capture": "In the desktop app, its windows can capture what is on your screen.",
         "desktop_capability_local_files": "In the desktop app, its windows can show a file in your file manager and open an image in your image viewer.",
         "desktop_capability_gateway_choice": "In the desktop app, its windows can switch to another of your crews, on this computer or a remote one.",
-        "desktop_capabilities_note": "Only from this app's own windows. The app never gets the keys used to reach your other crews.",
+        "desktop_capabilities_note": "Only from this app's own windows.",
         "browser_heading": "Browser tabs of its own chats",
         "browser_verb_view": "See the page you and the Bot are browsing in this app's chats, and point at it.",
         "browser_verb_read": "Read that page: its text, its layout and pictures of it.",

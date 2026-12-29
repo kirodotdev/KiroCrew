@@ -138,13 +138,15 @@ Two properties are load-bearing at the architecture level:
 - **Windows Kiro delegation is not a global fail-open.** `is_kiro_cli=True` from a
   reviewed official-Kiro spawn site delegates directly to Kiro's built-in sandbox
   before backend probing. A Kiro-looking filename is insufficient on Windows.
-  Third-party ACP backends, scripts, hooks and other subprocesses still take the
-  normal no-backend refusal and require the explicit opt-in above.
+  Third-party ACP backends, scripts and hooks take the no-backend rule above,
+  which on Windows lets them run unconfined unless
+  `agent.sandbox_allow_unsandboxed_exec` is declared `false` or a governance
+  `sandbox.min_level` floor requires a sandbox.
 - **Delegation is audited, never silent.** When `kiro-cli`'s internal sandbox owns
   isolation for a spawn, the decision is config-driven (never a reaction to a wrap
   failure), logged once per process, and SEL-audited on an audit-or-deny basis: if
   the audit cannot be written, the delegation is refused. Kiro Crew's own Seatbelt
-  takes the spawn on macOS; Windows returns to its no-backend fail-closed policy.
+  takes the spawn on macOS; Windows returns to its no-backend policy.
 
 **The crew-home masks do NOT apply on the delegated path, and that is a stated
 residual rather than an oversight.** Kiro Crew's built-in HIDDEN leaves — the
