@@ -843,7 +843,9 @@ REDACTION_UNAVAILABLE_TAG = "[REDACTED: redaction unavailable]"
 # lookbehind. The MSYS branch also needs one of the POSIX roots after the
 # letter, so ``/a/b`` in prose is left alone; the UNC branch needs a share name
 # after the host, so an escaped ``\\d+\\s`` (two backslashes in a row) is never
-# taken for a path.
+# taken for a path. The forward-slash spelling of a WSL share, ``//wsl.localhost/<distro>``
+# and ``//wsl$/<distro>``, is matched by name: only those two hosts, so a
+# protocol-relative ``//server/share`` URL is left alone.
 _POSIX_ROOTS = (
     r"(?:local/home|home|Users|root|tmp|var|opt|usr|etc|private|mnt|srv|workspace|workplace)"
 )
@@ -854,6 +856,7 @@ _LOCAL_PATH_RE = re.compile(
     r"|(?<![\w:/])/cygdrive/[A-Za-z]/"
     rf"|(?<![\w:/])/[A-Za-z]/{_POSIX_ROOTS}/"
     r"|(?<![\w\\])\\\\[^\s\\/'\"<>|]+\\[^\s\\/'\"<>|]+"
+    r"|(?<![\w:/])//wsl(?:\.localhost|\$)/[^\s/'\"<>|]+"
     r")"
     r"[^\s'\"<>|]*"
 )
