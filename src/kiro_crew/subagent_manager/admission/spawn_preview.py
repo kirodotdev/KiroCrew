@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 
 #: How much of the task the prompt shows.
@@ -23,7 +24,7 @@ TASK_HIDDEN = "task hidden: it holds characters that change how it reads"
 #: How much of a cut task the dashboard card can open.
 WHOLE_TEXT_CHARS = 32_000
 
-#: What :func:`whole_text_of` holds for the prompt that is being raised.
+#: What :func:`card_opens` holds for the prompt that is being raised.
 _whole_text: ContextVar[str] = ContextVar("spawn_whole_text", default="")
 
 
@@ -39,25 +40,35 @@ def _screened(task: str) -> str:
     return "" if _has_hidden_chars(safe) else safe
 
 
-@contextlib.contextmanager
-def whole_text_of(task: str) -> Iterator[None]:
-    """While its prompt is raised, let the dashboard card open *task* past the preview.
+def openable_text(task: str) -> str:
+    """What the dashboard card can open of *task*, at most :data:`WHOLE_TEXT_CHARS`.
 
-    Nothing for a task the prompt already shows whole, or shows no part of.
+    ``""`` for a task the prompt already shows whole, or shows no part of.
     """
     from kiro_crew.preview_text import clip_preview
 
     safe = _screened(task)
     if clip_preview(safe, TASK_PREVIEW_CHARS) == safe:
-        safe = ""
-    elif len(safe) > WHOLE_TEXT_CHARS:
-        left_out = len(safe) - WHOLE_TEXT_CHARS
-        safe = f"{safe[:WHOLE_TEXT_CHARS]}… [+{left_out} characters not shown]"
-    token = _whole_text.set(safe)
+        return ""
+    left_out = len(safe) - WHOLE_TEXT_CHARS
+    if left_out > 0:
+        return f"{safe[:WHOLE_TEXT_CHARS]}… [+{left_out} characters not shown]"
+    return safe
+
+
+@contextlib.contextmanager
+def card_opens(text: str) -> Iterator[None]:
+    """While its prompt is raised, let the dashboard card open *text*."""
+    token = _whole_text.set(text)
     try:
         yield
     finally:
         _whole_text.reset(token)
+
+
+def whole_text_of(task: str) -> AbstractContextManager[None]:
+    """:func:`card_opens` for the :func:`openable_text` of *task*."""
+    return card_opens(openable_text(task))
 
 
 def whole_text() -> str:

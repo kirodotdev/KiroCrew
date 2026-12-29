@@ -672,7 +672,9 @@ async def test_a_fork_is_told_that_the_open_card_is_not_its_own(home: Path) -> N
     _open_card(first)
     approval_news.tell_fork(first, copy)
     [line] = copy._pending_subagent_failures
-    assert "only in the first chat" in line and "make deploy" not in line
+    assert "was not copied" in line and "make deploy" not in line
+    # Read later, when the card can be answered already.
+    assert "still open" not in line
     assert first._pending_subagent_failures == []
 
 

@@ -1502,8 +1502,9 @@ async def _on_permission_prompt(
                 "refused", f"{_safe_reject_title} (declined: {_host_deny_reason})"
             )
         elif _host_stopped:
-            # Whoever reads this chat, its Bot included, must not take a Stop for a rule.
-            _reject_label = tool_row("refused", f"{_safe_reject_title} (the chat was stopped)")
+            # Whoever reads this chat, its Bot included, must not take a Stop for a rule. The
+            # chat's own and one of a sub-agent in it both come here.
+            _reject_label = tool_row("refused", f"{_safe_reject_title} (stopped before an answer)")
         elif outcome == "rejected_once":
             _reject_label = tool_row("refused", f"{_safe_reject_title} (rejected — this call only)")
         else:

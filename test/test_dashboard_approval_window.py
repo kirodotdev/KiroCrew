@@ -1131,6 +1131,6 @@ async def test_a_stop_on_a_waiting_command_is_named_as_the_stop() -> None:
 
     record = await run_turn(TurnScript(events=[Do(press_later), shell, _AFTER, _DONE]))
     refused = [row["content"] for row in record.rows("tool") if "Refused" in row["content"]]
-    assert refused == ["Refused: Running: touch out.txt (the chat was stopped)"]
+    assert refused == ["Refused: Running: touch out.txt (stopped before an answer)"]
     [audit] = record.audits(request_id="req-1", outcome="rejected")
     assert audit["metadata"] == {"reason": "stopped"}

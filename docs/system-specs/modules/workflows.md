@@ -2065,7 +2065,7 @@ caller class:
   body carries a non-empty `args` object, since the routes hand it to the run and a
   task plan with no `input` takes `args.input`; the suffix is inside the one
   `TASK_PREVIEW_CHARS` clip, so a long preview cuts it, and the dashboard card then opens the
-  whole text (`spawn_preview.whole_text_of`). `model_start_refusal` reads each
+  whole text (`spawn_preview.openable_text`, at most `WHOLE_TEXT_CHARS`, which is all a parked start keeps of it). `model_start_refusal` reads each
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card

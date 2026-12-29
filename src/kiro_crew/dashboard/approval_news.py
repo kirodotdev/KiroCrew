@@ -97,11 +97,12 @@ _CHAT_CLOSED = (
     "it and the call did not run. There is no card to answer now, whatever the messages above say. "
     "If the person still wants the call, make it again: that asks for approval anew."
 )
-#: What a fork is told of the cards still open in the chat it was copied from.
+#: What a fork is told of the cards open in the chat it was copied from. It is read later,
+#: when such a card can be answered already, so it does not say that one is open.
 _OPEN_ELSEWHERE = (
-    f"{_HEAD}This chat is a copy of another one, where an approval card is still open. That card "
-    "is only in the first chat and its answer counts only there. Nothing waits for approval in "
-    "this chat, whatever the copied messages say."
+    f"{_HEAD}This chat is a copy of another one. The approval card the copied messages speak of "
+    "was not copied: it belongs to the first chat, and an answer to it counts only there. Nothing waits for approval in "
+    "this chat."
 )
 
 

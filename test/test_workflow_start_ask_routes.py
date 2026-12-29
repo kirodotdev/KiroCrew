@@ -18,6 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew.dashboard.handlers.workflows as wf
+from kiro_crew.dashboard.handlers import workflow_start_ask
 from kiro_crew.messaging import owner_grants
 from kiro_crew.subagent_manager.admission import spawn_preview
 from kiro_crew.subagent_manager.admission.spawn_preview import TASK_HIDDEN
@@ -327,3 +328,26 @@ async def test_the_card_can_open_the_whole_of_what_is_started():
     assert "LAST_PART" not in line
     [text] = opened
     assert "LAST_PART" in text
+
+
+@pytest.mark.asyncio
+async def test_a_parked_start_keeps_a_bounded_text(monkeypatch: pytest.MonkeyPatch):
+    """The start can wait for hours, and its source and arguments have no bound of their own."""
+    kept: list[str] = []
+
+    async def decide(*args):
+        kept.extend(arg for arg in args if isinstance(arg, str))
+        return "workflow_start_not_approved"
+
+    monkeypatch.setattr(workflow_start_ask, "_decide", decide)
+    state = _state(
+        manager=_manager(answer=False), workflow_service=SimpleNamespace(start=AsyncMock())
+    )
+    with patch.object(wf, "_private_memory_refusal", AsyncMock(return_value=None)):
+        async with TestClient(TestServer(_app(state))) as client:
+            await client.post(
+                "/api/workflows/run_intent",
+                json={"intent": "tidy " * 20_000},
+                headers={"X-Session-Key": SESSION},
+            )
+    assert kept and max(map(len, kept)) < spawn_preview.WHOLE_TEXT_CHARS + 100
