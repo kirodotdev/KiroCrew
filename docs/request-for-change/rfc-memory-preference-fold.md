@@ -3,8 +3,8 @@ title: Fold near-duplicate preferences out of the session-start preferences bloc
 status: draft
 author: dma9527
 created: 2026-12-17
-last-audited: 2026-12-17
-audited-at: dc9e7448f8
+last-audited: 2026-12-29
+audited-at: 746dedd509
 doc-pr: 54875
 implementation-prs: []
 tracking-issues: [54442]
@@ -51,15 +51,18 @@ The consolidation prompt tells the model to update a key that already covers a t
 1. Before the cap is applied, `get_preferences_context` groups the eligible rows with `memory_item_identity.leader_fold`: one item per row, tier `preference`, no scope, the row's stored vector in the store's recorded embedding space, and `user_taught` set for `source = "user_explicit"`.
 2. Visit order is the rule block's: user-taught rows first, then newest `updated_at` first. Each row is compared only with leaders already kept, so a chain of near pairs never joins two different preferences. A user-taught row is always a leader and is never folded.
 3. Identity is `same_item` unchanged: equal normalized text, or stored vectors at cosine >= `SAME_ITEM_COSINE` (0.95). A row with no usable vector folds on equal text only.
-4. Folded rows are left out of the block. They are not budget omissions: the omission notice counts only kept rows. The block carries one more line when it folded anything: `[Folded N near-duplicate preferences; memory_recall shows all.]`
-5. The injection receipt records a `preference_fold` stage with the mode, the policy version and each `(leader key, folded key)` pair, the same shape as `lesson_fold`.
-6. A new key `memory.preference_fold`, `off` or `enforce`, default `enforce`. `off` reads nothing and renders today's block byte for byte.
+4. An item's `text` is the row's rendered value when that value is at least 24 characters after `normalize_text`, the bar rfc-memory-hygiene.md uses for a non-trivial value. A shorter value is prefixed with its key (`pref.a: true`), so two short values such as `true` or `off` under different keys never match on text and can join only by vector.
+5. A row folds into a leader only when every negation word (`not`, `never`, `no`, `don't`, `without`, `avoid`, and the Chinese 不, 别, 禁止) and every number in the row also appears in the leader. Dates and times are left out of the number check. A copy that adds a "not" or a number the leader lacks stays a leader, so folding never removes a negation or a number from the block. This is the rule block's NOT-clause guard, applied to text, because a preference has no separate clause field.
+6. Groups, not rows, are ranked: each group takes the best request relevance of any of its rows. The block shows the group's leader. When the leader does not fit the room left, the next row of the group in request order that carries every negation word and number of the leader is shown in its place. A user-taught leader is never replaced. A group with no row that fits is a budget omission and is counted as one.
+7. Folded rows are left out of the block and are not counted as budget omissions. The block carries one more line when it folded anything: `[Folded N near-duplicate preferences; memory_recall shows all.]` That line is part of the header and counts inside the 12,700-character cap.
+8. The injection receipt records a `preference_fold` stage with the mode, the policy version and each `(leader key, folded key)` pair, the same shape as `lesson_fold`. It also counts the pairs at cosine 0.90 to 0.95 that the fold leaves apart, counts only.
+9. A new key `memory.preference_fold`, `off` or `enforce`, default `enforce`. `off` reads nothing and renders today's block byte for byte.
 
 Render only. No row is written, retired or re-keyed. `memory_recall`, the consolidation table and the hygiene sweep read the store and see every row as today.
 
 ### Part 2: measure write-side copies, shadow only
 
-When backfill gives a consolidation-written `pref.*` row its vector, log whether it is the same item as an older live `pref.*` row: a count per day and the key pairs, kept for review. Nothing is merged or retired. A later revision of this RFC decides what a write-side merge does, using that data and the 0.90 to 0.95 band counts below.
+When backfill gives a consolidation-written `pref.*` row its vector, log whether it is the same item as an older live `pref.*` row, under the Part 1 identity and guard. The record goes to the bounded stage log the injection receipts already keep (`stage-log.json`, `memory_kind_routing` caps): one counter entry per UTC day, kept `COUNTER_DAYS_KEPT` (400) days, and the key pairs as samples, at most `SAMPLES_PER_DAY` (150) a day, `SAMPLES_TOTAL` (2,000) and `SAMPLE_BYTES_CAP` (1 MB) in all, for `SHADOW_SAMPLE_WINDOW_SECS` (14 days) after the first one. Only keys are stored, never values. Nothing is merged or retired. A later revision of this RFC decides what a write-side merge does, using that data and the 0.90 to 0.95 band counts below.
 
 ## Prototype
 
@@ -77,6 +80,8 @@ The fold in Part 1 was built against `dc9e7448f8` (about 50 lines in `semantic.p
 - At 0.90 the design document request lost three rows: the kept leader is the newest copy, and it was longer than the copy it replaced. That, and no wider check of the band, is why 0.90 is not proposed.
 - `test_memory_on_demand`, `test_context_memory_lessons`, `test_vector_memory_composition_contract`, `test_relevance_token_cache` and `test_memory_lesson_fold` (226 tests) pass with the fold on.
 
+The table was measured with the value alone as `text`. A later hand check of 30 random folded pairs found 2 that stated different preferences, both short values (`"off"` under two keys, `true` under two keys); rule 4 keeps both apart. On the same store re-read on 2026-12-29 (840 rows), rules 4 and 5 together fold 54 rows; rule 5 turns down 33 candidate matches whose copy adds a negation word or a number. The code PR re-measures the table under the final rules.
+
 ## Why it is safe
 
 - It is a two-way door. `memory.preference_fold = off` or a `git revert` restores today's block, and no stored data changes.
@@ -86,7 +91,7 @@ The fold in Part 1 was built against `dc9e7448f8` (about 50 lines in `semantic.p
 
 ## What does not change
 
-- The 12,700-character cap and the request ranking.
+- The 12,700-character cap, and the request ranking function (`order_by_request_relevance`), which rule 6 applies per group.
 - The fact origin gate and preference kind routing (R0b, R0c in rfc-memory-injection.md).
 - The consolidation table, the delete fence, and the hygiene sweep's `pref.*` exemption.
 
@@ -97,11 +102,11 @@ The fold in Part 1 was built against `dc9e7448f8` (about 50 lines in `semantic.p
 - **Merge copies at write time now.** It changes stored data. Part 2 collects the data to design it.
 - **Sweep `pref.*` in the hygiene job.** rfc-memory-hygiene.md exempts `pref.*` on purpose, because those rows describe the person.
 
-## Open questions
+## Decided questions
 
-- Q1. Should Part 1 have its own key, `memory.preference_fold`, or follow `memory.lesson_fold`? Proposed: its own key, so each block rolls back alone.
-- Q2. Is a 0.90 to 0.95 band count worth logging in Part 1 too, so the threshold question has data from render as well as from write? Proposed: yes, as receipt counts only.
+- Q1. Part 1 has its own key, `memory.preference_fold`, so each block rolls back alone.
+- Q2. Part 1 logs the 0.90 to 0.95 band as receipt counts only (rule 8).
 
 ## Build
 
-One code PR after sign-off: the fold in `vector_memory_runtime/semantic.py`, the key in `config/memory_sections.py`, a `PREFERENCE_FOLD` stage in `injection_receipts.py`, the Preferences rows in rfc-memory-injection.md's budget tables, the preferences block in `docs/system-specs/modules/memory-skills-hooks.md`, and `test/test_memory_preference_fold.py`. Part 2 is a second, shadow-only PR.
+One code PR after sign-off: the fold in `vector_memory_runtime/semantic.py`, the key in `config/memory_sections.py` and its row in `src/kiro_crew/docs/configuration.md`, a `PREFERENCE_FOLD` stage in `injection_receipts.py`, the Preferences rows in rfc-memory-injection.md's budget tables, the preferences block in `docs/system-specs/modules/memory-skills-hooks.md`, and `test/test_memory_preference_fold.py`. The tests cover at least: two short equal values under different keys stay apart (`pref.a: true`, `pref.b: true`); two equal values of 24 characters or more fold; a copy that adds a negation word or a number stays a leader; a user-taught row is never folded and never replaced; a leader that does not fit is replaced by a fitting row of its group; and the fold line counts inside the cap. Part 2 is a second, shadow-only PR.
