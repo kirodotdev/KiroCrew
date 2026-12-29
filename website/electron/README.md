@@ -70,8 +70,11 @@ Settings → About's Restart gateway restarts that same gateway through the app:
 it stops the child with liveness recovery disarmed, respawns it and reconnects
 the main window (`runtime/gateway/user-restart.js`). It does not use the
 gateway's own `POST /api/restart`, whose in-place `os.execv` the supervisor
-cannot follow: liveness reads a slow rebind as a wedge and kills it, and on
-Windows the exec starts a new pid the app no longer tracks or stops on quit.
+cannot follow: liveness reads a slow rebind as a wedge and kills it. On Windows,
+where an exec starts a new process the app would not own, that restart ends the
+gateway with exit code 80 and the app starts it again with the page left alone
+(`RESTART_EXIT_CODE` in `gateway-supervisor.js`), unless an edition named a launcher for
+restarts, which then starts the current version.
 The page asks first with `GET /api/restart`, which restarts nothing, so running
 work gets the same "Work is still running" dialog as every other restart.
 The row appears only in the main window, connected to a gateway this app spawned.
@@ -144,7 +147,8 @@ in the facade" column, and a responsibility no owner names gets a new file under
 
 A window or global shortcut an app needs is declared in its manifest `desktop`
 block and served by `app-window-host.js` (rules in `app-window-host-rules.js`,
-the page bridge in `app-window-preload.js`, the one-avatar-across-displays drag
+the page bridge in `app-window-preload.js`, the dashboard pages a window may
+open in `app-window-route.js`, the one-avatar-across-displays drag
 hand-off in `app-window-span.js`, placement beside an anchor in
 `app-window-placement.js`); main.js composes it next to the companion surfaces,
 with `dashboard-session.js` raising the dashboard on a session for a page that
@@ -157,9 +161,9 @@ file, open an image) and `app-window-gateways.js` (which crew an app's windows s
 that is an app's own shell code (`{ app: true }`) hands its chords to the host serving that app.
 What the host keeps per app on this computer (the user's shortcut bindings) is `app-window-prefs.js`,
 in its own `app-window-prefs.json` store. It names no app and runs no app code, and a new app never
-gets a directory of its own here. `mochi/` and `crew-companion/` predate it and
-shrink as each moves onto it, and each stands down whenever its app's record is
-one the host serves (`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
+gets a directory of its own here. `mochi/` predates it, shrinks as it moves
+onto it, and stands down whenever its app's record is one the host serves
+(`hostOwnsAppWindows`); `test/app-window-host-independence.test.js`
 holds all three rules. Contract: `docs/system-specs/modules/app-kit-platform.md` §35.
 
 ### Desktop agent
@@ -194,8 +198,8 @@ runs the gateway, so a reserved chord can always be given back.
   it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
-  key without activating the app (a click in the panel does activate it, as a
-  rule). It loads the dashboard's `/desktop-agent`
+  key without activating the app (a click in the panel does activate it, and
+  `front-return.js` gives the front back as the panel hides). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
@@ -212,8 +216,11 @@ runs the gateway, so a reserved chord can always be given back.
   tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
-  vibrancy and the window's own shadow, redrawn after each fit: the page
-  draws the input pill, the run's mark or the opened island in the theme's
+  vibrancy and the window's own shadow, redrawn after each fit, for the page's
+  round shapes (`roundedCorners: false`). Clicks on its clear corners go to the
+  app under it while the page says that the pointer is over one
+  (`desktop-agent:pass-clicks`). The page
+  draws the icon, the input pill, the run's mark or the opened island in the theme's
   tokens, as one surface that changes shape between them, and the window takes
   its size. The page reports it over the `desktop-agent:panel-size` invoke
   (`{width, height}`, CSS pixels), which answers `true` once the window has
@@ -243,14 +250,15 @@ runs the gateway, so a reserved chord can always be given back.
   is offered and on, and "Stop" while a run is live and this app runs its
   gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
-  shortcut pressed during a run, is the shell's stop: the shell stops the run at
+  shortcut pressed during a run (the second press while only sub-agents work: the
+  first opens the field), is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
   request.
-- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one
-  of `rest`, `done` and `notdone` with its state (a live run shows its ring on
-  the panel, which stays on screen, so it has no face of its own),
+- `tray-face.js`: the menu bar item's face, macOS only. The panel reports one of `rest`, `done`, `notdone`, `needs` (a card waits) and `mic` (the panel listens)
+  with its state (a live run shows its ring on the panel, which stays on screen, so it
+  has no face of its own),
   and the owner puts the template image `agent-<face>Template.png` (with its
   `@2x`, beside `main.js`) and a tooltip that names the face on the item. Each
   face is the crew mark with one badge in place of its top-right head; `rest`
@@ -445,13 +453,15 @@ Notes:
 - The result is an assisted (non-one-click, per-user) NSIS installer,
   `KiroCrew Setup <version>.exe` (nightly builds:
   `KiroCrew Nightly Setup <version>.exe`), in `website/electron/dist/`.
-- The pinned electron-builder NSIS template is patched during `npm install` to
-  expose Kiro Crew's staged-payload publish hook. On a normal same-volume
-  per-user install it renames the large `resources` / `locales` trees into place
-  and copies only the small root remainder; per-machine installs keep the
-  upstream copy path so files inherit the Program Files ACL. Cross-volume or
-  occupied destinations also retain the upstream copy-and-retry fallback. The
-  Windows backend ships hash-based (unchecked)
+- The pinned electron-builder NSIS template is patched during `npm install`
+  (`scripts/patch-nsis-template.js`): an installer that defines
+  `customReplaceInstall` replaces an installed version its own way instead of
+  running the old uninstaller first. Ours is `build/installer-switch.nsh`: unpack
+  beside the old version, end its programs, rename the two. An app that a person
+  opened while an update unpacks is not ended: the next quit renames. `scripts/payload-files.js`
+  writes the number of packed files, which the installer compares with what it
+  unpacked, because its unpacker reports no error on a full disk.
+- The Windows backend ships hash-based (unchecked)
   bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.
   Unchecked rather than checked so the loader does not also re-read and re-hash
@@ -465,8 +475,9 @@ Notes:
   extraction itself stays on the native progress page without timer-driven art.
 - A fresh install's native Finish page offers to launch the app; it names no
   Kiro CLI prerequisite, since the default agent runs the KAS engine the app
-  carries. Auto-updates skip the Finish page; the installer relaunches the app
-  after a restart, not after a plain quit.
+  carries. Updates end without it. The installer then opens the app after a restart,
+  and when the switch of an unpacked update ended an app a person had just opened; not
+  after any other plain quit.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.
@@ -705,8 +716,8 @@ left as the user set it.
   **Show tray icon** is off. The choice is the `minimizeToTray` key; only
   `true` turns it on (`minimize-to-tray.js`).
 - **Hide pets from screen capture** (on by default, macOS and Windows) keeps
-  the Crew Companion and Mochi pet overlays, and every app's `overlay` window
-  (`app-window-host.js`, which draws an adopted Crew Companion's avatar), out of
+  Mochi's pet overlay, and every app's `overlay` window
+  (`app-window-host.js`, which draws Crew Companion's avatar), out of
   screenshots, recordings and screen sharing. Some macOS display setups do not
   draw such a window at all; turning the switch off shows the pet there, on the
   overlays already open and on every later one. Windows that are never shown
@@ -762,7 +773,7 @@ left as the user set it.
   (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
-  accepts exactly seven shapes, refusing everything else with a logged reason:
+  accepts exactly eight shapes, refusing everything else with a logged reason:
   `kirocrew://` (bring the window forward), `kirocrew://chat?sid=<slot key>`
   (open that session; what `kirocrew open` builds),
   `kirocrew://chat?crew=<crew id>&sid=<slot key>` (open that session on a
@@ -776,7 +787,14 @@ left as the user set it.
   roster `name`, its config key, is `<name>` when one is given), and the Ask
   app's `kirocrew://ask` and `kirocrew://ask/quit` (see
   [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
-  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  the quit's, and never reach the dashboard, and
+  `kirocrew://connect/<provider>?n=<nonce>` (open the dashboard's
+  `/connect/<provider>` page, which an edition draws for that provider through
+  `registerConnectRenderer`; the provider is kebab case of at most 64
+  characters and the query must be exactly `?n=` with 16 to 128 of
+  `A-Z a-z 0-9 _ -`, so an encoded, repeated or extra value refuses the link;
+  the nonce is a one-time id, not a credential, and the page acts only on the
+  user's click). The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the
@@ -793,7 +811,8 @@ left as the user set it.
   `deep-link-handler.js` holds a link until the dashboard document reports
   `navigate-ready`, and `main.js` sends it through the same `navigate` IPC as
   the native menu's Settings and About. In the launch log a refused link
-  writes its reason and a held link writes a line each time it is held; a
+  writes its reason and a held link writes a line naming the route kind each
+  time it is held; a
   link the window takes, at once or after a hold, then writes
   `deep link: applied route kind=<kind>` (the route's first segment such as
   `chat` or `apps`, or `bare` for a link that only raised the window; never a

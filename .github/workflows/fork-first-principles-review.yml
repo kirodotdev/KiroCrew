@@ -699,6 +699,8 @@ jobs:
           fi
           . "$round/review-round.sh"
           round_plan "$round" first-principles "<!-- first-principles-review -->" "$RUNNER_TEMP/pr-intent.txt" || exit 1
+          ! declare -F round_decided > /dev/null \
+            || round_decided "$round" "$RUNNER_TEMP/pr-intent.txt" >> "$RUNNER_TEMP/rfc-status.txt"
           round_carry "$round" first-principles
 
       # Mint short-lived, Bedrock-only creds immediately before the model call,
@@ -776,8 +778,9 @@ jobs:
               - the author's title and description, as fetched by the workflow:
                 ${{ runner.temp }}/pr-intent.txt
               - the RFC status list, one `<path>:status: <value>` line per
-                document under docs/request-for-change/ as it stands on the
-                BASE commit (the contract's lens 9 reads RFC status from here,
+                document under docs/request-for-change/ and per
+                docs/decisions/ entry the description links, as it stands on
+                the BASE commit (the contract's lens 9 reads RFC status from here,
                 never from the checkout or the diff):
                 ${{ runner.temp }}/rfc-status.txt
             The checked-out directory is the UNMODIFIED trusted base. Read the intent

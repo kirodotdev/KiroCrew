@@ -9,6 +9,8 @@ import { GRANT_DURATIONS, grantEndsAt, type GrantDuration } from '../utils/grant
 import { fmtTime } from '../i18n/format'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineMenuRow } from '../utils/offline'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 import { CommandFamily } from './chat-input/commandFamily'
 import { showInvisible } from '../utils/invisibleText'
@@ -26,6 +28,10 @@ interface TrustDropdownProps {
       Explicit rather than inferred from `fullCommand`, so command-bearing
       surfaces keep every tier no matter what the command text looks like. */
   hasCommand?: boolean
+  /** Whether the base tier can be granted, when that differs from `hasCommand`: in a
+      chained command one program can refuse the exact grant and another still take
+      its own. Omitted, it follows `hasCommand`. */
+  hasBase?: boolean
   disabled?: boolean
   className?: string
   // Overrides the catalog key for the "trust all tools" option. The default
@@ -211,23 +217,30 @@ function useStackWhenOverflowing(open: boolean) {
 /** One grant row, at the size both shapes of the menu share. The icon sits
  *  on the label's first line (12px icon in an 18px line), not centred on the
  *  whole row, which on the exact-command row is mostly the command's box. */
-function TrustRow(props: ComponentPropsWithoutRef<typeof DropdownMenuItem>) {
+function TrustRow({ onSelect, ...props }: ComponentPropsWithoutRef<typeof DropdownMenuItem>) {
+  // A grant is a gateway write: in a pane reading offline the row stays in its
+  // menu, dimmed, and refuses (the menu stays open on the refusal).
+  const paneOnline = usePaneOnline()
   // PageUp / PageDown page through a row's own bounded box (the exact command)
   // before they move between rows.
   // A held Enter or Space selects once (`isHeldSelectKey`): Radix skips its
   // own select when this handler prevents the key's default.
-  return <DropdownMenuItem className="items-start gap-2 text-[12px] [&>svg]:mt-[3px]" onKeyDown={e => { if (isHeldSelectKey(e)) e.preventDefault(); else pageScrollBox(e) }} {...props} />
+  return <DropdownMenuItem className="items-start gap-2 text-[12px] [&>svg]:mt-[3px]" onKeyDown={e => { if (isHeldSelectKey(e)) e.preventDefault(); else pageScrollBox(e) }} {...props}
+    {...(paneOnline ? { onSelect } : offlineMenuRow(false, i18nT('utils.offline.answer_approvals'), '', () => {}))} />
 }
 
 /** The always-allow row's body, in every shape: the `@server/tool` ref it grants
  *  for good, whole, or the reason it is refused. The ref is printed here because
- *  the card chips that name the tool sit under the open menu. */
-function AlwaysAllowBody({ tool, refusal }: { tool?: string; refusal?: string }) {
+ *  the card chips that name the tool sit under the open menu. A menu row
+ *  (`undoHint`) also says where the grant is turned off again, as a caption
+ *  like the All tools row's; a lone button stays a compact control without it. */
+function AlwaysAllowBody({ tool, refusal, undoHint = false }: { tool?: string; refusal?: string; undoHint?: boolean }) {
   return (
     <span className="min-w-0">
       {i18nT('components.trustDropdown.always_allow_this_tool')}
       {tool
-        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool)}</span></>
+        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool)}</span>
+          {undoHint && <span data-testid="trust-always-undo" className="block text-muted text-[11px]">{i18nT('components.trustDropdown.always_allow_undo_hint')}</span>}</>
         : refusal ? <span className="block text-muted text-[11px]">{refusal}</span> : null}
     </span>
   )
@@ -239,7 +252,7 @@ export default function TrustDropdown(props: TrustDropdownProps) {
   return props.timedGrants ? <TimedTrustMenu {...props} /> : <PlainTrustMenu {...props} />
 }
 
-function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
+function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   // `confirmTrustAll`: the all-tools row is armed by its first choice; closing
   // the menu disarms it.
@@ -320,7 +333,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       ),
     })
   }
-  if (hasCommand && isShell && showTrustBase) {
+  if (hasBase && isShell && showTrustBase) {
     tiers.push({
       action: 'trust_base',
       fire: () => onAction('trust_base', basePattern),
@@ -350,7 +363,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       fire: () => { if (alwaysAllowTool) onAction('always_allow_tool', alwaysAllowTool) },
       icon: <ShieldCheck size={12} className="shrink-0 text-ok" />,
       disabled: !alwaysAllowTool,
-      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />,
+      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} undoHint />,
     })
   }
   const confirmLabel = i18nT('components.trustDropdown.scope_all_confirm')
@@ -400,7 +413,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         onClick={only.fire}
       >
         {only.icon}
-        {only.body}
+        {only.action === 'always_allow_tool' ? <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} /> : only.body}
       </Btn>
     )
   }
@@ -418,7 +431,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         {/* The width cap is viewport-aware: a flat max-w overflows a narrow screen
             (measured at 320px, the menu reached 440px and ran off the right edge),
             which hides the very label this menu exists to make readable. */}
-        <DropdownMenuContent side="top" align="end" className="min-w-[220px] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
+        <DropdownMenuContent side="top" align="end" className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
           {/* Every row also runs the pending call, which the open menu covers
               on the approval card (a browser site grant's op and arguments):
               printed first, as the timed menu prints it. Only the card passes
@@ -460,7 +473,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
  * inside it is out of the keyboard's reach, while radio items sit in the same
  * arrow-key order as the rows below and announce which lifetime is in effect.
  */
-function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
+function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
   // When a timed lifetime ends, fixed at the moment it is chosen: the caption
@@ -487,14 +500,15 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   const durationRowRef = useStackWhenOverflowing(open)
   const basePattern = trustBasePattern(baseCommand)
   const showCommand = hasCommand
-  const showBase = hasCommand && isShell && showTrustBase
+  const showBase = hasBase && isShell && showTrustBase
   const showReads = !!trustReadsLabelKey
   const showAlways = !!(alwaysAllowTool || alwaysAllowRefusal)
   const allConfirmLabel = i18nT('components.trustDropdown.scope_all_confirm')
   const allLabel = armed ? allConfirmLabel : i18nT(trustAllLabelKey ?? 'components.trustDropdown.scope_all')
   const idleAllLabel = i18nT(trustAllLabelKey ?? 'components.trustDropdown.trust_all_tools_chat')
-  // The same row as `PlainTrustMenu`'s: a refused grant stays visible, with its reason.
-  const alwaysBody = <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />
+  // The lone button's body. A refused grant stays visible, with its reason. The
+  // menu row builds its own, with the undo hint.
+  const loneAlwaysBody = <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} />
   // Every row also runs the pending call, which the open menu covers on the
   // card. Printed once at the top, unless the exact-command row's box already
   // holds all of it (a shell command with nothing else in its input).
@@ -528,7 +542,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       return (
         <Btn disabled={disabled || !alwaysAllowTool} className={className} onClick={fireAlways}>
           <ShieldCheck size={12} className="shrink-0 text-ok" />
-          {alwaysBody}
+          {loneAlwaysBody}
         </Btn>
       )
     }
@@ -589,7 +603,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     rows.push({
       id: 'always_allow_tool',
       icon: <ShieldCheck size={12} className="shrink-0 text-ok" />,
-      body: alwaysBody,
+      body: <AlwaysAllowBody tool={alwaysAllowTool} refusal={alwaysAllowRefusal} undoHint />,
       disabled: !alwaysAllowTool,
       select: fireAlways,
     })

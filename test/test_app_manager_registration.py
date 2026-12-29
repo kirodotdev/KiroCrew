@@ -510,6 +510,19 @@ class TestMalformedMcpUrlIsSkippedNotFatal:
             == "http://127.0.0.1:7778"
         )
 
+    def test_an_ipv6_loopback_url_keeps_its_brackets(self):
+        from kiro_crew.apps.manager import resolve_mcp_backend_url
+
+        servers = {"x": {"url": "http://[::1]:7778/mcp"}}
+        assert resolve_mcp_backend_url(servers) == "http://[::1]:7778"
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"])
+    def test_the_port_the_gateway_listens_on_is_no_backend(self, host, monkeypatch):
+        from kiro_crew.apps.manager import resolve_mcp_backend_url
+
+        monkeypatch.setenv("KIROCREW_BOUND_PORT", "7778")
+        assert resolve_mcp_backend_url({"x": {"url": f"http://{host}:7778/mcp"}}) is None
+
 
 class TestUnopenableRecordFileIsSkippedNotFatal:
     """One app's lock or record file that cannot be opened must not stop startup."""

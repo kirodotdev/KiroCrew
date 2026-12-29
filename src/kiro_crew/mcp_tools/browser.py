@@ -42,24 +42,22 @@ import base64
 import json
 import logging
 import os
-import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
-from kiro_crew.agent_ipc_client import ListenerNotGateway
 from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import quick_ask as qa
 from kiro_crew.browser_harness import url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
-from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
+from kiro_crew.browser_harness.op_classes import CARD_OPS, HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.loopback_http import stale_socket_refused
+from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
@@ -341,30 +339,12 @@ def _send_json(req: urllib.request.Request, timeout_s: float) -> tuple[int | Non
         except Exception:
             return int(exc.code), {}
     except Exception as exc:
-        return None, ({} if _nothing_sent(exc) else {"transport_error": True})
-
-
-def _nothing_sent(exc: BaseException) -> bool:
-    """Whether *exc* ended the request before a gateway could take it.
-
-    A refused or missing socket, a failed name lookup, or an agent socket whose
-    listener is not the gateway (refused before a byte of the request is written).
-    """
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    return stale_socket_refused(exc) or isinstance(reason, (socket.gaierror, ListenerNotGateway))
+        return None, ({} if nothing_sent(exc) else {"transport_error": True})
 
 
 def _lost_reply(status: int | None, payload: Any) -> bool:
     """The gateway may have taken the op, but its answer never arrived."""
     return status is None and isinstance(payload, dict) and payload.get("transport_error") is True
-
-
-#: Ops whose call the gateway may put on an Allow card (``browser_card_ask.OPS``).
-_CARD_OPS = frozenset({"js", "cdp", "http_get", "upload"})
-#: How long the agent is told to wait before it posts a card op again. An Allow
-#: card nothing polls closes itself after ``DashboardState._AGENT_ASK_STALE_SECS``
-#: plus one watcher tick; ``test_browser_lost_reply`` pins the margin.
-_CARD_CLOSE_WAIT_MINUTES = 3
 
 
 def _lost_reply_text(op: str, card_answered: bool = False) -> str:
@@ -387,15 +367,16 @@ def _lost_reply_text(op: str, card_answered: bool = False) -> str:
             "chat what you need and end your turn. Do not ask it again: a new ask is refused "
             "(busy) for the rest of this turn, even after the user has answered."
         )
-    if op in _CARD_OPS and not card_answered:
+    if op in CARD_OPS and not card_answered:
         return (
             f"{head} It may have run with no card, where the chat trusts browser steps. Check "
             "whether it took effect before you repeat it, and repeat it only if it did not. "
-            "Its Allow card may also be in this chat, or may still appear; nothing waits on "
-            "it, so Allow there runs nothing. A card nothing waits on closes itself about two "
-            f"minutes after it appears, so wait about {_CARD_CLOSE_WAIT_MINUTES} minutes before "
-            "you call it again, and tell the user that an older card for this step, if they "
-            "still see one, does nothing."
+            "Its Allow card may also be in this chat, or may still appear. Repeat it with "
+            "exactly the same arguments: while that card is open, unanswered and still shows "
+            "the same details, the repeat waits on it instead of opening another. If the "
+            "repeat opens a new card instead (other arguments, or an upload whose files "
+            "changed), tell the user to answer the new card: Allow on the older one then runs "
+            "nothing."
         )
     return f"{head} Look before you repeat it: a snapshot shows what the page did."
 

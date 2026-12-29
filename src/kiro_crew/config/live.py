@@ -874,12 +874,15 @@ class ConfigWatch:
             logger.error("config watch task exited unexpectedly", exc_info=exc)
 
     async def _run(self) -> None:
-        from kiro_crew.config import config_history_writes
+        from kiro_crew.config import bots_missing, config_history_writes
 
         assert self._wake is not None
         # The version the gateway started with, before a cycle can keep a newer one. Here, not
         # in ``start``, so a slow disk or a busy config lock does not hold up the start.
         booted = [getattr(self._cfg, name, None) for name in ("_base_bytes", "_base_since")]
+        readable = not getattr(self._cfg, "_base_unreadable", False)
+        # Before that version is kept: the newest one is then what Kiro Crew last saved.
+        await asyncio.to_thread(bots_missing.started, booted[0], readable=readable)
         await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
@@ -1421,10 +1424,15 @@ class ConfigWatch:
     @classmethod
     def _load_with_doc(cls) -> tuple["KiroCrewConfig", dict[str, Any], tuple[str, ...]]:
         """The load, its watch document, and :meth:`_document_tear` read after it."""
-        from kiro_crew.config import config_history_writes, write_provenance
+        from kiro_crew.config import bots_missing, config_history_writes, write_provenance
 
+        mark = bots_missing.seen()
         with write_provenance.upkeep(False):
             cfg = cls._load()
+        # A loss is written down before the version that has it is kept: a start after a
+        # crash compares with the newest kept one.
+        if not cfg._base_unreadable:
+            bots_missing.loaded(cfg._base_bytes, mark)
         config_history_writes.keep_loaded_config(cfg._base_bytes, cfg._base_since)
         return cfg, watch_document(cfg), cls._document_tear()
 

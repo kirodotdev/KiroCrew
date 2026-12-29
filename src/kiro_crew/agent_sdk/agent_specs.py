@@ -24,7 +24,7 @@ own module is seen here.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 
 class AgentSpecUnreadable(ValueError):
@@ -160,6 +160,14 @@ def session_mcp_server_is_disabled(
     return session_mcp.session_mcp_server_is_disabled(
         name, agent, work_dir=work_dir, session_key=session_key
     )
+
+
+def disabled_tools_for(agent: str | None) -> frozenset[tuple[str, str]]:
+    """The ``(server, tool)`` pairs switched off for a session as *agent*:
+    ``acp.session_mcp.session_mcp_disabled_tools``. Blocking."""
+    from kiro_crew.acp import session_mcp
+
+    return session_mcp.session_mcp_disabled_tools(agent)
 
 
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
@@ -361,6 +369,20 @@ def remote_bridge_url(url: str) -> str:
     from kiro_crew.acp import kas_env_launch
 
     return kas_env_launch.bridge_url(url)
+
+
+def remote_bridgeable(entry: Mapping[str, Any]) -> bool:
+    """Whether KAS's header bridge dials this remote entry (``acp.kas_env_launch.bridgeable``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.bridgeable(entry)
+
+
+def kas_accepts_remote_url(url: str) -> bool:
+    """Whether KAS opens *url* itself (``acp.kas_env_launch.kas_accepts_url``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.kas_accepts_url(url)
 
 
 def plain_http_headers_refused(url: str) -> bool:

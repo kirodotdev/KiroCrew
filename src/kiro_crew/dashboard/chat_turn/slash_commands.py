@@ -791,6 +791,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     # Whose turn it is, for its cards and their late answers
                     # (``approval_opener``): the nested turn is the same request.
                     _directive_owner_origin=turn._directive_owner_origin,
+                    _directive_teammate_origin=turn._directive_teammate_origin,
                     _live_sender_key=turn._vouched_sender,
                     _outside_text=turn._outside_text,
                     _turn_provenance_restored=turn._turn_provenance_restored,
@@ -803,6 +804,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
+                    _capped_request=getattr(turn, "_counts_to_cap", False),
                     # A package's prompt body is context; the words
                     # typed after the name stay the person's.
                     _typed_beside_mention=(

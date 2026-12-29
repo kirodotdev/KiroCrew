@@ -298,9 +298,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # stub before linking it into place. Classified as the whole DIRECTORY so the
     # in-flight temp is never a visible, linkable name: a second hard link to that
     # inode would be an unmasked path to the bytes the gateway executes. Only the
-    # gateway process writes here.
+    # gateway process writes here; the restore also keeps its launchd launcher record here.
     "live-target-staging",
-    # The AWS Control builtin's app data directory. ``backup.json`` in here holds
+    # The AWS Control app's data directory. ``backup.json`` in here holds
     # ``nightly``, the bit that AUTHORIZES the app's startup loop to upload the
     # gateway's memory and workspace to S3 unattended, so a prompt-injected agent
     # that could write it would schedule an owner-billed export the owner never
@@ -331,8 +331,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
-    # above until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, fenced
+    # exactly as above.
     "aws-control-staging",
     # Kiro Space store sign-ins, one folder per added store. Only the gateway and the
     # CLI child it runs open them; an agent that could write one could swap in another
@@ -345,6 +345,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # spawned shell's `open()` never routes through this gate.
     "quarantined-clones",
     "vouched-executions",  # member-store vouches; also sandbox-masked
+    "tailnet-tls",  # the direct tailnet listener's TLS key; also sandbox-masked
     "browser-cookies.txt",
     "playwright-storage-state.json",
     # The refused-inbound spool (messaging/inbound_spool.py). Not a secret: it is
@@ -586,6 +587,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # gateway opens the path.
     "tag-grants",
     "pinned-order",  # person-only sidebar order; mirror: sandbox._CREW_HIDDEN_LEAVES
+    "owner-action-grants",  # owner-action standing grants; mirror: sandbox._CREW_HIDDEN_LEAVES
     # Crewmate teams (``crew_teams.py``): the owner's grouping of the roster. Not
     # a secret, but it decides which team view a crewmate's questions and work
     # roll up into, and a crewmate must not be able to move itself or a sibling.
@@ -847,6 +849,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     "webhooks",
     # Holder records carry server-defined URIs and choose restored session/server pairs.
     "mcp-resource-subscriptions",
+    # Event rows choose restored session/server holders; holder Registers carry launch env.
+    "events",
     # The retired installer-provenance record: nothing in the tree reads or writes
     # it. A build that reads it lets it authorize an executable to receive staged
     # Kiro identity credentials, so the file tools neither read a copy a backup

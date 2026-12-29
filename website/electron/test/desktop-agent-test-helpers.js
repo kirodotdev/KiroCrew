@@ -132,6 +132,7 @@ function fakeBrowserWindowClass() {
     }
     getBounds() { return { ...this.bounds }; }
     invalidateShadow() { this.record("invalidateShadow"); }
+    setIgnoreMouseEvents(...args) { this.record("setIgnoreMouseEvents", ...args); }
     // As Electron does, a window that shows emits `show`.
     showInactive() {
       this.record("showInactive");
@@ -160,6 +161,7 @@ function fakeBrowserWindowClass() {
       if (was) this.emit("hide");
     }
     isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -213,11 +215,13 @@ function fakeGatewayFetch(run = "idle") {
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
     : { body: { run: { state: read, reason: "", target_app: "" }, open: read === "running" } });
   function fetchFn(url, init = {}) {
-    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
+    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal, cookie: init.headers?.Cookie || "" };
     calls.push(call);
     const answered = new Promise((resolve, reject) => {
       call.respond = ({ ok = true, status = ok ? 200 : 500, body = {} } = {}) => {
-        resolve({ ok, status, json: async () => body });
+        // A token is exchanged for a session, as the gateway does it.
+        const set = ok && call.url.searchParams.has("token") ? ["mc_token_7788=session-1; HttpOnly; Path=/; SameSite=Lax"] : [];
+        resolve({ ok, status, headers: { getSetCookie: () => set }, json: async () => body });
       };
       call.fail = (err = new TypeError("fetch failed")) => reject(err);
     });
@@ -346,6 +350,8 @@ function harness({
   // to the owner's own request (run-stop.js).
   preview = async () => true,
   frontApp = async () => FRONT_APP,
+  // The files of this app's gateway cover the listeners; given, the shell keeps a session.
+  holdsListener,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -363,6 +369,8 @@ function harness({
   const menuBar = { tray: fakeTray() };
   const images = fakeNativeImage();
   let frontReads = 0;
+  /** Bundles the shell opened, to bring their app to the front. */
+  const opened = [];
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
@@ -428,6 +436,7 @@ function harness({
       mints += 1;
       return state.token;
     },
+    holdsListener,
     fetchFn: gateway.fetchFn,
     previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {
@@ -454,6 +463,9 @@ function harness({
     hasTray: () => menuBar.tray !== null,
     openAskApp,
     hasAskApp,
+    openPath: async (target) => { opened.push(target); return ""; },
+    appBehind: async () => (state.behind ? { bundle: state.behind } : null),
+    runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
       return frontApp();
@@ -488,6 +500,9 @@ function harness({
     globalShortcut,
     reservations,
     asks,
+    opened,
+    /** Electron's app tells *name*. */
+    appSays: (name) => { for (const one of appListeners) if (one.name === name) one.fn({}); },
     state,
     dashboard,
     eventFor,

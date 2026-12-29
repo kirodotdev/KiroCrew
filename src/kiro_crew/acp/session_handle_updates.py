@@ -26,12 +26,13 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import batch_guard, kas_approve_for_me
+from kiro_crew.acp import batch_guard, kas_approve_for_me, kas_steer_move
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
     liveness_key,
     parse_session_update,
     parse_usage_cost,
+    parse_usage_model,
     parse_usage_update,
     release_tool_call_provenance,
     scoped_tool_cache_key,
@@ -292,6 +293,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # A call KAS approved on its own reached no Crew gate: record it.
         kas_approve_for_me.audit_classifier_approved(self, update)
     frame_sid = str(params.get("sessionId") or "")
+    if not frame_sid and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+        # It may be another session's, and it can set what the call of this id asked for.
+        self._tool_tracker.spend(liveness_key(update.get("toolCallId")))
     # A claude child's tool frame, on its own session or stamped with its Agent
     # call, is no call of this turn's batch (``client_tool_events``'s rule).
     child_frame = (
@@ -426,6 +430,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cost = parse_usage_cost(update)
         if cost is not None:
             self.last_prompt_stats.apply_cost_cumulative(cost)
+        if (model := parse_usage_model(update)) is not None:
+            self.last_prompt_stats.answered_by = model
         return []
 
     # config_option_update: ACP pushes updated configOptions (e.g. after
@@ -447,6 +453,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         if session_update == "tool_call_update":
             self._note_mcp_call_disconnected(update)
+            kas_steer_move.note_call_status(self, update)
         kas_events = self._handle_kas_update(session_update, update)
         if kas_events is not None:
             return kas_events

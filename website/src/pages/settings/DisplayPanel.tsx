@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { Loader2, PanelLeft, SquareTerminal, FileCode, Palette, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
 import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -61,6 +62,7 @@ import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { LookPreview } from '../../components/LookPreview'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
 import { saveFailureText } from '../../api/apiError'
+import { VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../../utils/viewportScale'
 /**
  * Lightweight inline spinner (no modal / progress bar — matches the "status,
  * not ceremony" preference). Colors come from theme CSS vars via Tailwind
@@ -100,7 +102,7 @@ const CONTRAST_SETTING = SETTINGS_REGISTRY.find(e => e.id === 'display.contrast'
 export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const ime = useImeGuard()
   const { resolved: resolvedLanguage } = useLanguage()
-  const { zoom, zoomSupported, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
   // Shortcut label for the zoom hint/description: ⌘ on macOS, Ctrl elsewhere.
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
   const {
@@ -117,6 +119,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
@@ -745,7 +748,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       <SettingsSection title={i18nT('pages.settings.displayPanel.zoom_font')}>
         <SettingsCard>
           {zoomSupported ? (
-            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={50} max={300} />
+            // pageZoom is a touch browser's page scale (utils/viewportScale.ts):
+            // 100-200%, and no keyboard hint, since a phone has no Cmd/Ctrl +/-.
+            <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={pageZoom ? undefined : i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={pageZoom ? VIEWPORT_SCALE_MIN : 50} max={pageZoom ? VIEWPORT_SCALE_MAX : 300} decrementDisabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN} incrementDisabled={pageZoom && zoom >= VIEWPORT_SCALE_MAX} />
           ) : (
             <div className="flex items-center justify-between gap-4 py-1.5">
               <div className="flex items-center gap-1.5">
@@ -880,7 +885,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               the screen themed and gets no notice. Two copies: an installed pack
               can be reinstalled; an editor-created pack has no install source,
               so it is told to edit or pick another. The flag is the provider's
-              trigger only; the rejection is never shown. No hand-off:
+              trigger; the gateway's reason, when it gave one, goes in the
+              footer as the pack author's lead. No hand-off:
               the `shellDraft` and `installValue` fields further down this panel
               are unsaved local state, and the navigation unmounts the panel. */}
           {showThemeLoadError && (
@@ -888,6 +894,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               message={isInstalledTheme
                 ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
                 : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
+              footer={installedThemeLoadReason || undefined}
             />
           )}
           {preference === 'schedule' && (
@@ -1158,16 +1165,18 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               clears the draft, and text typed in the meantime would vanish
               with it. Locking the field for the round-trip makes that
               interleaving unrepresentable (same pattern as SttSettings). */}
-          <SettingsInput
-            label={i18nT('pages.settings.displayPanel.terminal_shell')}
-            hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
-            value={shellDraft ?? shownShell}
-            onChange={setShellDraft}
-            onBlur={commitShell}
-            disabled={shellMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.terminal.shell"
-            aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsInput
+              label={i18nT('pages.settings.displayPanel.terminal_shell')}
+              hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
+              value={shellDraft ?? shownShell}
+              onChange={setShellDraft}
+              onBlur={commitShell}
+              disabled={shellMut.isPending || !mcQ.isSuccess}
+              configKey="dashboard.terminal.shell"
+              aria-label={i18nT('pages.settings.displayPanel.terminal_shell')}
+            />
+          </OwnerOnly>
           {/* No hand-off: shellDraft (terminal shell path) is uncommitted —
               a rejected path stays in the field for the user to fix, and the
               hand-off would navigate away from it. */}

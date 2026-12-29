@@ -25,6 +25,7 @@
  * every call is refused with 503 before any auth work, while tokens and run
  * history are kept, so the Setup pane has THREE states, not two.
  */
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
@@ -480,6 +481,8 @@ export default function WebhooksPage() {
   const live = switchOn && hasTokens
   const signatureWindow = view.limits.signature_window_seconds ?? 300
 
+  const switchHeld = useOwnerOnlyAction('webhooks.switch')
+  const tokensHeld = useOwnerOnlyAction('webhooks.connections')
   const setSwitch = useMutation({
     mutationFn: (enabled: boolean) => Promise.resolve(api.setWebhooksEnabled?.(enabled)),
     onSuccess: () => {
@@ -680,7 +683,7 @@ export default function WebhooksPage() {
         {switchOn ? (hasTokens ? i18nT('pages.webhooksPage.on') : i18nT('pages.webhooksPage.no_credential_yet')) : i18nT('pages.webhooksPage.off')}
       </Badge>
       <span className="ml-auto flex items-center gap-1.5 flex-wrap justify-end">
-        {switchOn
+        {switchHeld ? <span className="text-[12px] text-muted">{i18nT('sharedCrew.owner_only')}</span> : switchOn
           ? (switchArmed
             ? (
               <>
@@ -790,7 +793,7 @@ export default function WebhooksPage() {
           </p>
         </div>
         <Section title={i18nT('pages.webhooksPage.source')}>
-          <div className="flex flex-col gap-3">
+          <fieldset role="presentation" disabled={tokensHeld} className="flex min-w-0 flex-col gap-3">
             <Input
               className="w-full"
               placeholder={i18nT('pages.webhooksPage.label_e_g_review_bot')}
@@ -827,7 +830,7 @@ export default function WebhooksPage() {
                   : i18nT('pages.webhooksPage.generate_token')}
               </Btn>
             </div>
-          </div>
+          </fieldset>
         </Section>
       </div>
     </>
@@ -852,9 +855,11 @@ export default function WebhooksPage() {
               : i18nT('pages.schedulePage.paused')}
           </Badge>
         </div>
-        <div
+        <fieldset
+          role="presentation"
+          disabled={tokensHeld}
           data-testid="webhook-source-actions"
-          className="flex flex-wrap items-center justify-end gap-1.5 px-4 pb-3.5"
+          className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 px-4 pb-3.5"
         >
           {!selectedToken.legacy && confirmRevoke !== selectedToken.id && (
             <Btn
@@ -877,7 +882,7 @@ export default function WebhooksPage() {
             onConfirm={() => revokeToken.mutate(selectedToken.id)}
             onCancel={() => setConfirmRevoke(null)}
           />
-        </div>
+        </fieldset>
       </div>
 
       <Section title={i18nT('pages.kiroCrewAgentsPage.routing')}>
@@ -889,7 +894,7 @@ export default function WebhooksPage() {
           {selectedToken.legacy
             ? <Badge variant="muted">{i18nT('pages.webhooksPage.from_config')}</Badge>
             : (
-              <div className={updateToken.isPending ? 'pointer-events-none opacity-60' : ''}>
+              <fieldset role="presentation" disabled={tokensHeld} className={updateToken.isPending || tokensHeld ? 'pointer-events-none opacity-60' : ''}>
                 <AgentSelector
                   agents={agents}
                   defaultAgent={selectedToken.agent
@@ -898,7 +903,7 @@ export default function WebhooksPage() {
                   value={selectedToken.agent}
                   onChange={agent => updateToken.mutate({ id: selectedToken.id, patch: { agent } })}
                 />
-              </div>
+              </fieldset>
             )}
         </div>
       </Section>
@@ -1297,6 +1302,7 @@ export default function WebhooksPage() {
                 <Btn
                   primary
                   className="ml-auto"
+                  disabled={tokensHeld}
                   onClick={() => select(SETUP)}
                 >
                   {i18nT('pages.schedulePage.new')}

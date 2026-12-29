@@ -1852,6 +1852,8 @@ async def _with_conversation_titles(request: web.Request, cost: dict[str, Any]) 
             safe, _ = redact_exfiltration_urls(title)
             safe, _ = redact_credentials(safe)
             row = {**row, "title": safe}
+            if get_slot(str(row["slot"])) is None:
+                row["closed"] = True  # no open chat has it, so the page does not link it
         rows.append(row)
     return {**cost, "conversations": rows}
 

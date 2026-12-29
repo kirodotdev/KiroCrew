@@ -206,7 +206,10 @@ class _Listening:
             pytest.skip(f"tmp_path too long for an AF_UNIX socket: {path}")
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.bind(str(path))
-        self._sock.listen(1)
+        # Nothing accepts, so every probe stays in the backlog. Linux answers a
+        # full backlog with EAGAIN, which the probe counts; macOS refuses the
+        # connect (ECONNREFUSED), so a backlog of 1 failed the second probe there.
+        self._sock.listen(16)
 
     def __enter__(self) -> "_Listening":
         return self

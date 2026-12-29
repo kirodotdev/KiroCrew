@@ -11,7 +11,7 @@ two parts.
 arrived are listed in a baseline instead. A new route must come with a label, and
 the baseline may only shrink.
 
-The comment beside an entry records who may call the route in one of two terms. "Owner dashboard only" means the owner gate (`is_owner_dashboard_request`): the dashboard owner passes, and so does an admitted Shared Crew teammate, except on the routes `shared_crew.teammate_access.is_owner_only_for_teammates` lists. "Machine owner only" means the host owner (`is_host_owner_dashboard_request`), and a Shared Crew teammate is refused (`test_teammate_owner_gate_docs.py`).
+The comment beside an entry records who may call the route in one of two terms. "Owner dashboard only" means the owner gate (`is_owner_dashboard_request`): the dashboard owner passes, and so does an admitted Shared Crew teammate, except on the routes `shared_crew.teammate_rules.OWNER_RULES` keeps for the owner ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)). "Machine owner only" means the host owner (`is_host_owner_dashboard_request`), and a Shared Crew teammate is refused (`test_teammate_owner_gate_docs.py`).
 
 The labels are a record. No request reads them, and they do not decide which caller
 may call a route: each route's own checks do that, unchanged. For an app token the
@@ -42,11 +42,6 @@ invented route registered as `/api/widgets/{name:.+}` is keyed as
 Registering a GET route registers a HEAD route beside it. That HEAD route takes the
 GET route's entry and needs none of its own.
 
-A built-in app labels the in-gateway routes it registers in its own
-`gateway_routes.ROUTE_ACCESS`, a dict shaped like `ROUTES`, so the core table names no
-app. `route_access.builtin_labels()` reads every built-in's table, and the label test
-checks the registered routes against both.
-
 The table sits apart from route registration for two reasons. One handler can serve
 two routes, so a label on the handler could not tell them apart. And registration runs
 on the gateway boot path, where a label must add no work.
@@ -76,6 +71,9 @@ on the gateway boot path, where a label must add no work.
 A new route is `unstable` unless a reviewed contract says otherwise. A `stable` or
 `preview` route has a contract test for its request and response. A `/v1` route's
 tier must agree with what the Crew API RFC and its OpenAPI file say about that route.
+An owner route the OpenAPI file marks `x-crew-stability: experimental` is `PREVIEW`
+here, as every one of them is today: there is no `experimental` constant. This names the
+tier only; what an owner's client is promised stays what the RFC says.
 
 ## A Crew API route
 

@@ -164,6 +164,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     # No scope yet: the machine owner alone closes a chat and opens a closed one again.
     ("POST", crew_api_chat_names.CLOSE_PATH): _pub(),
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
+    # No scope yet: the machine owner alone stops a chat's turn.
+    ("POST", crew_api_chat_names.CANCEL_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
@@ -263,6 +265,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): _own("grants:manage"),
+    ("POST", "/v1/crew/owner/grants/{grant_id}/renew"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grants/{grant_id}/decisions"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/grant-requests/{request_id}"): _own("grants:manage"),
@@ -276,6 +279,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("DELETE", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/wake"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/health"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),
@@ -288,6 +292,9 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/owner/approvals"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/approvals/{approval_id}"): _own("approvals:answer"),
     ("POST", "/v1/crew/owner/approvals/{approval_id}/decision"): _own("approvals:answer"),
+    ("GET", "/v1/crew/owner/questions"): _own("questions:answer"),
+    ("GET", "/v1/crew/owner/questions/{question_id}"): _own("questions:answer"),
+    ("POST", "/v1/crew/owner/questions/{question_id}/answer"): _own("questions:answer"),
     ("GET", "/v1/crew/owner/connectors"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/connectors/{client_id}"): _own("grants:manage"),
     ("GET", "/v1/crew/owner/bundles"): _own("grants:manage"),

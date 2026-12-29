@@ -542,7 +542,44 @@ class TestDecider:
         assert await task is True
 
     def test_key_is_session_scoped(self) -> None:
-        assert PendingApprovals.key("webex:a", 7) == "webex:a:7"
+        assert PendingApprovals.key("webex:a", 7) == ("webex:a", "7")
+
+
+class TestGenerationIsolation:
+    """A DM's generation-0 key plus ``:`` is a prefix of every later generation's.
+
+    ``/new`` does not stop the running turn, so the old turn's teardown and the
+    new conversation's live prompt share the registry.
+    """
+
+    GEN0 = "webex:default:direct:alice@example.com"
+    GEN1 = "webex:default:direct:alice@example.com:gen1"
+
+    @pytest.mark.asyncio
+    async def test_old_generation_teardown_keeps_the_new_live_approval(self) -> None:
+        pending = PendingApprovals("webex")
+        nonce = pending.reserve(self.GEN1, 1)
+        task = asyncio.create_task(pending.decide_with_cause(self.GEN1, _event(1)))
+        await _until(lambda: pending.has_pending(self.GEN1))
+
+        pending.discard_reservations(self.GEN0)
+
+        assert pending.has_pending(self.GEN1) is True
+        assert pending.resolve(self.GEN1, True, request_id=1, expected_nonce=nonce) is True
+        assert await task == (True, "")
+
+    @pytest.mark.asyncio
+    async def test_old_generation_typed_answer_does_not_reach_the_new_prompt(self) -> None:
+        pending = PendingApprovals("webex")
+        pending.reserve(self.GEN1, 1)
+        task = asyncio.create_task(pending.decide_with_cause(self.GEN1, _event(1)))
+        await _until(lambda: pending.has_pending(self.GEN1))
+
+        assert pending.has_pending(self.GEN0) is False
+        assert pending.resolve(self.GEN0, True) is False
+
+        assert pending.resolve(self.GEN1, False) is True
+        assert await task == (False, "")
 
 
 async def _until(predicate, timeout: float = 1.0) -> None:

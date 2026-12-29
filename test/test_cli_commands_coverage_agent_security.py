@@ -24,6 +24,7 @@ from cli_commands_coverage_helpers import _ns
 from kiro_crew import cli_commands as cc
 from kiro_crew import sel as sel_mod
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, WorkspaceConfig
+from kiro_crew.platform.governance import parse_policy
 from kiro_crew.security import BUILTIN_DENIED_RULES
 
 
@@ -1408,6 +1409,33 @@ class TestParseTimeSelector:
 
 
 class TestPolicyCli:
+    @pytest.mark.parametrize("governed", [False, True])
+    @pytest.mark.parametrize("action", ["show", "validate", "explain"])
+    def test_says_that_a_running_gateway_keeps_its_policy(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], action: str, governed: bool
+    ) -> None:
+        ceiling = parse_policy({"version": 1, "boot": {}, "mcp": {"mode": "deny", "deny": ["x"]}})
+        surface = {"scope": "mcp", "item": "x", "session_key": "s", "agent": None, "app": None}
+        with (
+            patch(
+                "kiro_crew.platform.context.current_context",
+                return_value=SimpleNamespace(governance=ceiling if governed else None),
+            ),
+            patch(
+                "kiro_crew.platform.governance_profiles._profiles_dir",
+                return_value=tmp_path / "absent",
+            ),
+        ):
+            cc._policy(_ns(policy_action=action, **surface))
+        note = (
+            "   This command read the policy itself. "
+            "A gateway already running keeps the policy it started with until it is restarted "
+            "or refreshes from a central source.\n"
+            "   Some controls, such as agent_backend, change only at a restart, "
+            "even after a refresh.\n"
+        )
+        assert capsys.readouterr().out.count(note) == 1
+
     def test_show_without_policy(self, capsys: pytest.CaptureFixture[str]) -> None:
         with patch(
             "kiro_crew.platform.context.current_context",

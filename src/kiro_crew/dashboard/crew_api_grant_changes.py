@@ -30,16 +30,18 @@ from aiohttp import web
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_grant_requests import (
-    _BODY_MAX,
     _UNAVAILABLE,
     _error,
     _grant,
     _host_owner_refusal,
+    _json_body,
 )
 from kiro_crew.dashboard.crew_api_response_cancel import (
     stop_ended_grant_turns_after,
+    stop_turns_if_ended,
     stop_turns_of_grant,
 )
+from kiro_crew.dashboard.local_authorization_damaged import GrantDamaged
 
 logger = logging.getLogger(__name__)
 
@@ -115,17 +117,20 @@ def _read_update(
     return "status" in body, bots, entitlements, rate, roots
 
 
+def _unavailable(exc: Exception) -> tuple[int, str, str]:
+    """The 503 of a change that failed; for a damaged grant it says what the owner can do."""
+    status, code, message = _UNAVAILABLE
+    return status, code, str(exc) if isinstance(exc, GrantDamaged) else message
+
+
 async def update_grant(request: web.Request) -> web.Response:
     """Pause a grant, drop some of its Bots or entitlements, or set its requests a
     minute. Raising anything past what the consent gave is refused."""
     if (denied := await _host_owner_refusal(request, UPDATE_OPERATION)) is not None:
         return denied
-    if request.content_length is None or request.content_length > _BODY_MAX:
-        return _error(400, "invalid_request", "the body is missing its length or too large")
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
     read = _read_update(body)
     if isinstance(read, web.Response):
         return read
@@ -168,9 +173,19 @@ async def update_grant(request: web.Request) -> web.Response:
             "an installed App's Bots, entitlements and work folder follow the App; the grant was "
             "not changed",
         )
-    except Exception:
-        # The record cannot be read or written, or the audit row failed.
-        return _error(*_UNAVAILABLE)
+    except la.RemoteGrantField:
+        return _error(
+            422,
+            "capability_unavailable",
+            "an owner_remote grant takes no bots, entitlements or workspace_roots; it was not "
+            "changed. Pause or revoke it to stop it",
+        )
+    except Exception as exc:
+        # The record cannot be read or written, or the audit row failed. A pause that
+        # failed after its write is on record, and asking again would not be a new one.
+        if pause:
+            await stop_turns_if_ended(request, grant_id)
+        return _error(*_unavailable(exc))
     if changed is None:
         return _error(*_NOT_FOUND)
     view, newly_paused = changed
@@ -200,8 +215,8 @@ async def resume_grant(request: web.Request) -> web.Response:
         )
     except la.PausedByAppOff:
         return _error(409, APP_OFF, "the App is turned off; turn it on to resume its grant")
-    except Exception:
-        return _error(*_UNAVAILABLE)
+    except Exception as exc:
+        return _error(*_unavailable(exc))
     if view is None:
         return _error(*_NOT_FOUND)
     return web.json_response(_grant(view))

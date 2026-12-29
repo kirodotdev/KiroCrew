@@ -72,7 +72,7 @@ _TAG = "[REDACTED"
 _REPLACEMENT = "[REDACTED]"
 _QUOTES = "\"'"
 _TAG_ONLY = re.compile(r"\[REDACTED[^\[\]\n]*\]")
-_URL_RULES = frozenset({"url.structure", "commit.permalink"})  # whole-URL rows; see _keeps
+_URL_RULES = frozenset({"url.structure", "commit.permalink"})  # whole-URL rows; see _Redactor.value
 #: A quote after 0, 1, 3 or 7 backslashes opens a string 0 to 3 serialisations deep.
 _MAX_ESCAPES = 7
 
@@ -91,16 +91,6 @@ def _identifiers(value: str) -> list[tuple[int, int]]:
     ]
 
 
-def _keeps(value: str) -> bool:
-    """Whether a value stays as written: an empty one, an earlier pass's tag, or a
-    one-line Identifier (see the module docstring)."""
-    if not value or _TAG_ONLY.fullmatch(value):
-        return True
-    if "\n" in value:
-        return False  # not one Identifier, so the classifier is not asked
-    return (0, len(value)) in _identifiers(value)
-
-
 class _Redactor:
     """Collects the replacements the rules find in one text, and counts them. A value may
     be added inside or across one added before: values that overlap are replaced as one."""
@@ -109,11 +99,26 @@ class _Redactor:
         self.text = text
         #: ``(start, -end, quote, forced)``; *forced* marks a :meth:`span`.
         self._spans: list[tuple[int, int, str, bool]] = []
+        self._identifiers_cache: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+    def _identifiers_in(self, start: int, end: int) -> list[tuple[int, int]]:
+        key = (start, end)
+        found = self._identifiers_cache.get(key)
+        if found is None:
+            found = _identifiers(self.text[start:end])
+            self._identifiers_cache[key] = found
+        return found
 
     def value(self, start: int, end: int, quote: str = "") -> None:
-        """Replace ``text[start:end]``, inside *quote* when the value had none of its own."""
-        if not _keeps(self.text[start:end]):
-            self._spans.append((start, -end, quote, False))
+        """Replace ``text[start:end]``, inside *quote* when the value had none of its own.
+        An empty value, an earlier pass's tag, or a one-line Identifier stays as written
+        (see the module docstring)."""
+        span = self.text[start:end]
+        if not span or _TAG_ONLY.fullmatch(span):
+            return
+        if "\n" not in span and (0, len(span)) in self._identifiers_in(start, end):
+            return
+        self._spans.append((start, -end, quote, False))
 
     def span(self, start: int, end: int) -> None:
         """Replace ``text[start:end]`` whatever it holds."""
@@ -132,12 +137,12 @@ class _Redactor:
     def _kept(self, start: int, end: int) -> list[tuple[int, int]]:
         """The Identifiers in ``text[start:end]`` that stay, each the whole of a quoted
         string. With no quote in the span, the only such string is the whole value, which
-        :func:`_keeps` already read."""
+        :meth:`value` already read."""
         text = self.text
         if not any(q in text[start:end] for q in _QUOTES):
             return []
         kept = []
-        for s, e in _identifiers(text[start:end]):
+        for s, e in self._identifiers_in(start, end):
             s, e = s + start, e + start
             quote = text[s - 1] if s else ""
             if quote not in ('"', "'"):

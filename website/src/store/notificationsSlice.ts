@@ -1,6 +1,7 @@
 import { createSlice, createAsyncThunk, isDraft, original, type PayloadAction, type ThunkDispatch, type UnknownAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
 import { ApiError, isTerminalApprovalRefusal } from '../api/apiError'
+import { isNoteAnswer } from '../api/noteFeedback'
 import type { CoordinatorApprovalTarget, Notification } from '../types'
 import { coordinatorTarget, approvalTargetKey, sameApprovalTarget } from '../types/approvalTarget'
 import { asNamed } from '../components/chat-input/sessionAllow'
@@ -17,9 +18,10 @@ interface NotificationsState {
    *  and the bell badge with them. */
   clearSeq: number
   /** Monotonic counter of LOCAL ack-state changes (optimistic ack/unack
-   *  thunks, their confirmations, and ack/unack WS frames from any view). A
+   *  thunks, their confirmations, and ack/unack WS frames from any view) and
+   *  of answers stored on a note (`setNotificationFeedback`). A
    *  fetch snapshots it at request start; the fulfilled reducer keeps any local
-   *  ack flag stamped after that snapshot, because the response was rendered
+   *  ack flag or answer stamped after that snapshot, because the response was rendered
    *  before the change and applying it verbatim would revert the newer local
    *  state. Optional because state persisted before these fields existed
    *  rehydrates without them, and every read must stay defensive. */
@@ -31,6 +33,10 @@ interface NotificationsState {
    *  bounded by the same cap and cannot retain stamps for rows the list no
    *  longer holds. */
   ackSeqByTs?: Record<string, number>
+  /** ts → the `ackSeq` at which the machine owner's or an admitted teammate's
+   *  answer on that item last reached this view, read by the fetch merge as
+   *  `ackSeqByTs` is for the ack flag, and dropped with its item the same way. */
+  feedbackSeqByTs?: Record<string, number>
   /** requestId of a mark-read in flight → the ts of the rows it flipped to read, so
    *  a refused ack-all puts back only those (`ackAllNotifications.rejected`) and the
    *  ring keeps their unread seats until the gateway has answered (`capRows`). */
@@ -91,6 +97,16 @@ interface NotificationsState {
    *  which of a chat's cron notes are unread (`useAckCronNotesInView`, #24080).
    *  A failed fetch leaves it as it was. */
   loaded?: boolean
+  /** Smart notification: the waits taken off the inbox without an answer, by the ids
+   *  `GET /api/notifications/inbox` gives them (`dismissIdsFor`). The gateway keeps the
+   *  list, so the bell, the Notifications page and every device leave out the same ones. */
+  inboxDismissed?: string[]
+  /** The first read, which brings that list, is out: a wait shown before it lands could
+   *  be one already taken off. A read that fails ends it too, so nothing stays hidden. */
+  inboxDismissedPending?: boolean
+  /** How many items the bell lists from the person's other crews (`useRemoteInbox`), for
+   *  the tab title and rail, which count what waits outside the bell. */
+  remoteWaiting?: number
 }
 
 /** Why a listed approval row can no longer be decided (`retiredApprovals`). */
@@ -127,7 +143,7 @@ export const rowPhase = (notifications: ApprovalMarks, ts: string): ApprovalRowP
 }
 
 const initialState: NotificationsState = {
-  items: [], clearSeq: 0, ackSeq: 0, ackSeqByTs: {}, retiredApprovals: {}, approvalDecisions: {}, dismissFailed: {},
+  items: [], clearSeq: 0, ackSeq: 0, ackSeqByTs: {}, feedbackSeqByTs: {}, retiredApprovals: {}, approvalDecisions: {}, dismissFailed: {},
   membershipSeq: 0, keyedAtByTs: {}, withdrawnAtByTs: {},
 }
 
@@ -226,7 +242,7 @@ const pruneAckStamps = (state: NotificationsState) => {
   const live = new Set(state.items.map(n => n.ts))
   // The per-row marks go with their row, so a refetch that no longer lists a
   // row drops its retired mark with it.
-  for (const map of [state.ackSeqByTs, state.retiredApprovals, state.approvalDecisions, state.dismissFailed]) {
+  for (const map of [state.ackSeqByTs, state.feedbackSeqByTs, state.retiredApprovals, state.approvalDecisions, state.dismissFailed]) {
     if (!map) continue
     for (const ts of Object.keys(map)) {
       if (!live.has(ts)) delete map[ts]
@@ -353,6 +369,14 @@ const replaceRows = (
   pruneAckStamps(state)
 }
 
+/** Not capped here: the gateway bounds what it sends, and forgets only waits that ended,
+ *  which this tab cannot tell from the others. */
+const keepDismissed = (state: NotificationsState, ids: readonly string[]) => {
+  const held = state.inboxDismissed ?? []
+  const added = ids.filter(id => typeof id === 'string' && !held.includes(id))
+  if (added.length) state.inboxDismissed = [...held, ...added]
+}
+
 /** The same bound for keyed-arrival stamps: one per held item at most. */
 const pruneKeyedStamps = (state: NotificationsState) => {
   const stamps = state.keyedAtByTs
@@ -470,12 +494,13 @@ export const fetchNotifications = createAsyncThunk(
     const ackSeq = notif.ackSeq ?? 0
     const membershipSeq = notif.membershipSeq ?? 0
     const d = await api.notifications()
-    return { items: (d.notifications || []) as Notification[], seq, ackSeq, membershipSeq, keepHeld: arg?.keepHeld }
+    return { items: (d.notifications || []) as Notification[], seq, ackSeq, membershipSeq, keepHeld: arg?.keepHeld, inboxDismissed: d.inbox_dismissed as string[] | undefined }
   },
 )
 
-/** `listed`: the rows the pressed list showed, its search and Show muted applied. */
-type BulkArg = { listed?: readonly string[] } | undefined
+/** `listed`: the rows the pressed list showed, its search and Show muted applied. `only`:
+ *  those rows and no others, also when Smart notification is turned off meanwhile. */
+type BulkArg = { listed?: readonly string[]; only?: boolean } | undefined
 
 /** Whether *n* is on the list Clear all or Mark all read was pressed on: every row with
  *  Smart notification off. On, each still waits on the person, so only a row the list
@@ -487,8 +512,9 @@ const inBulk = (n: Notification, smart: boolean, arg: BulkArg): boolean =>
  *  whole list); on, the listed stored notes the request names, and the rows this tab
  *  made itself (`_local`), which the gateway does not hold. */
 function listedAtPress(notif: NotificationsState, arg: BulkArg): { stored: string[]; local: string[] } | null {
-  if (!smartNotificationOn()) return null
-  const shown = notif.items.filter(n => inBulk(n, true, arg))
+  const only = arg?.only ? arg.listed ?? [] : null
+  if (!only && !smartNotificationOn()) return null
+  const shown = notif.items.filter(n => only ? only.includes(n.ts) : inBulk(n, true, arg))
   return { stored: shown.filter(n => !n._local).map(n => n.ts), local: shown.filter(n => n._local).map(n => n.ts) }
 }
 
@@ -513,6 +539,25 @@ export const clearNotifications = createAsyncThunk(
     // What leaves is what the gateway cleared, plus this tab's own listed approval rows.
     const body = await api.clearNotifications(listed.stored)
     return { seq, gone: [...namedIn(body, 'cleared'), ...listed.local] }
+  },
+)
+
+/** The most ids one dismissal names (`inbox_dismissed.MAX_IDS`). */
+export const DISMISS_BATCH = 500
+
+/** Takes waits off the Smart notification inbox without answering them. Resolves with
+ *  whether the gateway had no room for some of them, which stay listed. */
+export const dismissInboxItems = createAsyncThunk(
+  'notifications/dismissInboxItems',
+  async (ids: readonly string[], { dispatch }) => {
+    for (let at = 0; at < ids.length; at += DISMISS_BATCH) {
+      const batch = ids.slice(at, at + DISMISS_BATCH)
+      const { dismissed, refused } = await api.dismissInboxItems(batch)
+      // Kept batch by batch: a later one that fails takes none of these back.
+      dispatch(addInboxDismissed(dismissed))
+      if (refused > 0) return { full: true }
+    }
+    return { full: false }
   },
 )
 
@@ -620,6 +665,14 @@ const notificationsSlice = createSlice({
   name: 'notifications',
   initialState,
   reducers: {
+    /** `notification_inbox_dismissed`: another view took these waits off the inbox. */
+    addInboxDismissed(state, action: PayloadAction<readonly string[]>) {
+      keepDismissed(state, action.payload)
+    },
+    /** What the bell lists from the person's other crews: how many wait. */
+    setRemoteWaiting(state, action: PayloadAction<number>) {
+      if ((state.remoteWaiting ?? 0) !== action.payload) state.remoteWaiting = action.payload
+    },
     /** Smart notification is off: each row whose priority the rule changed (a held one,
      *  or a Bot's question raised from passive) takes back the one it had, as
      *  `GET /api/notifications` serves it then, so the feed, the badge and the banners
@@ -675,6 +728,20 @@ const notificationsSlice = createSlice({
           markAck(state, n.ts)
         }
       }
+    },
+    /** The machine owner's or an admitted teammate's answer on a note was stored
+     *  (the `notification_feedback` frame, or this view's own answer): the row
+     *  shows it pressed, and a fetch that began before it keeps it. Stamped even when the row already shows
+     *  it, for the reason `markAck` gives. An unknown ts or a value that is not
+     *  an answer changes nothing. */
+    setNotificationFeedback(state, action: PayloadAction<{ ts: unknown; feedback: unknown }>) {
+      const { ts, feedback } = action.payload
+      if (typeof ts !== 'string' || !isNoteAnswer(feedback)) return
+      const n = state.items.find(i => i.ts === ts)
+      if (!n) return
+      if (n.feedback !== feedback) n.feedback = feedback
+      state.ackSeq = (state.ackSeq ?? 0) + 1
+      ;(state.feedbackSeqByTs ??= {})[ts] = state.ackSeq
     },
     unackNotificationByTs(state, action: PayloadAction<string>) {
       // A settled approval row is read in this tab and asks for nothing, so an
@@ -776,9 +843,14 @@ const notificationsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
+      .addCase(fetchNotifications.pending, state => { if (!state.loaded) state.inboxDismissedPending = true })
+      .addCase(fetchNotifications.rejected, state => { delete state.inboxDismissedPending })
       .addCase(fetchNotifications.fulfilled, (state, action) => {
+        delete state.inboxDismissedPending
         // Also when stale: the clear that made it stale emptied the server's list too.
         state.loaded = true
+        // Added to, never replaced: a dismissal made while this read was out is newer than it.
+        if (Array.isArray(action.payload.inboxDismissed)) keepDismissed(state, action.payload.inboxDismissed)
         // Stale response: a clear landed while this fetch was in flight, so
         // its payload predates the clear. Applying it would restore the rows
         // and the badge with them.
@@ -794,6 +866,7 @@ const notificationsSlice = createSlice({
         // delete the response predates.
         const requestAckSeq = action.payload.ackSeq ?? 0
         const stamps = state.ackSeqByTs ?? {}
+        const answered = state.feedbackSeqByTs ?? {}
         const prev = original(state.items) ?? []
         const prevByTs = new Map<string, Notification>()
         for (const n of prev) if (!prevByTs.has(n.ts)) prevByTs.set(n.ts, n)
@@ -809,7 +882,11 @@ const notificationsSlice = createSlice({
           // server still holds it unread, so its copy must not relight the badge.
           const keepLocalAck = !!local
             && (rowPhase(state, item.ts).phase !== 'live' || (stamped !== undefined && stamped > requestAckSeq))
-          const merged = keepLocalAck ? { ...item, acked: local.acked } : item
+          let merged = keepLocalAck ? { ...item, acked: local.acked } : item
+          const answeredAt = answered[item.ts]
+          if (local && answeredAt !== undefined && answeredAt > requestAckSeq && local.feedback !== merged.feedback) {
+            merged = { ...merged, feedback: local.feedback }
+          }
           // A reconnect refetch mostly repeats what the socket already
           // delivered. Keeping the held object for an equal item keeps every
           // row keyed on it, and every memo over the list, from re-rendering.
@@ -968,7 +1045,7 @@ const notificationsSlice = createSlice({
   },
 })
 
-export const { restoreHeldPriorities, addNotification, ackNotificationByTs, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
+export const { addInboxDismissed, setRemoteWaiting, restoreHeldPriorities, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, removeNotificationByTs, dismissNotificationByTs, endApprovalRow, dismissApprovalRow, clearAllNotifications, approvalDecisionBegan, approvalDecisionSettled } = notificationsSlice.actions
 export default notificationsSlice.reducer
 
 /** True for an approval row this tab raised itself, from an `approval` frame

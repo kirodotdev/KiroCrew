@@ -38,7 +38,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, local_authorization
+from kiro_crew.dashboard import crew_api_chat_rows, local_authorization, tab_waits
 from kiro_crew.dashboard.conditional_get import is_not_modified, weak_content_etag
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit
@@ -233,6 +233,8 @@ async def _list_chats(request: web.Request) -> web.Response:
         teammate = is_teammate(request)
     places = _teammate_places if teammate else _served_places
     grant_id = credential.grant_id if credential is not None else None
+    if (loading := await tab_waits.crew_api_hold(request)) is not None:
+        return loading
     state = request.app.get("state")
     try:
         limit = _limit(request) if "limit" in request.query else None

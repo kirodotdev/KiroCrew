@@ -145,6 +145,7 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     _late_retry_delay,
     _nothing_to_release,
     _notify_growth,
+    _queue_predecessor_walk,
     _queue_tail_repair,
     _reap_child_origin,
     _relay_feed,

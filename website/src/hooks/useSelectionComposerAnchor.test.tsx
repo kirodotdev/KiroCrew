@@ -260,4 +260,87 @@ describe('useSelectionComposerAnchor', () => {
       expect(proceed).toHaveBeenCalledTimes(1)
     })
   })
+
+  it('a close asks about a draft a teardown stored with no box open, and a confirmed discard drops every passage', async () => {
+    // A chat switch unmounts the box and leaves its text in the store; the box
+    // comes back only when its passage is selected again, so the close is the
+    // last moment anything can ask about it.
+    const key = 'mc-test-composer-draft:stored'
+    const store = composerDraftStoreFor(key)
+    store.write('typed before the switch', 'beta', 6)
+    store.write('another passage', 'gamma', 11)
+    const confirmDiscard = vi.fn(async () => false)
+    const { hook } = setup({ key, confirmDiscard })
+    expect(hook.result.current.hasUnsavedDraft()).toBe(true)
+    // A view switch loses nothing stored, so it does not ask.
+    const switched = vi.fn()
+    await act(async () => { await hook.result.current.guardCommentDraft(switched) })
+    expect(switched).toHaveBeenCalledOnce()
+    expect(confirmDiscard).not.toHaveBeenCalled()
+    const closed = vi.fn()
+    await act(async () => { await hook.result.current.guardCommentClose(closed) })
+    expect(confirmDiscard).toHaveBeenCalledOnce()
+    expect(closed).not.toHaveBeenCalled()
+    expect(store.read('beta', 6)).toBe('typed before the switch')
+    confirmDiscard.mockResolvedValueOnce(true)
+    await act(async () => { await hook.result.current.guardCommentClose(closed) })
+    expect(closed).toHaveBeenCalledOnce()
+    expect(store.read('beta', 6)).toBeNull()
+    expect(store.read('gamma', 11)).toBeNull()
+    expect(hook.result.current.hasUnsavedDraft()).toBe(false)
+  })
+
+  it('discardDrafts drops every stored draft for a host that asked once for many', () => {
+    const key = 'mc-test-composer-draft:batch'
+    const store = composerDraftStoreFor(key)
+    store.write('typed before the switch', 'beta', 6)
+    const { hook } = setup({ key })
+    expect(hook.result.current.hasUnsavedDraft()).toBe(true)
+    act(() => { hook.result.current.discardDrafts() })
+    expect(store.read('beta', 6)).toBeNull()
+    expect(hook.result.current.hasUnsavedDraft()).toBe(false)
+  })
+
+  it('a close clears only drafts that were unheld when its prompt opened', async () => {
+    const key = 'mc-test-composer-draft:prompt-snapshot'
+    const store = composerDraftStoreFor(key)
+    store.write('posting A', 'alpha', 0)
+    store.hold('alpha', 0, 'posting A')
+    store.write('typed B', 'beta', 6)
+    let answer: (discard: boolean) => void = () => {}
+    const confirmDiscard = vi.fn(() => new Promise<boolean>(resolve => { answer = resolve }))
+    const { hook } = setup({ key, confirmDiscard })
+    const closed = vi.fn()
+
+    let closing!: Promise<void>
+    act(() => { closing = hook.result.current.guardCommentClose(closed) })
+    expect(confirmDiscard).toHaveBeenCalledOnce()
+    // A refusal lands while the question about B is open. A was held when the
+    // question was prepared, so accepting it must not erase A.
+    store.release('alpha', 0, 'posting A')
+    await act(async () => { answer(true); await closing })
+
+    expect(closed).toHaveBeenCalledOnce()
+    expect(store.read('alpha', 0)).toBe('posting A')
+    expect(store.read('beta', 6)).toBeNull()
+  })
+
+  it('a close leaves a draft another instance\'s post holds to that post, and still asks about the rest', () => {
+    // The other comment layer (full screen) posted this text and the post is
+    // still out: its settle owns the slot, so this instance neither asks about
+    // it nor clears it, and a refusal keeps it for the next open.
+    const key = 'mc-test-composer-draft:held'
+    const store = composerDraftStoreFor(key)
+    store.write('being posted', 'beta', 6)
+    store.hold('beta', 6, 'being posted')
+    const { hook } = setup({ key })
+    expect(hook.result.current.hasUnsavedDraft()).toBe(false)
+    store.write('typed before the switch', 'gamma', 11)
+    expect(hook.result.current.hasUnsavedDraft()).toBe(true)
+    act(() => { hook.result.current.discardDrafts() })
+    expect(store.read('gamma', 11)).toBeNull()
+    expect(store.isEmpty('beta', 6)).toBe(false)
+    store.release('beta', 6, 'being posted')
+    expect(store.read('beta', 6)).toBe('being posted')
+  })
 })

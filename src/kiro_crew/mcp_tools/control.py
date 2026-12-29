@@ -25,7 +25,6 @@ import sys as _sys
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
@@ -332,7 +331,9 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                f"waiting again. Was waiting for: {self.reason_safe}"
+                "waiting again. If the user asked for this at a set time and you have "
+                f"`schedule`, first schedule it in the {max(15, round(self.seconds - waited))}s "
+                f"left: else it is lost. Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_end":
             return (
@@ -383,7 +384,8 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.execution_context import capture_session_execution, execution_from_record
 
     # Capture the exact parent once. Unidentified legacy Global callers retain
-    # their existing explicit Global behavior; identified callers cannot lose
+    # their existing explicit Global behavior (``remote_turn.unidentified_refusal``
+    # has refused those it must by here); identified callers cannot lose
     # their member or retention policy while registering future work.
     caller, _ = mcp_core.require_strict_session_key("Error: hook caller is not identified")
     try:
@@ -455,12 +457,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 # "Not saved", never "not registered": an id registered earlier
                 # keeps its previous entry.
                 return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
-    # Resolve webhook URL
-    parsed = urlparse(mcp_core._api_base())
-    base = f"{parsed.scheme}://{parsed.hostname}"
-    if parsed.port:
-        base += f":{parsed.port}"
-    url = f"{base}/api/hooks/agent"
+    url = f"{mcp_core._api_base()}/api/hooks/agent"
     hook_id_safe, _ = redact_exfiltration_urls(hook_id)
     hook_id_safe, _ = redact_credentials(hook_id_safe)
     session_key_safe = f"hook:{hook_id_safe}"
@@ -551,19 +548,25 @@ def _ask_question_blocking(
     # leaves a card on screen that this call cannot collect.
     ask_id = uuid.uuid4().hex
     opened: Any = None
+    maybe_shown = False
     for attempt in range(ASK_OPEN_ATTEMPTS):
         opened = mcp_core._post(
             "/api/agent-ask/open",
             {"questions": questions, "ask_id": ask_id, **(brief or {})},
             session_key=sk,
         )
-        if not (isinstance(opened, dict) and opened.get("transport_error")):
+        lost = isinstance(opened, dict) and bool(opened.get("transport_error"))
+        maybe_shown = maybe_shown or lost
+        if not (lost or (isinstance(opened, dict) and opened.get("not_sent"))):
             break
         if attempt + 1 < ASK_OPEN_ATTEMPTS:
             mcp_core.time.sleep(1)
-    if isinstance(opened, dict) and opened.get("transport_error"):
+    if isinstance(opened, dict) and (
+        opened.get("transport_error") or (maybe_shown and opened.get("not_sent"))
+    ):
         # Unknown whether the gateway took it: poll by our own id, which finds
-        # the card if it was shown and returns not-found if it never was.
+        # the card if it was shown and returns not-found if it never was. A re-open
+        # that was never sent says nothing about the lost one before it.
         return _await_ask_outcome(sk, ask_id, confirmed=False)
     if not (isinstance(opened, dict) and opened.get("ask_id") == ask_id):
         code = (opened.get("code") or "") if isinstance(opened, dict) else ""
@@ -789,8 +792,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
+        EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_watch,
         _finished_watch,
         _monitor_context_refusal,
         _parsed_also_wake_on,

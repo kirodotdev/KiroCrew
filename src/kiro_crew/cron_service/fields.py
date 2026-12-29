@@ -50,6 +50,10 @@ _MIN_INTERVAL_SECS = 60
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
+_EVERY_PAST_CEILING = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 
 
 def refuse_every_past_ceiling(every_secs: float | None) -> None:
@@ -67,7 +71,7 @@ def refuse_every_past_ceiling(every_secs: float | None) -> None:
         and _is_representable_number(every_secs)
         and every_secs > _MAX_INTERVAL_SECS
     ):
-        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+        raise ValueError(_EVERY_PAST_CEILING)
 
 
 _PROJECT_PATH_AGENT_ONLY = (
@@ -852,8 +856,15 @@ def apply_job_update(
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
+        # Judged on the row under the store lock, so no earlier read can be stale.
+        dropped = job.approval_mode if kwargs.get("approval_reset") else ""
         job.approval_mode = kwargs["approval_mode"] or ""
-        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
+        from kiro_crew.cron_service.auto_vouch import (
+            LEGACY_STRIPPED_NOTE,
+            STRIPPED_NOTE,
+            with_edited_note,
+            without_edited_note,
+        )
 
         # The owner turned a grant back on: the "auto was turned off" note is answered.
         if job_modes.is_grant(job.approval_mode) and job.last_error in (
@@ -861,6 +872,10 @@ def apply_job_update(
             LEGACY_STRIPPED_NOTE,
         ):
             job.last_error = None
+        if job_modes.is_grant(job.approval_mode):
+            job.last_error = without_edited_note(job.last_error)
+        elif job_modes.is_grant(dropped):
+            job.last_error = with_edited_note(job_modes.normalize(dropped), job.last_error)
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
@@ -1122,23 +1137,36 @@ def approval_wait_marker(job: CronJob, approver: Any) -> Any:
     (``_execute_with_timeout``), so the run is reported as timed out while that
     call waited for approval, not as a refused call. *approver* must raise a
     cancelled wait rather than answer ``False`` (``_interactive_approval``'s
-    ``on_host_decision``); a cancellation leaves the mark for the handler to read.
+    ``on_host_decision``); the deadline's cancellation leaves the mark for the handler
+    to read. A run can go on with a card open, so more than one can be, and can close one
+    itself: the mark is always a call whose card is open, the last asked for.
     """
+    from kiro_crew.cron_service.held_fires import before_deadline
+
+    waiting: dict[object, str] = {}
+
+    def _over(ask: object) -> None:
+        del waiting[ask]
+        job.awaiting_approval = next(reversed(waiting.values()), "")
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.cron_history import keep_ends
         from kiro_crew.messaging.renderer import display_safe
 
         title = str(getattr(event, "title", "") or "") or "a tool call"
-        job.awaiting_approval = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        ask = object()
+        waiting[ask] = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        job.awaiting_approval = waiting[ask]
         try:
             approved = bool(await approver(event))
         except asyncio.CancelledError:
+            if before_deadline():
+                _over(ask)
             raise
         except Exception:
-            job.awaiting_approval = ""
+            _over(ask)
             raise
-        job.awaiting_approval = ""
+        _over(ask)
         return approved
 
     return _approve

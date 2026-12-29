@@ -38,6 +38,51 @@ describe('UpdatePill', () => {
     expect(pill()).not.toBeInTheDocument()
   })
 
+  it('says an install that did not land, over a ready update and with the reminders off', async () => {
+    const { queryClient } = await mount({ state: { state: 'downloaded', version: '2.0.0' } })
+    await act(async () => {
+      queryClient.setQueryData(['kirocrewConfig'], { dashboard: { update_reminders: false } })
+      queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' })
+    })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+    // Trying again shows its own progress.
+    await act(async () => { queryClient.setQueryData(['update-state'], { state: 'downloading', percent: 40 }) })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.downloading_percent', { percent: 40 })))
+  })
+
+  it('says the failure in its description, which a focus reads after its name', async () => {
+    const { queryClient } = await mount()
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    await waitFor(() => expect(pill()).toHaveAccessibleDescription(i18nT('components.updatePill.did_not_install')))
+    expect(pill()).toHaveAccessibleName(i18nT('components.updatePill.open_update_settings'))
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('components.updatePill.did_not_install'))
+  })
+
+  it('a newer version that is ready replaces the failed one', async () => {
+    const { queryClient } = await mount({ desktop: true, state: { state: 'downloaded', version: '3.0.0' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+  })
+
+  it.each(['checking', 'not-available'] as const)('a check that offers nothing keeps the failure (%s)', async state => {
+    // These states carry the running version.
+    const { queryClient } = await mount({ state: { state, version: '1.0.0' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+  })
+
+  it('a newer version that did not download is not a failed install', async () => {
+    const { queryClient } = await mount({ status: { update_available: true }, state: { state: 'error', phase: 'download', version: '3.0.0', message: 'offline' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    expect(pill()).toBeInTheDocument()
+    expect(pill()).not.toHaveTextContent(i18nT('components.updatePill.did_not_install'))
+  })
+
+  it('an install undone without a restart shows too', async () => {
+    await mount({ state: { state: 'error', phase: 'install', message: 'rejected' } })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+  })
+
   it('a null gateway verdict never shows it', async () => {
     await mount({ status: { update_available: null } })
     expect(pill()).not.toBeInTheDocument()
@@ -116,6 +161,11 @@ describe('UpdatePill', () => {
     // React Query batches cache notifications, so the label lands a tick
     // after setQueryData — poll rather than assert synchronously.
     await waitFor(() => expect(pill()).toHaveTextContent('42'))
+  })
+
+  it('says that the update is prepared once Windows unpacks what it downloaded', async () => {
+    await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', stage: 'preparing' } })
+    await waitFor(() => expect(pill()?.textContent).toBe('Preparing the update.'))
   })
 
   it('marks its label for the desktop top bar to fold it, keeping the pill named', async () => {

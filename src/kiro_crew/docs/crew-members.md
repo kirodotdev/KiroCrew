@@ -203,8 +203,8 @@ holds its memory, chats and schedules. To fix it, bring the agent back: if an
 app provided it, enable that app in **Apps › Library**, or disable and re-enable
 it; otherwise reinstall what provided it, or put its file back. Or use **Delete
 bot…** on the notice, which opens the Bot's editor on its Danger zone; deleting
-removes the Bot with its picture and goal check-ins, and keeps its memory and
-past chats. The default Bot has no Delete bot button, because it cannot be
+removes the Bot with its picture and goal check-ins, pauses its other schedules, and
+keeps its memory and past chats. The default Bot has no Delete bot button, because it cannot be
 deleted.
 
 ### Pause a Bot
@@ -217,10 +217,10 @@ that runs as this Bot alone skips (a schedule due only once is set aside, and
 you can run it again from **Schedule**), and messages you send and
 worker reports wait. The card head shows **Paused**, the Bots page row shows a
 **Paused** chip, and its **Schedules** tab says what skips and shows each schedule
-that skips as **Paused**. The pause survives a reload and a restart (a restart
-drops the worker reports that were waiting) and deletes nothing. **Resume**
-continues exactly what Pause stopped and sends what waited; skipped runs are not
-made up.
+that skips as **Paused**. The pause survives a reload and a restart (worker
+reports that were waiting still wait, and Resume sends them; a report that
+did not fit in the saved record is lost on restart) and deletes nothing. **Resume** continues exactly what Pause stopped and sends what waited;
+skipped runs are not made up.
 
 A pause does not hold a scheduled run already going, a schedule that runs several
 agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
@@ -478,7 +478,9 @@ you to press. The list is empty by default, any other entry is left out
 with a warning, the Bot cannot change it, and an organisation policy can turn
 it off (`capabilities.bot_self_apply`). That policy row is on by default, but
 off in the LTS baseline: there the list alone does nothing, and every change
-stays a card until a policy turns the row on. A Bot made from chat on a **Create Bot** card starts with the
+stays a card until a policy turns the row on. Undo of a card that added a goal is
+refused while a milestone serves that goal; remove the goal on the Goals tab instead,
+which keeps those links for its own Undo. A Bot made from chat on a **Create Bot** card starts with the
 card's goal as its goal; its description stays empty until it or you write one.
 What the Bot is working on right now is its task list on the Crew board,
 not part of the goal.
@@ -487,8 +489,10 @@ Creating a Bot allocates its memory store for it, unless it takes over a
 deleted Bot's kept memory (below). That store cannot later
 be pointed somewhere else or shared with another Bot — `kirocrew agent
 update --memory-store` refuses it — because a Bot's memory is its identity.
-Deleting a Bot removes it, along with its picture and its goal check-ins. Its
-workspace, its memory and its past chats are kept. A new Bot can take that
+Deleting a Bot removes it, along with its picture and its goal check-ins. Its other
+schedules are paused and stay on the Schedule page. A schedule cannot move to another Bot:
+make a new one for that Bot, then delete the paused one. A reminder, a script and a command
+need no Bot, so they stay on. The Bot's workspace, its memory and its past chats are kept. A new Bot can take that
 memory over: pick it under **Memory** in the New Bot dialog's **Advanced
 settings**, and the new Bot owns that store and its past chats.
 
@@ -526,6 +530,9 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   sharing one time of day: **Daily Goal Reminder** (the Bot
   takes fresh readings, then carries on with its next task), **Weekly report** (on
   a weekday you pick) and **Monthly review** (on a day of the month you pick).
+  The Daily Goal Reminder has no random delay after that time; the other two
+  start up to an hour later. A check-in that finds the Bot busy is skipped, but one
+  that comes due while you resume a paused Bot waits for the resumed work first.
   These check-ins do not appear on the Schedule page or in the Bot's list of
   schedules; the switches are their only control.
   The weekly report and the monthly review cover the readings and the tasks the

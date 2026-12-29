@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool
 from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
+    as_it_came,
     override_offer_scoped,
     slot_takes_chat_mode,
 )
@@ -65,6 +66,8 @@ async def _judge_past_rules(
     Each rule passed is waived for this request alone (``turn._session_deny_waivers``), so
     each round waives one more, and one that names a rule already waived ends it.
     """
+    from kiro_crew.dashboard import background_grant_end
+
     while True:
         denied = await _rejudge_overridden_call(turn, event, offer)
         if denied is None:
@@ -85,6 +88,7 @@ async def _judge_past_rules(
         )
         if not answers(key, stop):
             return denied, offer
+        background_grant_end.note_denied_call(turn.slot, event.tool_call_id, key, stop)
 
 
 async def _answer_override_by_grant(
@@ -111,8 +115,11 @@ async def _answer_override_by_grant(
         await _refuse_overridden_call(turn, event, reason, why="deny_override_still_denied")
         return _Flow.CONTINUE
     try:
+        sent = as_it_came(event)
         validated_tool = _validate_tool_name(
-            event.title, is_shell=event.is_shell, canonical_name=event.tool_name
+            sent.title,
+            is_shell=sent.is_shell,
+            canonical_name=event.tool_name or event.harness_tool_id,
         )
     except ValueError as e:
         await _reject_invalid_tool(

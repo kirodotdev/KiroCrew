@@ -55,6 +55,11 @@ _MIXED_TURN_MARKS = (
 )
 
 
+def is_chats_own(slot: Any, turn: Any) -> bool:
+    """Whether *turn* is one of the chat's own, whose opener is ``""``."""
+    return _crew_is_owners_alone() and takes_answers(slot, turn)
+
+
 def opener_of(slot: Any, turn: Any) -> str | None:
     """The opener *turn*'s cards are asked for, or ``None`` when no late answer may be kept.
 
@@ -71,7 +76,7 @@ def opener_of(slot: Any, turn: Any) -> str | None:
       runs, and the session's shared mark, which keeps the owner's data from it, can be
       cleared before a later turn (``slack.turn_requester``).
     """
-    if _crew_is_owners_alone() and takes_answers(slot, turn):
+    if is_chats_own(slot, turn):
         return ""
     if any(getattr(slot, mark, False) is True for mark in _MIXED_TURN_MARKS):
         return None
@@ -145,6 +150,13 @@ class OpenerMarks:
     opener: str = ""
     user: bool = False
     owner: bool = False
+    #: The Shared Crew teammates whose turn in a session it was: their turn rights go on,
+    #: as the owner's do, while they are admitted (``turn_sender.still_admitted``).
+    teammate: tuple[str, ...] = ()
+    #: Every teammate whose words the asking turn ran (``turn_sender.of_turn``): the further
+    #: turn rests on them too, so it follows the chat's mode only while they are admitted.
+    #: Only ever withholds, so the crew's marks keep it.
+    rests_on: tuple[str, ...] = ()
     channel: bool = False
     source_channels: tuple[str, ...] = ()
     sender: str = ""
@@ -159,9 +171,9 @@ class OpenerMarks:
 
     def as_the_crews(self) -> OpenerMarks:
         """These marks less what only the machine's owner or the chat's creator has."""
-        if not (self.owner or self.sender):
+        if not (self.owner or self.teammate or self.sender):
             return self
-        return dataclasses.replace(self, user=False, owner=False, sender="")
+        return dataclasses.replace(self, user=False, owner=False, teammate=(), sender="")
 
     def run_kwargs(self) -> dict[str, Any]:
         """``_run_chat``'s arguments for a turn that starts now."""
@@ -173,6 +185,8 @@ class OpenerMarks:
             "_approval_opener": self.opener,
             "_directive_user_origin": self.user,
             "_directive_owner_origin": self.owner,
+            "_directive_teammate_origin": self.teammate,
+            "_directive_rests_on": self.rests_on,
             "_directive_channel_origin": self.channel,
             "_directive_source_channels": self.source_channels,
             "_live_sender_key": self.sender,
@@ -207,6 +221,11 @@ class OpenerMarks:
         entry[APPROVAL_OPENER_KEY] = self.opener
         entry["_directive_user_origin"] = self.user
         entry["_directive_owner_origin"] = self.owner
+        entry["_directive_teammate_origin"] = self.teammate
+        if self.rests_on:
+            from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY
+
+            entry[RESTS_ON_KEY] = self.rests_on
         entry["_directive_channel_origin"] = self.channel
         if self.source_channels:
             entry[SOURCE_CHANNELS_KEY] = self.source_channels
@@ -223,6 +242,7 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
     """
     # circular: both import through the dashboard state.
     from kiro_crew.shared_crew.attribution import author_stamp
+    from kiro_crew.shared_crew.turn_sender import of_turn
 
     opener = opener_in(key)
     if not opener:
@@ -231,6 +251,8 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
         opener=opener,
         user=turn._directive_user_origin is True,
         owner=turn._directive_owner_origin is True,
+        teammate=tuple(getattr(turn, "_directive_teammate_origin", ()) or ()),
+        rests_on=of_turn(getattr(turn, "slot", None)),
         channel=turn._directive_channel_origin is True,
         source_channels=tuple(turn._directive_source_channels),
         sender=turn._vouched_sender,
@@ -259,8 +281,13 @@ def narrow_queued(slot: Any, entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         if entry.get("kind") != APPROVAL_ANSWERED_PROMPT_KIND or not others_may_steer(slot):
             continue
-        if entry.get("_directive_owner_origin") is True or entry.get(LIVE_SENDER_KEY):
+        if (
+            entry.get("_directive_owner_origin") is True
+            or entry.get("_directive_teammate_origin")
+            or entry.get(LIVE_SENDER_KEY)
+        ):
             entry["_directive_user_origin"] = entry["_directive_owner_origin"] = False
+            entry["_directive_teammate_origin"] = ()
             entry.pop(LIVE_SENDER_KEY, None)
 
 

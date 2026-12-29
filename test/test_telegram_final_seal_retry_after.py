@@ -106,6 +106,19 @@ async def test_a_raised_cap_keeps_the_non_finite_guard(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_int_past_float_range_waits_the_default(monkeypatch) -> None:
+    # ``float()`` raises OverflowError on a 310+ digit JSON integer.
+    ok = {"ok": True, "result": {"message_id": 9}}
+    cli, _, slept = _client(monkeypatch, [_limited(10**400), ok])
+    try:
+        sent = await cli.send_message(1, "final", max_retry_after=30.0)
+    except OverflowError as exc:
+        pytest.fail(f"an int past float range raised {exc!r}")
+    assert sent == 9
+    assert slept == [1.0]
+
+
+@pytest.mark.asyncio
 async def test_the_plain_fallbacks_carry_the_raised_cap(monkeypatch) -> None:
     # The HTML edit is refused for rate, then the plain retry lands after its
     # own full wait: each attempt of the fallback keeps the seal's ceiling.

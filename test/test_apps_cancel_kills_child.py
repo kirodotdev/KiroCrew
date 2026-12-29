@@ -132,7 +132,7 @@ async def test_a_cancelled_lifecycle_script_kills_its_child(monkeypatch, tmp_pat
 @pytest.mark.asyncio
 async def test_a_cancelled_app_build_kills_its_child(monkeypatch, tmp_path, reaped):
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+    monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
     proc = _RunsUntilKilled()
     _fake_sandbox(monkeypatch, [proc])
 

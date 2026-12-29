@@ -45,6 +45,9 @@ class Inputs:
     acp_ids: dict[str, str]
     #: ``session key -> bound item`` (``manager.memory_guard_binding``): one file read.
     binding: Callable[[str], str | None] | None = None
+    #: Engines only sub-agents hold. The chat told about a tree there may be bound to another
+    #: item since it started the sub-agent, so no item gets a report.
+    unheld: frozenset[int] = frozenset()
     #: When :func:`publish` kept these, on ``time.monotonic``; 0 when never published.
     at: float = 0.0
 
@@ -82,10 +85,59 @@ def reset_published() -> None:
         _published.pressure_gb = _published.critical_gb = 0.0
 
 
+def session_engines(manager: Any) -> list[tuple[str, Any, int]]:
+    """``(ACP session id, runtime, runtime pid)`` of each live session of *manager*.
+
+    The pid is the one the guard reads for the session (``session_runtime_pids``). The
+    id is ``""`` before the session has one, and the runtime is None for a session that
+    runs on a process of its own. A runtime no session entry holds (a sub-agent's
+    companion, the background runtime, a process only a sub-agent's claim holds) follows
+    as ``("", runtime, pid)``. On the loop.
+    """
+    found: list[tuple[str, Any, int]] = []
+    for _key, pid, session in manager._cleanup_boundary().session_runtime_pids():
+        client = getattr(getattr(session, "provider", None), "client", None)
+        acp_id = getattr(client, "session_id", None)
+        runtime = getattr(client, "_runtime", None)
+        found.append((acp_id if isinstance(acp_id, str) else "", runtime, pid))
+    found.extend(("", runtime, pid) for runtime, pid in manager._companion_runtimes())
+    # A process only a sub-agent still holds: its principal's session is gone and it is
+    # no companion, so the tenancy claim is the one record of it.
+    from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+    seen = {pid for _id, _runtime, pid in found}
+    found.extend(
+        ("", runtime, pid)
+        for runtime, pid in RUNTIME_TENANCY.claimed_session_runtimes()
+        if pid not in seen
+    )
+    return found
+
+
+def _claiming_chats(manager: Any, pid: int) -> list[str]:
+    """Who to tell about a tree on *pid*, an engine no session entry holds.
+
+    The chat each sub-agent with a live claim on it was started from
+    (``manager.memory_guard_chat``), once each: the chat a tree on its own engine is told
+    to. A sub-agent whose chat is not known stands for itself.
+    """
+    from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+    chat_of = getattr(manager, "memory_guard_chat", None) or (lambda key: key)
+    keys = sorted(RUNTIME_TENANCY.tenant_keys_on_pid(pid))
+    return list(dict.fromkeys(chat_of(key) or key for key in keys))
+
+
 def inputs_of(manager: Any) -> Inputs:
     """Read the guard's inputs from *manager* now. On the loop, with no await between
-    the reads, so no coroutine can change the maps in between."""
+    the reads, so no coroutine can change the maps in between.
+
+    An engine only sub-agents hold (:func:`session_engines`) is read as a session's own is,
+    so a tree on it can be stopped; the engine itself is protected. One that nobody claims,
+    such as an idle companion, is protected and not read.
+    """
     tenants: dict[int, list[str]] = {}
+    unheld: set[int] = set()
     spawned: dict[int, str | None] = {}
     acp_ids: dict[str, str] = {}
     for key, pid, session in manager._cleanup_boundary().session_runtime_pids():
@@ -95,6 +147,11 @@ def inputs_of(manager: Any) -> Inputs:
         acp_id = getattr(client, "session_id", None)
         if isinstance(acp_id, str) and acp_id:
             acp_ids[key] = acp_id
+    for _acp_id, runtime, pid in session_engines(manager):
+        if pid not in tenants and (chats := _claiming_chats(manager, pid)):
+            tenants[pid] = chats
+            unheld.add(pid)
+            spawned[pid] = getattr(runtime, "_start_time", None)
     runtimes = {pid: keys[0] for pid, keys in tenants.items()}
     protected = frozenset(
         set(runtimes)
@@ -110,6 +167,7 @@ def inputs_of(manager: Any) -> Inputs:
         tenants,
         acp_ids,
         getattr(manager, "memory_guard_binding", None),
+        frozenset(unheld),
     )
 
 
@@ -199,7 +257,7 @@ def _note(c: guard.Candidate, inputs: Inputs, **extra: Any) -> TreeNote:
         )
     )
     item = None
-    if len(told) == 1 and inputs.binding is not None:
+    if len(told) == 1 and inputs.binding is not None and c.runtime_pid not in inputs.unheld:
         try:
             item = inputs.binding(told[0])
         except Exception:  # noqa: BLE001 - an unreadable binding names no item

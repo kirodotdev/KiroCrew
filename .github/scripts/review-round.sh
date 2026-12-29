@@ -31,18 +31,27 @@ round_comments() {
 # round_delta DIR RANGE: what the author changed since the last review, which read RANGE.
 # Git merges the change of RANGE onto the base of this run. What then differs from the code
 # of this run is the author's: a rebase, or a base that moved, leaves nothing. A conflict
-# leaves its markers on the old side, because how it was resolved is the author's too. Only
-# a conflict in the text leaves markers. In another one, such as a file the base deleted, git
-# keeps one side and nothing shows what the author chose, so that fails.
+# leaves its markers on the old side, because how it was resolved is the author's too. When
+# one side deleted a file that the other modified, the old side takes what the base has: its
+# file, or no file, so that a file only the author still has shows in full. In any other
+# conflict, such as a rename, nothing shows what the author chose, so that fails.
 round_delta() (
   . "$1/review-merge-base.sh"
   need "${2%%..*}"
   need "${2##*..}"
   need "$BASE_SHA"
-  merged="$(LC_ALL=C git --attr-source="$BASE_SHA" merge-tree --write-tree --messages \
+  export LC_ALL=C GIT_INDEX_FILE="$1/merged.index"
+  merged="$(git --attr-source="$BASE_SHA" merge-tree --write-tree --messages \
     --merge-base="${2%%..*}" "${RANGE%%..*}" "${2##*..}")" || [ "$?" -eq 1 ] || exit 1
-  ! grep '^CONFLICT (' <<< "$merged" | grep -qvE '^CONFLICT \((content|add/add)\)' || exit 1
-  round_patch "$(head -n 1 <<< "$merged")" "${RANGE##*..}" > "$1/delta.patch"
+  [ -z "$(grep '^CONFLICT (' <<< "$merged" | grep -vE '^CONFLICT \((content|add/add|modify/delete)\)')" ] || exit 1
+  git read-tree "$(head -n 1 <<< "$merged")" || exit 1
+  # `<mode> <object> <stage>TAB<path>`: stage 2 is the base's file, stage 3 the author's. Git
+  # left the author's file in the tree when there is no stage 2. It quotes an odd path on both
+  # ends of this pipe.
+  awk -F '\t' '/^$/ { exit } $1 ~ / 2$/ { base[$2] } $1 ~ / 3$/ && !($2 in base) { print $2 }' \
+    <<< "$merged" | git update-index --force-remove --stdin || exit 1
+  tree="$(git write-tree)" || exit 1
+  round_patch "$tree" "${RANGE##*..}" > "$1/delta.patch"
 )
 
 # round_fork DIR: where the pull request's own patch starts. RANGE starts there too, except
@@ -53,6 +62,30 @@ round_fork() (
   . "$1/review-merge-base.sh" >&2
   merge_base "${RANGE%%..*}" "$HEAD"
 )
+
+# round_memory DIR INTENT_FILE: the recorded decisions and running projects near this change,
+# in DIR/memory.md. Only a lane that staged the script gets them, and a review runs without
+# them when this fails.
+round_memory() {
+  local dir="$1" intent="$2"
+  # An override makes no patch: nobody reads the list then.
+  [ -s "$dir/project_memory.py" ] && [ -f "$dir/current.patch" ] || return 0
+  if ! python3 -I "$dir/project_memory.py" --base "$BASE_SHA" --intent "$intent" \
+    --patch "$dir/current.patch" --guide "$dir/project-memory.md" --out "$dir/memory" \
+    > "$dir/memory.md"; then
+    echo "::warning::Could not pick the recorded decisions near this change; the review runs without them."
+    rm -f "$dir/memory.md"
+  fi
+}
+
+# round_decided DIR INTENT_FILE: the docs/decisions/ entries that the description links and
+# the base commit carries, as lines of the RFC status list that First Principles reads. The
+# script is not in the lane's own files, so the lane gets no other record.
+round_decided() {
+  git show "$BASE_SHA:.github/scripts/project_memory.py" > "$1/decided.py" \
+    && python3 -I "$1/decided.py" --linked --base "$BASE_SHA" --intent "$2" --out "$1/decided" \
+    || echo "::warning::Could not read the decisions the description links; the RFC status list is without them." >&2
+}
 
 # round_plan DIR LANE MARKER INTENT_FILE: writes DIR/plan.json and the step outputs.
 round_plan() {
@@ -78,7 +111,7 @@ round_plan() {
   python3 -I "$dir/review_rounds.py" plan --lane "$lane" --marker "$marker" \
     --head "$HEAD" --fork "$(cat "$dir/fork")" \
     --comments "$dir/comments.json" --patch "$dir/current.patch" --delta "$delta" \
-    --intent "$intent" --out "$dir" | tee -a "$outputs"
+    --intent "$intent" --out "$dir" | tee -a "$outputs" || return 1
 }
 
 # round_carry DIR LANE: when this run has nothing to read, write the review text in the

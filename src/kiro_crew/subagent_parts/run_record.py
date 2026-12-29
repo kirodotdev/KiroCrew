@@ -151,7 +151,7 @@ class SubagentInfo:
     parent_session_key: str = ""
     # Lineage depth: 1 for a child of a root session (chat, cron, channel),
     # its parent's depth + 1 for a child of a sub-agent. Set at admission,
-    # which refuses a spawn past ``_MAX_SPAWN_DEPTH``.
+    # which refuses a spawn past ``agent.subagent_max_depth``.
     depth: int = field(default=1, kw_only=True)
     # The session the spawn tree started from: a nested run's Subagents panel
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
@@ -847,6 +847,15 @@ class SubagentInfo:
     # (``deny_override.stop_following_chat_mode``). Never persisted, so a run a restart
     # resumes reads False. None on a record no admission made.
     _deny_follows_chat_mode: bool | None = None
+    # The Shared Crew teammates whose words the turn that started this run ran
+    # (``turn_sender.Senders``), read with the flag above: the run follows the chat's mode
+    # only while each is still admitted (``answering_mode.run_senders_admitted``).
+    _spawn_senders: tuple[str, ...] = ()
+    # The steers into this run whose delivery is still open, and its senders and flag
+    # above before the first (``turn_sender.run_steered``): a refused one takes back only
+    # what it changed; a settled one folds into that state.
+    _steer_holds: dict[object, list[Any]] | None = None
+    _pre_steer: tuple[tuple[str, ...], bool | None] | None = None
     # Whether a non-owner's channel turn started, continued or steered this run or one
     # above it (``messaging.owner_grants``): the owner's YOLO, the room's Trust and the
     # spawn auto-approve hook do not reach it. Carried on its queued row.

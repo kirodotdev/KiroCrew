@@ -125,11 +125,9 @@ def _background_agent_model() -> str:
     back to ``"auto"``.
     """
     try:
-        from kiro_crew.config import live
+        from kiro_crew.build_reuse import settings_in_force
 
-        # The settings in force, not a fresh load: a config.json torn mid-save loads
-        # as defaults, which would write "auto" over a saved pin.
-        return live.load_last_valid(live.snapshot()).agent.resolve_model("background")
+        return settings_in_force().agent.resolve_model("background")
     except Exception:
         logger.debug("background model resolve failed; using 'auto'", exc_info=True)
         return "auto"
@@ -146,10 +144,11 @@ def _config_settings_unknown() -> bool:
     (:func:`kiro_crew.config.live.load_last_valid` answers the loader's defaults), so a
     model pin read from them is not the one the person saved.
     """
+    from kiro_crew.build_reuse import settings_in_force
     from kiro_crew.config import live
 
     try:
-        cfg = live.load_last_valid(live.snapshot())
+        cfg = settings_in_force()
         return bool(
             cfg._base_unreadable or cfg._overlay_unreadable or live.ConfigWatch._document_is_torn()
         )
@@ -341,7 +340,7 @@ def _json_object_or_empty(path: Path, text: str) -> dict[str, Any]:
     """*text* parsed as a JSON object, or ``{}`` with a warning naming *path*."""
     try:
         data = loads_user_json(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         logger.warning("Ignoring invalid %s: %s", path, exc)
         return {}
     if not isinstance(data, dict):
@@ -376,7 +375,7 @@ def _load_json(path: Path) -> dict[str, Any]:
         text = read_endorsed_config_text(path) if protected else path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         log_unread_config(logger, f"Ignoring invalid {path}", exc)
         return {}
     return _json_object_or_empty(path, text)
@@ -401,7 +400,7 @@ def _load_crew_config(path: Path) -> dict[str, Any]:
             # A folder or a FIFO in the file's place: opening a FIFO with no writer
             # would block the rebuild instead of holding it.
             raise CrewConfigUnreadable(path, "replace it with a plain file")
-        text = read_endorsed_config_text(path)
+        text = read_endorsed_config_text(path, any_depth=True)
     except FileNotFoundError as exc:
         if os.path.lexists(path):
             # A link whose target is gone (an unmounted share): the file still stands.
@@ -447,6 +446,8 @@ def _sel_hook_rejected(
     it held, so a refused matcher is not written as ``command=``. With *field*
     set, *command* and *name* identify the hook and are written only when known.
     """
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         # redact-then-truncate on each value, through the context-aware
         # shim: slicing a value raw could cut a credential at the
@@ -498,6 +499,8 @@ def _sel_hook_rejected(
 
 def _sel_hooks_merged(requested_explicit: int, requested_autoimport: int, added: int) -> None:
     """Emit the SEL summary of one user-hooks merge (``_apply_user_kiro_hooks``)."""
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         sel().log(
             SecurityEvent(
@@ -697,6 +700,9 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
             caller's snapshot so one rebuild's emit path and its withhold audit
             agree; omitted, it is evaluated here.
     """
+    from kiro_crew.build_reuse import drop_if_moved  # noqa: PLC0415 - rebuild path
+
+    drop_if_moved()
     config = _load_json(_shipped_defaults())
     # The operator's overrides, read as strictly as config.json: an agent.json that is
     # there but cannot be read or parsed raises, so no spec is written without it.

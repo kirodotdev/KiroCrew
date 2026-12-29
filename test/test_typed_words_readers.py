@@ -156,6 +156,17 @@ READERS: dict[str, Reader] = {
         "the same way as the replayed text, so a credential the person typed is rewritten "
         "before either is read",
     ),
+    "src/kiro_crew/dashboard/turn_own_words.py::own_words": Reader(
+        {"SOURCE_USER": 1, "_message_is_typed": 1, "user_typed_message": 1},
+        0,
+        "picks the words the reply-language line may trust; it returns nothing for a turn "
+        "marked injected before it reads any text, and it grants nothing",
+    ),
+    "src/kiro_crew/dashboard/desktop_run.py::_person_asked": Reader(
+        {"_message_is_typed": 1},
+        1,
+        _EVERY_USE_GATED,
+    ),
     "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
         {"SOURCE_USER": 1, "_message_is_typed": 2},
         0,

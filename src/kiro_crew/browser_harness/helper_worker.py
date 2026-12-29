@@ -163,7 +163,15 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 _METADATA = frozenset(
-    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "fd20:ce::254")
+    ipaddress.ip_address(a)
+    for a in (
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "100.100.100.200",
+        "fd20:ce::254",
+        "168.63.129.16",
+        "192.0.0.192",
+    )
 )
 
 

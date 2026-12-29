@@ -258,6 +258,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _handle_app_config,
         _handle_app_import,
         _install_app_through_gateway,
+        _leave_attached_hosts,
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,
@@ -379,6 +380,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _spawn_precreates_policy_directory,
     )
     from kiro_crew.cli_commands_security import (  # noqa: F401
+        _POLICY_RESTART_NOTE,
         _TIME_SELECTOR_RE,
         _TIME_SELECTOR_UNITS,
         _control_text,
@@ -399,8 +401,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tailnet,
     )
     from kiro_crew.cli_commands_telemetry import (  # noqa: F401
+        _export_posture,
         _format_recording_status,
         _kiro_telemetry_listed,
+        _print_recording_stays_on,
         _report_env_pin,
         _telemetry,
     )

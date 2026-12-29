@@ -10,7 +10,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -24,6 +24,7 @@ from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import local_authorization as routes
 from kiro_crew.dashboard.token_auth_paths import _BYPASS_EXACT_METHODS, _exact_method_bypass
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 VERIFIER = "v" * 43
 CHALLENGE = (
@@ -485,35 +486,40 @@ def test_redirect_query_preserves_parts(store, clock, suffix, outcome):
 def test_owner_decision_audits_only_gateway_request_id(store, audit, approve):
     request_id = _pending(store, client_id="private-client-id", client_name="private-client-name")
     store.decide(request_id, approve, caller=SUBJECT)
-    audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=SUBJECT,
         operation="local_auth.decide",
-        outcome="approved" if approve else "denied",
         source="local-authorization",
         resources=f"request={request_id}",
-        critical=True,
     )
+    done = "approved" if approve else "denied"
+    assert audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome=done, critical=False),
+    ]
     with pytest.raises(la.RequestAlreadyAnswered):
         store.decide(request_id, approve, caller=SUBJECT)
     with pytest.raises(la.UnknownRequest):
         store.decide("untrusted-request-text", approve, caller=SUBJECT)
-    assert audit.log_api_access.call_count == 1
+    assert audit.log_api_access.call_count == 2
 
 
 def test_owner_revoke_audits_only_gateway_grant_id(store, clock, audit):
     tokens = _tokens(store, clock)
     audit.reset_mock()
     assert store.revoke_grant(tokens["grant_id"], caller=SUBJECT)
-    audit.log_api_access.assert_called_once_with(
+    row = dict(
         caller=SUBJECT,
         operation="local_auth.revoke",
-        outcome="revoked",
         source="local-authorization",
         resources=f"grant={tokens['grant_id']}",
-        critical=True,
     )
+    assert audit.log_api_access.call_args_list == [
+        call(**row, outcome="requested", critical=True),
+        call(**row, outcome="revoked", critical=False),
+    ]
     assert not store.revoke_grant("untrusted-grant-text", caller=SUBJECT)
-    assert audit.log_api_access.call_count == 1
+    assert audit.log_api_access.call_count == 2
     assert store.verify(tokens["access_token"]) is None
 
 
@@ -547,7 +553,9 @@ def test_owner_mutation_requires_durable_audit(store, clock, audit, tmp_path, ac
         else:
             store.decide(request_id, action == "approve", caller=SUBJECT)
     assert path.read_bytes() == before
-    assert store.verify(tokens["access_token"]) is not None
+    # A revoke the owner was told failed still refuses the grant, until they ask again.
+    refused = store.verify(tokens["access_token"]) is None
+    assert refused is (action == "revoke")
 
 
 def test_requests_and_grants_store_the_namespace_and_only_digests(store, clock, tmp_path):
@@ -621,18 +629,11 @@ def test_a_grant_reads_the_same_beside_another_apps_malformed_row(store, clock, 
     assert store.grant(own) == whole
 
 
-@pytest.mark.parametrize(
-    "change, error",
-    [
-        ({"namespace": None}, KeyError),
-        ({"created_at": None}, KeyError),
-        ({"bots": ["alpha"]}, AttributeError),
-    ],
-)
-def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change, error):
+@pytest.mark.parametrize("change", [{"namespace": None}, {"expires_at": None}, {"bots": ["alpha"]}])
+def test_a_grant_whose_own_row_is_malformed_raises(store, clock, change):
     own = _tokens(store, clock)["grant_id"]
     _spoil(store, own, change)
-    with pytest.raises(error):
+    with pytest.raises(ValueError):
         store.grant(own)
 
 
@@ -1357,7 +1358,7 @@ def test_a_request_that_names_no_bot_asks_for_none(store):
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )
@@ -1437,7 +1438,7 @@ def test_a_request_and_a_grant_recorded_without_bots_read_as_none(store, clock, 
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )

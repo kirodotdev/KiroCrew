@@ -30,6 +30,7 @@ export const GUIDE_CAUTION_IDS = Object.freeze([
   'backup.import-file',
   'composer.automation.stop-monitor',
   'notifications.clear-all',
+  'notifications.inbox.clear-all',
   'notifications.page-clear-all',
   'schedule.cancel-run',
   'schedule.delete',

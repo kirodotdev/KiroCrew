@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         _claim_backstop,
         _ClaimHandoff,
         _defer_cron_before_dispatch,
+        _run_cancelled_reader,
         _vet_app_messaging,
         _vet_at_claim_then,
         delivery_fingerprint,
@@ -173,11 +174,13 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         # (it is already captured in job.command), but the governance
         # POLICY it was vetted against can tighten during the queue
         # wait, and the gate above ran before that wait.
+        import functools
+
         result = await run_in_cron_pool(
             _vet_at_claim_then,
             handoff,
             job,
-            run_command_sandboxed,
+            functools.partial(run_command_sandboxed, run_cancelled=_run_cancelled_reader()),
             job.command,
             cmd_timeout,
             job.id,
@@ -253,6 +256,10 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
+            if result.get("timed_out"):
+                # The words of a run past its own deadline, which the page shows as Timeout
+                # (cronTimedOutPattern). No command ended with a code here.
+                job.last_error = f"Timed out after {cmd_timeout}s"
             if not result.get("shell_refusal_cached"):
                 # A shell refusal from a probe failure this job already counted
                 # is not counted again: each job counts each failure once, so a
@@ -317,13 +324,17 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
             exc,
             self._cron_runs_in_flight(job),
         )
-        job.clear_carried_result()
-        job.last_error = str(exc)
-        job.last_status = "error"
         # Retention-only marker: a one-shot must not be consumed by a
         # run it never had.  NOT fire_time_denied -- that would also
         # park an at-job disabled and call this a policy denial.
         job.run_never_started = True
+        if await handoff.withdraw_starved(job):
+            # The job was paused or removed during the wait, so no tick of it is
+            # lost: no failure, no alert, and the scheduler files the run.
+            return None
+        job.clear_carried_result()
+        job.last_error = str(exc)
+        job.last_status = "error"
         # Deliberately NOT record_failure(): starvation is a fleet
         # state, not a job defect, exactly as a fire-time governance
         # denial is a policy state.  Counting it would auto-pause the
@@ -527,7 +538,9 @@ async def _deliver_script_result(
     permits the service under ``channels`` and, for a job an app created, while
     that app may send messages. ``None`` posts nothing there. With *to_session*
     False the dashboard leg is the bell even when the job has an origin session,
-    so no agent turn starts.
+    so no agent turn starts. With *remove* as well, the text is the gateway's own
+    and its note names the job's session, so the job's cron profile, as well as the
+    host's, decides whether a chat app gets a copy.
     """
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
@@ -564,15 +577,23 @@ async def _deliver_script_result(
             if slot:
                 # Imported here: this function runs on the facade's globals,
                 # which a module-level import in this owner never reaches.
+                # The same wrapper a cron's send_message uses: the queue drain
+                # reads its prefix to write the cron row with the job's label.
+                # The job-authored name and message cannot close the frame early.
+                from kiro_crew.context_assembly.markers import (
+                    cron_notify_label,
+                    neutralize_cron_notify_closer,
+                )
                 from kiro_crew.dashboard import session_deliver
                 from kiro_crew.dashboard.state import (
                     CRON_NOTIFY_END,
                     CRON_NOTIFY_PREFIX,
                 )
 
-                # The same wrapper a cron's send_message uses: the queue drain
-                # reads its prefix to write the cron row with the job's label.
-                wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{message}\n{CRON_NOTIFY_END}'
+                wrapped = (
+                    f'{CRON_NOTIFY_PREFIX}"{cron_notify_label(label)}"]\n'
+                    f"{neutralize_cron_notify_closer(message)}\n{CRON_NOTIFY_END}"
+                )
 
                 # The session decides idle (a cron row and a turn) vs running
                 # (a queued card); the cron names only itself. On a full live
@@ -602,7 +623,12 @@ async def _deliver_script_result(
         elif message and not job.silent and self.dashboard_state:
             label = redact(job.name)
             self.dashboard_state.notify(
-                "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+                "cron",
+                f"{label}",
+                message,
+                meta=note_meta,
+                waits_on_person=last_word,
+                publisher_session=f"cron:{job.id}" if remove and not to_session else None,
             )
         delivered = True
     except Exception as notify_exc:
@@ -623,7 +649,11 @@ async def _deliver_script_result(
             logger.warning("Cron '%s' pinned delivery failed: %s", job.name, pin_exc)
     launched_pinned = pin is not None and all(pin)
     if channel and channel[0] and not launched_pinned and message and not job.silent and self.slack:
-        await self._post_to_launch_channel(job, message, *channel)
+        # A refused post rings with the result's own marks, but it is not that result.
+        failure_meta = {k: v for k, v in note_meta.items() if k != "result_ts"}
+        await self._post_to_launch_channel(
+            job, message, *channel, failure_meta=failure_meta, waits_on_person=last_word
+        )
     if remove and delivered and self.cron_svc:
         try:
             await self.cron_svc.remove_job_async(
@@ -649,7 +679,14 @@ async def _deliver_script_result(
 
 
 async def _post_to_launch_channel(
-    self: GatewayOrchestrator, job: CronJob, message: str, launch_channel: str, launch_thread: str
+    self: GatewayOrchestrator,
+    job: CronJob,
+    message: str,
+    launch_channel: str,
+    launch_thread: str,
+    *,
+    failure_meta: dict[str, str | float | bool],
+    waits_on_person: bool,
 ) -> None:
     """Post *message* to the job's ``--channel`` under its own governance; never raises.
 
@@ -658,7 +695,10 @@ async def _post_to_launch_channel(
     sent. No ``app=`` on that ask: an app bind would replace the cron surface's
     profile rather than intersect with it. No owner-DM fallback and no thread
     claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
+    A failed post rings the bell with *failure_meta* and *waits_on_person*.
     """
+    from kiro_crew.slack.retry import post_after_rate_limit
+
     actor = f"cron:{job.id}"
     slack = self.slack
     if slack is None:
@@ -686,13 +726,30 @@ async def _post_to_launch_channel(
             if not getattr(decision, "permitted", False):
                 logger.info("Cron '%s': channel post denied by the governance profile", job.name)
                 return
+
             # Last, after the mrkdwn conversion that could rebuild one: a broadcast
             # mention in the output or the job name is shown, never sent as one.
-            posted_ts = await slack.post_message(launch_channel, display_safe(part), thread_ts)
+            async def _send(text: str = display_safe(part), thread: str | None = thread_ts) -> str:
+                return await slack.post_message(launch_channel, text, thread)
+
+            posted_ts = await post_after_rate_limit(_send)
             # Overflow parts continue in the launch thread, else under the first post.
             thread_ts = thread_ts or posted_ts or None
-    except Exception:
+    except Exception as post_exc:
         logger.warning("Cron '%s': channel post stopped", job.name, exc_info=True)
+        if self.dashboard_state:
+            # The bell says it, as for an agent job (``_deliver_cron_response``). The run
+            # keeps its status: the command itself succeeded.
+            try:
+                self.dashboard_state.notify(
+                    "cron",
+                    redact(job.name),
+                    f"Warning: Job completed but Slack delivery failed: {redact(str(post_exc))}",
+                    meta=failure_meta,
+                    waits_on_person=waits_on_person,
+                )
+            except Exception:
+                logger.warning("Cron '%s': could not ring for it", job.name, exc_info=True)
 
 
 async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | None:
@@ -801,6 +858,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # Imported here: this module's functions run under the gateway's globals.
         import functools
 
+        from kiro_crew.cron_service.execution import runs_once
         from kiro_crew.cron_turn_agents import cron_turn_agent
         from kiro_crew.dashboard import page_refresh
 
@@ -821,9 +879,15 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     handoff,
                     job,
                     (
-                        functools.partial(run_script_sandboxed, expected_sha256=expected)
+                        functools.partial(
+                            run_script_sandboxed,
+                            expected_sha256=expected,
+                            run_cancelled=_run_cancelled_reader(),
+                        )
                         if expected
-                        else run_script_sandboxed
+                        else functools.partial(
+                            run_script_sandboxed, run_cancelled=_run_cancelled_reader()
+                        )
                     ),
                     job.script,
                     job.id,
@@ -912,10 +976,18 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             return None
         elif status == "done":
             msg = result.get("message")
-            # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
+            # Any JSON type may arrive: redact() takes text.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
             script_msg = redact(msg, escaped_quotes=True) if msg else ""
+            # A repeating job that ends without a word would vanish unexplained. This says
+            # what the script did, not that the job is gone: the removal follows the notice
+            # and can be queued or fail, and an app can add its job again. Only the bell and
+            # the run's row carry it: in the job's channel, pin or chat it would be a new
+            # message, sent without asking the owning app's permission.
+            wordless = not script_msg and not runs_once(job)
+            if wordless:
+                script_msg = "The script finished with Done(), which ends this job."
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -927,7 +999,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # permanently tripped and the exemption silently stops applying.
             runtime_death.clear_shared_deaths(f"cron:{job.id}")
             await self._deliver_script_result(
-                job, script_msg, remove=True, pin=run_dest, channel=run_channel
+                job,
+                script_msg,
+                remove=True,
+                pin=("", "") if wordless else run_dest,
+                channel=("", "") if wordless else run_channel,
+                to_session=not wordless,
             )
             try:
                 sel().log_tool_invocation(
@@ -1032,11 +1109,13 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             exc,
             self._cron_runs_in_flight(job),
         )
+        # Retention-only marker, then the look at the job: see the command path.
+        job.run_never_started = True
+        if await handoff.withdraw_starved(job):
+            return None
         job.clear_carried_result()
         job.last_error = str(exc)
         job.last_status = "error"
-        # Retention-only marker: see the command path.
-        job.run_never_started = True
         # Deliberately NOT record_failure(): see the command path.
         # Starvation means the script never ran a line, so counting it
         # would auto-pause a healthy job after _AUTO_PAUSE_THRESHOLD

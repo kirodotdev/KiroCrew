@@ -1,8 +1,10 @@
 import type { ChatMessage } from '../../types'
 
-import { fmtList } from '../../i18n/format'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
+import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
 /**
@@ -78,8 +80,11 @@ const NOTICE_FAMILIES = {
   credentials_reloading: { role: 'error', card: 'error' },
   reasoning_mismatch_rebuilding: { role: 'error', card: 'error' },
   image_history_restarting: { role: 'error', card: 'error' },
+  context_overflow_removing_images: { role: 'notice', card: 'notice', tone: 'info' },
+  context_overflow_compacting: { role: 'notice', card: 'notice', tone: 'info' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
+  compaction_failed_turn_ended: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
   auto_continue_cancelled_superseded: { role: 'notice', card: 'notice', tone: 'info' },
   auto_continue_cancelled_rebound: { role: 'notice', card: 'notice', tone: 'info' },
@@ -160,7 +165,12 @@ const NOTICE_FAMILIES = {
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_read: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_waiting: { role: 'notice', card: 'notice', tone: 'info' },
+  webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
+  queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
+  background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
+  chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
+  bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -200,8 +210,11 @@ const COPY_KEY = {
   credentials_reloading: 'pages.chat.gatewayNotice.credentials_reloading',
   reasoning_mismatch_rebuilding: 'pages.chat.gatewayNotice.reasoning_mismatch_rebuilding',
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
+  context_overflow_removing_images: 'pages.chat.gatewayNotice.context_overflow_removing_images',
+  context_overflow_compacting: 'pages.chat.gatewayNotice.context_overflow_compacting',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
+  compaction_failed_turn_ended: 'pages.chat.gatewayNotice.compaction_failed_turn_ended',
   session_reset_continuing: 'pages.chat.gatewayNotice.session_reset_continuing',
   auto_continue_cancelled_superseded: 'pages.chat.gatewayNotice.auto_continue_cancelled_superseded',
   auto_continue_cancelled_rebound: 'pages.chat.gatewayNotice.auto_continue_cancelled_rebound',
@@ -282,7 +295,12 @@ const COPY_KEY = {
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
   terminal_output_not_read: 'pages.chat.gatewayNotice.terminal_output_not_read',
   terminal_output_waiting: 'pages.chat.gatewayNotice.terminal_output_waiting',
+  webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
+  queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
+  chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
+  bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -322,6 +340,23 @@ const SETTLED_KEY = {
   },
 } as const satisfies Partial<Record<GatewayNoticeToken, { answered: string; failed: string }>>
 const BACKEND_HICCUP_RESUME_KEY = 'pages.chat.errorCard.retry_backend_hiccup'
+
+/**
+ * Past-tense copy for a red row that asks the person to resume or retry a cut
+ * turn, once the next turn is a Continue that has answered (`resumedAfter`): the
+ * turn resumed, so the ask is done and the row only records what happened.
+ */
+const RECOVERED_KEY = {
+  connection_lost_give_up: INTERRUPTED_KEY,
+  transient_give_up: INTERRUPTED_KEY,
+  transient_throttle_give_up: 'pages.chat.transientNotice.throttle_restored',
+  turn_interrupted_restart: 'pages.chat.gatewayNotice.turn_interrupted_restart_recovered',
+  turn_interrupted_close: 'pages.chat.gatewayNotice.turn_interrupted_close_recovered',
+  session_busy_give_up: 'pages.chat.gatewayNotice.session_busy_recovered',
+  turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
+  tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
+  tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+} as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
  * The turn-limit and never-started cards are COMPOSED by the gateway
@@ -393,6 +428,9 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     // is a fragment the source-string gate rejects.
     if (typeof args.limit_scope === 'string') out.hint = ` ${i18nT(TURN_LIMIT_HINT_KEY[scope])}`
     return out
+  }
+  if (token === 'background_job_memory_stopped' && typeof args.mb === 'number') {
+    return { ...vars, mb: fmtNumber(args.mb) }
   }
   if (token === 'background_turn_abandoned' && typeof args.waited_minutes === 'number') {
     return { ...vars, waited: i18nT(BACKGROUND_TURN_WAITED_KEY, { count: args.waited_minutes }) }
@@ -523,11 +561,17 @@ const LEGACY: readonly Legacy[] = [
     re: /^⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…$/u,
     token: 'image_history_restarting',
   },
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Images are removed to continue\.$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. It is compacted to continue\.$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,
     token: 'conversation_rejected_restarting',
   },
   { re: /^⟳ Compaction failed — retrying…$/u, token: 'compaction_retrying' },
+  {
+    re: /^Send a message to continue\. Compaction failed and ended this turn\.$/u,
+    token: 'compaction_failed_turn_ended',
+  },
   { re: /^⟳ Session reset — processing next message with conversation history$/u, token: 'session_reset_continuing' },
   { re: /^ℹ\uFE0F? Auto-continue cancelled — your message takes over\.$/u, token: 'auto_continue_cancelled_superseded' },
   {
@@ -719,6 +763,22 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^The agent gets this command's output with your next message\.$/u,
     token: 'terminal_output_waiting',
+  },
+  {
+    re: /^A webhook message is waiting because the webhook settings can't be read\. It runs when they can be read again\.$/u,
+    token: 'webhook_message_waiting',
+  },
+  {
+    re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,
+    token: 'queue_removal_unsaved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Start a new chat to write messages that are saved\.$/u,
+    token: 'chat_not_saved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Copy what you want to keep\.$/u,
+    token: 'bot_chat_not_saved',
   },
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
@@ -1033,11 +1093,13 @@ type Outcome = 'answered' | 'failed' | 'pending'
  *   without settling: a message typed during the backoff is written at send
  *   time while the re-queued replay still runs, so it proves neither outcome.
  *
- * Other roles (tool, notice…) are transparent.
+ * Other roles (tool, notice…) are transparent, and so is a sub-agent card the
+ * gateway wrote (`isGatewaySubagentCard`), which is no reply.
  */
 function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome {
   for (let j = index + 1; j < messages.length; j++) {
     const row = messages[j]
+    if (isGatewaySubagentCard(row)) continue
     const r = row.role
     if (r === 'assistant' || r === 'streaming') return 'answered'
     if (r === 'user') return 'pending'
@@ -1049,6 +1111,40 @@ function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome 
     }
   }
   return 'pending'
+}
+
+/**
+ * The newest attempt of the run this row leads: a Resume press and the same
+ * notice again fold into one card drawn on the first row (`errorRuns.ts`), so
+ * the card is judged by what followed its last attempt.
+ */
+function newestAttempt(m: ChatMessage, messages: readonly ChatMessage[], index: number): number {
+  const key = errorNoticeRunKey(m)
+  if (key === null) return index
+  let newest = index
+  for (let j = index + 1; j < messages.length; j++) {
+    if (isResumePress(messages[j])) continue
+    if (errorNoticeRunKey(messages[j]) !== key) break
+    newest = j
+  }
+  return newest
+}
+
+/**
+ * Whether the next turn after this row (after its run's newest attempt) is a
+ * Continue (`[Continue — requested by the user]`, which Resume and the resume
+ * after a restart both send) and the model has answered it. Any other turn
+ * first, an answer with no Continue above it included (a job's end, a
+ * check-in), or another failure, decides no.
+ */
+function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: number): boolean {
+  for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
+    const row = messages[j]
+    if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (isGatewaySubagentCard(row)) continue
+    if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
+  }
+  return false
 }
 
 /**
@@ -1085,7 +1181,10 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * it CLOSES the window: the card settles to a muted, past-tense "Connection
  * interrupted", and an answer to a later, unrelated turn never flips it to
  * "restored". A new user turn stops the scan without settling either way (see
- * `outcomeAfter`). Every other family never settles.
+ * `outcomeAfter`). A red row that asks for a resume or a retry
+ * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
+ * Continue below it has answered (`resumedAfter`). Every other family never
+ * settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1098,6 +1197,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
+    if (recovered && resumedAfter(m, messages, index)) {
+      return { card: 'notice', text: i18nT(recovered), tone: 'info' }
+    }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.
     const resumeText = resumeTextOf({ token: shape.token, args: shape.args })
     return { card: 'error', text: copyOf(shape), ...(resumeText ? { resumeText } : {}) }

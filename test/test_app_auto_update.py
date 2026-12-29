@@ -78,7 +78,7 @@ class TestConfig:
         assert _parse_app_settings({"a": {"auto_update": "sometimes"}})["a"].auto_update == ""
 
     def test_the_settings_are_patchable_with_closed_values(self):
-        from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+        from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
         assert _editable_config_spec("app_updates.mode")["values"] == ["off", "on"]
         assert _editable_config_spec("apps.my-app.auto_update")["values"] == ["", "always", "never"]
@@ -177,6 +177,10 @@ class TestWidenedPermissions:
         assert widened_permissions({}, {"chatLaunch": launch}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": wider}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": wider}, {"chatLaunch": launch}) == []
+        own = {**launch, "ownKey": True}
+        assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": own}) == ["chatLaunch"]
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": launch}) == []
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": own}) == []
 
     def test_an_unrankable_memory_value_counts_as_widened(self):
         assert widened_permissions({"memory": ""}, {"memory": "global"}) == ["memory"]
@@ -824,6 +828,24 @@ class TestUpdateOne:
         assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_FAILED
         assert [t for t, _, _ in state.notes] == ["my-app 1.1.0 could not be installed"]
         assert not auto_update.already_settled(auto_update.read_ledger(), _CAND)
+
+    @pytest.mark.asyncio
+    async def test_a_version_that_landed_and_then_failed_is_noted_as_installed(
+        self, ledger_home, apply
+    ):
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        _, answers = apply
+        secret = github_classic()
+        error = f"no space left {secret}"
+        answers.append((400, {"ok": False, "error": error, "version_landed": True}))
+        state = _State()
+        assert await auto_update.update_one(state, _CAND) == auto_update.OUTCOME_UPDATED
+        ((title, _channel, note),) = state.notes
+        assert title == "my-app updated to 1.1.0, but its setup did not finish"
+        assert note["body"].startswith("Updated automatically from 1.0.0. Error: no space left")
+        assert secret not in note["body"]
+        assert auto_update.read_ledger()["my-app"] == {"version": "1.1.0", "outcome": "updated"}
 
     @pytest.mark.asyncio
     async def test_a_failure_note_is_redacted(self, ledger_home, apply):

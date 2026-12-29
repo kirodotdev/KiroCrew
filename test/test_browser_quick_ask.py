@@ -606,7 +606,9 @@ async def test_an_answered_ask_is_not_replaced_before_its_poll_reads_it() -> Non
     hub, _rec, ask = await _asked(
         page, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )
+    before = hub.page_mark(KEY)
     assert (await _answer({"ask_id": ask.id, "action": "confirm"}))[0] == 200
+    assert hub.page_mark(KEY) != before, "a late yes for the page before is not for this one"
     again = await browser_ask.run_ask(
         hub, KEY, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )
@@ -644,9 +646,13 @@ def _poll_app() -> web.Application:
 
 async def _poll(ask_id: str) -> dict[str, Any]:
     async with TestClient(TestServer(_poll_app())) as client:
-        _status, body = await _post(
-            client, "/api/browser/ask/poll", {"session_key": KEY, "ask_id": ask_id}
+        # The browser tool sends its body key as the X-Session-Key header too.
+        resp = await client.post(
+            "/api/browser/ask/poll",
+            json={"session_key": KEY, "ask_id": ask_id},
+            headers={"X-Session-Key": KEY},
         )
+        body = await resp.json()
     return body
 
 

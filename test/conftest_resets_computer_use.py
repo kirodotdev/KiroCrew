@@ -41,7 +41,7 @@ def _fresh_computer_use_process_state():
     capture consent. ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
     latch, whose run keeps a poll thread, and ``desktop_agent.identity._lookups`` the
     lookups a dashboard app installed; left over, a later test would read an earlier
-    test's run or slots. A test that never imported a module pays one dict lookup.
+    test's run or slots. ``desktop_agent.drawing._shared`` is what the gateway drew. A test that never imported a module pays one dict lookup.
     """
 
     def clear():
@@ -71,6 +71,12 @@ def _fresh_computer_use_process_state():
         identity = sys.modules.get("kiro_crew.computer_use.desktop_agent.identity")
         if identity is not None:
             identity.clear_lookups()
+        overlay = sys.modules.get("kiro_crew.computer_use.overlay")
+        if overlay is not None:
+            overlay._drawing_child = None
+        drawing = sys.modules.get("kiro_crew.computer_use.desktop_agent.drawing")
+        if drawing is not None:
+            drawing.reset()
 
     clear()
     try:
@@ -194,3 +200,27 @@ def _fake_computer_use_display_hold():
     finally:
         display_awake.stop_shared()
         display_awake.register_shared(None)
+
+
+@per_test_guard
+def _reset_skylight_binding():
+    """Start each test with the private framework unbound and no window borrowed.
+
+    A test that replaces ``ctypes.CDLL`` would leave its fake bound for every later test
+    of the worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.macos_skylight")
+        if module is not None:
+            module._spi = None
+        apps = sys.modules.get("kiro_crew.computer_use.apps_macos")
+        borrowed = getattr(apps, "borrowed_fronts", None)
+        if borrowed is not None:
+            borrowed.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

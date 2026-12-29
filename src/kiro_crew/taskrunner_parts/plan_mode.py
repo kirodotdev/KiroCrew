@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
@@ -98,6 +98,7 @@ async def plan(
     execution_context: ExecutionContext | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     include_memory: bool = True,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> Project:
     execution = await capture_admission_execution(
         self._ctx,
@@ -237,7 +238,9 @@ async def plan(
         raise
     committed = False
     try:
-        await self._workflow_begin(run, source=workflow_source)
+        # *before_start* comes before the run or the project is kept anywhere: when it
+        # raises, the cleanup below has nothing on disk to take back.
+        await self._workflow_begin(run, source=workflow_source, before_start=before_start)
         await self._workflow_set_plan(
             run,
             pause=True,
@@ -295,8 +298,11 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, str | bool]:
-    """Execute one saved task-plan revision through the existing TaskRunner."""
+    """Execute one saved task-plan revision through the existing TaskRunner.
+
+    *before_start* is ``WorkflowService.start``'s."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
         str(definition.get("source", "")),
@@ -308,10 +314,11 @@ async def start_workflow_definition(
         workflow_source=str(definition.get("source", "")),
         session_key=session_key,
         execution_context=execution_context,
+        before_start=before_start,
     )
     run.original_input = input_text
-    await self._apersist_runs()
     try:
+        await self._apersist_runs()
         await self.execute_plan(run.task_id)
     except ValueError as exc:
         # Planning owns a durable TaskRunner project and shared workflow run
@@ -322,6 +329,10 @@ async def start_workflow_definition(
         if self._admission_closed():
             return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
+    except Exception:
+        # Not started either, as on a full disk.
+        await self.delete_run(run.task_id)
+        raise
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
 

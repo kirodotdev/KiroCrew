@@ -92,6 +92,7 @@ from kiro_crew.acp_backends import (  # noqa: F401
 )
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
+from kiro_crew.credit_math import add_credits  # noqa: F401 - re-exported for importers
 from kiro_crew.mcp_gateway.tool_surface import (  # noqa: F401
     mcp_identity_name,
     mcp_identity_unreadable,
@@ -100,6 +101,7 @@ from kiro_crew.metrics.tool_calls import (  # noqa: F401
     note_tool_call_started,
     record_tool_call_finished,
 )
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.platform.guest_paths import GuestPathParams  # noqa: F401
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL  # noqa: F401
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS  # noqa: F401
@@ -109,6 +111,7 @@ from kiro_crew.session_environment import (  # noqa: F401
     WORKSPACE_DENY_ALIASES,
     WORKSPACE_TOOL_KINDS,
 )
+from kiro_crew.user_json import exceeds_nesting  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -581,8 +584,9 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
 def sum_credit_values(metering: object) -> float:
     """The credit total of one ``meteringUsage`` list, kept finite.
 
-    Each entry is read by :func:`parse_credit_value`; an entry that would push
-    the total past float range (two ``1e308`` entries) is left out.
+    Each entry is read by :func:`parse_credit_value` and added in decimal
+    (:func:`add_credits`); an entry that would push the total past float range
+    (two ``1e308`` entries) is left out.
     """
     credits = 0.0
     if isinstance(metering, list):
@@ -590,12 +594,6 @@ def sum_credit_values(metering: object) -> float:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
                 credits = add_credits(credits, parse_credit_value(entry.get("value")))
     return credits
-
-
-def add_credits(total: float, more: float) -> float:
-    """``total + more``, or *total* unchanged when the sum would pass float range."""
-    added = total + more
-    return added if math.isfinite(added) else total
 
 
 def parse_credit_value(value: object) -> float:
@@ -727,6 +725,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STRANDS_SIDE_READ_ONLY_REFUSAL,
         StrandsCallIdentity,
         _anchored_in_workspace,
+        _approved_script,
         _args_name_another_call,
         _envelope_mcp_owner,
         _is_cached_command,
@@ -862,6 +861,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_result_text,
         _measure_tool_output,
         _omitted_marker,
+        _output_parts,
         _rendered_key_names,
         _rendered_shape_type,
         _scrub_binary_fields,
@@ -884,6 +884,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import posixpath  # noqa: F401
     import re  # noqa: F401
     import shlex  # noqa: F401
+    import sys  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
         Callable,
@@ -994,6 +995,23 @@ def parse_usage_cost(update: dict[str, Any]) -> float | None:
     if amount is None or amount < 0:
         return None
     return float(amount)
+
+
+def parse_usage_model(update: dict[str, Any]) -> str | None:
+    """The model a ``usage_update``'s figures belong to: ``None`` when it says nothing of one,
+    ``""`` when what it says is no usable name, so a name read before it does not stand.
+
+    claude-agent-acp puts the model service's own ``message.model`` of the main
+    conversation's last answer in ``_meta["_claude/model"]``. No other harness sends it.
+    An over-long one is refused, not cut: a cut id names a different model, or none.
+    """
+    meta = update.get("_meta") if isinstance(update, dict) else None
+    if not isinstance(meta, dict) or "_claude/model" not in meta:
+        return None
+    model = meta["_claude/model"]
+    if not isinstance(model, str) or len(model) > ADVERTISED_MODEL_ID_MAX_CHARS:
+        return ""
+    return model.strip()
 
 
 def parse_prompt_token_usage(result: Any) -> tuple[int, int, int, int] | None:

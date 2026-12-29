@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional  # noqa: F40
 from kiro_crew import _facade_mirror
 from kiro_crew import mcp_structured_text as _structured_text  # noqa: F401
 from kiro_crew import platform_compat
+from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV as _SPAWN_INSTANCE_ENV
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
@@ -66,6 +67,7 @@ from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
 from kiro_crew.mcp_gateway import hashing as _hashing
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
+from kiro_crew.mcp_gateway import resolve_once as _resolve_once  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
     append_marker,
@@ -111,6 +113,8 @@ if False:  # typing-only import guard
     from kiro_crew.mcp_gateway.pool import PoolKey
 if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
     from typing import Literal
+
+    from kiro_crew.mcp_server_policy import StartedServers
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +179,13 @@ class Backend:
     # name-only target mapping may serve with another. Empty for a backend no
     # spawn made (a test double).
     launch_hash: str = ""
+    # The command and args :func:`spawn_backend` ran, so a forced stop can name a
+    # ``wsl.exe`` launch. Empty for a backend no spawn made (a test double).
+    launch_argv: tuple[str, ...] = field(default=(), repr=False)
+    # What the ``mcp_servers`` scope judges a call served by this process on
+    # (``mcp_server_policy.shared_server``), read once before it was spawned. Set by
+    # gatewayd's spawn; None for a backend no spawn made.
+    governed_as: Optional["StartedServers"] = None
     # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
     # one command run with two declared envs is two launches. Set by gatewayd's
     # spawn from the same read that supplied the env; empty for a test double.
@@ -429,6 +440,12 @@ class Backend:
     # become one.
     _served_tool_surfaces: dict[str, ToolSurface] = field(default_factory=dict)
 
+    # Per stub: the tools a replacement adopted under it moved or dropped. A call naming one of them is answered with
+    # an error, not forwarded, until the stub is served a fresh listing (the
+    # respawn told it ``notifications/tools/list_changed``). Bounded like the map
+    # above: a subset of that stub's anchor, pruned by ``detach_stub``.
+    _stale_tools: dict[str, frozenset[str]] = field(default_factory=dict)
+
     # Log join keys (``lifecycle_log``): one generation per process, one
     # attempt per launch or re-sent ``initialize``. Never read by any decision.
     backend_generation_id: str = field(default_factory=lifecycle_log.new_lifecycle_id)
@@ -543,6 +560,8 @@ class Backend:
     forward_from_stub = _backend_stubs.forward_from_stub
     served_tool_surface = _backend_stubs.served_tool_surface
     carry_served_tool_surface = _backend_stubs.carry_served_tool_surface
+    mark_stale_tools = _backend_stubs.mark_stale_tools
+    stale_tool_refusal = _backend_stubs.stale_tool_refusal
     probe_tool_surface = _backend_stubs.probe_tool_surface
     _enqueue_to_stub = _backend_stubs._enqueue_to_stub
     _deliver_to_stub = _backend_stubs._deliver_to_stub
@@ -761,6 +780,9 @@ async def spawn_backend(
     # identity (unlike a per-session value, which would be a correctness bug).
     spawn_env = dict(env)
     spawn_env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
+    # What teardown finds this spawn's own processes by once the root is gone.
+    # Set on the child only, after the PoolKey was made, so it cannot split one.
+    spawn_env[_SPAWN_INSTANCE_ENV] = generation_id
     # Tells a first-party server it may exit to be replaced (its install was
     # pruned): this pool respawns it. Constant, so PoolKey-safe like the above.
     spawn_env[POOLED_BACKEND_ENV] = POOLED_BACKEND_VALUE
@@ -943,6 +965,7 @@ async def spawn_backend(
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
         launch_hash=_hashing.hash_command(command, list(args)),
+        launch_argv=(command, *args),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
@@ -1205,8 +1228,8 @@ async def _spawn_backend_process(
     """Start *argv*: a sandboxed backend with the session-host resource limits.
 
     An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
-    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
-    reaches the server as given.
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, and a ``wsl.exe``
+    head as the argv it writes, so each argument reaches the server as given.
     """
     if not sandboxed:
         # Imported here so the facade's star-import surface stays as it was.
@@ -1219,7 +1242,7 @@ async def _spawn_backend_process(
             from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
 
             return await create_subprocess_command_line(command, program=argv[0], **kwargs)
-        return await asyncio.create_subprocess_exec(*argv, **kwargs)
+        return await asyncio.create_subprocess_exec(*command, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
     # A long-lived server, like the agent's own host: the one-shot ``tool``
@@ -1365,12 +1388,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,
+        _STREAM_METHODS,
         HARD_WEDGE_CEILING_SECS,
         HEARTBEAT_PING_ID,
         HEARTBEAT_TIMEOUT_SECS,
         PING_STALE_SECS,
         PROGRESS_WEDGE_CEILING_SECS,
+        _end_exited_group,
+        _exited_root_group,
         _is_heartbeat_id,
+        _kill_exited_group,
+        _wait_root_exit,
+        _warn_wsl_survivor,
+        _wsl_distribution,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
@@ -1386,10 +1416,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         mcp_apps_env_override,
     )
     from kiro_crew.mcp_gateway.backend_routing import (  # noqa: F401
+        _EVENTS_LIST_CHANGED,
+        _EVENTS_NOTIFICATION_PREFIX,
         _GLOBAL_BROADCAST_NOTIFICATIONS,
         _METRICS_PATH,
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
+        _is_push_frame,
         _listen_stream_frame,
         _progress_frame,
         _routed_update,
@@ -1397,6 +1430,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
+        _EVENTS_STREAM_METHOD,
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,

@@ -16,11 +16,12 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, Iterator, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
@@ -370,8 +371,11 @@ _NODE_BIN_DIR_ENV = "KIROCREW_NODE_BIN_DIR"
 def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
     """mise's data dirs, in search order, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``.
 
-    Either one names the only dir. Without both it is ``~/.local/share/mise``; on
-    Windows ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
+    Either one names the only dir, except that a relative or PATH-splitting
+    ``XDG_DATA_HOME`` is ignored (:func:`_validated_bin_dir`), as the XDG spec
+    requires: taken as given it would put a cwd-relative dir on the Node PATH.
+    Without either it is ``~/.local/share/mise``; on Windows
+    ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
     there until 2024. ``%LOCALAPPDATA%`` comes from :func:`env_node_windows.roots`:
     any *pinned_home* uses that home's ``AppData\\Local``, as does a value holding
     ``os.pathsep`` or NUL, which would split a PATH entry.
@@ -379,7 +383,7 @@ def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]
     explicit = os.environ.get("MISE_DATA_DIR")
     if explicit:
         return (explicit,)
-    xdg = os.environ.get("XDG_DATA_HOME")
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
     base = xdg if xdg else os.path.join(home, ".local", "share")
     if xdg or not platform_compat.IS_WINDOWS:
         return (os.path.join(base, "mise"),)
@@ -749,6 +753,37 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     )
 
 
+#: The hand-unpacked Node trees found per home. Only ever replaced as a whole.
+_NODE_TREES_FOUND: dict[str, tuple[str, ...]] = {}
+
+
+def look_for_node_trees(home: str = "") -> tuple[str, ...]:
+    """Ask the disk which :data:`_NODE_TREE_DIRS` hold an executable ``node``, and keep the answer.
+
+    Blocking: a gateway asks at its start and at "Check again", each in a thread beside
+    the loop. Any caller meanwhile reads the answer before it (:func:`_node_tree_bin_dirs`).
+    """
+    global _NODE_TREES_FOUND
+    home = home or os.path.expanduser("~")
+    # Until the first answer it is "neither", so on a drive that does not answer no second
+    # caller, such as the MCP broker's worker at a gateway's start, looks too and hangs.
+    _NODE_TREES_FOUND = {home: (), **_NODE_TREES_FOUND}
+    dirs = (os.path.normpath(d.format(home=home)) for d in _NODE_TREE_DIRS)
+    found = tuple(d for d in dirs if _validated_bin_dir(d) and _has_node(Path(d)))
+    _NODE_TREES_FOUND = {**_NODE_TREES_FOUND, home: found}
+    return found
+
+
+def _node_tree_bin_dirs(home: str) -> tuple[str, ...]:
+    """The kept answer. Before any look began, a caller on an event loop gets no folder and
+    asks no disk; any other caller, such as a CLI command, looks itself.
+    """
+    found = _NODE_TREES_FOUND.get(home)
+    if found is None:
+        return () if on_event_loop() else look_for_node_trees(home)
+    return found
+
+
 #: What the last :func:`rescan_node_all_bin_dirs` found, in a restart's order; empty when
 #: the remembered list names all of it. Only the install check searches it.
 _RESCANNED_NODE_DIRS: tuple[str, ...] = ()
@@ -760,7 +795,8 @@ def rescan_node_all_bin_dirs() -> None:
     """Note the Node versions installed since :func:`node_all_bin_dirs` first scanned.
 
     For one explicit user action ("Check again"), never a poll. Blocking filesystem
-    work: run it in a worker thread. Does nothing on Windows.
+    work: run it in a worker thread. Does nothing on Windows. A Node tree unpacked by
+    hand since then is searched at once, as it follows every other folder.
     """
     global _RESCANNED_NODE_DIRS
     if platform_compat.IS_WINDOWS:
@@ -772,6 +808,11 @@ def rescan_node_all_bin_dirs() -> None:
         # A dir holding ``os.pathsep`` would split into two PATH entries, the second relative.
         found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
         _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
+        # Deliberate: no release is checked for what is found here. The install check treats
+        # these folders like any on the PATH, where an old Pi also reads as installed, and
+        # the start of a chat refuses it and names the release it needs. "Check again" waits
+        # for this look as for the scan above, which reads the same home with no limit.
+        look_for_node_trees(home)
 
 
 @contextlib.contextmanager
@@ -950,26 +991,22 @@ def git_build_info() -> tuple[str, str]:
     proj = os.environ.get("KIROCREW_PROJECT_DIR", "")
     if not proj or not (Path(proj) / ".git").exists():
         return ("", "")
-
-    def _run(*args: str) -> str:
-        try:
-            result = subprocess.run(
-                ["git", *args],
-                cwd=proj,
-                capture_output=True,
-                timeout=5,
-                **UTF8_TEXT,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        if result.returncode != 0:
-            return ""
-        return result.stdout.strip()
-
-    return (
-        _run("rev-parse", "--abbrev-ref", "HEAD"),
-        _run("rev-parse", "--short", "HEAD"),
-    )
+    try:
+        # One child for both: ``--short`` takes one revision, so the hash comes whole.
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+            cwd=proj,
+            capture_output=True,
+            timeout=5,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ("", "")
+    lines = result.stdout.split()
+    if result.returncode != 0 or len(lines) != 2:
+        return ("", "")
+    commit, branch = lines
+    return (branch, commit[:12])
 
 
 def _own_kirocrew_dirs() -> list[str]:
@@ -1084,6 +1121,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     On Windows the nodejs.org installer's folder is the last extra, behind every
     version manager's dirs.
 
+    A Node tree unpacked by hand (:func:`look_for_node_trees`) follows a *base_path* that is
+    passed: a coding agent installed with it is found, and nothing in it replaces a program
+    found ahead of it.
+
     The interpreter's own dir and its console-scripts dir (they differ only on
     the Windows desktop backend, ``python.exe`` at the root and scripts in
     ``Scripts\\``) are appended LAST so the ``kirocrew`` wrappers and bundled
@@ -1106,7 +1147,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     ones go right after the right-most higher-ranked anchor. A dir behind a
     system dir is not an anchor, so a
     :func:`~kiro_crew.service.common.service_path` ``PATH`` keeps its order.
-    Windows lists ``System32`` first, so there every extra is prepended.
+    Windows lists ``System32`` first, so there every extra is prepended. An empty
+    entry of *base_path* is dropped on Windows, whose default user ``PATH`` ends with
+    ``;``: PowerShell skips it, and without it no shell of the child can read it as the
+    current directory. On POSIX it means the current directory and is kept.
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
     """
     resolved_home = home or os.path.expanduser("~")
@@ -1148,7 +1192,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
-    entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    inherited = base_path.split(os.pathsep) if base_path else []
+    if platform_compat.IS_WINDOWS:
+        inherited = [p for p in inherited if p]
+    entries = env_node_pins.without_dirs(inherited, lead)
     normed = [os.path.normcase(os.path.normpath(p)) if p else "" for p in entries]
     system_dirs = (
         _NIXOS_SYSTEM_BIN_DIRS if _SYSTEM_BIN_DIRS.isdisjoint(normed) else _SYSTEM_BIN_DIRS
@@ -1176,6 +1223,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     for i, p in enumerate(entries):
         parts.append(p)
         parts.extend(after.get(i, ()))
+    if base_path:  # without one, as in the search for ``coder`` and ``boxd``, nothing is added
+        parts.extend(_node_tree_bin_dirs(resolved_home))
     parts.extend(_interpreter_script_dirs())
     return os.pathsep.join(parts)
 
@@ -1565,42 +1614,48 @@ def fit_child_path(path: str, inherited: str) -> str:
 
 
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
-    """Merge mise's resolved environment into *env* (defaults to ``os.environ``).
+    """Set :func:`mise_env_changes` in *env* (``os.environ`` by default); return the names set."""
+    target = os.environ if env is None else env
+    changes = mise_env_changes(target)
+    target.update(changes)
+    return sorted(changes)
 
-    Run once at gateway start so every spawned subprocess (MCP servers, script
-    crons, kiro-cli) inherits the user's mise toolchain as a shell would. Without
-    it a Node MCP server runs on system ``/usr/bin/node`` (v18 on AL2), fails
-    "version 20 or higher is required" on stderr, and shows only as "MCP server
-    disconnected during 'initialize' call".
 
-    Best-effort: returns ``[]`` when mise is absent, ``KIROCREW_NO_MISE`` is set,
-    or invoking/parsing fails; the gateway always starts. Returns the sorted
-    names of vars added or changed, for logging. ``mise env --json`` emits only
-    mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
+def mise_env_changes(env: Mapping[str, str]) -> dict[str, str]:
+    """What mise's resolved environment adds to or changes in *env*, which is not touched.
+
+    The gateway sets it once at start (``cli_server._gateway``) so every spawned
+    subprocess (MCP servers, script crons, kiro-cli) inherits the user's mise
+    toolchain as a shell would. Without it a Node MCP server runs on system
+    ``/usr/bin/node`` (v18 on AL2), fails "version 20 or higher is required" on
+    stderr, and shows only as "MCP server disconnected during 'initialize' call".
+    Best-effort: ``{}`` when mise is absent, ``KIROCREW_NO_MISE`` is set, or
+    invoking/parsing fails; the gateway always starts. ``mise env --json`` emits only
+    mise-managed vars, so the answer is bounded; it runs from ``$HOME`` so the
     user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
     First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
     ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
-    target = os.environ if env is None else env
-    if target.get("KIROCREW_NO_MISE"):
+    if env.get("KIROCREW_NO_MISE"):
         logger.debug("mise activation skipped: KIROCREW_NO_MISE set")
-        return []
+        return {}
     mise = _mise_bin()
     if not mise:
-        return []
-    pinned = _pin_mise_dirs(target, str(Path.home()))
+        return {}
+    asked = dict(env)
+    changes = {name: asked[name] for name in _pin_mise_dirs(asked, str(Path.home()))}
     try:
         proc = subprocess.run(
             [mise, "env", "--json"],
             capture_output=True,
             **UTF8_TEXT,
             timeout=10,
-            env=dict(target),
+            env=asked,
             cwd=str(Path.home()),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("mise activation skipped: %s", type(exc).__name__)
-        return pinned
+        return changes
     if proc.returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
@@ -1612,22 +1667,19 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
             proc.returncode,
             redact_log_via_context(proc.stderr.strip())[-200:],
         )
-        return pinned
+        return changes
     try:
         resolved = json.loads(proc.stdout)
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
-        return pinned
-    if not isinstance(resolved, dict):
-        return pinned
-    changed = list(pinned)
-    for key, value in resolved.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        if target.get(key) != value:
-            target[key] = value
-            changed.append(key)
-    return sorted(changed)
+        return changes
+    if isinstance(resolved, dict):
+        changes.update(
+            (key, value)
+            for key, value in resolved.items()
+            if isinstance(key, str) and isinstance(value, str) and asked.get(key) != value
+        )
+    return changes
 
 
 def resolve_krb5_ccname(env: dict[str, str]) -> None:

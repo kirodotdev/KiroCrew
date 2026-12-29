@@ -87,8 +87,6 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows &
   origin?: string     // "builtin" | "registry" | "local" | "external"
   resources?: string  // "gateway" | "app"
   lifecycle?: string  // "gateway" | "app" | "locked"
-  /** Set when the gateway skipped this built-in app at boot; see `InstalledApp.unavailable`. */
-  unavailable?: { reason: string }
   // Platform
   platform?: { os?: string[]; installMode?: string; clientInstall?: { shell?: string; postInstall?: string }
     // Set when the app's UI needs the Electron shell (native windows,
@@ -197,6 +195,8 @@ interface AppManifest {
   permissions?: AppPermissions
   /** The manifest `agentTools` block, as written: the install card lists its tools. */
   agentTools?: unknown
+  /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+  ownerActions?: unknown
   /** The manifest `ownerCeilings` block: the settings only the owner changes, on this page. */
   ownerCeilings?: unknown
   minKiroCrewVersion?: string

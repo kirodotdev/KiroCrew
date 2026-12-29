@@ -136,8 +136,9 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
-from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
@@ -445,6 +446,7 @@ def build_context(
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
+        other_contexts=functools.partial(other_contexts, hub, supervisor, session_key),
         screenshot_dir=harness_ops.screenshot_dir(config_dir()),
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
@@ -1225,6 +1227,8 @@ async def api_browser_op(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     approval = body.get("approval")
     answer, status = await run_browser_op(
         session_key,
@@ -1421,7 +1425,7 @@ async def run_browser_op(
     granted_host = (
         "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
     )
-    ctx.upload_grant_host = granted_host if op == "upload" else ""
+    ctx.approved_host = granted_host if op in ("upload", "js") else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
     slot = (getattr(state, "_slots", None) or {}).get(key)
     ctx.read_allowed = functools.partial(
@@ -1432,24 +1436,22 @@ async def run_browser_op(
     )
     # Read before the gate spends the answer: an Allow sends the files its card listed.
     listed = browser_card_ask.approved_upload(state, approval) if approval else None
-    trusted_host = (
-        browser_card_ask.approved_trust_host(state, session_key, op, args, approval)
-        if approval
-        else ""
-    )
+    answered = (state, session_key, op, args, approval)
+    trusted_host = browser_card_ask.approved_trust_host(*answered)
+    allowed_host = trusted_host or browser_card_ask.allowed_page_host(*answered)
     carded = (
         None
         if granted_host
         else await browser_card_ask.gate(
-            state, session_key, op, args, approval, ctx.read_allowed, request
+            state, session_key, op, args, approval, ctx.read_allowed, request, supervisor
         )
     )
-    if carded is None and trusted_host:
-        # The person trusted the site the card named: the op re-reads the bound tab
-        # against it first, and an upload again after staging, so a tab that moved
-        # while the card waited or the files were staged gets nothing.
-        granted_host = trusted_host
-        ctx.upload_grant_host = trusted_host if op == "upload" else ""
+    if carded is None and allowed_host:
+        # The person said yes to this step on the site the tab was on: the op re-reads the
+        # bound tab against it first, an upload again after staging and a script again in
+        # the page, so a tab that moved while the card waited or later gets nothing.
+        granted_host = allowed_host
+        ctx.approved_host = allowed_host if op in ("upload", "js") else ""
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
@@ -1521,7 +1523,7 @@ async def run_browser_op(
     if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
         carded = await browser_card_ask.open_card(
-            state, session_key, op, args, ctx.read_allowed, hidden=True, request=request
+            state, session_key, op, args, ctx.read_allowed, True, request, supervisor
         )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"
@@ -1628,6 +1630,8 @@ async def api_browser_handback(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     # A deny ends a parked op: the tool reads the code and stops waiting.
     denied = await browse_refusal(session_key=session_key, audit=False)
     if denied is not None:
@@ -1816,8 +1820,7 @@ async def _bound_op(
             # The ref or point the agent sent belongs to the page it left.
             result = moved
         elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
-            # Approved by a host grant, but the tab is on another host now.
-            _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+            # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
             # An app's op is not one of the chat's steps: ``browser.run`` counts the Bot's.
@@ -1838,6 +1841,7 @@ async def _bound_op(
                     if stopped is not None:
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
+            hub.page_used(key)
             task = asyncio.ensure_future(
                 browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
             )
@@ -1915,7 +1919,10 @@ async def _bound_op(
     denied = await _denied_after_op(request, caller_key)
     if denied is not None:
         return denied
-    _audit(request, "allowed")
+    if result.get("code") == browser_host_trust.SCOPE_CHANGED_CODE:
+        _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+    else:
+        _audit(request, "allowed")
     return result
 
 

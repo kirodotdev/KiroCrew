@@ -96,6 +96,6 @@ describe('ThreadPanel draws a removed credential as its lock tag', () => {
     expect(mockDetail).toHaveBeenCalledTimes(1)
     act(() => { window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: SLOT } })) })
     await waitFor(() => expect(mockDetail).toHaveBeenCalledTimes(2))
-    expect(mockDetail).toHaveBeenLastCalledWith(SLOT, 'm-1')
+    expect(mockDetail).toHaveBeenLastCalledWith(SLOT, 'm-1', expect.any(AbortSignal))
   })
 })

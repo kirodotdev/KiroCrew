@@ -3,12 +3,16 @@
 ``mount(2)`` cannot target an absent path, so a seal of an absent ceiling or mask target
 is skipped unless the leaf is materialised first; these tables say which leaves may be
 created (and with what empty content) and which are pinned without following a link.
+:func:`_move_into_place` is how a created file gets its name.
 One of the owners ``kiro_crew.sandbox`` is carved into: every name here stays readable
 and patchable as ``kiro_crew.sandbox.<name>``.
 """
 
 from __future__ import annotations
 
+import os
+
+from kiro_crew import platform_compat
 from kiro_crew.sandbox_leaves import (
     _AUTH_STORE_STAGING_LEAF,
     _LIVE_TARGET_STAGING_LEAF,
@@ -655,9 +659,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # sessions already run; made empty first so their masks keep a target.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, made exactly like
-    # the one above so its mask keeps a target, until a later change confirms no host
-    # still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, made
+    # exactly like the one above so its mask keeps a target.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.
@@ -675,6 +678,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # First created by the first member-born session's vouch, so a sandbox spawned
     # before then would otherwise see the directory appear unmasked.
     "vouched-executions",
+    # The direct tailnet listener's certificate and key: made empty first so the mask has
+    # a target before a sandbox that starts ahead of the first certificate request.
+    "tailnet-tls",
     # md-notebook's write-staging directory, for the same reason and by the same rule: a
     # direct child of the data home, so the plain ``mkdir`` above is sound. Left to lazy
     # creation, a sandbox spawned before the first state write finds it absent, the
@@ -743,6 +749,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The pinned-order store is created on the first reorder, so it is
     # materialised here for the same reason as tag-grants.
     "pinned-order",
+    # The owner-action grants store is created on the first grant, so it is
+    # materialised here for the same reason as tag-grants.
+    "owner-action-grants",
     # The crewmate-teams store is created on the first team the owner makes, so a
     # sandbox spawned before that finds the name absent and the mask is vacuous
     # for its lifetime; materialised empty at 0700 so the bind always has a
@@ -791,6 +800,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # empty directory is absent-equivalent because readers key on subscriptions.json;
     # precreation gives the hidden mask a target before an agent can plant records.
     "mcp-resource-subscriptions",
+    # The Event service's directory has the same lazy first-write shape.
+    "events",
     # The secret vault: the vault key and every stored secret. ``SecretVault`` creates
     # this directory on the owner's FIRST stored secret, so on a home with none yet the
     # ``isdir``-guarded ``sensitive_dirs`` loop skips the name, and the key and ciphertext
@@ -905,3 +916,35 @@ _EMPTY_CEILING_DOCUMENT: bytes = b"{}\n"
 #: parent. Named so a sweep of that directory can tell a gateway-owned temp mid-publish
 #: from an orphan it is meant to remove.
 _CEILING_TEMP_PREFIX: str = ".kirocrew-ceiling-"
+
+
+def _move_into_place(tmp: str, target: str) -> None:
+    """Give the finished file *tmp* the name *target*, or raise; never over another file.
+
+    In one step, so the file never has two names. Spawns start together on a new data
+    home, and each one refuses or warns about a file with a second hard link: after an
+    ``os.link`` and before the unlink, that second link would be this gateway's own temp.
+
+    Where the exclusive rename is unavailable (NFS, SMB, FUSE, a container that blocks
+    the call) it is ``os.link`` after all: as exclusive, but with that moment. *tmp* is
+    then still there, for the caller to remove.
+    """
+    directory = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    tmp_dir, tmp_name = os.path.split(tmp)
+    target_dir, target_name = os.path.split(target)
+    try:
+        tmp_fd = os.open(tmp_dir, directory)
+        try:
+            target_fd = os.open(target_dir, directory)
+            try:
+                platform_compat.rename_noreplace(
+                    tmp_name, target_name, src_dir_fd=tmp_fd, dst_dir_fd=target_fd
+                )
+            finally:
+                os.close(target_fd)
+        finally:
+            os.close(tmp_fd)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError):
+        os.link(tmp, target)

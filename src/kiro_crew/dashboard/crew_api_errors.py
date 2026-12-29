@@ -1,8 +1,9 @@
 """The Crew API's error body, request id and version header, for every ``/v1/`` answer.
 
-A leaf module with no dashboard imports, so token auth can answer a ``/v1/`` refusal
-in the same shape as an Owner route does without loading the handlers. The one
-exception is ``/v1/chat/completions``, which is frozen and keeps its own refusal.
+A leaf module with no dashboard imports, so token auth, the LTS gate and the Bot prune
+gate can answer a ``/v1/`` refusal in the same shape as an Owner route does without
+loading the handlers. The one exception is ``/v1/chat/completions``, which is frozen
+and keeps its own refusal.
 
 The error body is ``{"error": {"type", "code", "message", "param", "request_id"}}``.
 """
@@ -59,25 +60,6 @@ _DEFAULT_CODES = {
     # A wrapped ``/api/*`` handler's flat 404 names no code (an artifact's twins).
     404: "not_found",
 }
-
-
-#: Routes whose middleware refusals (the LTS gate, the Bot prune gate) answer in the
-#: contract shape too. Other routes keep the shape those gates give them today.
-CONTRACT_REFUSAL_PREFIXES = (
-    "/v1/crew/owner/cards",
-    "/v1/crew/chats",
-    "/v1/crew/inbound-webhooks",
-)
-#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar`` and ``/wake``,
-#: matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
-_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar|/wake)?")
-
-
-def answers_refusals_in_contract_shape(path: str) -> bool:
-    """Whether a gate's refusal of *path* is written as a contract error."""
-    return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
-        path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
-    )
 
 
 def is_crew_api_path(path: str) -> bool:

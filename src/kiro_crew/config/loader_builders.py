@@ -82,7 +82,7 @@ from kiro_crew.config.sections import (
     coerce_role_models,
 )
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
-from kiro_crew.crewmate_worktree import coerce_branch_prefix
+from kiro_crew.crewmate_branch import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 
@@ -189,6 +189,27 @@ def _subagent_timeout_from(raw: object, default: int) -> int:
     """
     value = _safe_int(raw, default, 0)
     return value if value == 0 else max(SUBAGENT_TIMEOUT_MIN, value)
+
+
+def _subagent_max_depth_from(raw: object, default: int) -> int:
+    """Coerce ``agent.subagent_max_depth``, refusing a value outside its range.
+
+    Refused, not clamped, as ``work_ledger.max_depth`` is: a clamped cap would read
+    as configured while allowing a different number of levels. The default applies
+    and the log says why, once per disk read of the config files.
+    """
+    lo, hi = _sections.SUBAGENT_MAX_DEPTH_MIN, _sections.SUBAGENT_MAX_DEPTH_MAX
+    depth = _safe_int(raw, -1)  # -1 is below the floor, so an unreadable value is refused
+    if not lo <= depth <= hi:
+        _sections._warn_agent_field_once(
+            "Config: agent.subagent_max_depth %r is not an integer from %d to %d; using %d",
+            raw,
+            lo,
+            hi,
+            default,
+        )
+        return default
+    return depth
 
 
 def _clamp_compact_wait_secs(raw: object, default: float) -> float:
@@ -824,6 +845,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         provider=section.get("provider"),
         mcp_registry_mode=section.read("mcp_registry_mode", _safe_bool),
         mcp_quarantine_after_failures=section.read("mcp_quarantine_after_failures", _safe_int),
+        scratch_rescue_cap_gb=section.read("scratch_rescue_cap_gb", _safe_int),
         acp_backend=(main_backend := _read_backend_choice(section, agent_data, "acp_backend")),
         member_acp_backend=_read_backend_choice(
             section, agent_data, "member_acp_backend", inherit=main_backend
@@ -1086,6 +1108,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             else section.default("interactive_command_policy")
         ),
         subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
+        subagent_max_depth=section.read("subagent_max_depth", _subagent_max_depth_from),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),
         completion_keep=_validated_completion_keep(section.get("completion_keep")),
@@ -1605,6 +1628,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         ),
         warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         smart_notification=section.read("smart_notification", _safe_bool),
+        smart_notification_remote_crews=section.read("smart_notification_remote_crews", _safe_bool),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
@@ -1621,6 +1645,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             else section.default("update_nudge")
         ),
         update_reminders=section.read("update_reminders", _safe_bool),
+        note_feedback=section.read("note_feedback", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(
@@ -1686,6 +1711,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections._coerce_link_patterns(dashboard_data["link_patterns"])
             if "link_patterns" in dashboard_data
             else section.default("link_patterns")
+        ),
+        session_favorites=(
+            _sections._coerce_session_favorites(dashboard_data["session_favorites"])
+            if "session_favorites" in dashboard_data
+            else section.default("session_favorites")
         ),
         jira_auth=(
             [

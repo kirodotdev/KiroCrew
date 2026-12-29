@@ -90,9 +90,14 @@ from kiro_crew.config.sections import (  # noqa: F401
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    SESSION_FAVORITES_MAX,
+    SESSION_FAVORITES_MAX_JSON_BYTES,
     all_chats_choice,
     all_chats_stored,
     link_pattern_url_ok,
+    session_favorite_from_raw,
+    session_favorite_key,
+    session_favorites_unchanged,
 )
 from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
@@ -110,6 +115,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
+)
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
 )
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
@@ -138,6 +146,8 @@ from kiro_crew.dashboard.file_api.browse import (  # noqa: F401
     _browse_parent,
     _create_browse_dir_sync,
     _is_windows_drive_root,
+    _PartialListing,
+    _scan_sorted,
     api_browse_create_dir,
 )
 from kiro_crew.dashboard.file_api.channel_upload import (  # noqa: F401
@@ -369,6 +379,7 @@ from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+    _MAX_BODY_BYTES,
     _probe_persisted_session,
     read_bounded_json,
     require_owner_dashboard_request,
@@ -399,6 +410,10 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _displaying_slot,
     append_and_surface,
     load_window_off_loop,
+)
+from kiro_crew.dashboard.teammate_writes import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_admission,
 )
 from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     bytes_to_mb_figure,
@@ -431,6 +446,7 @@ from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
+    safe_read_file_bytes_nolink,
     safe_read_prefix,
     unc_probe_allowed,
     unc_root_refused,
@@ -461,6 +477,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    SandboxUnavailableError,
     cgroup_scope_argv,
     popen_limited,
     sandboxed_spawn_argv,
@@ -615,6 +632,13 @@ def _subagent_parent_session_key(state: DashboardState, session_key: str) -> str
     return ""
 
 
+def _slack_post_sender(sender: str) -> contextlib.AbstractContextManager[None]:
+    """``slack.sent_log.posted_by``, loaded with the first Slack upload, not on the start path."""
+    from kiro_crew.slack import sent_log
+
+    return sent_log.posted_by(sender)
+
+
 def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
@@ -751,16 +775,29 @@ _WALK_TIME_BUDGET_SECS = 10.0
 _WALK_DEADLINE_STRIDE = 512
 
 
-#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget,
-#: named on the module (the facade every owner function resolves against) rather
-#: than called as ``time.monotonic`` inline. A deadline test drives the walk's
-#: clock deterministically by patching THIS name -- advancing it per yielded
-#: directory so the budget crosses on a chosen directory -- which touches only
-#: the walk and leaves the stdlib ``time`` module untouched for the event loop
+#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget, and
+#: the browse listings for ``_BROWSE_DEADLINE_SECS``, named on the module (the
+#: facade every owner function resolves against) rather than called as
+#: ``time.monotonic`` inline. A deadline test drives that clock deterministically
+#: by patching THIS name -- advancing it per directory or entry so the budget
+#: crosses on a chosen one -- which touches only those two readers and leaves the
+#: stdlib ``time`` module untouched for the event loop
 #: and every other test (tests-are-deterministic). ``time.monotonic`` is a
 #: facade name no owner captures, so the patch cannot silently miss a caller.
 def _walk_monotonic() -> float:
     return time.monotonic()
+
+
+#: How long one ``/api/browse-dirs`` or ``/api/browse-files`` listing asked with
+#: ``deadline=1`` may hold its transfer-pool worker. Only the dashboard's own client
+#: asks for it: an app or another API caller may wait longer, so it keeps the whole
+#: listing. The dashboard gives up on a picker or panel read after
+#: 10 s (``BROWSE_FILES_TIMEOUT_MS`` in ``website/src/api/client/files.ts``),
+#: counted from before the request even queued for a worker, so a listing past
+#: this deadline is one no dashboard reader is still waiting for. The entry loop
+#: stops there and answers with what it kept. It reads ``_walk_monotonic``, so a
+#: deadline test drives it the same way. Module-level so a test can shrink it.
+_BROWSE_DEADLINE_SECS = 10.0
 
 
 # Hard ceiling on the caller-supplied ``limit`` of /api/file-search. The walk
@@ -1187,6 +1224,9 @@ _GREP_DOC_MAX_CHARS = 400_000
 #: the overshoot to a fixed row count without paying ``monotonic()`` per row.
 _GREP_ROW_DEADLINE_STRIDE = 512
 
+#: The kinds of sandbox refusal ``_grep_rg`` has logged in this process: a refusal
+#: answers every search the same way, and the rail searches on a keystroke debounce.
+_GREP_REFUSALS_LOGGED: set[str] = set()
 #: How long teardown waits for the reader thread and the killed child. Short:
 #: a search must not hold a transfer-pool worker on something being torn down.
 _GREP_RG_TEARDOWN_SECS = 2.0
@@ -1201,11 +1241,16 @@ _GREP_RG_OVERSIZE = "\0oversize"
 #: the reader blocks on a full queue, so a fast rg cannot buffer ahead of the
 #: deadline check.
 _GREP_RG_QUEUE_LINES = 64
-#: Largest ``rg --json`` record the reader queues. ``--max-count 1`` bounds
+#: An ``rg --json`` record over this is read after everything else, the documents
+#: too. A row is redacted whole before it is cut, so a few long ones can use up
+#: ``_GREP_TIME_BUDGET_SECS``, and no other row may go missing for them. Those that
+#: wait hold 32 times the largest size at most; one more is skipped.
+_GREP_RG_READ_LAST_BYTES = 64 * 1024
+#: Largest ``rg --json`` record that is read at all. ``--max-count 1`` bounds
 #: records per FILE and ``--max-filesize`` bounds the file, but a matching line
 #: in a minified blob is one multi-megabyte record, and a queue of those is
 #: hundreds of MB. A record past this is skipped and marks the answer short.
-_GREP_RG_MAX_RECORD_BYTES = 64 * 1024
+_GREP_RG_MAX_RECORD_BYTES = 256 * 1024
 
 #: Header ``doc_parser._extract_pptx`` writes before each slide's text.
 _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
@@ -1275,11 +1320,19 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
-        dirs = await _run_path_probe(_browse_dirs_sync, base, skip, transfer=True)
+        # Only a caller that gives up at the dashboard's read deadline asks for the
+        # bounded listing; an app or API caller keeps the whole listing.
+        listing: Callable[..., list[dict]] = _browse_dirs_sync
+        if request.query.get("deadline") == "1":
+            listing = functools.partial(_browse_dirs_sync, bounded=True)
+        dirs = await _run_path_probe(listing, base, skip, transfer=True)
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_dirs", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs})
+    payload: dict[str, object] = {"path": base, "parent": _browse_parent(base), "dirs": dirs}
+    if getattr(dirs, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 #: A HEAD file is one short line; cap the read so a hostile symlink to something
@@ -1325,13 +1378,25 @@ async def api_browse_files(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim", "build", "dist", ".next"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
+        listing: Callable[..., tuple[list[dict], list[dict]]] = _browse_files_sync
+        if request.query.get("deadline") == "1":
+            # The same opt-in as browse-dirs above.
+            listing = functools.partial(_browse_files_sync, bounded=True)
         dirs, files = await _run_path_probe(
-            _browse_files_sync, base, skip, request.query.get("hidden") == "1", transfer=True
+            listing, base, skip, request.query.get("hidden") == "1", transfer=True
         )
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_files", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_files", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs, "files": files})
+    payload: dict[str, object] = {
+        "path": base,
+        "parent": _browse_parent(base),
+        "dirs": dirs,
+        "files": files,
+    }
+    if getattr(dirs, "truncated", False) or getattr(files, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 # ── /api/file-sheet: xlsx → JSON cell grid (file_api/sheet.py) ───────────────

@@ -57,8 +57,8 @@ from kiro_crew.config.loader_document import (
     ConfigReadError,
     ConfigWriteRefused,
     _bind_content_digest,
-    _config_write_lock,
     _invalidate_config_cache,
+    _locked_target,
     _notify_live_watch,
     _raw_agent_section,
     read_config_for_update,
@@ -1075,7 +1075,7 @@ class KiroCrewConfig:
         # permits export. A whole-document save (the boot default-config write,
         # a CLI one-shot) would otherwise freeze the default in as that opt-in.
         # Absent stays absent until someone writes the key through a delta
-        # writer (Settings, the Privacy chapter, ``kirocrew telemetry``).
+        # writer (Settings, ``kirocrew telemetry``).
         # The base file only: an overlay value is not in config.json, and keeping
         # the snapshot's default there would invent an opt-in under the overlay.
         # A stored value that is not a bool goes back as stored, so the next load
@@ -1126,17 +1126,10 @@ class KiroCrewConfig:
         # half-written config, and the write must not widen who can read a file
         # that may hold inline credentials. See write_config_atomically.
         #
-        # Resolve a symlinked config BEFORE locking (same logic as
-        # update_config_locked) so the sidecar sits beside the ACTUAL file the
-        # rename will replace — a lock beside the symlink would not serialize
-        # against a writer that resolved first.
-        p = config_path()
-        try:
-            if p.is_symlink():
-                p = p.resolve()
-        except OSError:
-            pass
-        with _config_write_lock(p):
+        # Locked beside the ACTUAL file the rename will replace, as
+        # update_config_locked does: a lock beside a symlink would not serialize
+        # against it.
+        with _locked_target(config_path()) as p:
             # Never publish over a file that does not parse. load() answers such a
             # file with DEFAULTS, so this snapshot would replace every setting the
             # user has with them -- silently, and with the endpoint reporting
@@ -1451,14 +1444,15 @@ class KiroCrewConfig:
         picked = pick_spec_row(rows, agent)
         return (picked.get("model") or "") if isinstance(picked, dict) else ""
 
-    def load_credentials(self, *, propagate: bool = True) -> dict[str, str]:
+    def load_credentials(self, *, propagate: bool = True, resolve: bool = True) -> dict[str, str]:
         """Load credentials from ~/.kiro/crew/.env and environment variables.
 
         .env format: KEY=VALUE (one per line, # comments, no quotes required).
         Environment variables override .env values. A credential whose value is
         a ``secret://NAME`` reference comes back as the vault secret it names
         (:func:`resolve_env_credentials`); one that cannot be resolved is left
-        out, so it reads as unset.
+        out, so it reads as unset. With *resolve* off no vault is opened, and a
+        reference comes back as it is written.
         """
         creds: dict[str, str] = {}
         ep = env_path()
@@ -1623,9 +1617,8 @@ class KiroCrewConfig:
         # written, so a ``secret://`` reference reaches os.environ as the
         # reference and the vault secret stays in this process.
         # An unexported credential's own reader opens .env; nobody receives it here.
-        return resolve_env_credentials(
-            {k: v for k, v in creds.items() if not is_unexported_credential(k)}, home=ep.parent
-        )
+        received = {k: v for k, v in creds.items() if not is_unexported_credential(k)}
+        return resolve_env_credentials(received, home=ep.parent) if resolve else received
 
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.

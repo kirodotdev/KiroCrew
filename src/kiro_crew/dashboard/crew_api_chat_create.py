@@ -154,12 +154,10 @@ async def _created(
     from kiro_crew.dashboard.crew_api_conversations import audit
 
     state = request.app["state"]
-    # Here only a new create is asked: a used Idempotency-Key was answered before. While
-    # the saved chats are opened a save is skipped, so a create could not end in a 201.
-    # Before that, and after a start that could not read the list, a save adds to the list
-    # on disk, and one that still cannot read it writes nothing: the read-back tells.
-    if state.restoring_open_slots:
-        return _unavailable(request, "the gateway is still opening the saved chats")
+    # Here only a new create is asked: a used Idempotency-Key was answered before. While the
+    # saved chats are still opened, and after a start that could not read their list, a save
+    # adds to the list on disk, and one that still cannot read it writes nothing: the
+    # read-back tells.
     try:
         response = await _through_the_dashboard(template)
     except web.HTTPException:

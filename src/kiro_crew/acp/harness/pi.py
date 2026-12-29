@@ -30,7 +30,7 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -777,6 +777,43 @@ def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
     return out
 
 
+def pi_unhideable_servers(switched_off: Collection[tuple[str, str]]) -> frozenset[str]:
+    """The servers of *switched_off* with an entry pi has no spelling to hide.
+
+    The handoff leaves each one out whole (:func:`pi_mcp_handoff_payload`), so the array
+    it is written from does not mount it either.
+    """
+    return frozenset(
+        server for server, tool in switched_off if _pi_hidden_tool_exposure([tool]) is None
+    )
+
+
+def pi_spec_servers(agent: str) -> list[dict[str, Any]]:
+    """The servers *agent*'s spec puts in any pi session, for a check with no session.
+
+    What ``AcpClient._broker_only_spec_mounts`` keeps of the same translation: a server
+    pi cannot narrow is left out whole, and so is one that acts for a single session,
+    which only a member mount can carry. Of those, only one the handoff takes
+    (:func:`_pi_refusal`) is mounted, judged with Crew's relay in front as at a start.
+    """
+    from kiro_crew.acp.mcp_relay_launch import relay_elements
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+    from kiro_crew.providers.mirrors.identity import identity_bound_crew_servers
+
+    projection = session_mcp_projection(agent)
+    left_out = pi_unhideable_servers(projection.disabled_tools) | identity_bound_crew_servers()
+    sent = relay_elements(projection.servers, backend=ACP_BACKEND_PI)
+    return [e for e in sent if e.get("name") not in left_out and _pi_refusal(e) is None]
+
+
+def _pi_refusal(element: dict[str, Any]) -> str | None:
+    """Why pi mounts no server for *element* (a ``WITHHELD_*`` code), or ``None``."""
+    name = element.get("name")
+    if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
+        return WITHHELD_NAME_REFUSED
+    return WITHHELD_TRANSPORT_REFUSED if _pi_mcp_server_config(element) is None else None
+
+
 def new_pi_mcp_handoff_key() -> bytes:
     """A fresh AES-256-GCM key for one spawn's handoff file."""
     return os.urandom(32)
@@ -822,19 +859,16 @@ def pi_mcp_handoff_payload(
         if not isinstance(element, dict):
             continue
         name = element.get("name")
-        if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
-            logger.warning("pi: MCP server %r has a name pi refuses; it is not mounted", name)
-            if isinstance(name, str):
-                held.setdefault(name, WITHHELD_NAME_REFUSED)
-            continue
+        refusal = _pi_refusal(element)
         config = _pi_mcp_server_config(element)
-        if config is None:
+        if refusal is not None or config is None or not isinstance(name, str):
             logger.warning(
-                "pi: MCP server %r has a transport or an env/header value pi would "
-                "reinterpret; it is not mounted",
+                "pi: MCP server %r has a name pi refuses, or a transport or an env/header "
+                "value pi would reinterpret; it is not mounted",
                 name,
             )
-            held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
+            if isinstance(name, str) and refusal is not None:
+                held.setdefault(name, refusal)
             continue
         if name in hidden:
             exposure = _pi_hidden_tool_exposure(hidden[name])

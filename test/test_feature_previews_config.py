@@ -20,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from conftest import requires_symlinks
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.loader_builders import _feature_previews
-from kiro_crew.config.sections import FEATURE_PREVIEW_FLAGS
+from kiro_crew.config.sections import FEATURE_PREVIEW_DEFAULT_ON, FEATURE_PREVIEW_FLAGS
 
 REPO = Path(__file__).resolve().parents[1]
 PREVIEW_FLAGS_TS = REPO / "website/src/utils/previewFlags.ts"
@@ -103,7 +103,9 @@ def test_the_gateway_requires_table_equals_the_dashboard_one():
 
 
 #: What a config that names no preview loads as: only the default-on previews on.
-DEFAULTS = {"installed_app_crew_api": True}
+DEFAULTS = dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True)
+#: What a ``feature_previews`` that is not an object loads as: every default-on one off.
+OFF = dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, False)
 
 
 def test_only_the_default_on_previews_are_on_by_default():
@@ -119,8 +121,54 @@ def test_a_default_on_preview_is_on_until_the_owner_saves_false(tmp_config):
         json.dumps({"dashboard": {"feature_previews": {"installed_app_crew_api": False}}}),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"installed_app_crew_api": False}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {
+        **DEFAULTS,
+        "installed_app_crew_api": False,
+    }
     assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
+
+
+@pytest.mark.parametrize("saved,on", [({}, False), ({"bot_messaging": True}, True)])
+def test_bot_messaging_is_off_until_the_owner_saves_true(tmp_config, saved, on):
+    from kiro_crew.channel_host import bot_messaging
+
+    tmp_config.write_text(json.dumps({"dashboard": {"feature_previews": saved}}), encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.feature_previews.get("bot_messaging", False) is on
+    assert bot_messaging.preview_on(cfg) is on
+
+
+def test_bot_messaging_requires_a_readable_overlay(tmp_config, monkeypatch):
+    from kiro_crew.channel_host import bot_messaging
+    from kiro_crew.config import loader
+
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {"bot_messaging": True}}}),
+        encoding="utf-8",
+    )
+    overlay = tmp_config.parent / "config.local.json"
+    overlay.write_text(
+        json.dumps({"dashboard": {"feature_previews": {"bot_messaging": False}}}),
+        encoding="utf-8",
+    )
+    read = loader.read_config_text
+
+    def unreadable(path, **kwargs):
+        if path == overlay:
+            raise PermissionError("overlay unreadable")
+        return read(path, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(loader, "read_config_text", unreadable)
+        cfg = KiroCrewConfig.load()
+        assert cfg._overlay_unreadable is True
+        assert bot_messaging.preview_on(cfg) is False
+
+    assert bot_messaging.preview_on(KiroCrewConfig.load()) is False
+    overlay.write_text("{}", encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert cfg._overlay_unreadable is False
+    assert bot_messaging.preview_on(cfg) is True
 
 
 def _make_dangling(path):
@@ -290,17 +338,17 @@ def test_an_lts_build_reads_a_default_on_preview_as_off(tmp_config):
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        (None, {"installed_app_crew_api": False}),
-        ([], {"installed_app_crew_api": False}),
-        ("explore", {"installed_app_crew_api": False}),
-        ({"installed_app_crew_api": 0}, {"installed_app_crew_api": False}),
+        (None, OFF),
+        ([], OFF),
+        ("explore", OFF),
+        ({"installed_app_crew_api": 0}, {**DEFAULTS, "installed_app_crew_api": False}),
         ({"explore": True, "widgets": False}, {"explore": True, "widgets": False, **DEFAULTS}),
         ({"explore": "yes", "widgets": 1, "layout_harness": None}, DEFAULTS),
         ({"layout-harness": True}, DEFAULTS),
         ({"explore": True, "not_a_preview": True}, {"explore": True, **DEFAULTS}),
-        ({"installed_app_crew_api": False}, {"installed_app_crew_api": False}),
-        ({"installed_app_crew_api": "no"}, {"installed_app_crew_api": False}),
-        ({"installed_app_crew_api": None}, {"installed_app_crew_api": False}),
+        ({"installed_app_crew_api": False}, {**DEFAULTS, "installed_app_crew_api": False}),
+        ({"installed_app_crew_api": "no"}, {**DEFAULTS, "installed_app_crew_api": False}),
+        ({"installed_app_crew_api": None}, {**DEFAULTS, "installed_app_crew_api": False}),
     ],
 )
 def test_the_loader_keeps_only_known_names_with_boolean_values(raw, expected):
@@ -551,22 +599,14 @@ def test_setting_a_key_under_a_saved_false_dashboard_keeps_a_default_on_preview_
 @pytest.mark.parametrize(
     ("key", "value", "previews"),
     [
-        ("dashboard.bot_name", "x", {"installed_app_crew_api": False}),
-        (
-            "dashboard.feature_previews",
-            {"explore": True},
-            {"installed_app_crew_api": False, "explore": True},
-        ),
+        ("dashboard.bot_name", "x", OFF),
+        ("dashboard.feature_previews", {"explore": True}, {**OFF, "explore": True}),
         (
             "dashboard.feature_previews.installed_app_crew_api",
             True,
-            {"installed_app_crew_api": True},
+            {**OFF, "installed_app_crew_api": True},
         ),
-        (
-            "dashboard",
-            {"feature_previews": {"explore": True}},
-            {"installed_app_crew_api": False, "explore": True},
-        ),
+        ("dashboard", {"feature_previews": {"explore": True}}, {**OFF, "explore": True}),
     ],
 )
 def test_a_map_replacing_a_non_object_dashboard_names_the_default_on_previews(key, value, previews):

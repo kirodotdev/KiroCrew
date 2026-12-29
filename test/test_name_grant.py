@@ -955,6 +955,7 @@ class TestSearchPath:
     def test_ambiguity_is_detected_from_the_real_path(self, monkeypatch):
         monkeypatch.setenv("PATH", os.pathsep.join([".", "/usr/bin"]))
         assert name_grant._path_is_ambiguous() is True
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", ""]))
         assert name_grant._path_is_ambiguous() is True
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
@@ -1859,7 +1860,9 @@ class TestProfileRefusalFingerprint:
         assert name_grant.should_log_decline("s1", first) is True
         assert name_grant.should_log_decline("s1", first) is False
         # The user edits the profile; the mtime moves.
-        os.utime(profile, ns=(200_000_000, 200_000_000))
+        # Two seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
+        st = os.stat(profile)
+        os.utime(profile, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         second = name_grant.windows_environment_refusal()
         assert second is not None
         assert second.dedupe_key != first.dedupe_key

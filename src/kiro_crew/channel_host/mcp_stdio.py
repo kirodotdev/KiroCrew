@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.channel_host.mcp_http import ChannelServerError
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ def _open_log(path: Path) -> Any:
     """Open *path* for appending without following a link: the gateway runs outside
     the agents' sandbox and an agent can write in the data home, so a link planted at
     the log path must not hand the child a descriptor to another file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(path.parent)
     if path.parent.is_symlink():
         raise ChannelServerError("log folder is a link")
     if os.name == "nt":
@@ -230,8 +231,13 @@ class McpStdioClient:
         from kiro_crew.shell_quoting import WindowsCommandLine
 
         # Off the loop: finding the system cmd.exe can walk PATH. A .cmd or .bat server
-        # must head its cmd.exe line, so no `env` program goes in front of it.
-        batch = isinstance(await asyncio.to_thread(aws_spawn_command, argv), WindowsCommandLine)
+        # must head its cmd.exe line, so no `env` program goes in front of it. Any other
+        # head keeps the argv it returns (a ``wsl.exe`` head's ``-e``), so an `env`
+        # program prepended below does not hide that head from the later call.
+        spawn_as = await asyncio.to_thread(aws_spawn_command, argv)
+        batch = isinstance(spawn_as, WindowsCommandLine)
+        if not isinstance(spawn_as, WindowsCommandLine):
+            argv = spawn_as
         # Off the loop: a PATH search can stall on a slow mount.
         env_tool = await asyncio.to_thread(shutil.which, "env") if inner and not batch else None
         if inner and env_tool:
@@ -293,7 +299,7 @@ class McpStdioClient:
             else:
                 # A long-lived server, as the gateway's own MCP backends are.
                 self._proc = await create_subprocess_limited(
-                    *wrapped, profile=RLIMIT_PROFILE_SESSION_HOST, **spawn_kwargs
+                    *command, profile=RLIMIT_PROFILE_SESSION_HOST, **spawn_kwargs
                 )
         except BaseException:
             if log is not None:

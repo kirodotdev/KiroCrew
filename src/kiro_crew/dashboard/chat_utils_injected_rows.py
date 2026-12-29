@@ -18,6 +18,7 @@ from typing import Any
 
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    CHANNEL_REPLIES_KEY,
     PUT_BACK_KEY,
     source_channels_of,
 )
@@ -521,6 +522,8 @@ TERMINAL_RUN_KIND = "terminal_run"
 #: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
 #: ``webhookLabel``, never the person's bubble.
 WEBHOOK_MESSAGE_KIND = "webhook_message"
+#: Set on such an entry while its connection cannot be read (``webhook_queue.hold_unread``).
+WEBHOOK_UNREAD_KEY = "_webhook_unread"
 
 #: ``source`` of the pending-context entry holding what that command printed
 #: (``terminal_run_output``).
@@ -951,7 +954,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
-        from kiro_crew.slack.sender_label import label_of
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -979,6 +982,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # turn: a refusal of one channel's words must not take another's.
             if to_merge and source_channels_of(item) != source_channels_of(to_merge[0]):
                 break
+            # A turn answers one conversation in text without asking, so entries
+            # with different reply destinations (or one with none) never share one
+            # (``channel_host.reply_grant``).
+            if to_merge and item.get(CHANNEL_REPLIES_KEY) != to_merge[0].get(CHANNEL_REPLIES_KEY):
+                break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):
                 break
@@ -990,6 +998,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # A turn tells the agent one Slack sender, so another person's words
             # start their own turn.
             if to_merge and label_of(item) != label_of(to_merge[0]):
+                break
+            # Nor do two whose channel host door differs: a merge would drop it.
+            if to_merge and channel_server_door(item) != channel_server_door(to_merge[0]):
                 break
             # Text the person did not type goes out as context; typed words keep
             # the pictures they name, so the two never share a turn.
@@ -1052,7 +1063,7 @@ def released_by_hold(item: dict, *, system_only: bool = False) -> bool:
         return False
     # A steer that fell back to the queue passes the user hold, but not
     # while the person has its card's editor open.
-    if edit_held(item):
+    if edit_held(item) or item.get(WEBHOOK_UNREAD_KEY):
         return False
     release = is_system_injection_item if system_only else releases_past_subagent_hold
     return release(item)

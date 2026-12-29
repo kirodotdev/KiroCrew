@@ -270,7 +270,7 @@ def test_the_refusal_names_the_key_not_the_value() -> None:
 
 def test_the_provider_choices_are_the_ones_the_harness_accepts() -> None:
     from kiro_crew.acp.harness.strands import STRANDS_PROVIDERS
-    from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+    from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
     assert set(_EDITABLE_CONFIG["agent.strands_provider"]["values"]) == set(STRANDS_PROVIDERS)
 

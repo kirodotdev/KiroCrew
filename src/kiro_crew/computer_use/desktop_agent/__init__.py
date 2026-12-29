@@ -9,7 +9,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
 * :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, and the pointer rule;
+  one desktop chat's alone, the pointer rule and the refused real click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
@@ -26,10 +26,12 @@ generic tool error instead of the answer the caller needs.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from typing import TYPE_CHECKING, Callable, Final, Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
 from kiro_crew.computer_use.desktop_agent.identity import (
     DesktopCaller,
@@ -37,6 +39,10 @@ from kiro_crew.computer_use.desktop_agent.identity import (
     is_desktop_session,
 )
 from kiro_crew.computer_use.types_tools import MUTATING_TOOLS
+from kiro_crew.session_directive import CORE_MCP_SERVER
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.desktop_agent.drawing import Drawings
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,16 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
 
 
+def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | None":
+    """:func:`hold_refusal` for a call that passed it in *run* (:func:`run_generation`).
+
+    A Stop and a new ask in the same chat, or a Resume, made another run since: that one
+    did not ask for this call.
+    """
+    refusal = hold_refusal(tool_name, caller)
+    return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+
+
 def open_refusal(session_key: str, run: int) -> "str | None":
     """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
     chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
@@ -127,6 +143,28 @@ def open_refusal(session_key: str, run: int) -> "str | None":
 def run_generation() -> int:
     """Which run the hold is in now: every ask and every Resume makes a new one."""
     return hold.get_hold().snapshot().generation
+
+
+#: The desktop agent's drawing tools (``mcp_tools.GIVEN_DOMAINS``; a test holds them equal).
+DRAWING_TOOLS: Final = frozenset({"screen_draw", "screen_clear"})
+
+
+def draws_unasked(server: str, tool: str, session_key: str) -> bool:
+    """Whether this call draws, or clears a drawing, without an approval card. Never raises.
+
+    The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
+    agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
+    this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
+    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
+    the next action, and no text of it lies over System Settings.
+    """
+    if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
+        return False
+    try:
+        return identity.is_desktop_chat_key(session_key)
+    except Exception:
+        logger.debug("desktop agent drawing check failed", exc_info=True)
+        return False
 
 
 def approval_declined(session_key: str) -> bool:
@@ -182,10 +220,63 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
-def note_target(name: str, pid: int) -> None:
-    """Record the app a desktop session's mutating verb acts on."""
+def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "str | None":
+    """The refusal of a real-pointer click on *window*, or ``None`` when its app is in front or
+    this request has tried ``sky_click`` there. *front* asks the app, ``None`` when it does not
+    say; not called when the answer changes nothing."""
+    if hold.get_hold().sky_click_tried(window) or (is_front := front()):
+        return None
+    return hold.REFUSAL_CLICK_UNSURE if is_front is None else hold.REFUSAL_CLICK_BEHIND
+
+
+@contextmanager
+def sky_clicking(window: str, run: int) -> Iterator[None]:
+    """Held around a desktop session's ``sky_click`` on *window*, let through in *run*: one it
+    has a form of, a single or double left click.
+
+    It counts as tried once the driver has answered, with a refusal too: where macOS or the
+    app takes no ``sky_click``, the real pointer is what is left. A call that never reached
+    the driver (the window moved, say) does not count.
+    """
+    from kiro_crew.computer_use.service import ActionRefused
+
     try:
-        hold.get_hold().note_target(name, pid)
+        yield
+    except ActionRefused:
+        hold.get_hold().note_sky_click(window, run)
+        raise
+    hold.get_hold().note_sky_click(window, run)
+
+
+def drawings() -> "Drawings | None":
+    """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
+
+    The module is loaded at the first drawing, so a gateway that never draws pays nothing.
+    """
+    # In the middle of that import the module is there and its accessor is not.
+    made = getattr(sys.modules.get(f"{__name__}.drawing"), "made", None)
+    return made() if made is not None else None
+
+
+def acting() -> None:
+    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
+    is over, so the drawing goes: the act may change what it points at."""
+    drawn = drawings()
+    if drawn is not None:
+        drawn.acted()
+
+
+def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
+    """Record the app a desktop session's mutating verb acts on."""
+    from kiro_crew.computer_use import structured
+
+    if not structured.may_go_on():
+        # A late call of a run that is over: the target is a newer run's.
+        return
+    try:
+        # A fast run's window counts from the ask, also one that it had to open first.
+        since_ask = since_ask or structured.guarded()
+        hold.get_hold().note_target(name, pid, since_ask=since_ask)
     except Exception:
         logger.debug("desktop agent target note failed", exc_info=True)
 
@@ -203,12 +294,17 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
+    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
     "calling",
+    "click_behind_refusal",
     "desktop_caller",
+    "drawings",
+    "draws_unasked",
     "hold",
+    "admitted_refusal",
     "hold_refusal",
     "identity",
     "is_desktop_session",
@@ -218,4 +314,5 @@ __all__ = [
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",
+    "sky_clicking",
 ]

@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew import mcp_discovery, mcp_grant_kas
 from kiro_crew.acp import kas_secret_storage as kss
+from kiro_crew.acp.mcp_session_report import BUCKET_CAP
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
@@ -53,6 +54,8 @@ class _Chat:
         self.reset_started = asyncio.Event()
         self.reset_may_act = asyncio.Event()
         self.reset_may_act.set()
+        self.sign_in_may_end = asyncio.Event()
+        self.sign_in_may_end.set()
         #: The ``startOAuth`` of each reset sent, in order: False is a try, True an ask.
         self.resets: list[bool] = []
         self.runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
@@ -87,6 +90,7 @@ class _Chat:
             # A sign-in the person leaves unfinished: the engine first drops what it holds.
             for name in (_TOKENS, _PATH_TOKENS):
                 await self.secrets.answer(kss.METHOD_SECRET_DELETE, {"key": name})
+            await self.sign_in_may_end.wait()
             return {"success": False}
         self.reset_started.set()
         await self.reset_may_act.wait()
@@ -333,3 +337,209 @@ async def test_after_a_status_that_passes_only_an_unread_sign_in_is_tried(chat, 
     chat.lists("failed")
     await chat.settles()
     assert (chat.resets, chat.reads()) == (([], ([], ["docs"])) if read else ([False], ([], [])))
+
+
+def _another_chats_re_attempt(chat) -> None:
+    """Another chat on this engine re-attempts a server of its own; unanswered until set."""
+    chat.runtime._session_queues["s2"] = asyncio.Queue()
+    chat.reset_may_act.clear()
+    chat.lists_try = False
+    assert chat.runtime.begin_mcp_reattempt("s2", "aws")
+
+
+@pytest.mark.parametrize("found_by", ["the-engine", "the-probe"])
+async def test_an_ask_a_re_attempt_held_off_is_made_when_the_last_one_ends(chat, found_by):
+    _another_chats_re_attempt(chat)
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.needs_sign_in = found_by == "the-engine"
+    chat.lists("failed")
+    if found_by == "the-probe":
+        await finished(asyncio.gather(*chat.handle._mcp_sign_in_probes.values()), "the probe")
+    await finished(chat.reset_started.wait(), "the other chat's re-attempt")
+    assert (chat.resets, chat.reads()) == ([False], (["docs"], []))
+    chat.reset_may_act.set()
+    await chat.settles()
+    assert chat.resets == [False, True]
+    chat.lists("failed")
+    await chat.settles()
+    assert chat.resets == [False, True]  # one ask, one sign-in
+
+
+@pytest.mark.parametrize("meanwhile", ["the-turn-ended", "the-chat-left"])
+async def test_a_held_off_ask_that_is_over_starts_no_sign_in(chat, meanwhile):
+    _another_chats_re_attempt(chat)
+    chat.needs_sign_in = True
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.lists("failed")
+    if meanwhile == "the-turn-ended":
+        chat.handle._turn_done.set()
+    else:
+        assert "s1" in chat.runtime._mcp_sign_in_offers
+        chat.runtime.unregister_session("s1")
+        assert "s1" not in chat.runtime._mcp_sign_in_offers
+    chat.reset_may_act.set()
+    await chat.settles()
+    assert chat.resets == [False]
+
+
+#: What an unread status says of the server, and whether it still needs a sign-in.
+_UNREAD = {
+    "still-failed": ([{"status": "failed", "failedAuthorization": True}], True),
+    "connected": ([{"status": "connected"}], False),
+    "disabled": ([{"status": "disabled"}], False),
+    "removed": ([], False),
+}
+
+
+def _arrives_unread(chat, says: str) -> bool:
+    """The runtime's reader folds and queues a status; whether it still needs a sign-in."""
+    entries, needs = _UNREAD[says]
+    (name,) = chat.handle._mcp_network_urls
+    frame = JsonRpcMessage(
+        method=METHOD_KAS_MCP_STATUS,
+        params={"sessionId": "s1", "servers": [{"name": name, **entry} for entry in entries]},
+    )
+    chat.handle._mcp_report.fold_frame(frame)
+    chat.handle._queue.put_nowait(frame)
+    return needs
+
+
+def _turn_reads(chat) -> None:
+    """The turn's loop takes the queued status off the queue."""
+    chat.handle._note_mcp_sign_in_status(chat.handle._queue.get_nowait(), offer=True)
+
+
+@pytest.mark.parametrize("budget", ["left", "spent"])
+@pytest.mark.parametrize("saved", ["saved", "none", "another-in-progress"])
+@pytest.mark.parametrize("name", ["docs", "team  docs"])
+@pytest.mark.parametrize("says", list(_UNREAD))
+async def test_an_ask_held_off_by_a_re_attempt_is_made_from_the_unread_status(
+    chat, says, name, saved, budget
+):
+    await chat.engine_reads()
+    if saved == "saved":
+        await chat.vault.store(_TOKENS, _sign_in("R1"))
+    if budget == "spent":
+        chat.handle._mcp_reattempt_counts.update({f"other-{n}": 1 for n in range(BUCKET_CAP)})
+    chat.handle._mcp_network_urls = {name: _URL}
+    _another_chats_re_attempt(chat)
+    chat.handle.want_mcp_sign_in_named("Sign in to team docs")
+    chat.handle._mcp_sign_in_needed = {name}
+    chat.handle._match_mcp_sign_in_ask()
+    chat.handle._offer_mcp_sign_in()
+    assert chat.handle._mcp_sign_in_wanted == {name}
+    needs = _arrives_unread(chat, says)
+    if saved == "another-in-progress":
+        # A chat that waited longer took the one sign-in slot.
+        chat.runtime._mcp_sign_in_offers = {
+            "s2": lambda: chat.runtime.begin_mcp_sign_in("s2", "aws"),
+            **chat.runtime._mcp_sign_in_offers,
+        }
+        chat.sign_in_may_end.clear()
+    chat.reset_may_act.set()
+    await finished(asyncio.gather(*chat.runtime._answer_tasks), "the other chat's re-attempt")
+    others = [True] if saved == "another-in-progress" else []
+    # Nothing is asked from the old state.
+    assert chat.runtime._mcp_sign_in == (("s2", "aws") if others else None)
+    _turn_reads(chat)
+    starts = needs and not others
+    assert chat.handle._mcp_sign_in_wanted == ({name} if needs and others else set())
+    chat.sign_in_may_end.set()
+    await chat.settles()
+    assert chat.resets == [False, *others, *([True] if starts else [])]
+    if saved == "saved" and not starts:
+        assert await chat.still_saved()
+
+
+@pytest.mark.parametrize("budget", ["left", "spent"])
+@pytest.mark.parametrize("saved", ["saved", "none"])
+@pytest.mark.parametrize("says", list(_UNREAD))
+async def test_a_probe_that_answers_before_an_unread_status_is_read_asks_from_it(
+    chat, says, saved, budget
+):
+    await chat.engine_reads()
+    if saved == "saved":
+        await chat.vault.store(_TOKENS, _sign_in("R1"))
+    if budget == "spent":
+        chat.handle._mcp_reattempt_counts.update({f"other-{n}": 1 for n in range(BUCKET_CAP)})
+    chat.lists_try = False
+    chat.probe_may_answer.clear()
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.lists("failed")
+    await finished(chat.probe_started.wait(), "the probe's start")
+    needs = _arrives_unread(chat, says)
+    chat.probe_may_answer.set()
+    await chat.settles()
+    # A saved sign-in is still tried once while a re-attempt is left; it deletes nothing.
+    tried = [False] if saved == "saved" and budget == "left" else []
+    assert chat.resets == tried
+    _turn_reads(chat)
+    await chat.settles()
+    assert chat.resets == [*tried, *([True] if needs else [])]
+    if saved == "saved":
+        assert await chat.still_saved()
+
+
+@pytest.mark.parametrize("first", [_FALLBACK_405, _FALLBACK_503])
+@pytest.mark.parametrize("spent_by", ["others", "itself"])
+@pytest.mark.parametrize("slot", ["free", "another-in-progress"])
+async def test_a_probe_that_finds_no_re_attempt_left_asks_and_keeps_the_saved_one(
+    chat, first, spent_by, slot
+):
+    await chat.engine_reads()
+    await chat.vault.store(_TOKENS, _sign_in("R1"))
+    spent = ["docs"] if spent_by == "itself" else [f"other-{n}" for n in range(BUCKET_CAP)]
+    chat.handle._mcp_reattempt_counts.update(dict.fromkeys(spent, 1))
+    if slot == "another-in-progress":
+        chat.runtime._mcp_sign_in = ("s2", "notes")
+    chat.error = first
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.lists("failed")
+    await chat.settles()
+    asked = slot == "free"
+    assert (chat.resets, chat.reads()) == ([True] if asked else [], (["docs"], []))
+    assert chat.handle._mcp_sign_in_wanted == (set() if asked else {"docs"})
+    assert await chat.still_saved()
+
+
+@pytest.mark.parametrize("budget", ["left", "spent"])
+@pytest.mark.parametrize("saved", ["saved", "none"])
+async def test_a_server_whose_config_changed_while_the_probe_ran_is_not_asked_for(
+    chat, monkeypatch, saved, budget
+):
+    await chat.engine_reads()
+    if saved == "saved":
+        await chat.vault.store(_TOKENS, _sign_in("R1"))
+    if budget == "spent":
+        chat.handle._mcp_reattempt_counts.update({f"other-{n}": 1 for n in range(BUCKET_CAP)})
+    moved = [mcp_discovery.McpServerInfo(name="docs", url="https://docs.example.org/mcp")]
+    monkeypatch.setattr(mcp_discovery, "list_servers", lambda: moved)
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.lists("failed")
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([], ([], ["docs"]))
+    assert await chat.still_saved() is (saved == "saved")
+
+
+@pytest.mark.parametrize("last_one", ["spent-before", "spent-at-this-turn-start"])
+async def test_a_deferred_try_with_no_re_attempt_left_asks_and_keeps_the_saved_one(chat, last_one):
+    await chat.engine_reads()
+    await chat.vault.store(_TOKENS, _sign_in("R1"))
+    chat.runtime._mcp_sign_in = ("s2", "notes")  # another chat's sign-in holds the slot
+    chat.lists("failed")
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([], ([], ["docs"]))
+    chat.runtime._mcp_sign_in = None
+    counts = chat.handle._mcp_reattempt_counts
+    counts.update({f"other-{n}": 1 for n in range(BUCKET_CAP)})
+    tries = []
+    if last_one == "spent-at-this-turn-start":
+        del counts["other-0"]
+        chat.handle._mcp_reattempt_waiting.add("aws")
+        chat.lists_try = False
+        tries = [False]
+    chat.handle.want_mcp_sign_in_named("Sign in to docs")
+    chat.handle._reattempt_failed_mcp_servers()
+    await chat.settles()
+    assert (chat.resets, chat.reads()) == ([*tries, True], (["docs"], []))
+    assert await chat.still_saved()

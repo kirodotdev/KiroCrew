@@ -9,6 +9,10 @@ export interface Slot {
   running: boolean
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
+  /** The waiting turn's work id, which Start now names. */
+  admission_work_id?: string
+  /** The queue ids of the drained sends the waiting turn runs. */
+  admission_queue_ids?: string[]
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
@@ -98,6 +102,9 @@ export interface Slot {
   // The interrupted turn ended on a sign-in error with nothing after it
   // (`newest_error_is_sign_in`), so the row names the sign-in first.
   interrupted_by_sign_in?: boolean
+  // A resume run (Resume all, or the restart's own) holds this interrupted chat
+  // behind its bound; its turn starts by itself (`resume_waiting` in slots_frame).
+  resume_waiting?: boolean
   // The slot snapshot can report live child work before the detailed activity
   // map hydrates after reconnect. Never present that gap as an idle interruption.
   subagents_running?: boolean
@@ -215,6 +222,7 @@ export interface HistoryItem {
   agent?: string  // persisted in JSONL metadata (set on session create + agent switch)
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
   folder_id?: string  // folder the session was filed in; used to group search results
+  attribution?: SessionAttribution | null  // who started it, on a Shared Crew
 }
 
 export interface AgentInfo {

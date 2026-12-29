@@ -94,6 +94,7 @@ from kiro_crew.sandbox import (
     refused_by_config_save,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_unsealed_note
 from kiro_crew.security import redact
 
 #: The most of a script's timeout a local MCP call leaves unused, and the share of
@@ -176,6 +177,19 @@ def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -
     return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
+def _cancel_recorded(job_id: str | None, run_cancelled: Callable[[], bool] | None) -> bool:
+    """A cancel recorded against this run, from either record.
+
+    The spawn registry holds one recorded while the job was spawning or registered
+    (:func:`_spawn_cancelled`). The run's claim holds one ``cancel()`` flagged before
+    its kill call (``_RunClaim.cancelled``, read through *run_cancelled*), whatever
+    the registries said at that moment: a cancel that landed in the checks ahead of
+    the slot, before the worker took its hand-off claim, or between the two attempts
+    of the config-save rerun. A runner outside a run's callback has no claim to read.
+    """
+    return _spawn_cancelled(job_id) or (run_cancelled is not None and run_cancelled())
+
+
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -188,8 +202,12 @@ def run_script_sandboxed(
     internal_secret_provider: Callable[[], str] | None = None,
     job_env: dict[str, str] | None = None,
     expected_sha256: str = "",
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` answers whether ``cancel()`` took this run (the flag on its
+    claim); it is read right before the spawn, beside the spawn registry's record.
 
     ``expected_sha256`` names the bytes the job was approved for: they are read
     once, checked and sent to the child over stdin (``cron_script_verified``).
@@ -611,13 +629,14 @@ def run_script_sandboxed(
         # own directory is carved back out as a private read-write window.
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode=sandbox_mode,
-            extra_hidden_dirs=hidden,
-            seal_hidden_dirs=True,
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode=sandbox_mode,
+                extra_hidden_dirs=hidden,
+                seal_hidden_dirs=True,
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         if stdin_payload is not None and sandboxed_argv == argv:
             # On a host with no OS sandbox backend, the unsandboxed-exec
             # opt-in makes wrap_argv hand back the argv UNMODIFIED — the
@@ -704,6 +723,11 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the slot: report it WITHOUT spawning, and consume the
+            # slot and any registry flag, as the command runner does after its probe.
+            _abandon_spawn(job_id)
+            return {"status": "cancelled", "error": "Cancelled by user"}
         spawned_at = time.monotonic()
         refused_fds: tuple[int, ...] = ()
         try:
@@ -725,6 +749,7 @@ def run_script_sandboxed(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
                 | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
                 # as UTF-8 in it. Windows has no OS sandbox backend to hold a
@@ -758,6 +783,7 @@ def run_script_sandboxed(
             # stopped while it ran on and mutated state.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             # Reaped before its owner was recorded: the marker still names this
             # gateway, so the sweep would keep the dir. Nothing uses it now.
             cron_scratch_used = False
@@ -795,6 +821,7 @@ def run_script_sandboxed(
             exited_at = time.monotonic()
             stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
         finally:
+            at_launch.finished()
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
@@ -1259,8 +1286,11 @@ def run_command_sandboxed(
     secret_env: dict[str, str] | None = None,
     secret_env_pin: str = "",
     job_env: dict[str, str] | None = None,
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` is as in :func:`run_script_sandboxed`.
 
     Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}, plus
     ``install_removed`` (True when the launch, or every probe behind a no-shell refusal,
@@ -1346,11 +1376,12 @@ def run_command_sandboxed(
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode="cc",
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode="cc",
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
@@ -1358,8 +1389,9 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
-        if _spawn_cancelled(job_id):
-            # Cancelled during the probe's backoff. Report it WITHOUT spawning:
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the spawn, in the probe's backoff (the registry) or
+            # anywhere earlier (the run's claim). Report it WITHOUT spawning:
             # a spawn-then-kill would still run the command until the signal
             # lands. No child exists, so consume the flag here so it cannot
             # leak into this job's next run.
@@ -1381,6 +1413,7 @@ def run_command_sandboxed(
                 pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"
                 # would turn every other byte into U+FFFD before delivery.
@@ -1408,6 +1441,7 @@ def run_command_sandboxed(
             # happened.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             cron_scratch_used = False  # owner never recorded; see the script path
             # As in the post-communicate cancellation below, a cancelled command
             # cron reports the child's returncode (the signal), not -1.
@@ -1434,9 +1468,11 @@ def run_command_sandboxed(
                         "status": "error",
                         "output": f"Error: Command timed out after {timeout}s",
                         "exit_code": -1,
+                        "timed_out": True,
                     }
                 output, stderr_out = exited
         finally:
+            at_launch.finished()
             if job_id:
                 cancelled = _unregister_proc(job_id, proc)
         if cancelled:
@@ -1556,6 +1592,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _ACCOUNT_RESOURCE_RE,
         _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
+        _CHATS_POLL_SECS,
+        _CHATS_WAIT_SECS,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
         _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
@@ -1580,6 +1618,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _refused_argument,
         _scan_reason,
         _scanned_tool_args,
+        empty_dashboard_read,
         logger,
         require_bool_muted,
     )
@@ -1646,6 +1685,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _CHILD_STOP_GRACE_SECS,
+        _CHILD_STOP_POLL_SECS,
         _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
         _MAX_TAIL_READ,
@@ -1660,6 +1701,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _read_so_far,
         _read_what_it_holds,
         _resolve_safe_pgid,
+        end_children,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
@@ -1680,6 +1722,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

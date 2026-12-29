@@ -52,7 +52,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -206,7 +206,11 @@ async def _run_app_build(
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
-        npm = shutil.which("npm")
+        # On WSL the appended Windows PATH would run Windows node.exe outside the sandbox.
+        build_env["PATH"] = env_wsl.path_without_windows_drives(build_env.get("PATH", ""))
+        npm = await asyncio.to_thread(
+            shutil.which, "npm", path=env_wsl.path_without_windows_drives()
+        )
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the
@@ -850,6 +854,7 @@ if _typing.TYPE_CHECKING:
         _mkdtemp_settled,
         _names_a_missing_ref,
         _probe_settled,
+        _put_checkout_back,
         _read_owner_transfer_config,
         _resolved_clone_commit,
         _rmtree_force_settled,
@@ -859,6 +864,7 @@ if _typing.TYPE_CHECKING:
         _trusted_git,
         _with_network_hint,
         _with_redirect_hint,
+        contextvars,
     )
     from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
         _HEAD_READ_LIMIT,
@@ -990,7 +996,6 @@ if _typing.TYPE_CHECKING:
         is_reserved_app_name,
         registry_source_repository,
         repository_bound_grant_denied,
-        set_app_provenance,
         trusted_app_repository,
         unknown_permissions_warnings,
         update_app,
@@ -1029,8 +1034,10 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.install_rollback import (  # noqa: F401
         _DESKTOP_LAYOUT_FILES,
+        AppResult,
         _desktop_layout_present,
         _layout_cleanup_escaped,
+        _register_and_check,
         _remove_new_layout_files,
         _roll_back_post_script_refusal,
         _set_aside_new_layout_files,
@@ -1081,6 +1088,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.registry_pipeline.recovery import (  # noqa: F401
         _STALE_CHECKOUT_PATTERN,
         _STALE_CHECKOUT_RETENTION_DAYS,
+        _UNREADABLE_SLOT,
         _app_sources_dir,
         _is_stale_candidate,
         _move_checkout_aside,
@@ -1088,11 +1096,15 @@ if _typing.TYPE_CHECKING:
         _rename_and_refresh_mtime,
         _restorable_or_none,
         _restore_moved_aside,
+        _set_aside_unrecorded_clone,
+        _slot_identity,
         _stale_sibling,
         _sweep_stale_checkouts,
         _sweep_stale_checkouts_sync,
+        _undo_unfinished_source,
         app_source_dir,
         checkout_write_carveout,
+        rename_with_retry,
         uuid,
     )
     from kiro_crew.apps.registry_pipeline.sources import (  # noqa: F401
@@ -1210,6 +1222,7 @@ if _typing.TYPE_CHECKING:
         _GIT_NETWORK_ENV_KEYS,
         _GIT_PROXY_ENV_KEYS,
         _SAFE_ENV_KEYS,
+        NPMRC_NOT_READ_HINT,
         _detect_probe_env,
         _found_agent_socket,
         _git_network_env,
@@ -1225,6 +1238,7 @@ if _typing.TYPE_CHECKING:
         anonymous_git_env,
         contextlib,
         isolated_git_home,
+        isolated_user_config,
         mkdtemp,
         os,
         resolve_ssh_auth_sock,

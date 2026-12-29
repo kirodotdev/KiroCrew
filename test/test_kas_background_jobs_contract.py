@@ -138,6 +138,24 @@ def test_a_later_start_with_jobs_off_takes_the_text_away(setting):
     assert not _has_job_text(_render(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:chat-1"))
 
 
+@pytest.mark.parametrize(
+    "rule", [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE]
+)
+def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
+    """KAS names each stop Kiro Crew asks for ``user``, so the contract is the only place
+    the model learns whose stop it was."""
+    from kiro_crew.dashboard import background_job_limits as limits
+
+    hours = f"{limits.MAX_RUN_SECS // 3600} hours"
+    assert f"may run for at most {hours}: Kiro Crew then stops it, a server too" in rule
+    assert '`stopReason="user"` can mean Kiro Crew stopped the job' in rule
+    assert f"job: at {hours}, or before that to free memory" in rule
+    assert "or because the YOLO that approved it ended" in rule
+    assert "never say a person did" in rule
+    assert "kill signal nobody here sent" in rule and "check free memory" in rule
+    assert hours in limits._TIME_LIMIT_NOTICE
+
+
 def test_the_job_text_says_what_still_holds():
     rule = sections.JOBS_RUNTIME_PROCESS_RULE
     # The flag is named over the shell tool's own text, which keeps it for servers, and
@@ -146,6 +164,8 @@ def test_the_job_text_says_what_still_holds():
         "with `start_in_background: true`, although the shell tool's own text keeps that "
         "flag for servers. Never start one with `&`, `nohup`, `setsid` or `disown`"
     ) in rule
+    # A daemon a person asks for by name is still theirs to have.
+    assert "The one exception is a daemon the task itself asks you to detach" in rule
     assert "Start independent commands at once" in rule
     assert "between two tool calls of this turn, or in a new turn" in rule
     assert "say so in one line" in rule
@@ -154,7 +174,7 @@ def test_the_job_text_says_what_still_holds():
     # A gateway restart stops cron jobs too, so nothing in Kiro Crew is offered as
     # surviving one.
     assert "`cron_add`" not in rule
-    assert "survive a gateway restart belongs outside Kiro Crew" in rule
+    assert "survive a gateway restart or run longer belongs outside Kiro Crew" in rule
     assert "`until_pid`" not in sections.JOBS_WAIT_SENTENCE
     assert "end your turn" in sections.JOBS_WAIT_SENTENCE
     # An outside system a command can check is watched by one flagged job. It prints a
@@ -164,6 +184,24 @@ def test_the_job_text_says_what_still_holds():
     assert loop in sections.JOBS_WAIT_SENTENCE
     assert "`start_in_background: true`" in loop and "echo pending" in loop
     assert "runs `for i in $(seq 60); do <check> && break;" in loop
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE],
+    ids=["chat", "run"],
+)
+def test_a_line_a_running_job_prints_is_watched_by_a_second_job(rule):
+    """KAS reports a job's end, never a line it prints, so a second job ends on the line.
+    It prints each minute, or KAS starts a check-in turn for it, and it is bounded."""
+    watch = rule.partition("To act on a line a job prints")[2]
+    assert "the job itself with the flag alone, no `&`, and then" in watch
+    assert "a second job, also with the flag, that searches" in watch
+    assert "log file (its start result names it)" in watch
+    assert "prints a line each minute" in watch and "at most 30 minutes" in watch
+    assert "the second job's end brings you the line" in watch
+    # The same text is read on native Windows, where the shell is PowerShell.
+    assert "grep" not in watch and "$(seq" not in watch
 
 
 def test_native_windows_puts_each_watch_loop_in_words():
@@ -398,11 +436,55 @@ async def test_a_pool_claim_clears_an_earlier_sessions_record(monkeypatch, setti
     assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, "dashboard:chat-1") is False
 
 
-def test_a_prompt_without_the_texts_is_unchanged():
-    custom = "You are a custom agent.\n- `wait` — pause.\n"
-    assert sections.names_background_jobs_rules(custom) is False
-    assert sections.background_jobs_section(custom) == custom
-    assert sections.background_jobs_section(custom, run=True) == custom
+def _own_prompts() -> dict[str, str]:
+    """Each shipped agent whose prompt is not ``config/prompt.md``, and a person's own."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_materialization.worker_agent import worker_prompt
+
+    return {
+        "kirocrew-conductor": agent_mod._CONDUCTOR_SYSTEM_PROMPT,
+        "kirocrew-pipeline-conductor": agent_mod._PIPELINE_CONDUCTOR_SYSTEM_PROMPT,
+        "kirocrew-security-conductor": agent_mod._SECURITY_CONDUCTOR_SYSTEM_PROMPT,
+        "kirocrew-worker": worker_prompt(),
+        "my-writer": "You are a custom agent.\n- `wait` — pause.",
+        "my-bare-agent": "",
+    }
+
+
+@pytest.mark.parametrize("agent", sorted(_own_prompts()))
+@pytest.mark.parametrize(
+    ("mode", "key", "rule"),
+    [
+        ("chat", "dashboard:chat-1", sections.JOBS_RUNTIME_PROCESS_RULE),
+        ("run", "cron:nightly", sections.JOBS_RUN_RUNTIME_PROCESS_RULE),
+        ("run", "subagent:abc", sections.JOBS_RUN_RUNTIME_PROCESS_RULE),
+    ],
+    ids=["chat", "cron", "subagent"],
+)
+def test_an_agent_with_a_prompt_of_its_own_is_told_how_to_start_a_job(agent, mode, key, rule):
+    """Only ``config/prompt.md`` holds the process-lifetime rule the job rule replaces. An
+    agent without it that is not told detaches its job with ``nohup … &``, and nothing
+    wakes it when the job ends."""
+    raw = _own_prompts()[agent]
+    assert sections.RUNTIME_PROCESS_RULE not in raw
+
+    def _with(jobs_mode: str) -> str:
+        return agent_spec._render_contract(
+            agent,
+            raw,
+            key,
+            cap_figure=lambda: "3",
+            computer_use=lambda: False,
+            browser=lambda: False,
+            substitute_bot_name=lambda s: s,
+            background_jobs=lambda: jobs_mode,
+        )
+
+    assert _with(mode).count(rule) == 1
+    assert "start_in_background" not in _with("")
+    # The engine holds a custom agent's own prompt already, so the message carries the rest.
+    if agent == "my-writer":
+        assert agent_spec.agent_prompt_not_held(_with(mode), raw) == rule
 
 
 def _builder(tmp_path, monkeypatch):

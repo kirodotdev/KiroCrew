@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SETTINGS_CONTENT_MAX_W, SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { Badge, Btn, EmptyState, FormSkeleton, Toggle } from '../../components/ui'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { tokenHasExpired } from '../../components/crew/wakesCrew'
@@ -15,6 +15,8 @@ import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NewConnectionDialog, RotateTokenDialog } from '../webhooks/ConnectionDialogs'
 import { connectionErrorText, targetName } from '../webhooks/connectionText'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** Recent calls shown here; the Webhooks page (Advanced) lists all that are kept. */
 const RECENT_CALLS = 10
@@ -99,8 +101,10 @@ function CallRow({ run, connections }: { run: WebhookRunRecord; connections: Web
   )
 }
 
-function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDelete, onReplace }: {
+function ConnectionRow({ connection, held, switching, error, onSwitch, onRotate, onDelete, onReplace }: {
   connection: WebhookTokenEntry
+  /** Only the Crew's owner may change a connection, and the viewer is not the owner. */
+  held: boolean
   /** What the switch is being set to, or null while no write runs. */
   switching: boolean | null
   error: Error | null
@@ -131,7 +135,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
             : paused && <Badge variant="muted">{i18nT('pages.schedulePage.paused')}</Badge>}
           {!expired && (
             <span className="ml-auto shrink-0">
-              <Toggle checked={switching ?? !paused} busy={switching !== null} onChange={onSwitch} label={connection.label} />
+              <Toggle checked={switching ?? !paused} busy={switching !== null} disabled={held} onChange={onSwitch} label={connection.label} />
             </span>
           )}
         </div>
@@ -153,9 +157,9 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
       <div className="flex flex-wrap gap-2">
         {expired
           // An expired token cannot be renewed (`WebhookTokenStore.rotate`), only replaced.
-          ? <Btn onClick={onReplace}><Plus size={13} /> {i18nT('pages.settings.webhooksPanel.make_new_one')}</Btn>
-          : <Btn onClick={onRotate}><RefreshCw size={13} /> {i18nT('pages.settings.webhooksPanel.rotate_token_open')}</Btn>}
-        <Btn danger onClick={onDelete}><Trash2 size={13} /> {i18nT('pages.settings.webhooksPanel.delete')}</Btn>
+          ? <Btn onClick={onReplace} disabled={held}><Plus size={13} /> {i18nT('pages.settings.webhooksPanel.make_new_one')}</Btn>
+          : <Btn onClick={onRotate} disabled={held}><RefreshCw size={13} /> {i18nT('pages.settings.webhooksPanel.rotate_token_open')}</Btn>}
+        <Btn danger onClick={onDelete} disabled={held}><Trash2 size={13} /> {i18nT('pages.settings.webhooksPanel.delete')}</Btn>
       </div>
       <ErrorNotice
         askAgent
@@ -166,6 +170,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
     </div>
   )
 }
+import { WatchesSection } from './WatchesSection'
 
 /**
  * Settings > Webhooks: the connections (a token bound to one chat, Bot or new chat per
@@ -193,6 +198,8 @@ export function WebhooksPanel() {
   // Returned, so a write stays pending until the list shows it.
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks'] })
 
+  const switchHeld = useOwnerOnlyAction('webhooks.switch')
+  const connectionsHeld = useOwnerOnlyAction('webhooks.connections')
   const setSwitch = useMutation({
     mutationFn: (on: boolean) => api.setWebhooksEnabled(on),
     onSettled: refresh,
@@ -245,6 +252,7 @@ export function WebhooksPanel() {
       <ConnectionRow
         key={connection.id}
         connection={connection}
+        held={connectionsHeld}
         switching={setPaused.isPending && setPaused.variables.id === connection.id ? !setPaused.variables.paused : null}
         error={rowErrorId === connection.id ? rowError : null}
         onSwitch={on => setPaused.mutate({ id: connection.id, paused: !on })}
@@ -268,12 +276,14 @@ export function WebhooksPanel() {
     </>
   )
   const body = unreadable && !data ? (
-    <SettingsSection title={i18nT('nav.webhooks')}>
+    <div className={SETTINGS_CONTENT_MAX_W}>
       <SettingsCard>{unreadable}</SettingsCard>
-    </SettingsSection>
+    </div>
   ) : (
     <>
-      <SettingsSection title={i18nT('nav.webhooks')}>
+      {/* No heading: the page's own says the same word. */}
+      <div className={SETTINGS_CONTENT_MAX_W}>
+        {switchHeld && <OwnerOnlyNotice askAgent />}
         <SettingsCard>
           {/* no-config-key: the switch lives in the webhook store, not a config path */}
           <SettingsToggle
@@ -281,7 +291,7 @@ export function WebhooksPanel() {
             hint={i18nT('pages.settings.webhooksPanel.accept_webhooks_hint')}
             checked={setSwitch.isPending ? setSwitch.variables : data?.switch_on !== false}
             onChange={on => setSwitch.mutate(on)}
-            disabled={isLoading}
+            disabled={isLoading || switchHeld}
             busy={setSwitch.isPending}
           />
         </SettingsCard>
@@ -292,18 +302,19 @@ export function WebhooksPanel() {
           message={connectionErrorText(setSwitch.error)}
           testId="webhooks-action-error"
         />
-      </SettingsSection>
+      </div>
       <SettingsSection
         title={i18nT('pages.settings.webhooksPanel.connections')}
         hint={connections.length > 0 ? i18nT('pages.settings.webhooksPanel.connections_hint') : undefined}
         action={(
-          <Btn primary onClick={() => setCreating({})} disabled={isLoading}>
+          <Btn primary onClick={() => setCreating({})} disabled={isLoading || connectionsHeld}>
             <Plus size={13} /> {i18nT('pages.settings.webhooksPanel.new_connection')}
           </Btn>
         )}
       >
         <SettingsCard>{list}</SettingsCard>
       </SettingsSection>
+      <WatchesSection />
       {calls.length > 0 && (
         <SettingsSection title={i18nT('pages.settings.webhooksPanel.recent_calls')}>
           <SettingsCard>

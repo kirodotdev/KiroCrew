@@ -122,6 +122,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,8 @@ OP_REALPATH_SPELLINGS = 1
 OP_REALPATH_MANY = 2
 OP_REALPATH_FILE_IN_FOLDER = 3
 OP_LONG_NAME_SPELLINGS = 4
+OP_NON_FOLDERS = 5
+OP_SAME_FOLDER = 6
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -479,13 +482,23 @@ class _Child:
         # sensitive-path match, which fails OPEN on a security gate. Callers also
         # absolutize before sending (see ``realpath_spellings``), so this is the
         # second of two defences, not the only one.
+        # The interpreter is the program this process runs, never ``sys.executable``:
+        # in an environment the account owns that is a ``bin/python`` the agent's
+        # sandbox leaves writable, and this child runs outside the sandbox.
+        from kiro_crew import supervised_tree  # call time: the pool loads before it
+
+        # ``CREATE_NO_WINDOW``: under a gateway with no console (``pythonw``, or a
+        # launcher passing ``DETACHED_PROCESS``) Windows gives each console child a
+        # NEW visible window, and this slot respawns a dead child, so the desktop
+        # would flash a window per child and per respawn. 0 on POSIX.
         return subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", self.source],
+            [*supervised_tree.supervisor_interpreter_prefix(), "-I", "-S", "-c", self.source],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
             bufsize=0,
+            creationflags=_SUBPROCESS_NO_WINDOW,
         )
 
     def _kill_locked(self, *, wait: bool = True) -> None:

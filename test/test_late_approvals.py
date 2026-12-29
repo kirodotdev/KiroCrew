@@ -512,7 +512,7 @@ async def test_a_late_yes_to_a_deny_rule_marks_the_call_made_again_as_the_first(
 
 
 def test_what_a_card_asks_for_is_told_apart_whatever_the_limits_say():
-    named = tool_permission._asked_for
+    named = tool_permission.asked_for
     assert named("card", "a|b") != named("card", "a", "b")
     assert len(named("rule", "x" * 9999)) == len(named("card"))
 
