@@ -1258,7 +1258,7 @@ async def fire_prompt_hooks(
     finally:
         info._prompt_hooks_secs += _sa.time.monotonic() - _hooks_t0
         info.last_activity = _sa.time.time()
-        info._last_activity_mono = _sa.time.monotonic()
+        info._last_activity_mono = _sa.awake_now()
         info._prompt_hooks_running = False
     return _hook_prefix
 

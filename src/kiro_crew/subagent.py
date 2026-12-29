@@ -151,6 +151,7 @@ from kiro_crew.llm_helpers import (
 )
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform_compat import awake_now
 from kiro_crew.process_identity import (  # noqa: F401 - resolved by run_lifecycle.py/run_yields.py/terminal.py via bind_component_globals
     MAX_ERROR_DETAIL_LEN,
     ProcessHandle,
@@ -634,6 +635,7 @@ _PARTS_GLOBAL_BINDINGS = (
     _kiro_agents_dir,
     _read_agent_spec,
     _sum_usage,
+    awake_now,
     boottime_now,
     cached_project_agent_names,
     cached_session_start_concurrency,

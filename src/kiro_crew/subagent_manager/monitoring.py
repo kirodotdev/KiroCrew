@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         agent_dir_for_display,
         append_cost_sample,
         asyncio,
+        awake_now,
         cap_buckets,
         clear_leaked_process,
         consult_offloaded,
@@ -1256,11 +1257,12 @@ class OrphanStallMonitor(ManagerComponent):
         while True:
             await asyncio.sleep(_REAPER_INTERVAL)
             now = time.time()
-            # The ages that decide a reap or a release are measured on the
-            # monotonic clock: a wall-clock step (an NTP correction, a manual
+            # The ages that decide a reap or a release are measured on
+            # ``awake_now``: a wall-clock step (an NTP correction, a manual
             # change) must not reap every healthy run, spare a stuck one, or
-            # expire every continuable conversation at once.
-            from ..platform_compat_runtime import awake_now
+            # expire every continuable conversation at once, and neither may a
+            # Windows sleep, which ``time.monotonic()`` counts there. Every
+            # stamp these ages subtract is written on the same clock.
             mono_now = awake_now()
             if not self._manager._conv_registry_rebuilt:
                 # First pass after (re)start: re-seed the conversation TTL
@@ -1791,7 +1793,7 @@ class OrphanStallMonitor(ManagerComponent):
             return
         # Monotonic when the run carries its stamps, like every other reaper age:
         # a host sleep moves the wall clock, not the silence of a run.
-        idle = self._idle_since_activity(info, now, time.monotonic())
+        idle = self._idle_since_activity(info, now, awake_now())
         owed = info._stall_notice_owed
         if info.stalled and idle <= self._manager._stall_idle_secs:
             # Activity was stamped by a path that left the flag set (a closed approval,
@@ -1808,7 +1810,7 @@ class OrphanStallMonitor(ManagerComponent):
                 info,
                 REASON_STALLED,
                 idle_secs=idle,
-                elapsed_secs=active_run_secs(info, time.monotonic()),
+                elapsed_secs=active_run_secs(info, awake_now()),
                 verdict=verdict,
                 verdict_at=verdict_at,
             )
@@ -1924,7 +1926,7 @@ class OrphanStallMonitor(ManagerComponent):
                 info,
                 REASON_STALLED,
                 idle_secs=idle,
-                elapsed_secs=active_run_secs(info, time.monotonic()),
+                elapsed_secs=active_run_secs(info, awake_now()),
                 verdict=verdict,
                 verdict_at=verdict_at,
             )

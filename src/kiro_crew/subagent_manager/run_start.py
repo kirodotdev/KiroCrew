@@ -59,6 +59,7 @@ if TYPE_CHECKING:
         _startup_memory_reserve_gb,
         _subagent_default_effort,
         _subagent_default_model,
+        awake_now,
         logger,
         platform_compat,
         sel,
@@ -575,7 +576,7 @@ def _gate_exit_reset_impl(self: RunEventCoordinator, info: SubagentInfo) -> "Cal
 
     def _on_gate_acquired(queue_wait_ms: float, queue: str = START_QUEUE_SESSION_NEW) -> None:
         now = time.time()
-        mono = time.monotonic()
+        mono = awake_now()
         # The pause is measured on the watchdog's own clock (``time.time()``,
         # from the mark), not on the queue's monotonic wait: the two disagree
         # by however long the host was suspended during the wait, and a laptop
@@ -624,7 +625,7 @@ def _gate_wait_mark_impl(self: RunEventCoordinator, info: SubagentInfo) -> "Call
 
     def _on_gate_queued(queue: str = START_QUEUE_SESSION_NEW) -> None:
         info._gate_wait_started = time.time()
-        info._gate_wait_started_mono = time.monotonic()
+        info._gate_wait_started_mono = awake_now()
 
     return _on_gate_queued
 
@@ -813,7 +814,7 @@ async def _await_late_start_impl(
         # The adopted session is this run's real start: its clock starts here,
         # so the queue waits the abandoned attempt accumulated are not its.
         info._exec_started = now
-        info._exec_started_mono = time.monotonic()
+        info._exec_started_mono = awake_now()
         info._exec_paused_secs = 0.0
         info._exec_pause_started_mono = None
         info._start_queue_wait_ms = 0.0

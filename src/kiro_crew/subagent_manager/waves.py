@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         SubagentDelivery,
         SubagentInfo,
         asyncio,
+        awake_now,
         logger,
         mark_delivered,
         sel,
@@ -262,7 +263,7 @@ class WaveDigestCoordinator(ManagerComponent):
             return
         _bs = self._manager._batch_submitted.setdefault(batch_id, [0, max(0, int(batch_total))])
         _bs[0] += 1
-        self._manager._batch_progress_ts[batch_id] = time.monotonic()
+        self._manager._batch_progress_ts[batch_id] = awake_now()
         try:
             sel().log_tool_invocation(
                 session_key=parent_session_key or "",
@@ -304,8 +305,8 @@ class WaveDigestCoordinator(ManagerComponent):
         A wave is STUCK when ``submitted < expected``, every registered
         member is terminal, nothing of the wave sits in the spawn queue, and
         there has been no submission progress for ``_WAVE_STUCK_SECS``,
-        measured on the monotonic clock: ``now`` is the reaper's
-        ``time.monotonic()`` reading, the clock the ``_batch_progress_ts``
+        measured on ``awake_now``: ``now`` is the reaper's
+        ``awake_now()`` reading, the clock the ``_batch_progress_ts``
         stamps are taken on. The
         count-driven ``batch_members_pending()`` can never close such a wave
         on its own — no future completion event will arrive. Reconciling via
@@ -448,7 +449,7 @@ class WaveDigestCoordinator(ManagerComponent):
         has its stamp cleared, so its timer sweeps nothing. Each pending timer sits
         in ``_digest_hold_timers`` until it fires, so ``cancel_all`` can cancel it.
 
-        The sweep ages the stamp with ``time.monotonic``, but a loop timer may run
+        The sweep ages the stamp with ``awake_now``, but a loop timer may run
         up to one clock tick EARLY (15.6 ms on Windows), and a sweep that finds the
         hold still young forces nothing. So the timer is armed one tick past the
         deadline, and one that still finds the deadline ahead re-arms for the rest,
@@ -468,7 +469,7 @@ class WaveDigestCoordinator(ManagerComponent):
         tick = time.get_clock_info("monotonic").resolution
 
         def _remaining() -> float:
-            return info._digest_held_at + hold - time.monotonic()
+            return info._digest_held_at + hold - awake_now()
 
         def _arm(delay: float) -> None:
             handle: asyncio.TimerHandle
@@ -481,7 +482,7 @@ class WaveDigestCoordinator(ManagerComponent):
                 if remaining > 0:
                     _arm(remaining + tick)
                     return
-                sweep = asyncio.ensure_future(manager._sweep_digest_holds_async(time.monotonic()))
+                sweep = asyncio.ensure_future(manager._sweep_digest_holds_async(awake_now()))
                 self._hold_announce_task(f"hold-deadline-{id(sweep)}", sweep)
 
             handle = loop.call_later(delay, _at_deadline)

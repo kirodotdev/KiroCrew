@@ -408,9 +408,10 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
     if isinstance(_bid, str) and _bid:
         data["batch_id"] = _bid
     if a.stalled:
+        from kiro_crew.platform_compat import awake_now
         from kiro_crew.subagent import idle_since_activity
 
-        data["idle_secs"] = max(0, int(idle_since_activity(a, ts, time.monotonic())))
+        data["idle_secs"] = max(0, int(idle_since_activity(a, ts, awake_now())))
     data["started"] = a.started
     return data
 

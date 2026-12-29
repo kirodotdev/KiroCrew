@@ -346,6 +346,7 @@ async def _reaper_ticks(mgr: SubagentManager, clock: _SteppedClock) -> tuple[Asy
         patch.object(sa, "compact_cost_log"),
         patch.object(sa, "prune_stale_tombstones", MagicMock(return_value=0)),
         patch.object(sa, "time", clock),
+        patch.object(sa, "awake_now", clock.monotonic),
         patch.object(mgr, "_sample_live_costs"),
         patch.object(mgr, "_sweep_stuck_waves_async", new=AsyncMock()),
         patch.object(mgr, "_sweep_digest_holds_async", new=AsyncMock()),

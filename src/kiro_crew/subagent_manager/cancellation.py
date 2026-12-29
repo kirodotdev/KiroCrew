@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _audit_ids,
         _parked_at_spawn_approval,
         asyncio,
+        awake_now,
         clear_tombstone,
         delivery_is_parked,
         logger,
@@ -180,16 +181,15 @@ class CancellationCoordinator(ManagerComponent):
                     from kiro_crew.acp_failover_chain import take_runtime_hop
 
                     await take_runtime_hop(info, self._manager)
-                # Re-acquire a slot through capacity, not blind increment:
-                # the cancelled attempt's finally freed our slot and may have drained a queued
-                # spawn into it. Wait (bounded) for a free slot so recovery
-                # never pushes the pool past max_concurrent. The wait is measured
-                # on the monotonic clock: a wall-clock step forward (an NTP step,
-                # a manual change, a resume from suspend) would otherwise end it
-                # at once and fail the run as "cancelled (recovery failed)".
-                deadline = time.monotonic() + _RECOVERY_SLOT_WAIT_SECS
+                # Re-acquire a slot through capacity, not blind increment: the cancelled
+                # attempt's finally freed our slot and may have drained a queued spawn into it.
+                # Wait (bounded) for a free slot so recovery never pushes the pool past
+                # max_concurrent. The wait is on ``awake_now``: a wall-clock step or a resume
+                # from suspend (``time.monotonic()`` counts a Windows sleep) would otherwise
+                # end it at once and fail the run as "cancelled (recovery failed)".
+                deadline = awake_now() + _RECOVERY_SLOT_WAIT_SECS
                 while self._manager._running_count >= self._manager._max_concurrent:
-                    if time.monotonic() >= deadline or self._manager._shutting_down:
+                    if awake_now() >= deadline or self._manager._shutting_down:
                         raise RuntimeError("no free slot for recovery respawn")
                     await asyncio.sleep(0.25)
                 if info.done or info._reap_started or info.reaped or self._manager._shutting_down:

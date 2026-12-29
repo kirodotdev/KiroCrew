@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _validate_agent,
         _validate_app_agent_ownership,
         asyncio,
+        awake_now,
         cached_session_start_concurrency,
         logger,
         parent_project_dirs,
@@ -232,7 +233,7 @@ def _note_startup_progress(self: SubagentManager, info: SubagentInfo) -> None:
     that preceded the PID is never charged to it.
     """
     info.last_activity = time.time()
-    info._last_activity_mono = time.monotonic()
+    info._last_activity_mono = awake_now()
     try:
         self._drain_queue()
     except Exception:
@@ -256,7 +257,7 @@ def _leave_startup(self: SubagentManager, info: SubagentInfo) -> None:
     if info._first_stream_started is not None:
         return
     info._first_stream_started = time.time()
-    info._first_stream_mono = time.monotonic()
+    info._first_stream_mono = awake_now()
     info._first_stream_generation = info._rss_generation
     if info.turns == 0:
         self._note_startup_progress(info)
@@ -665,7 +666,7 @@ async def _spawn_async_start(
                 else:
                     submitted = self._batch_submitted.setdefault(batch_id, [0, batch_total])
                     submitted[0] += 1
-                    self._batch_progress_ts[batch_id] = time.monotonic()
+                    self._batch_progress_ts[batch_id] = awake_now()
                     if self._batch_owner.setdefault(batch_id, owner) != owner:
                         self._batch_owner[batch_id] = None
             return self._announce_rejection(

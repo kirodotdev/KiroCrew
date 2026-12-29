@@ -49,6 +49,12 @@ def _ago(secs: float) -> float:
 _LONG_AGO = _ago(10_000.0)
 
 
+def _approx(stamp: float):
+    """*stamp* carried from ``awake_now`` to ``time.monotonic()``: the same clock off
+    Windows, read twice, so only the reads' own microseconds apart."""
+    return pytest.approx(stamp, abs=1e-3)
+
+
 def _child(**overrides) -> SimpleNamespace:
     fields = {
         "parent_session_key": "known",
@@ -110,7 +116,7 @@ def test_a_wave_heartbeat_carries_its_quiet_subagents_latest_activity():
         provider,
         {"tool_call_id": "tc-wave", "phase": "poll", "subagent_ids": ["a1", "a2", "x", "d", 3]},
     )
-    assert provider.beats == [("tc-wave", _LONG_AGO + 50.0)]
+    assert provider.beats == [("tc-wave", _approx(_LONG_AGO + 50.0))]
 
 
 @pytest.mark.parametrize(
@@ -200,7 +206,7 @@ def test_a_subagent_quiet_past_its_model_window_reports_its_stale_stamp():
     live_turn._note_tool_heartbeat(
         _state(children), "known", provider, {"tool_call_id": "tc", "subagent_ids": ["a1"]}
     )
-    assert provider.beats == [("tc", moved)]
+    assert provider.beats == [("tc", _approx(moved))]
 
 
 @pytest.mark.asyncio
@@ -229,7 +235,7 @@ async def test_a_wave_heartbeat_loads_no_config_on_the_event_loop(monkeypatch):
 
     assert resp.status == 200
     assert load.call_count == 0
-    assert provider.beats == [("tc-wave", _LONG_AGO)]
+    assert provider.beats == [("tc-wave", _approx(_LONG_AGO))]
 
 
 def test_the_model_window_is_the_session_handles_watchdog_snapshot():
@@ -252,5 +258,21 @@ def test_the_model_window_is_the_session_handles_watchdog_snapshot():
         provider,
         {"tool_call_id": "tc", "subagent_ids": ["a1"]},
     )
-    assert provider.beats == [("tc", moved)]
+    assert provider.beats == [("tc", _approx(moved))]
     assert live_turn._model_think_window(_Provider()) == WatchdogSettings().model_silent_probe_secs
+
+
+def test_a_stamp_on_the_awake_clock_reaches_the_call_as_its_age(monkeypatch):
+    """A run's activity stamp is on ``awake_now``, which a Windows sleep does not move;
+    the call's timer takes a ``time.monotonic()`` stamp, which it does. The age the
+    child was quiet while awake is what crosses, so a sleep is not read as silence."""
+    monkeypatch.setattr(live_turn, "awake_now", lambda: 1_000.0 + 2_000.0)
+    monkeypatch.setattr(
+        live_turn, "time", SimpleNamespace(monotonic=lambda: 1_000.0 + 2_000.0 + 8 * 3600.0)
+    )
+    children = {"a1": _child(_last_activity_mono=1_000.0)}
+    provider = _Provider()
+    live_turn._note_tool_heartbeat(
+        _state(children), "known", provider, {"tool_call_id": "tc", "subagent_ids": ["a1"]}
+    )
+    assert provider.beats == [("tc", 1_000.0 + 8 * 3600.0)]

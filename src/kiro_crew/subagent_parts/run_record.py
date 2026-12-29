@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import InFlightToolTracker, is_unpinned_pick
+from kiro_crew.platform_compat import awake_now
 
 if TYPE_CHECKING:
     import asyncio
@@ -280,12 +281,12 @@ class SubagentInfo:
     # restart mid-wave would silently lose every held completion. The gateway
     # marks held members delivered when the digest fires.
     _digest_held: bool = False
-    # ``time.time()`` when the gateway HELD this member's delivery for the wave
+    # When the gateway HELD this member's delivery for the wave
     # digest; 0.0 once that hold has been flushed (or never held). Separate from
     # ``_digest_held`` on purpose: that flag is the restart-safety contract read
     # by the run loop, and must not be mutated by the hold-deadline sweep. This
     # timestamp is the sweep's only input — see ``_sweep_digest_holds``. It is a
-    # ``time.monotonic()`` reading, compared with the reaper's monotonic ``now``.
+    # ``awake_now()`` reading, compared with the reaper's ``now`` on that clock.
     _digest_held_at: float = 0.0
     # True ONLY for the synthetic record that :meth:`force_digest_flush`
     # announces to release held results whose hold deadline expired. It is NOT a
@@ -662,12 +663,12 @@ class SubagentInfo:
     # The run's registration on the monotonic clock. The reaper measures the run
     # timeout from it, so a wall-clock step cannot reap a healthy run or spare a
     # stuck one; ``started`` stays wall-clock for display and state.json.
-    _started_mono: float = field(default_factory=time.monotonic)
+    _started_mono: float = field(default_factory=awake_now)
     # ``last_activity`` on the monotonic clock, written beside it. The
     # first-prompt-silent watchdog, the stall flag and the snapshot's idle span
     # measure from it (``idle_since_activity``); ``last_activity`` stays
     # wall-clock for state.json and runs without a monotonic start stamp.
-    _last_activity_mono: float = field(default_factory=time.monotonic)
+    _last_activity_mono: float = field(default_factory=awake_now)
     # Wall-clock moment this execution's own session first answered its prompt
     # (``SubagentManager._leave_startup``): the first frame addressed to this
     # session, or a dependency verdict on the prompt. None until then, and reset
