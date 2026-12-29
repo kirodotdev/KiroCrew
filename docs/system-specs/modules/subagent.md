@@ -1580,8 +1580,10 @@ Admission order (`subagent_manager/admission/gate.py::spawn_impl`):
    (a finished continuation's lingering record is not counted). A depth carried in through `_depth` (the queued row's
    params, a retry of a failed run, a continuation's live or `state.json`
    depth) can only raise it, so a run whose parent's record is gone keeps its
-   place. A child past `_MAX_SPAWN_DEPTH` (4) is refused with SEL outcome
-   `rejected_depth_cap`.
+   place. A child past `agent.subagent_max_depth` (default 4, range 1-10, read
+   live at the gate through `run_limits._max_spawn_depth`; `_MAX_SPAWN_DEPTH` is
+   only its fallback when no config watcher runs) is refused with SEL outcome
+   `rejected_depth_cap`, and the refusal text names the key.
 2. For persistent work, **persist** the row in the task store (write-before-ack; see § Durable task
    queue). A store write failure is a refusal with
    `error_code="task_store_unavailable"`; the id is never handed out as accepted.
@@ -2763,12 +2765,25 @@ person's in-session override".
    all, withholds this grant.
 2. If empty and the spawn carried `approval_mode="auto"` → `"auto"`, unless the approval-mode policy denies `trust` (`session_mode_permitted("trust")`)
 3. If empty and YOLO mode active → `"auto"`
-4. If still empty and the cached `KiroCrewConfig.agent.approval_mode` (snapshotted at `SubagentManager` init) is `"auto"` and the approval-mode policy permits `trust` → `"auto"`, but **only when the subagent has no parent session key or its parent session is gone** (`has_session(...) is False`, audited `subagent.config_policy_fallback` with `no_parent` / `parent_gc`). A live parent whose session carries no policy, or a store error, is denied that fallback (`reason=parent_alive_or_store_error`).
+4. If still empty and the cached `KiroCrewConfig.agent.approval_mode` (snapshotted at `SubagentManager` init) is `"auto"` and the approval-mode policy permits `trust` → `"auto"`, but **only when the subagent has no parent session key or its parent session is gone** (`has_session(...) is False`, audited `subagent.config_policy_fallback` with `no_parent` / `parent_gc`). A live parent whose session carries no policy, or a store error, is denied that fallback (`reason=parent_alive_or_store_error`). So is an open dashboard chat with no live session whose own mode asks (`reason=parent_chat_open`), below.
 5. If still empty and `hooks.auto_approve_subagent_tools` is set → `"auto"`
 
 Step 4 ensures parentless and orphaned subagents (e.g. cron jobs) respect the user's
 global approval mode instead of falling through to interactive approval, without
 widening a live parent that chose no policy.
+
+**An open chat with no live session.** A dashboard chat has none after a gateway restart
+and before its first turn, but its slot still holds its approval mode. Step 4 reads it
+through `slot_approval_seed.open_chat_policy`, which answers what the chat's next turn
+would store. Under Normal, Trust reads or Approve for me that is nothing, so the run is
+denied the global mode and its calls ask, as they do under the live session. A
+continuation in an open chat on Trust is denied it too where the open chat that started
+the conversation asks, and its prompts are asked under that chat, as there. A Bot's
+session that has had no turn since the restart takes its Profile's mode first. This only
+withholds: under Trust or YOLO, and for every other parent with no live session (a
+scheduled job, a channel conversation, another sub-agent, a closed or deleted chat), the
+global mode answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided in
+[2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
 
 **Revoked parent trust.** A person revoking the parent's trust (the dashboard
 toggle, the yolo override's expiry clearing an inherited `"auto"`, a channel's
