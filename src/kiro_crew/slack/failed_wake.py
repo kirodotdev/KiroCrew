@@ -51,7 +51,7 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     """
     from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
     from kiro_crew.slack import wake_turns
-    from kiro_crew.slack.handler import EVENT_COMPLETE
+    from kiro_crew.slack.handler import EVENT_COMPLETE, stop_reason_landed
 
     end = None
     counted = False
@@ -68,7 +68,12 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     if end is None:
         return
     session_id = bt.provider_session(provider)[0]
-    if turn._wake_inline or stopped() or not _lost_news(end, session_id):
+    landed = stop_reason_landed(end.stop_reason or "")
+    if (
+        turn._wake_inline
+        or stopped()
+        or not held_job_notices.news_lost(session_id, end.stop_reason, landed=landed)
+    ):
         yield end
         return
     # The prompt's turn is as unattended as the one it goes on from.
@@ -83,16 +88,6 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
             yield event
     finally:
         bt.STORE.note_wake_prompt(session_id, False)
-
-
-def _lost_news(end: Any, session_id: str) -> bool:
-    """Whether the turn that *end* ended failed, or ended well with a notice still owed:
-    a turn KAS starts carries none that an earlier failed turn left."""
-    from kiro_crew.slack.handler import stop_reason_landed
-
-    if end.stop_reason == held_job_notices.STOP_FAILED:
-        return True
-    return stop_reason_landed(end.stop_reason or "") and held_job_notices.has_owed(session_id)
 
 
 async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> AsyncIterator[Any]:
