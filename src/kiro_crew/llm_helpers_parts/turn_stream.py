@@ -1191,13 +1191,14 @@ async def stream_and_collect_json(
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
     parse: Callable[[str], dict | None] | None = None,
+    retry_transient: bool = True,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
     Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
     when the caller reads the reply itself.
-    Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
+    Returns parsed dict or None on failure. *on_event*, *spec_hooks* and
+    *retry_transient* are handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
     cap raises ``unfinished_turn_error``: a complete record nested in the cut
     object would otherwise parse as the answer.
     """
@@ -1213,6 +1214,7 @@ async def stream_and_collect_json(
         on_event=on_event,
         spec_hooks=spec_hooks,
         on_complete=ended.append,
+        retry_transient=retry_transient,
     )
     cut = unfinished_turn_error(ended[-1], text, limits_fail=True) if ended else None
     if cut is not None:
