@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         deny_app_slot_access,
         effective_session_key,
         holds_conversation,
+        is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
         is_turn_interrupted,
@@ -617,6 +618,8 @@ def session_start_failure_streak(messages: list[dict]) -> int:
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
             break
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("user", "assistant") and m.get("content") and not is_system_notice(role, meta):
             break
     return streak
@@ -643,9 +646,16 @@ def unsent_resend(
         return None
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
-    # skill load, a wire-only marker) is passed over on the way back.
+    # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-    anchor = next((m for m in reversed(messages) if m.get("role") in anchor_roles), None)
+    anchor = next(
+        (
+            m
+            for m in reversed(messages)
+            if m.get("role") in anchor_roles and not is_gateway_subagent_card(m)
+        ),
+        None,
+    )
     if anchor is not error_row:
         return None
     return text, dict(meta)

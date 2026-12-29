@@ -44,6 +44,7 @@ from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.system_notices import (
     SESSION_RELOAD_KIND,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
 )
 
@@ -158,7 +159,8 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
 
     Walks back to the newest ``error`` row, which counts only when it is a
     usage-limit row; a user or assistant row with content first
-    means the chat moved on. A system notice is not a turn and is walked past,
+    means the chat moved on. A system notice or a sub-agent card the gateway wrote
+    (``is_gateway_subagent_card``) is not a turn and is walked past,
     except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
     a person's own change to the chat and still ends the wait.
     """
@@ -169,6 +171,8 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
         if role == "error":
             return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
+            continue
+        if is_gateway_subagent_card(m):
             continue
         if role in ("user", "assistant") and m.get("content"):
             return None

@@ -56,7 +56,7 @@ import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './Subage
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { isGatewaySubagentCard, isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
@@ -508,8 +508,9 @@ function isFileChangesRow(row: ChatMessage): boolean {
 function followsUpError(messages: readonly ChatMessage[], idx: number, j: number): boolean {
   const row = messages[j]
   if (isFileChangesRow(row)) {
-    return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m))
+    return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m) && !isGatewaySubagentCard(m))
   }
+  if (isGatewaySubagentCard(row)) return false
   return row.role === 'assistant' || opensTurn(row)
 }
 

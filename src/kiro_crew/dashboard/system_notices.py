@@ -230,6 +230,19 @@ def is_subagent_completion_row(content: object, meta: object) -> bool:
     )
 
 
+def is_gateway_subagent_card(m: dict) -> bool:
+    """True for a sub-agent card the gateway wrote under the assistant role.
+
+    A run a restart cut, or a report that could not be delivered, leaves one. It is
+    no reply and opens no turn, so a scan for how the chat's newest turn ended reads
+    past it. The drained completion (role ``subagent``) opens a turn and is not one.
+    Twin of ``isGatewaySubagentCard`` (``subagentCompletion.ts``).
+    """
+    return m.get("role") == "assistant" and is_subagent_completion_row(
+        m.get("content"), m.get("meta")
+    )
+
+
 #: Roles whose text is something a person or the agent SAID to the other.
 SPEECH_ROLES: frozenset[str] = frozenset({"user", "assistant"})
 
@@ -314,8 +327,10 @@ def is_turn_row(m: dict) -> bool:
     """True for a row a turn writes as it runs, not a notice or status row."""
     role = m.get("role")
     meta = m.get("meta")
-    return role in TURN_ROW_ROLES and not is_system_notice(
-        role, meta if isinstance(meta, dict) else {}
+    return (
+        role in TURN_ROW_ROLES
+        and not is_system_notice(role, meta if isinstance(meta, dict) else {})
+        and not is_gateway_subagent_card(m)
     )
 
 

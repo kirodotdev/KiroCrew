@@ -3,6 +3,7 @@ import type { ChatMessage } from '../../types'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
@@ -1092,11 +1093,13 @@ type Outcome = 'answered' | 'failed' | 'pending'
  *   without settling: a message typed during the backoff is written at send
  *   time while the re-queued replay still runs, so it proves neither outcome.
  *
- * Other roles (tool, notice…) are transparent.
+ * Other roles (tool, notice…) are transparent, and so is a sub-agent card the
+ * gateway wrote (`isGatewaySubagentCard`), which is no reply.
  */
 function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome {
   for (let j = index + 1; j < messages.length; j++) {
     const row = messages[j]
+    if (isGatewaySubagentCard(row)) continue
     const r = row.role
     if (r === 'assistant' || r === 'streaming') return 'answered'
     if (r === 'user') return 'pending'
@@ -1138,6 +1141,7 @@ function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: n
   for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
     const row = messages[j]
     if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (isGatewaySubagentCard(row)) continue
     if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
   }
   return false
