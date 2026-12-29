@@ -12,6 +12,20 @@ if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
 
     _wait_light()
 
+# The Windows desktop build keeps most of this package in an archive beside this file
+# (kiro_crew.packed_modules). Its .pth file has told the interpreter so already; one that
+# only has this folder on its path hears it here, before the next import. The wait above
+# needs one module, which stays a file.
+if os.path.isfile(os.path.join(os.path.dirname(__file__ or ""), "_packed_modules.idx")):
+    import sys as _sys
+
+    # One module under both names: what the .pth file installed is what this package asks.
+    if "_kirocrew_packed" in _sys.modules:
+        _sys.modules["kiro_crew.packed_modules"] = _sys.modules["_kirocrew_packed"]
+    from kiro_crew import packed_modules as _packed_modules
+
+    _packed_modules.install(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 # A stdio MCP server its gateway lists for answers its first two requests here on
 # Linux, before the platform facade loads (kiro_crew.mcp_relay_first). Only
 # a process whose environment carries a session token looks further.

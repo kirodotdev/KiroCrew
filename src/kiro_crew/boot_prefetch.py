@@ -115,8 +115,18 @@ def start() -> None:
 def read_all() -> None:
     """Read this install's list and return once it is read. The Windows installer runs
     this in an update it has unpacked beside the running app, so that the antivirus is
-    done with the files before the first start (``website/electron/build/installer-switch.nsh``)."""
+    done with the files before the first start (``website/electron/build/installer-switch.nsh``).
+    An archive of modules is opened alone: that is when it is scanned, and a start reads
+    little of it."""
+    from kiro_crew import packed_modules
+
     _read(iter(_listed()))
+    for archive in packed_modules.archive_paths(_PACKAGE_PARENT):
+        try:
+            with open(archive, "rb", buffering=0) as stream:
+                stream.read(1)
+        except OSError:
+            pass
 
 
 def _process_libraries() -> list[str]:

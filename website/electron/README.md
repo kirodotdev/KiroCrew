@@ -462,7 +462,12 @@ Notes:
   beside the old version, end its programs, rename the two. An app that a person
   opened while an update unpacks is not ended: the next quit renames. `scripts/payload-files.js`
   writes the number of packed files, which the installer compares with what it
-  unpacked, because its unpacker reports no error on a full disk.
+  unpacked, because its unpacker reports no error on a full disk. Below the number it
+  names the archives of the Python modules and of botocore's service descriptions, their
+  indexes and what reads them, none of which may be missing. A build that lacks one stops.
+- Most Python modules of the Windows backend lie in two archives, and so do botocore's
+  service descriptions: every single file costs an install and an update time
+  ([desktop-app](../../docs/build/desktop-app.md)).
 - The Windows backend ships hash-based (unchecked)
   bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.

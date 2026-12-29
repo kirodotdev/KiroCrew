@@ -61,7 +61,8 @@ Var KiroReopen    ; 1: the app starts at the end. A restart was asked for, or th
 
 !macro KiroProgramFunctions UN
 ; Count the programs that run from a folder, this program not included. Push the
-; folder and 0 (count) or 1 (end them too), Pop the count.
+; folder and what else to do with them, Pop the count. 0: nothing. 1: end them.
+; 0x400: let them finish soon (KiroHurry), those too that have ended and are still there.
 Function ${UN}KiroPrograms
   Exch $R1
   Exch
@@ -105,7 +106,7 @@ Function ${UN}KiroPrograms
     System::Call '*$R4(i, i, i.R6)'
     ; The program that this handle names is looked at and ended. Its number alone would
     ; not do: once it has ended, Windows can give that to another one.
-    IntOp $1 $R1 | 0x1000 ; $R1 = 1 is the right to end it
+    IntOp $1 $R1 | 0x1000 ; $R1 is also the right that it takes
     System::Call 'kernel32::OpenProcess(i r1, i 0, i R6)p.R7'
     ${If} $R7 = 0
       System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R6)p.R7'
@@ -113,12 +114,6 @@ Function ${UN}KiroPrograms
     ${If} $R7 <> 0
       StrCpy $0 ""
       System::Call 'kernel32::QueryFullProcessImageNameW(p R7, i 0, w.r0, *i ${NSIS_MAX_STRLEN})'
-      System::Call 'kernel32::GetProcessTimes(p R7, *l .r2, *l .r1, *l .r1, *l .r1)'
-      ; One that has been ended can stay on the list for seconds. 259: it still runs.
-      System::Call 'kernel32::GetExitCodeProcess(p R7, *i .r1)'
-      ${If} $1 <> 259
-        StrCpy $0 ""
-      ${EndIf}
       StrLen $1 "$R0\"
       StrCpy $1 "$0\" $1
       ${If} $1 != "$R0\"
@@ -128,19 +123,30 @@ Function ${UN}KiroPrograms
       ${If} $R6 <> $R8
         ${If} $1 == "$R0\"
         ${OrIf} $1 == "$R3\"
-          IntOp $R9 $R9 + 1
           !ifndef BUILD_UNINSTALLER
-            System::Int64Op $2 > $KiroStarted
-            Pop $2
-            ${If} $2 = 1
-              ${If} $0 == "$R0\${APP_EXECUTABLE_FILENAME}"
-              ${OrIf} $0 == "$R3\${APP_EXECUTABLE_FILENAME}"
-                StrCpy $KiroOpened 1
-              ${EndIf}
+            ${If} $R1 = 0x400
+              Push $R7
+              Call KiroHurry
             ${EndIf}
           !endif
-          ${If} $R1 = 1
-            System::Call 'kernel32::TerminateProcess(p R7, i 1)'
+          ; One that has been ended can stay on the list for seconds. 259: it still runs.
+          System::Call 'kernel32::GetExitCodeProcess(p R7, *i .r1)'
+          ${If} $1 = 259
+            IntOp $R9 $R9 + 1
+            !ifndef BUILD_UNINSTALLER
+              System::Call 'kernel32::GetProcessTimes(p R7, *l .r2, *l .r1, *l .r1, *l .r1)'
+              System::Int64Op $2 > $KiroStarted
+              Pop $2
+              ${If} $2 = 1
+                ${If} $0 == "$R0\${APP_EXECUTABLE_FILENAME}"
+                ${OrIf} $0 == "$R3\${APP_EXECUTABLE_FILENAME}"
+                  StrCpy $KiroOpened 1
+                ${EndIf}
+              ${EndIf}
+            !endif
+            ${If} $R1 = 1
+              System::Call 'kernel32::TerminateProcess(p R7, i 1)'
+            ${EndIf}
           ${EndIf}
         ${EndIf}
       ${EndIf}
@@ -175,18 +181,22 @@ Function ${UN}KiroPrograms
 FunctionEnd
 
 ; Push how many looks, 150 ms apart, to give what runs from $INSTDIR to end by
-; itself; what is left then is ended. Pop how many that were. Outside an update,
-; wait up to 7 s for them to be gone and pop how many still are not: an update goes
-; on at once, because a program that runs does not block the renames.
+; itself; what is left then is ended. Looks and no clock: with many programs on the
+; computer a look takes longer, and so does the end of a program that still saves.
+; Pop how many that were. Outside an update, wait up to 7 s for them to be gone and
+; pop how many still are not: an update goes on at once, because a program that runs
+; does not block the renames.
 Function ${UN}KiroEndPrograms
   Exch $R0
   Push $R1
   ${Do}
     Push $INSTDIR
-    ${If} $R0 > 0
-      Push 0
-    ${Else}
+    ${If} $R0 <= 0
       Push 1
+    ${ElseIf} $R0 = 17 ; half a second was not enough
+      Push 0x400
+    ${Else}
+      Push 0
     ${EndIf}
     Call ${UN}KiroPrograms
     Pop $R1
@@ -353,6 +363,37 @@ Function KiroNoteStart
   Pop $0
 FunctionEnd
 
+; Let a program of the app finish soon on a computer whose processors are all busy. One
+; that has ended keeps its files open until each of its threads has run once more. Some of
+; the app's have the lowest priority, and behind other programs' work each of them waits
+; about 4 s for its turn: together longer than KiroSwitch tries. Push the program's handle,
+; opened with 0x400. A list of all threads of the computer would do as well, but with ten
+; thousand of them it takes seconds to go through.
+Function KiroHurry
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $1 0
+  ${Do}
+    ; The thread that follows $1. No error (0) until there is none.
+    System::Call 'ntdll::NtGetNextThread(p r0, p r1, i 0x60, i 0, i 0, *p .r2)i.r3'
+    System::Call 'kernel32::CloseHandle(p r1)'
+    ${If} $3 <> 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::GetThreadPriority(p r2)i.r3'
+    ${If} $3 < 0
+      System::Call 'kernel32::SetThreadPriority(p r2, i 2)' ; just above a program at work
+    ${EndIf}
+    StrCpy $1 $2
+  ${Loop}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Delete a folder of ours. Its programs go first: one that still runs cannot be
 ; deleted, and then the rest of what it runs from stays as well. Of a folder link, also
 ; of one on the way to a program, only the link goes, and nothing of what it leads to.
@@ -446,9 +487,14 @@ Function KiroCount
 FunctionEnd
 
 ; Set $KiroFiles to the number of files of the version unpacked in a folder, 0 when one is
-; missing that the app or its gateway starts with.
+; missing that the app or its gateway starts with, or that its payload-files.txt names below
+; the number. Asked again at each count: a virus scanner can take a file at any time, and
+; from the count that KiroNote notes it would be missing too. A file without names, or none,
+; changes nothing.
 Function KiroCountVersion
   Exch $0
+  Push $1
+  Push $2
   StrCpy $KiroFiles 0
   ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
   ${AndIf} ${FileExists} "$0\resources\app.asar"
@@ -456,10 +502,28 @@ Function KiroCountVersion
   ${AndIf} ${FileExists} "$0\${KIRO_LAUNCHER}"
     Push "$0"
     Call KiroCount
+    ClearErrors
+    FileOpen $1 "$0\resources\payload-files.txt" r
+    FileRead $1 $2 ; the number
+    ${Do}
+      FileRead $1 $2
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $2 $2 -1 ; the end of the line
+      ${IfNot} ${FileExists} "$0\$2"
+        Push "missing: $2"
+        Call KiroSay
+        StrCpy $KiroFiles 0
+      ${EndIf}
+    ${Loop}
+    FileClose $1
   ${Else}
     Push "a program is missing in $0"
     Call KiroSay
   ${EndIf}
+  Pop $2
+  Pop $1
   Pop $0
 FunctionEnd
 
@@ -539,12 +603,14 @@ Function KiroUnpack
       File "/oname=$2\${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
       SetOutPath "$TEMP"
       ; Count what arrived. payload-files.js wrote the number of packed files; one in
-      ; a thousand may be missing (a virus scanner took it), but no program.
+      ; a thousand may be missing (a virus scanner took it), but none that KiroCountVersion
+      ; asks for.
       Push "$2"
       Call KiroCountVersion
       ClearErrors
       FileOpen $0 "$2\resources\payload-files.txt" r
       FileRead $0 $1
+      StrCpy $1 $1 -1 ; the end of the line
       FileClose $0
       IntOp $0 $1 / 1000
       IntOp $0 $1 - $0
@@ -805,18 +871,23 @@ FunctionEnd
 ; The install goes to $KiroOld and $KiroNew becomes the install. When anything is
 ; in the way, everything goes back at once and the next try comes 500 ms later,
 ; so the old version is whole while this waits. The error flag says that 10 s of
-; tries were not enough; $KiroWhy then names the file.
+; tries were not enough; $KiroWhy then names the file. The clock ends the tries, not their
+; number: one takes longer the more programs the computer runs (KiroPrograms).
 Function KiroSwitch
   Push $0
   Push $1
+  Push $2
   Call KiroFreshFolder
   Pop $KiroOld
   StrCpy $KiroInside 0
   StrCpy $KiroWhy "$INSTDIR"
-  ${For} $0 1 20
+  StrCpy $0 0
+  System::Call 'kernel32::GetTickCount()i.r2'
+  ${Do}
     ${If} $KiroOld == ""
-      ${ExitFor}
+      ${ExitDo}
     ${EndIf}
+    IntOp $0 $0 + 1
     ${If} $0 = 3
       StrCpy $KiroInside 1
     ${EndIf}
@@ -841,6 +912,10 @@ Function KiroSwitch
     ${If} $KiroBlocked == ""
       !insertmacro KiroMoveBack "$KiroOld" "$INSTDIR"
     ${EndIf}
+    Push $INSTDIR
+    Push 0x400 ; a program of the app that has ended can still hold the file
+    Call KiroPrograms
+    Pop $1
     ${If} $KiroBlocked != ""
       ; Not even the way back is free, so both versions are spread over two folders.
       ; $KiroWhy = $KiroBlocked tells KiroNotInstalled.
@@ -853,13 +928,19 @@ Function KiroSwitch
       Push "$KiroNew"
       Call KiroRemove
       StrCpy $KiroNew ""
-      ${ExitFor}
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::GetTickCount()i.r1'
+    IntOp $1 $1 - $2
+    ${If} $1 >= 10000
+      ${ExitDo}
     ${EndIf}
     Sleep 500
-  ${Next}
+  ${Loop}
   RMDir "$KiroOld"
   SetErrors
   switched:
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd

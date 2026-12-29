@@ -656,22 +656,21 @@ describe("first-download installer design contract", () => {
     const backendResource = pkg.build.extraResources.find(
       resource => resource.from === "backend-dist"
     );
-    const buildScript = fs.readFileSync(
-      path.join(REPO_ROOT, "packaging", "build-desktop.sh"),
+    // One function finishes the tree, for the release build and for the pull request's job.
+    const steps = fs.readFileSync(
+      path.join(REPO_ROOT, "packaging", "desktop-bytecode.sh"),
       "utf8"
     );
+    const buildScript = steps.slice(steps.indexOf("finish_windows_backend() {"));
     assert.deepEqual(backendResource.filter, ["**/*"]);
     assert.match(buildScript, /rm -rf[\s\S]*?include libs tcl/);
     assert.match(buildScript, /llama_cpp_libs\/linux_aarch64/);
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+      /include libs tcl[\s\S]*?precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
-    assert.match(
-      buildWorkflow,
-      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
-    );
+    assert.match(buildWorkflow, /^\s*finish_windows_backend "\$out"\r?$/m);
   });
 
   it("bundles the voice runtime, downloads models on demand, and gates supported targets", () => {

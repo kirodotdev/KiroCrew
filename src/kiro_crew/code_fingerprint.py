@@ -23,9 +23,9 @@ The fingerprint is derived from the package tree itself, in this order:
    second -- the exact miss this module exists to prevent, in the exact
    setting (an editable install being hacked on) where it matters most.
 2. **Source mtimes.** Otherwise the newest ``st_mtime_ns`` over every ``*.py``
-   under the package, mixed with the package version (``kiro_crew.__version__``).
-   A wheel install is immutable until it is replaced, and replacing it moves the
-   mtimes.
+   under the package, and over the index of a desktop build's archive of them,
+   mixed with the package version (``kiro_crew.__version__``). A wheel install is
+   immutable until it is replaced, and replacing it moves the mtimes.
 
 The value is opaque; the only contract is *equal iff the same code*, plus
 :func:`same_scheme`, which says whether two values came from the same rule. It is
@@ -176,7 +176,9 @@ def _mtime_fingerprint(root: Path) -> str:
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [d for d in dirnames if d != "__pycache__"]
         for name in filenames:
-            if not name.endswith(".py"):
+            # A desktop build keeps most sources in an archive (packed_modules), and its
+            # index is as new as the newest of them.
+            if not name.endswith((".py", "_packed_modules.idx")):
                 continue
             walked += 1
             if walked > _MAX_FILES_WALKED:

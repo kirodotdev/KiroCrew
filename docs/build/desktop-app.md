@@ -813,6 +813,43 @@ same way). Key details:
   The build fails if a traced module lacks a valid cache, if the standard
   library or `kiro_crew` is not covered, or if an interpreter started without
   that variable would still write.
+- **Windows: packed.** A Windows install creates, scans and later deletes every file of the
+  app, so the number of files is most of what an install or an update costs. Four steps take
+  it from about 22,200 to about 8,000. They and the ones around them are
+  `finish_windows_backend` (`packaging/desktop-bytecode.sh`), which `build.yml`'s
+  `build-windows-installer` runs on its own tree too, so a pull request that touches them
+  installs and starts what a release would ship:
+  - `packaging/pack_python_modules.py` puts most modules into two archives,
+    `site-packages/_kirocrew_packed.zip` and `kiro_crew/_packed_modules.zip`, each with an
+    index (`.idx`) beside it, and `kiro_crew/packed_modules.py` imports from them
+    ([slack-gateway: Packed modules](../system-specs/modules/slack-gateway.md#packed-modules)).
+    The archives are plain zips with every source uncompressed, and the bytecode of the
+    traced closure beside it. A module stays a file when something could want it as one: it
+    uses `__file__`, a string names its file, code asks for its `__file__`, it lies in a
+    folder that is listed (`KEPT_FOLDERS`, each with its reason), or its package is one that
+    another interpreter runs. The last is `pip` as a whole: `pip --python <another>` starts
+    pip's own files with that interpreter, which knows nothing of the archives. `--list`
+    changes nothing and prints the decision for every module. A tree is packed once: on a
+    packed one this step and the next one stop with an error and leave the archives as they are.
+  - `packaging/pack_botocore_data.py` puts botocore's service descriptions into
+    `botocore/data.zip`. Every AWS service stays available: the build fails unless the packed
+    botocore gives the same answer for every one of them. Each look asks which archive lies
+    there now, because a managed install may lead the folder's name to another version while
+    the gateway runs, also to one that has the files.
+  - `prune_unread_package_files` (`packaging/desktop-bytecode.sh`) deletes headers, import
+    libraries and type stubs of installed packages, and pywin32's samples.
+  - The page's `.br` and `.gz` twins are left out, as on macOS and Linux, except the `.br`
+    of the 14 files its document names (`drop_precompressed_dist`): Defender reads a plain
+    script at its first open, which made the first start after an install 0.5 s slower.
+  Everything after the packing runs the packed tree: the boot image's traced gateway start
+  and the voice check. **To change a module of a finished tree, put a file at its place**: a
+  real file wins over the archive. A packager that lays files over the tree needs nothing
+  else than the boot image step below, which holds for files as before. **A module cannot be
+  taken out of a finished tree that way.** Without a file at its place the packed one
+  answers, so a package that `pip uninstall` removed can still be imported in part, and so
+  can a module that a newer version of a package laid over the tree no longer has. Take
+  modules out before `finish_windows_backend`; nothing in the app uninstalls from its own
+  tree.
 - **Boot image.** Every platform then gets one more file,
   `kiro_crew/__pycache__/gateway-boot.cpython-312.image`, with the modules a gateway
   start loads ([slack-gateway: Boot image](../system-specs/modules/slack-gateway.md#boot-image)).
