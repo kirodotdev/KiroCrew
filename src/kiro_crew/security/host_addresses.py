@@ -146,7 +146,9 @@ def _resolver_search_domains() -> "set[str]":
     """
     try:
         if sys.platform == "darwin":
-            scutil = ["/usr/sbin/scutil", "--dns"]  # absolute: never a PATH lookup
+            from kiro_crew.http_proxy import _SCUTIL  # by absolute path, never a PATH lookup
+
+            scutil = [_SCUTIL, "--dns"]
             out = subprocess.run(
                 scutil, capture_output=True, text=True, encoding="utf-8", timeout=5
             ).stdout

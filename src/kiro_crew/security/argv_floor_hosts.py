@@ -710,8 +710,13 @@ _OWN_HOST_NAMES_CACHE: "frozenset[str] | None" = None
 _OWN_HOST_RESOLVE_DONE = False
 
 
-# Set once an own-name pass has run ``getfqdn`` and published, complete or not.
+# Set once an own-name pass has published a dotted ``getfqdn`` answer, complete or
+# not, or a complete pass; a bare answer (an offline start) keeps it False.
 _OWN_FQDN_PASS_ENDED = False
+
+
+# The last ``getfqdn`` answer an own-name pass read ("" when it raised).
+_OWN_FQDN_READ = ""
 
 
 _OWN_HOST_RESOLVE_LOCK = threading.Lock()
@@ -1049,6 +1054,7 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     unchanged by *complete*; a caller publishes the partial set but withholds the
     resolved-once latch when it is False.
     """
+    global _OWN_FQDN_READ
     seed = _own_host_seed()
     names: set[str] = set(seed)
     complete = True
@@ -1085,6 +1091,7 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
             names.add(fqdn)
     except Exception:  # pragma: no cover - fqdn lookup is best-effort
         complete = False
+    _OWN_FQDN_READ = fqdn
     guesses = candidates - seed - {fqdn}
     for name in sorted(names):
         # An address literal is not looked up: getaddrinfo would only parse it
@@ -1148,9 +1155,10 @@ def _resolve_own_host_names_into_cache() -> None:
             with _OWN_HOST_RESOLVE_LOCK:
                 existing = _OWN_HOST_NAMES_CACHE or frozenset()
                 _OWN_HOST_NAMES_CACHE = existing | resolved
-        # After the names: a pass that ran getfqdn has published the canonical
-        # name, complete or not (``_own_fqdn_pending``).
-        _OWN_FQDN_PASS_ENDED = True
+        # After the names: a dotted getfqdn answer is the canonical name, now
+        # published, complete or not (``_own_fqdn_pending``).
+        if complete or "." in _OWN_FQDN_READ:
+            _OWN_FQDN_PASS_ENDED = True
         if complete:
             _OWN_HOST_RESOLVE_DONE = True
             _OWN_HOST_RESOLVE_STAMP = time.monotonic()

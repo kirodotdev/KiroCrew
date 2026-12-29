@@ -752,24 +752,29 @@ class TestSandboxEscapeSshSelfOwnHost:
         monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_SETTLED", _PassEndsInTheWait())
         assert (_denied_by("git push origin v1.2.3:v1.2.3"), len(waits)) == (None, 1)
 
-    def test_an_incomplete_pass_still_ends_the_pending_window(self, monkeypatch):
-        # A pass whose address lookups fail is retried, but it has published the
-        # canonical name, so the git and tar pending window closes.
+    @pytest.mark.parametrize(("fqdn", "ended"), [("mbp.lan", True), ("mbp", False)])
+    def test_an_incomplete_pass_ends_the_pending_window_on_a_dotted_fqdn(
+        self, monkeypatch, fqdn, ended
+    ):
+        # A pass whose address lookups fail is retried.  When getfqdn gave a
+        # dotted name it has published the canonical name, so the git and tar
+        # pending window closes; a bare answer (an offline start) keeps it open.
         monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_DONE", False)
         monkeypatch.setattr(_argv_floor_hosts, "_OWN_FQDN_PASS_ENDED", False)
+        monkeypatch.setattr(_argv_floor_hosts, "_OWN_FQDN_READ", fqdn)
         monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_IN_FLIGHT", True)
         monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_NAMES_CACHE", frozenset())
         monkeypatch.setattr(_argv_floor_hosts, "_warm_hosts_file_cache", lambda own=None: None)
         monkeypatch.setattr(
             _argv_floor_hosts,
             "_resolve_own_host_names",
-            lambda: (frozenset({"mbp.lan"}), False),
+            lambda: (frozenset({fqdn}), False),
         )
         _argv_floor_hosts._resolve_own_host_names_into_cache()
         assert (
             _argv_floor_hosts._OWN_FQDN_PASS_ENDED,
             _argv_floor_hosts._OWN_HOST_RESOLVE_DONE,
-        ) == (True, False)
+        ) == (ended, False)
 
     def test_a_pass_ending_between_the_reads_is_read_as_ended(self, monkeypatch):
         # The latch is read before the own set: a pass that publishes the
