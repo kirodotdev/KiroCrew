@@ -1403,8 +1403,26 @@ take the hold in `cli.main` after argument parsing.
   the arm once the armed version runs, or turns the helper's failure into
   `pending_apply_error`; a `started` record whose helper pid is gone, and whose installer
   pid (if any) is gone too, is that failure (`ended_helper_error`: the helper ended without
-  a result; while its installer runs the start hands off again), and `kirocrew status` with no
+  a result), and `kirocrew status` with no
   gateway answering prints it for the armed version above `kirocrew gateway`.
+  **A start made while the helper or its installer still runs** does not serve from the
+  install (`platform/desktop_start_after_install.py`): the installer ends every program in
+  it, and after `kirocrew stop` or `kirocrew update` no helper would start the gateway
+  again. So `gateway_entry.start` looks for the helper's record before it loads anything;
+  `hand_off` writes that record itself right after the spawn. When a process it names
+  still runs and is no younger than the record (a process whose age this account cannot
+  read is not the helper), the start leaves a detached PowerShell script that waits for
+  those processes and then runs this start's own command line. A helper that leaves its
+  installer running names it (`installer`) in the final record too, and the script starts
+  no gateway while that one runs. The start writes the script's pid as `helper_pid` in `update_applying.json`, says on stdout that
+  the gateway starts by itself after the update, and exits 0. A later start during the
+  same install finds that script, or a helper that restarts the gateway, and leaves no
+  second one. When the script cannot be started, the start goes on as if no install ran.
+  A start with `--json-ready` or `--test-mode` prints on stderr to start again in a minute
+  and exits 1: the script writes the gateway's output to a file, and the ready line holds
+  a sign-in token.
+  Another Kiro Crew on the same data home (`headless_desktop_install` is false) does not
+  wait.
   `kirocrew update` there repeats the helper's last failure
   unless it names a version this install runs or has passed, no arm for it is left,
   and it is not the 900 s timeout (a start the desktop app hosts on that version
@@ -1907,6 +1925,23 @@ Measured from spawn to `KIROCREW_READY` with an empty home, without and with the
 | macOS, desktop backend tree | 10.0 s | 4.5 s |
 
 The gateway's memory is the same. The desktop trees gain more: Windows ships no bytecode for about 2,000 of the modules, and macOS reads and hashes each source beside its bytecode.
+
+### Packed modules
+
+The Windows desktop build keeps about 7,900 of the 9,300 modules below `site-packages` in two archives (`packaging/pack_python_modules.py`, [desktop-app](../../build/desktop-app.md)); every other install has files only, and nothing below runs there. `kiro_crew/packed_modules.py` imports from them through a hook on `sys.path_hooks`, so the path finder still decides, folder by folder:
+
+- **Who gets it.** Every interpreter that has the bundle's `site-packages` as its own, through `00-kirocrew-packed-modules.pth`. That file imports `_kirocrew_packed`, a copy of the module, because it runs before this package may be imported. `kiro_crew/__init__` makes that copy `kiro_crew.packed_modules`, and tells an interpreter that only has the folder on its path (`PYTHONPATH`) itself. A child started with `-S` imports the standard library alone, which is not packed.
+- **Who does not.** An interpreter of another environment that is handed a path into the tree: it runs no `.pth` file of the bundle and may never import this package. It gets files, so whatever is handed over that way stays one. Of this package those are single programs (the browser worker, the local model servers, the Strands gate, the remote session worker and the cloud host scripts), which the build's rules keep by their names or folders. Of the installed packages it is `pip`, whole: `pip --python <another>`, with which Settings installs the browser, starts pip's own runner file there. The build finds such a package by a program in it that no import could name and that loads the package from its own place.
+- **One folder under two names.** The app's folder can be a link while a `PYTHONPATH` names what it leads to. The finder serves each entry of `sys.path` that holds the archives under its own name.
+- **A module is what it was.** `__file__`, `__path__` and the file names of tracebacks name the place the build took it from; `inspect`, `pkgutil`, `importlib.resources`, `importlib.metadata` and the `pkg_resources` of an older setuptools answer as before (the finder has `FileFinder` in its `__mro__`, by which the last one knows it). One answer is shorter: the `files` of a distribution leave out its packed modules, because `importlib.metadata` lists only files that are on the disk. `linecache` is taught to read a packed module's lines by file name (`teach_linecache`), because it asks the loader of the module a function claims to belong to, and a facade's functions claim another. The interpreter opens the file for the traceback of an error nobody caught, so `sys.excepthook` prints that one through `traceback`. An error nobody caught in a thread, which `threading` prints, names file, line and function without the line's text.
+- **A real file wins.** The folder's own files are looked at first, so a package installed over the app, or a managed install's own files, replace a module by being there. Deleting them brings the packed module back: a module cannot be removed from a packed tree ([desktop-app](../../build/desktop-app.md)).
+- **Bytecode.** The archive holds it for the closure `precompile_windows.py` traced. Python compiles any other module at its first import and caches it in that place's `__pycache__`, compared by the CRC of the source.
+- **Nothing stays open.** Each read opens and closes the archive: Windows renames no folder with an open file in it, and an update renames this one. The index is read once per process, on the first import from its folder. An archive that is gone or not as long as its index says is none, and a read that fails is an `ImportError` that names the archive, for each module anew: "no such module" would pass for an optional package that is not installed.
+- **The folder's name can lead to another version.** A managed install keeps one folder per version and may lead the name a running gateway knows its folder by to a newer one. A module that is a file comes from there at its next import, so a packed one does too: a read that meets another archive (its size or time differ) opens that one and its index, once, and the process goes on with them; where the newer version has the module as a file, it reads the file. One case is later than with files: a module that was a file in the older version and is packed in the newer one is found once any packed module has been read.
+- **Trust.** The package's archive lies inside the package folder, which every sandbox mode seals read-only; the other lies in `site-packages`, as writable as the files it replaces were.
+- **The boot image** is made after the packing, reads the sources through `packed_modules.source`, and falls back to the archive where it would to a file.
+
+A new place that opens one of the package's own modules by path is found by the build's rules when it spells the file name, uses `__file__` or lists a folder in `KEPT_FOLDERS`. One that lists another folder has to be added there: `test_pack_python_modules.py` names every module that goes through `.py` files itself.
 
 ### Cyclic GC
 

@@ -69,6 +69,15 @@ describe('McpUnreadableFilesNotice', () => {
     await waitFor(() => expect(screen.queryByTestId('mcp-unreadable-file')).toBeNull(), WAIT)
   })
 
+  it('says why no chat gets a change while the gateway cannot write the agent config', async () => {
+    mockApi.mcpUnreadableFiles.mockResolvedValue({ files: [], agent_config_blocked: 'this account cannot open a file. Run `chown` in a terminal, then restart Kiro Crew.' })
+    mountTab()
+
+    const line = await screen.findByTestId('mcp-agent-config-blocked', undefined, WAIT)
+    expect(line).toHaveTextContent('New chats do not get the MCP servers you change here, because this account cannot open a file. Run `chown` in a terminal, then restart Kiro Crew.')
+    expect(screen.queryByTestId('mcp-unreadable-file')).toBeNull()
+  })
+
   it('says the check failed when the read fails', async () => {
     mockApi.mcpUnreadableFiles.mockRejectedValue(new ApiError(500, '{}'))
     mountTab()

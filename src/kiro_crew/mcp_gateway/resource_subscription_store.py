@@ -79,6 +79,9 @@ class SubscriptionMeta:
     wakes: int = 0
     #: The UTC day the budget pause was last reported, so it is reported once.
     budget_reported_day: str = ""
+    #: Opt-in, set by the subscribing session: a wake for a session that is running
+    #: a turn is steered into that turn instead of queued behind it.
+    steer: bool = False
     #: The setter's signed right (``channel_host.wake_rights.sign_grant``), written by the
     #: same commit as the subscription it belongs to; ``""`` gives no right. Stored only
     #: when set, so a record with none is written as before; a build that does not know
@@ -121,6 +124,7 @@ class SubscriptionMeta:
             "wake_day": self.wake_day,
             "wakes": self.wakes,
             "budget_reported_day": self.budget_reported_day,
+            "steer": self.steer,
         }
         for name in ("grant", "to", "charged_window"):
             if getattr(self, name):
@@ -137,6 +141,8 @@ class SubscriptionMeta:
         wakes = raw.get("wakes", 0)
         if not isinstance(wakes, int) or isinstance(wakes, bool) or wakes < 0:
             return None
+        if not isinstance(raw.get("steer", False), bool):
+            return None
         grant, to = raw.get("grant", ""), raw.get("to", "")
         window = raw.get("charged_window", "")
         return cls(
@@ -145,6 +151,7 @@ class SubscriptionMeta:
             wake_day=raw.get("wake_day", ""),
             wakes=wakes,
             budget_reported_day=raw.get("budget_reported_day", ""),
+            steer=raw.get("steer", False),
             grant=grant if isinstance(grant, str) else "",
             to=to if isinstance(to, str) else "",
             charged_window=window if isinstance(window, str) else "",

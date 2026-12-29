@@ -2592,7 +2592,11 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters not shown])`.
+`spawn_run(<preview> … [+N characters not shown])`. The dashboard card of a cut task opens
+the whole redacted text, up to `WHOLE_TEXT_CHARS`, as any card opens its input
+(`spawn_preview.whole_text_of`, set around the ask and read by
+`slack/gateway_runtime/turn_approvals.py`); a chat app's card keeps the one line. A task the
+screen hid opens nothing.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 
@@ -2682,8 +2686,10 @@ another value the run waits each card out. With no answer by then:
   may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
   card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
   it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
-  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
-  drops its yes.
+  for the session on another card, is not kept: it answers the call made again itself. A yes to
+  a call that creates a file, when one was made there while the card was open, is told with
+  that, as in a chat (`deferred_approvals.files_made_since`): by the next prompt alone, and the
+  yes waits for it. A call approved by any other route closes its card and drops its yes.
 - The call made again after a late approval is the turn its first ask was counted as
   (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
   asks for a command and then for its folder), so a run at its `max_turns` still
@@ -3766,7 +3772,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `end_turn`, absent | `succeeded` | — | `outcome=completed`, `record_success`, taskq `done` | normal completion | step `PASSED` | `ok`, `record_success` (a clean gate tally, after the delivery returns) |
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
-| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
+| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset) with the run's own `user_stop` tombstone, since the stop's reap writes none for a run already done and the next start would announce it as lost to the restart (a process that outlives the reap's kill is then flagged `leaked_process` on it); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
 | `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |

@@ -853,11 +853,6 @@ class ProfileStore:
                     raise PlatformCompositionError("profile is not a JSON object")
                 by_name[stem] = parse_profile(data)
             except Exception as exc:
-                logger.warning(
-                    "profile %s is invalid (%s); falling back to deny-all (fail-closed)",
-                    path.name,
-                    exc,
-                )
                 # Fail CLOSED (deny-all), preserving a salvageable bind so the BOUND
                 # surface still resolves to that deny-all rather than dropping to
                 # policy-only — which would fail OPEN to the ceiling and defeat
@@ -874,9 +869,22 @@ class ProfileStore:
                 if salvaged is None:
                     prior = prior_by_name.get(stem)
                     salvaged = prior.bind if prior is not None else None
+                # The warning is written after bind recovery so it names the case. With
+                # no bind it claims no surface: a bound child that extends this profile
+                # still inherits its deny-all controls.
                 if salvaged is not None:
+                    logger.warning(
+                        "profile %s is invalid (%s); falling back to deny-all (fail-closed)",
+                        path.name,
+                        exc,
+                    )
                     by_name[stem] = replace(fallback, bind=salvaged)
                 else:
+                    logger.warning(
+                        "profile %s is invalid (%s); no bind was recovered on this load",
+                        path.name,
+                        exc,
+                    )
                     by_name[stem] = fallback
                     unrecoverable.append(path.name)
                 fallback_stems.add(stem)

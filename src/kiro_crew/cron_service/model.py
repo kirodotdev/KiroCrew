@@ -609,6 +609,12 @@ class CronJob:
     deny_rule_allows: list[str] = field(default_factory=list)
     deny_rule_allows_pin: str = ""
 
+    @property
+    def destination(self) -> tuple[str, str, str, str]:
+        """Where a run's result is posted. The ``last_posted_*`` and
+        ``last_failure_*`` anchors hold for it alone."""
+        return self.channel or "", self.thread_ts or "", self.channel_type, self.target_id
+
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.
 

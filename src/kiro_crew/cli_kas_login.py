@@ -88,8 +88,8 @@ _PROVIDER_LABELS = {
 #: sign-in card says the same thing. Any other code is printed as is.
 _FAILURE_TEXT = {
     "no_kiro_profile": (
-        "This account has no Kiro profile, so it can't run chats. "
-        "Sign in with an account that has a Kiro subscription."
+        "Ask your administrator to give this sign-in a Kiro profile. Without one, it "
+        "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
 }

@@ -79,7 +79,7 @@ async def _remove_slot_for_history_key(
                 from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
                 chat_closed(state, claim.registry_key)
-                yolo_lineage.note_closed(slot)
+                yolo_lineage.note_closed(state, slot)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",

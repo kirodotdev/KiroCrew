@@ -217,6 +217,7 @@ from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _client_cwd,
+    _named_write_paths,
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
@@ -406,6 +407,7 @@ from kiro_crew.dashboard.chat_turn.turn_failures import (  # noqa: F401
     _on_error,
     _on_prompt_busy,
     _on_session_closing,
+    _tell_conductor_not_started,
 )
 from kiro_crew.dashboard.chat_turn.turn_ledgers import _replay_owes_delivery
 from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -1898,6 +1900,7 @@ async def _run_chat(
             or _step_limit_still_owed(turn)
         ):
             _notify_turn_died(turn, turn.died_notice)
+        _tell_conductor_not_started(turn)  # never raises
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
         await _turn_settle_debts(turn)

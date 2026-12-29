@@ -623,12 +623,14 @@ class WorkLedgerProbe(irq.Probe):
         # item, so its silence is not the worker's to explain. The board's own
         # ``stale`` flag is left alone, and a closed worker session still raises.
         waits_on_person = bool(item.ask) and not closed
+        not_started = work_ledger.not_started_at(conductor_key, item)
         if not waits_on_person and work_ledger.is_stale(
             item,
             worker_running=running,
             worker_closed=closed,
             worker_looping=looping,
             worker_loop_held=held,
+            not_started=bool(not_started),
         ):
             # The whole liveness conjunction is ``is_stale``'s, not this module's:
             # quiet past the window -- or the worker's session gone, which needs no
@@ -647,6 +649,9 @@ class WorkLedgerProbe(irq.Probe):
             if ended is not None:
                 # Each Stop or close is its own stall, with its own words.
                 episode = f"{episode}:{ended.event_id}"
+            if not_started:
+                # Each failed start is its own stall: the conductor may have retried it.
+                episode = f"{episode}:{not_started}"
             token = f"{_STALL_KEY}:{episode}"
             if self._spend(conductor_key, item.item_id, token, replaces=f"{_STALL_KEY}:"):
                 found.append(
@@ -659,6 +664,7 @@ class WorkLedgerProbe(irq.Probe):
                             item_id=item.item_id,
                             status=item.status,
                             closed=closed,
+                            not_started=bool(not_started),
                             background_launch_secs=self._background_secs(item, closed),
                             ended_by_person=ended.field if ended is not None else "",
                         ),
@@ -1247,6 +1253,7 @@ def _floor_facts(
                     worker_closed=is_closed,
                     worker_looping=is_looping,
                     worker_loop_held=is_held,
+                    not_started=bool(work_ledger.not_started_at(conductor_key, item)),
                     now=now,
                 ),
                 orphaned=work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive),
