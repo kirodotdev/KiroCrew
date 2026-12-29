@@ -292,6 +292,27 @@ Notable terminal (non-retryable) classes:
   `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
   card offers the same "Start a fresh session" press (`reset-conversation` with
   a text replay of the transcript) and the chat keeps its context.
+- **A Stop during the old session's teardown**: the retry of a turn whose engine
+  died, stalled or is being replaced (a busy session, a failed compaction, a
+  rejected conversation) waits in the queue until that teardown ends, which can
+  take seconds when a dead engine's commands are slow to end. `_queue_recovery`
+  arms each as `ReplayFamily.ENGINE_RETRY` with the Stop counts at that moment,
+  and the drain and consume seams drop it when a Stop moved one. Only a Stop
+  does: a message typed meanwhile runs after the retry. Each waiting retry keeps
+  its own record, since a second one can be queued before the first runs. A
+  linked channel's Stop counts although the session is gone
+  (`SessionManager.keep_stops_recordable`). The chat says "Auto-continue
+  cancelled", unless the entry carries another family's notice, and the person's
+  message stays in it to be sent again. The one attempt the retry was charged
+  (`_queue_recovery`'s `charged`, a shared runtime's death included) is handed
+  back whichever drain step cancels it, and no other counter moves. A sub-agent
+  completion the model has not read is not armed. A backend's own notice
+  ("Compacting...") does not count as reading it, so its retry sends the
+  completion again and not a continuation (`turn_ledgers._work_landed`). A conductor's Pause all
+  is such a Stop, so Resume all continues the stopped turn in place of its
+  revoked retry (`handlers/crew_pause.py::continues_first`). Pinned by
+  `test_chat_requeue_resolved_stop.py`, `test_recovery_replays.py` and
+  `test_crew_pause_resume_first.py`.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that

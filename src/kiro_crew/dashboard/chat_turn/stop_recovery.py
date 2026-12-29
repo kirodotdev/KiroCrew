@@ -18,6 +18,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
     slot_history_key,
 )
+from kiro_crew.dashboard.recovery_replays import SHARED_DEATH
 from kiro_crew.dashboard.state import (
     STALE_RECOVERY_PREFIX,
     TOOL_STALL_RECOVERY_PREFIX,
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
         _queue_recovery,
         _replay_owes_delivery,
         _requeue_owed_completion,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
     from kiro_crew.dashboard.chat_turn.turn_marker import (
@@ -105,7 +107,7 @@ def _user_intent_blocks_replay(turn: _ChatTurn) -> bool:
 def _stale_probe_replays(turn: _ChatTurn) -> bool:
     """Whether a stall probe of this turn re-sends its message instead of a continue:
     it streamed nothing, not even a native sub-agent's activity."""
-    return not (turn._turn_emitted or turn._turn_native_activity)
+    return not (_work_landed(turn) or turn._turn_native_activity)
 
 
 def _stop_vetoes_stall_recovery(turn: _ChatTurn) -> bool:
@@ -227,6 +229,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     turn._message_without_merge_cards,
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=payload_for_replay(_is_synthetic),
+                    charged="_stale_recovery_retries",
                 )
             elif _stall_evidence:
                 # A tool stall whose cancel went unanswered: the resumed
@@ -237,6 +240,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     _tool_stall_recovery_message(turn),
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             else:
                 _queue_recovery(
@@ -245,6 +249,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             _emit_stale(
                 turn,
@@ -301,6 +306,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
+                charged="_tool_stall_retries",
             )
             _emit_stall(
                 turn,
@@ -407,6 +413,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 # runner's continuation.
                 payload=payload_for_replay(_is_synthetic),
                 provenance=turn._current_recovery_provenance,
+                charged="_compaction_failed_retries",
             )
             # A recovery IS queued, so this notice is not terminal: the tag
             # stops the UI offering a retry that re-runs itself. The
@@ -478,7 +485,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 runtime_death.note_shared_death(slot.key)
             _requeue_text, _requeue_payload = build_recovery_requeue(
                 turn._message_without_merge_cards,
-                _turn_emitted,
+                _work_landed(turn),
                 cause=ResetCause.CONNECTION_LOST,
                 message_is_synthetic=_is_synthetic,
             )
@@ -488,7 +495,8 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _requeue_text,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=_requeue_payload,
-                provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
+                provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
+                charged="_acp_pipe_death_retries" if _own_fault else SHARED_DEATH,
             )
             if runtime_fabric_on() and not _own_fault:
                 from kiro_crew import runtime_recovery_fabric  # noqa: PLC0415
