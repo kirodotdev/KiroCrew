@@ -5897,6 +5897,15 @@ puts a link back mints one). The claim leaves such an entry alone, so its link o
 closed chat's delete until `/unlink` in the conversation. Only the delete of an open
 dashboard chat of that name drops the entry, as part of its session.
 
+A channel chat without a link of its own reads and clears that older spelling
+(`_mirror_key`), so a delete that takes the chat's own link would hand the conversation
+the surviving dashboard chat's. Releasing the link of a channel chat's entry therefore
+marks the entry `own_mirror_only`: from then on the key neither reads nor clears a link
+through the older spelling, also after a new link was set and removed. The mark keeps the
+entry through `prune`, as the link did. The delete of an open chat drops its whole entry;
+if the older spelling holds a link at that moment, a bare entry with the mark stays
+(`row_left_by_removal`).
+
 Removing a deleted chat's link, alone or with its session row, queues the removal with
 the first snapshot ticket that can contain it. A destroyed row that holds no link is not
 queued: if its save fails, no link can come back. Until that snapshot or a newer one
@@ -5915,8 +5924,9 @@ map alone does not require a save. A failed save returns 503
 `channel_link_release_unsaved` and keeps the removal and its notice pending for
 the next write. Only a delete that names the removal's own transcript answers 503 for
 it, also when repeated after that transcript is gone, or the delete that closed the
-removed row's session: an unbound channel tab runs under `dashboard:<channel stem>`, and
-a repeat of its delete cannot name that row. Any other delete retries the
+removed row's session: an unbound channel tab runs under `dashboard:<channel stem>`.
+The pending removal records that transcript (`own_history_delete`), so a repeat, which
+finds no tab, still answers 503. Any other delete retries the
 write and reports its own outcome. Whenever a transcript was removed, the dashboard
 refreshes history even if the save failed. The 503 response reports that removal
 separately in `deleted` for one transcript or `cleared` for a bulk clear; the dashboard

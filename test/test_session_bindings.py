@@ -320,6 +320,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "parent_work_scratch_dir": ("function", False, "b0a47dac7d8f", "claims"),
     "pause_turn_admission_for_update": ("function", True, "a6632a57e602", "claims"),
     "peek_background_runtime": ("function", False, "4a493fe5dab9", "runtimes"),
+    "own_history_delete": ("function", False, "9f06c5b85e51", "links"),
     "pending_history_deletes": ("function", False, "9d5ab4ea1828", "links"),
     "pending_identity_sweep_fingerprint": ("property", False, "bb418bb7ece8", "state_views"),
     "project_aws_profile": ("function", False, "cb2074e9df23", "claims"),

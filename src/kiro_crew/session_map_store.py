@@ -572,7 +572,7 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
         ready = []
         while self._pending_deletes and self._pending_deletes[0][0] <= seq:
             ready.append(self._pending_deletes.popleft())
-    for _, key, link, reason in ready:
+    for _, key, link, reason, _ in ready:
         if link is not None:
             self._note_inbound_unbind(key, link, reason)
 

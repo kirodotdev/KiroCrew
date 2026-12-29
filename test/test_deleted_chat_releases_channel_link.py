@@ -30,7 +30,13 @@ from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers.sessions import api_session_delete, api_sessions_clear
 from kiro_crew.dashboard.handlers.sessions_parts import delete_claim, slot_teardown
 from kiro_crew.history import transcript_stem
-from kiro_crew.messaging.link import ChannelLink, legacy_dashboard_mirror_key
+from kiro_crew.messaging.link import (
+    UNBIND_REASON_SESSION_DESTROYED,
+    ChannelLink,
+    bind_origin_mirror,
+    binding_token,
+    legacy_dashboard_mirror_key,
+)
 from kiro_crew.session import FirstTurnState, SessionManager, _Session
 from kiro_crew.telegram.session_resume import TelegramSessionResume
 from kiro_crew.testing.wait import await_until
@@ -761,3 +767,88 @@ async def test_only_a_linked_open_chat_reports_an_unsaved_release(
         assert (response.status, body) == (200, {"ok": True})
     else:
         assert (response.status, body["code"]) == (503, "channel_link_release_unsaved")
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_delete_of_an_unbound_tab_still_reports_the_unsaved_release(
+    env, monkeypatch
+) -> None:
+    """The repeat has no tab left to name the ``dashboard:telegram_…`` row it removed."""
+    name = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    session_key, slot = legacy_dashboard_mirror_key(CHANNEL_KEY), env.state._slots[name]
+    env.sessions._session_map._data.pop(CHANNEL_KEY)
+    env.sessions._sessions[session_key] = env.sessions._sessions.pop(CHANNEL_KEY)
+    slot.linked_session_key = ""
+    env.sessions._session_map.set(session_key, "sid-old")
+    env.sessions.set_mirror_link(session_key, LINK, accepts_inbound=True)
+    await env.sessions.aflush()
+    log, target = env.state.conversation_log, f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"
+    await asyncio.to_thread(log.append, DASHBOARD_KEY, "user", "hello")
+    write = session_map.SessionMap._write_payload
+    _refuse_writes(monkeypatch)
+    async with TestClient(TestServer(env.app)) as client:
+        for deleted in (True, False):
+            response = await client.delete(target)
+            body = await response.json()
+            assert (response.status, body["code"]) == (503, "channel_link_release_unsaved")
+            assert body["deleted"] is deleted
+        # Owed by that delete alone.
+        await _ok(await client.delete(f"/api/sessions/{transcript_stem(DASHBOARD_KEY)}"))
+
+        monkeypatch.setattr(session_map.SessionMap, "_write_payload", write)
+        assert await _ok(await client.delete(target)) == {"ok": False}
+    assert not env.sessions.pending_history_deletes()
+    assert await asyncio.to_thread(_linked_on_disk, env) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "route"), [("closed", "one"), ("closed", "all"), ("open", "one")]
+)
+async def test_a_deleted_chat_never_takes_over_a_dashboard_chats_link(env, state, route) -> None:
+    """``dashboard:telegram_…`` can be a surviving chat, linked to another conversation."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    survivor, theirs = legacy_dashboard_mirror_key(CHANNEL_KEY), ChannelLink("telegram", "456")
+    env.sessions.set_mirror_link(survivor, theirs, accepts_inbound=True)
+    target = "/api/sessions" + (f"/{transcript_stem(CHANNEL_KEY)}" if route == "one" else "")
+    async with TestClient(TestServer(env.app)) as client:
+        if state == "closed":
+            await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+        await _ok(await client.delete(target))
+
+    await env.sessions.aflush()
+    reloaded = await asyncio.to_thread(
+        lambda: SessionManager(KiroCrewConfig(), provider_factory=lambda **_: _provider())
+    )
+    assert reloaded._session_map is not env.sessions._session_map
+    reloaded._session_map.prune()
+    for links in (env.sessions, reloaded):
+        assert links.get_mirror_link(CHANNEL_KEY) is None
+        token = binding_token(theirs, reloaded.mirror_link_nonce(survivor))
+        assert not links.clear_mirror_link_if(CHANNEL_KEY, "telegram", token)
+        assert not links.clear_mirror_link(CHANNEL_KEY)
+        # The conversation's next message links the chat to its own conversation again.
+        assert bind_origin_mirror(links, key=CHANNEL_KEY, location=LINK)
+        assert links.get_mirror_link(CHANNEL_KEY) == LINK
+        # Also once that link is gone: the other row never became this chat's.
+        assert links.clear_mirror_link(CHANNEL_KEY)
+        assert links.get_mirror_link(CHANNEL_KEY) is None
+        assert links.get_mirror_link(survivor) == theirs
+
+
+@pytest.mark.asyncio
+async def test_naming_an_owed_removals_transcript_never_waits_for_a_map_writer(
+    env, monkeypatch
+) -> None:
+    """It runs on the event loop, which a wait for the map's lock would stop."""
+    await asyncio.to_thread(_open_linked_chat, env, DASHBOARD_KEY)
+    await env.sessions.aflush()
+    _refuse_writes(monkeypatch)
+    env.sessions._session_map.delete(DASHBOARD_KEY, reason=UNBIND_REASON_SESSION_DESTROYED)
+    with session_map_store._MAP_LOCK:
+        name = asyncio.to_thread(env.sessions.own_history_delete, DASHBOARD_KEY, "its-transcript")
+        task = asyncio.ensure_future(name)
+        done, _ = await asyncio.wait({task}, timeout=5)
+    await task
+    assert done
+    assert "its-transcript" in env.sessions.pending_history_deletes()

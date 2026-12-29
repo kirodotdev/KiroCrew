@@ -363,8 +363,14 @@ def clear_mirror_links_at(
 
 
 def pending_history_deletes(self: SessionManager) -> tuple[str, ...]:
-    """The session-map keys whose removal owes a write, including a failed one."""
+    """The removed session-map rows that owe a write, including a failed one, and the
+    transcripts they were removed for."""
     return self._session_map.pending_history_deletes()
+
+
+def own_history_delete(self: SessionManager, key: str, transcript: str) -> None:
+    """Record that the removal owed for row *key* is part of deleting *transcript*."""
+    self._session_map.own_history_delete(key, transcript)
 
 
 async def aflush(self: SessionManager) -> None:

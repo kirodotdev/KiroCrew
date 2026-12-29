@@ -803,6 +803,7 @@ class SessionManager:
     clear_slack_link_if = _links.clear_slack_link_if
     clear_mirror_links_at = _links.clear_mirror_links_at
     pending_history_deletes = _links.pending_history_deletes
+    own_history_delete = _links.own_history_delete
     aflush = _links.aflush
     set_mirror_paused = _links.set_mirror_paused
     is_mirror_paused = _links.is_mirror_paused

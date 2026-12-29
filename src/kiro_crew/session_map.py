@@ -364,6 +364,7 @@ def _survives_prune(entry: dict) -> bool:
     Durable settings, an explicit generation floor, and channel bindings all
     outlive a provider session. The generation floor prevents a restart from
     reusing a history key after ``/new`` was acknowledged before the first turn.
+    ``OWN_MIRROR_ONLY_FIELD`` replaces a binding that kept the entry just the same.
     Entry-only, no I/O; :func:`_keeps_entry` adds the privacy-flag rule.
     """
     floor = entry.get(GENERATION_FLOOR_FIELD)
@@ -373,6 +374,7 @@ def _survives_prune(entry: dict) -> bool:
         or has_generation_floor
         or entry.get("slack_thread_ts")
         or entry.get("mirror")
+        or entry.get(_links.OWN_MIRROR_ONLY_FIELD)
     )
 
 
@@ -618,7 +620,8 @@ class SessionMap:
         self._written_seq = 0
         # Producers append under _MAP_LOCK before saving. The writer drains
         # under _io_lock, so neither side needs to take the other lock.
-        self._pending_deletes: deque[tuple[int, str, ChannelLink | None, str]] = deque()
+        # The last field names the transcripts a removal is for (``own_history_delete``).
+        self._pending_deletes: deque[tuple[int, str, ChannelLink | None, str, set[str]]] = deque()
         self._io_lock = threading.Lock()
         # Set by ``_load`` when the file exists but could not be read; while set
         # ``_write_payload`` raises, so the unread map on disk is never replaced.
@@ -638,8 +641,26 @@ class SessionMap:
         self._load()
 
     def pending_history_deletes(self) -> tuple[str, ...]:
-        """The keys whose removed channel link still needs a durable write."""
-        return tuple(key for _, key, _, _ in self._pending_deletes.copy())
+        """What still needs a durable write to lose its channel link: each removed row's key,
+        and the transcripts it was removed for (:meth:`own_history_delete`)."""
+        return tuple(
+            name
+            for _, key, _, _, transcripts in self._pending_deletes.copy()
+            for name in (key, *transcripts)
+        )
+
+    def own_history_delete(self, key: str, transcript: str) -> None:
+        """Record that the removal owed for row *key* is part of deleting *transcript*.
+
+        For a chat whose row is not spelled like its transcript: a repeat of that delete,
+        with the chat gone, can only name the transcript. Lives as long as the removal.
+        Takes no lock, like :meth:`pending_history_deletes`: the delete routes call it on
+        the event loop, where a writer holding the map would stall every task.
+        """
+        key = canonical_key(key)
+        for _, row_key, _, _, transcripts in self._pending_deletes.copy():
+            if row_key == key:
+                transcripts.add(transcript)
 
     def mutation_generation(self) -> int:
         """A counter that moves after every in-memory mutation of this map.
@@ -958,9 +979,16 @@ class SessionMap:
 
         A dying entry takes any inbound binding it held with it, so the removal
         is announced here rather than at each caller — this is the only path by
-        which a whole entry leaves the map.
+        which a whole entry leaves the map. ``row_left_by_removal`` says when a
+        bare row has to stay in its place.
         """
-        entry = self._data.pop(key, None)
+        entry = self._data.get(key)
+        left = _links.row_left_by_removal(self, key, entry, reason) if entry else None
+        if left:
+            # In one step, so no lock-free read finds the key without a row.
+            self._data[key] = left
+        else:
+            self._data.pop(key, None)
         if not entry:
             return
         inbound = self._inbound_binding(entry)
@@ -969,7 +997,7 @@ class SessionMap:
             del self._thread_to_session[ts]
         # A row without a link brings no conversation back if this save fails.
         if reason == UNBIND_REASON_SESSION_DESTROYED and (ts or entry.get("mirror") is not None):
-            self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason))
+            self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason, set()))
         self._save()
         if inbound is not None and reason != UNBIND_REASON_SESSION_DESTROYED:
             self._note_inbound_unbind(key, inbound, reason)
