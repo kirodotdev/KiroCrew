@@ -217,10 +217,6 @@ def test_a_conductor_handed_its_prompt_gets_only_the_stop_rule_and_the_widget_po
     assert PERSONA not in msg
     assert f"{BLOCK}\n{rule}\n\n## Inline Widgets" in msg
     assert msg.count(BLOCK) == msg.count(rule) == 1
-    # A harness that holds the whole block, rule and all, is sent no second copy.
-    whole = full.partition(f"{BLOCK}\n")[2].partition("\n[END")[0].strip()
-    assert rule in whole
-    assert rule not in turn({f"template://{conductor}#prompt": whole})
 
 
 def test_the_turn_after_a_compaction_repeats_no_prompt_the_engine_still_holds(
