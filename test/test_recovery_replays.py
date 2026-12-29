@@ -37,7 +37,9 @@ _MA = ReplayFamily.MODEL_ACCESS
 _SNF = ReplayFamily.SESSION_NOT_FOUND
 _IMAGE = ReplayFamily.IMAGE_HISTORY
 _BINDING = ReplayFamily.THINKING_BINDING
+_OVERFLOW = ReplayFamily.CONTEXT_OVERFLOW
 _CF = ReplayFamily.CONTENT_FILTER
+_NO_REPLY = ReplayFamily.NO_REPLY
 _CONT = ReplayFamily.CONTINUATION
 
 _KEY = "dashboard:s1"
@@ -93,14 +95,14 @@ def test_every_family_is_registered_once_in_the_policy_table():
 
 def test_the_registry_order_is_the_drain_order():
     """The drain re-checks families in registry order; the order is the contract."""
-    assert ENTRY_FAMILIES == (_MA, _SNF, _IMAGE, _BINDING, _CF)
+    assert ENTRY_FAMILIES == (_MA, _SNF, _IMAGE, _OVERFLOW, _BINDING, _CF, _NO_REPLY)
 
 
 def test_each_entry_family_is_checked_in_exactly_one_consume_phase():
     before = consumed_in("before_allowances")
     after = consumed_in("after_allowances")
 
-    assert before == (_SNF, _IMAGE, _BINDING)
+    assert before == (_SNF, _IMAGE, _OVERFLOW, _BINDING, _NO_REPLY)
     assert after == (_MA, _CF)
     assert sorted(f.value for f in before + after) == sorted(f.value for f in _ENTRY_MEMBERS)
     assert POLICIES[_CONT].consume_phase is None
@@ -292,6 +294,13 @@ _NOTICES = [
     (_SNF, ReplayRevocation(rebound=True), SESSION_NOT_FOUND_CANCELLED_TEXT),
     (_IMAGE, ReplayRevocation(superseded=True), IMAGE_RECOVERY_CANCELLED_TEXT),
     (_BINDING, ReplayRevocation(rebound=True), THINKING_BINDING_CANCELLED_TEXT),
+    # The person's own Stop shows; this family adds no row of its own.
+    (_OVERFLOW, ReplayRevocation(stop_moved=True), ""),
+    (
+        _NO_REPLY,
+        ReplayRevocation(superseded=True),
+        "ℹ️ Auto-continue cancelled — your message takes over.",
+    ),
     (
         _CONT,
         ReplayRevocation(superseded=True, rebound=True),
@@ -366,7 +375,9 @@ _DRAIN_REFUNDS = {
     _SNF: "_session_not_found_retry_used",
     _IMAGE: "_poisoned_reset_used",
     _BINDING: "_poisoned_reset_used",
+    _OVERFLOW: "_poisoned_reset_used",
     _CF: None,
+    _NO_REPLY: "_empty_response_retries",
 }
 #: What a turn vetoed at its consume seam leaves re-armed. The lost-session and
 #: image checks run first and refund their own one-shot; the model-access swap's
@@ -377,12 +388,15 @@ _REFUNDED_AFTER_A_CONSUME_VETO = {
     _SNF: {"_session_not_found_retry_used"},
     _IMAGE: {"_poisoned_reset_used"},
     _BINDING: {"_poisoned_reset_used"},
+    _OVERFLOW: {"_poisoned_reset_used"},
     _CF: {"_model_access_fallback_used"},
+    _NO_REPLY: {"_empty_response_retries"},
 }
 _ONE_SHOTS = (
     "_model_access_fallback_used",
     "_session_not_found_retry_used",
     "_poisoned_reset_used",
+    "_empty_response_retries",
 )
 
 
@@ -393,7 +407,7 @@ def _spend_one_shots(slot) -> None:
 
 
 def _refunded(slot) -> set[str]:
-    return {attr for attr in _ONE_SHOTS if getattr(slot, attr) is False}
+    return {attr for attr in _ONE_SHOTS if not getattr(slot, attr)}
 
 
 @pytest.mark.asyncio
@@ -421,9 +435,10 @@ async def test_the_drain_drops_a_stopped_replay_and_refunds_its_family(
     dispatched.assert_not_called()
     assert slot._queue == []
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     expected = {_DRAIN_REFUNDS[family]} - {None}
     assert _refunded(slot) == expected
     assert slot._refusal_fallback_attempted is True
@@ -456,10 +471,10 @@ async def test_the_drain_claims_a_replay_that_may_run(tmp_path, monkeypatch, fam
 
 
 @pytest.mark.asyncio
-async def test_the_drain_head_forgets_a_swept_model_access_replay(tmp_path, monkeypatch):
-    """The model-access record is forgotten, and its one-shot refunded, before the
-    drain reads the queue: an empty queue returns before any family's own step,
-    where the other records are forgotten."""
+async def test_the_drain_head_forgets_a_swept_replay_and_refunds_it(tmp_path, monkeypatch):
+    """The model-access and no-reply records are forgotten, and their allowances
+    refunded, before the drain reads the queue: an empty queue returns before any
+    family's own step, where the other records are forgotten."""
     state = _state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
     _spend_one_shots(slot)
@@ -470,13 +485,38 @@ async def test_the_drain_head_forgets_a_swept_model_access_replay(tmp_path, monk
 
     assert await cr._start_next_queued_turn(state, slot) is False
 
-    assert [f for f in ENTRY_FAMILIES if slot.replays.armed(f)] == [_SNF, _IMAGE, _BINDING, _CF]
-    assert _refunded(slot) == {"_model_access_fallback_used"}
+    assert [f for f in ENTRY_FAMILIES if slot.replays.armed(f)] == [
+        _SNF,
+        _IMAGE,
+        _OVERFLOW,
+        _BINDING,
+        _CF,
+    ]
+    assert _refunded(slot) == {"_model_access_fallback_used", "_empty_response_retries"}
     assert not any(m.get("role") == "notice" for m in slot.messages)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", (_SNF, _IMAGE, _BINDING, _CF))
+async def test_a_turn_no_drain_started_forgets_a_swept_replay_too(tmp_path, monkeypatch):
+    """A rewind drops the queued continuation and runs the edited message itself."""
+    slot = _state(tmp_path, monkeypatch).get_or_create_slot("s1")
+    _spend_one_shots(slot)
+    slot.replays.arm(_NO_REPLY, entry_id="gone", session_key="", stop_gen=0, session_stop_gen=0)
+
+    await cr._rearm_turn_episode(
+        slot,
+        "the edited message",
+        _is_refusal_retry_turn=False,
+        _synthetic_recovery_turn=False,
+        _synthetic_payload=False,
+    )
+
+    assert not slot.replays.armed(_NO_REPLY)
+    assert _refunded(slot) == {"_empty_response_retries"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", (_SNF, _IMAGE, _OVERFLOW, _BINDING, _CF))
 async def test_a_family_step_forgets_a_swept_replay_without_a_refund(tmp_path, monkeypatch, family):
     state = _state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
@@ -522,9 +562,10 @@ async def test_the_consume_seam_vetoes_a_stopped_replay_before_the_provider(
 
     state.sessions.get_or_create.assert_not_awaited()
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     assert _refunded(slot) == _REFUNDED_AFTER_A_CONSUME_VETO[family]
     assert slot._refusal_fallback_attempted is True
 
@@ -549,7 +590,7 @@ async def test_an_accepted_replay_is_consumed_unless_its_turn_settles_it(
     vetoed = await cr._replay_vetoed_at_consume(state, slot, frozenset({family}), phase)
 
     assert vetoed is False
-    assert slot.replays.armed(family) is (family is _CF)
+    assert slot.replays.armed(family) is (family in (_CF, _NO_REPLY))
     assert not any(m.get("role") == "notice" for m in slot.messages)
 
 

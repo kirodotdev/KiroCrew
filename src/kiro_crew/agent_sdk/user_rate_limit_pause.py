@@ -5,8 +5,7 @@ For the minute after Kiro answers a request with its per-user rate limit
 title refresh, tips and welcome suggestions send nothing: the limit counts every
 request, so each would be throttled too and only add to the user's count. They also
 send nothing while a spent usage limit holds until its reset
-(:func:`kiro_crew.usage_limit_pause.hold_in_force`, behind the ``usage_limit_pause``
-preview): every request before the reset fails the same way. It lives
+(:func:`kiro_crew.usage_limit_pause.hold_in_force`): every request before the reset fails the same way. It lives
 in ``agent_sdk`` so those callers read the ACP layer through this boundary
 (``scripts/check_agent_sdk_boundary.py``).
 """

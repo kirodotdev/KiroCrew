@@ -117,8 +117,15 @@ def _lease_holder_is_live(meta: dict, *, now: float) -> bool:
     live_incarnation = platform_compat.process_incarnation_id(pid)
     if stored_incarnation and live_incarnation and stored_incarnation != live_incarnation:
         return False
-    # A future monotonic stamp is incomparable (for example after a reboot
-    # with unavailable identity). Do not infer expiry from it.
+    # Every process on one boot reads the same monotonic clock, so a stamp
+    # more than one ceiling AHEAD of it was written in an earlier boot: its
+    # holder is gone even when the PID now names an unreadable process. A
+    # smaller lead may be another interpreter's clock source, so it is kept,
+    # and so is any lead when the incarnation confirms the same process (a
+    # holder whose clock is offset, such as in a Linux time namespace).
+    confirmed = bool(stored_incarnation) and stored_incarnation == live_incarnation
+    if not confirmed and heartbeat - now > _CONSOLIDATION_LEASE_CEILING_SECS:
+        return False
     return now - heartbeat < _CONSOLIDATION_LEASE_CEILING_SECS
 
 
@@ -311,6 +318,46 @@ def _lease_fence(self: HistoryConsolidator, key: str, lease: str | None) -> Iter
         yield
 
 
+async def _advance_history_marker(
+    self: HistoryConsolidator,
+    key: str,
+    span: AttemptedSpan,
+    lease: str | None = None,
+    ends: asyncio.Future | None = None,
+) -> None:
+    """Make durable the progress a finished history span represents.
+
+    The one place that decides, from the span alone, whether a pass advanced
+    the whole-message ``last_consolidated`` marker or only the sub-message
+    offset INSIDE an over-budget head — used identically on the success path
+    and the abandon-at-cap path, since both end a slice and hand the next
+    pass the slice after it.
+
+    A span is a NON-FINAL sub-slice when its prompt advanced the sub-offset
+    (``sub_prompted > sub_offset``) but did not reach the end of the head
+    (``prompted`` still at ``offset``, i.e. the message marker was told not to
+    move). That case advances the durable sub-offset to ``sub_prompted`` so
+    the next pass resumes at the next slice; every other case — a final slice
+    (``prompted`` moved past the whole chunk prefix, head plus any
+    display-only rows carried with it) or an ordinary message-aligned
+    chunk — advances ``last_consolidated`` to ``prompted`` and clears the
+    sub-offset. Both run off the event loop (blocking file IO).
+
+    *lease* fences the write on this pass's acquisition token (see
+    ``_lease_fence``); a lost lease raises ``_LeaseLostMidRun``.
+
+    *ends* is the lease's heartbeat, given by a pass with nothing left to write: the
+    same write then drops the lease, so a long chat is copied once and not twice. The
+    heartbeat stops first, or it would read the dropped lease as a lost one.
+    """
+    if ends is None:
+        await asyncio.to_thread(self._advance_history_marker_fenced, key, span, lease)
+        return
+    ends.cancel()
+    await asyncio.wait({ends})
+    await asyncio.to_thread(self._advance_history_marker_fenced, key, span, lease, True)
+
+
 def _advance_history_marker_now(self: HistoryConsolidator, key: str, span: AttemptedSpan) -> None:
     """Make durable the progress a finished history span represents.
 
@@ -331,7 +378,7 @@ def _advance_history_marker_now(self: HistoryConsolidator, key: str, span: Attem
 
 
 def _advance_history_marker_fenced(
-    self: HistoryConsolidator, key: str, span: AttemptedSpan, lease: str | None
+    self: HistoryConsolidator, key: str, span: AttemptedSpan, lease: str | None, last: bool = False
 ) -> None:
     """:meth:`_advance_history_marker_now`, committed only while *lease* is ours.
 
@@ -340,6 +387,8 @@ def _advance_history_marker_fenced(
     would make every appender of the session wait on the flush. The lease is
     checked under the lock that commits the rename instead, so a pass that lost
     its lease while staging writes nothing. ``lease`` ``None`` is not fenced.
+    With *last* the same write drops the lease. A write that fails keeps it, and the
+    pass's own release, which finds nothing to do after this one, still drops it.
 
     Blocking file IO — call it off the event loop.
     """
@@ -353,7 +402,8 @@ def _advance_history_marker_fenced(
         if not self._lease_is_current(key, lease):
             raise _LeaseLostMidRun(key)
 
-    with commit_check(validate):
+    held = (_LEASE_TOKEN, _LEASE_PID, _LEASE_START, _LEASE_MONOTONIC, _LEASE_INCARNATION)
+    with commit_check(validate, drop=held if last else ()):
         self._advance_history_marker_now(key, span)
 
 

@@ -78,7 +78,8 @@ def layout_data(source_id: str) -> bytes:
 
 
 class FakeCarbon:
-    """``TISCopyCurrent*``, ``TISGetInputSourceProperty``, ``LMGetKbdType``, ``UCKeyTranslate``."""
+    """``TISCopyCurrent*``, ``TISGetInputSourceProperty``, ``LMGetKbdType``, ``UCKeyTranslate``,
+    ``IsSecureEventInputEnabled``."""
 
     def __init__(self, heap: Any, cf: Any) -> None:
         self.heap = heap
@@ -101,6 +102,8 @@ class FakeCarbon:
         )
         self.TISGetInputSourceProperty = _Fn(self._get_property)
         self.LMGetKbdType = _Fn(lambda: self.kbd_type)
+        self.secure_entry = 0
+        self.IsSecureEventInputEnabled = _Fn(lambda: self.secure_entry)
         self.UCKeyTranslate = _Fn(self._translate)
         self.add_layout(US_ID, us_layout())
 

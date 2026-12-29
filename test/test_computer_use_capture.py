@@ -76,6 +76,13 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
+    elsewhere = capture_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+
+
+@pytest.fixture(autouse=True)
 def _steady_window(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The window re-read around each capture is the snapshot app's and does not move.
 
@@ -705,7 +712,7 @@ def test_capture_uses_no_subprocess_and_no_image_library():
     assert not hasattr(capture_macos, "Image")
 
 
-# ── the live-view (PiP) relay ──
+# ── the live-view relay ──
 #
 # The relay moved above the seam: ``service.snapshot`` offers the spooled frame
 # through ``floors.emit_live_frame`` for every backend (pinned in

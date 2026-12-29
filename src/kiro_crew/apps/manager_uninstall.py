@@ -325,6 +325,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             raise OSError(f"could not revoke the host-exec grant for {name!r}")
         # And its worker auto-approve grants, so none outlives the app.
         revoke_worker_auto_approve(name)
+        # And what the gateway's audit route kept for it (limiter, retry ids).
+        from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
+
+        forget_app(name)
+        # And its standing owner-action grants, held by it or naming it as the app
+        # attached for, for the same name-reuse reason.
+        from kiro_crew.owner_actions.grants import shared_store
+
+        shared_store().revoke_app(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
         logger.warning("trust-grant cleanup on uninstall of %r failed", name, exc_info=True)
         # The app stays installed: put back the approvals a removal took.
@@ -354,8 +363,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             name=name,
             error=(
                 (
-                    f"A trust grant of {name} could not be removed ({exc}). Fix the cause,"
-                    " then retry the uninstall."
+                    f"{name} was not uninstalled: a grant keyed on its name could not be"
+                    f" removed ({exc}), and a later app of that name could run code without"
+                    " asking. Fix the cause, then retry the uninstall."
                 )
             ),
             error_code="trust_grant_not_removed",
@@ -680,6 +690,16 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
 
     crew_api_grant.after_uninstall(name)
+    work_folders_left: list[str] = []
+    still_granted: str | None = None
+    if not keep_data:
+        # The work folder its conversations worked in is kept, never deleted, and it
+        # stops being granted, so a later App under this name works in none of its files.
+        from kiro_crew.dashboard.crew_api_conversations import (  # noqa: PLC0415
+            leave_work_folders,
+        )
+
+        work_folders_left, still_granted = leave_work_folders(name)
 
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
@@ -712,6 +732,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         app_slack_posts.forget_app(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
+    # Its webhook connections go too, so no program keeps a way into what is left of it.
+    # A store that cannot be read admits no webhook at all.
+    from kiro_crew.apps import webhook_connections_sdk
+    from kiro_crew.webhooks import WebhookError
+
+    try:
+        webhook_connections_sdk.forget_app(name)
+    except (OSError, WebhookError):
+        logger.warning("could not remove an uninstalled app's webhook connections", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).
@@ -800,6 +829,15 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         purge_uninstalled_agent_residue(name)
     except Exception:
         logger.debug("agent residue cleanup on uninstall of %r failed", name, exc_info=True)
+    # Copies of its agent files go too. One that stays names this install, so a later app
+    # under the name does not take the edits in it.
+    agent_copies_left: list[str] = []
+    try:
+        from kiro_crew.apps.bridges import discard_agent_copies
+
+        agent_copies_left = discard_agent_copies(name)
+    except Exception:  # noqa: BLE001 - the app is gone; its leftovers never fail that
+        logger.warning("agent copy cleanup on uninstall of %r failed", name, exc_info=True)
     # The orphan set may have named this app; a successor installed under the
     # same name must not inherit its stale `orphaned` flag.
     invalidate_orphan_cache()
@@ -809,7 +847,30 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     request_hiding_refresh()
     if counted is not None:
         _count_uninstall(counted, keep_data=keep_data)
-    return AppResult(ok=True, name=name, message=f"uninstalled {name}{residual}")
+    left_by_hand: list[str] = []
+    if work_folders_left:
+        left_by_hand.append(
+            f"{name!r}'s Crew API conversations worked in "
+            f"{', '.join(work_folders_left)}. Kiro Crew kept these folders: look at what "
+            "they hold now."
+        )
+    if still_granted:
+        left_by_hand.append(
+            f"Its grant could not be withdrawn: delete {still_granted} before "
+            "installing an app under this name."
+        )
+    if agent_copies_left:
+        left_by_hand.append(
+            f"Copies of its agent files could not be removed: {', '.join(agent_copies_left)}."
+        )
+    if left_by_hand:
+        residual += " WARNING: " + " ".join(left_by_hand)
+    return AppResult(
+        ok=True,
+        name=name,
+        message=f"uninstalled {name}{residual}",
+        warnings=tuple(left_by_hand),
+    )
 
 
 def _uninstall_labels(name: str) -> tuple[str, str] | None:

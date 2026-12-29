@@ -51,7 +51,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew import user_json
+from kiro_crew import provider_check_settings, user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
@@ -228,10 +228,16 @@ def _looks_like_single_absolute_path(value: str) -> bool:
     scoped to the POSIX list-separator shape (see
     :func:`_colon_scan_rejects`), leaving a bare drive-letter colon alone.
 
-    Only absolute paths are considered: a bare token, a URL, a flag, or a
-    relative value is not something whose absence on THIS host is meaningful.
+    Only fully qualified paths are considered
+    (:func:`provider_check_settings.is_fully_qualified`): a bare token, a URL, a
+    flag, a relative value, or a drive-less Windows value is not something whose
+    absence on THIS host is meaningful. A rooted value with no drive (``/c``,
+    ``\\x``) is a ``cmd /c`` switch far more often than a path, and Python up to
+    3.12 calls it absolute while 3.13 does not; requiring the drive gives one
+    answer on every version. A ``command`` is no switch and keeps
+    ``os.path.isabs``.
     """
-    if not value or not os.path.isabs(value):
+    if not value or not provider_check_settings.is_fully_qualified(value):
         return False
     # Windows PATH-style list — never a single path.
     if ";" in value:
@@ -524,19 +530,30 @@ def server_path_rows(data: dict) -> set[tuple[str, str, str]]:
     }
 
 
-def spec_dead_paths(data: dict, spec: str) -> list[DeadPath]:
+def spec_dead_paths(
+    data: dict, spec: str, *, skip_missing: bool = False, skip_muted: bool = False
+) -> list[DeadPath]:
     """The dead absolute paths in parsed spec *data*'s ``mcpServers``, tagged with *spec*.
 
     The walk :func:`_walk_spec` performs after reading a file, exposed on the
     parsed object so a caller that already holds one (the derived-spec removal
-    doctor delegates to) judges it the same way doctor does.
+    doctor delegates to) judges it the same way doctor does. *skip_missing* leaves
+    out an entry under the rebuild's missing-program mute: the rebuild keeps it
+    with its last path, a rebuild cannot clear that path, and the drop record
+    reports it instead. *skip_muted* also leaves out a server the user switched
+    off, which the default agent's rebuild keeps with its last path too.
     """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted  # noqa: PLC0415
+    from kiro_crew.mcp_provenance import is_missing_mute  # noqa: PLC0415
+
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
         return []
     dead: list[DeadPath] = []
     for server, entry in servers.items():
         if not isinstance(entry, dict):
+            continue
+        if (skip_missing and is_missing_mute(entry)) or (skip_muted and mcp_entry_is_muted(entry)):
             continue
         for dp in _walk_server_paths(str(server), entry):
             dp.spec = spec
@@ -589,7 +606,18 @@ def _walk_spec(spec_path: Path) -> _Walked | None:
         return _Walked(unreadable=f"malformed {form} ({exc})")
     if not isinstance(data, dict):
         return _Walked(unreadable=f"top-level {form} is not an object")
-    return _Walked(dead=spec_dead_paths(data, spec_path.name), derived=is_owned_readonly_spec(data))
+    return _Walked(
+        # The default agent's rebuild keeps a muted agent-only entry with its last
+        # path, which no repair clears; another spec's switched-off server is the
+        # user's own, and its dead path is reported before they turn it back on.
+        dead=spec_dead_paths(
+            data,
+            spec_path.name,
+            skip_missing=True,
+            skip_muted=spec_path.name in OWNED_KIRO_AGENT_FILES,
+        ),
+        derived=is_owned_readonly_spec(data),
+    )
 
 
 def _default_repair() -> None:

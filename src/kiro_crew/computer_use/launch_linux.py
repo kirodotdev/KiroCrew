@@ -1,9 +1,8 @@
 """The Linux launch catalog: desktop entries from root-owned system directories only.
 
 ``computer_launch_app`` on Linux resolves a NAME through this catalog and starts
-the program itself, under either driver. The downloaded driver's ``launch_app`` is
-never called, because it accepts a command line, tries a name as a shell command
-first and hands URLs and paths to ``xdg-open``.
+the program itself: never a command line, never a shell, and never a URL or a path
+handed to ``xdg-open``.
 
 What makes a desktop entry launchable:
 
@@ -37,9 +36,11 @@ from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.computer_use import desktop_env, desktop_session, x11_wire
 from kiro_crew.computer_use.types import (
+    TOOL_LIST_APPS,
     AmbiguousLaunchTarget,
     ComputerUseError,
     LaunchIdentity,
+    LaunchScript,
     NoSuchLaunchTarget,
 )
 
@@ -61,12 +62,31 @@ SYMLINKED_DIR_ROOTS: dict[str, str] = {
 _DELETED_SUFFIX = " (deleted)"
 #: Bytes of a ``.flatpak-info`` read, far more than one holds.
 _FLATPAK_INFO_BYTES = 64 * 1024
+#: The NixOS system profile's desktop entries. The catalog does not read it, so an
+#: empty catalog on a host that has it is the layout, not a missing app.
+NIXOS_PROFILE_APPLICATIONS = "/run/current-system/sw/share/applications"
 #: The PATH an Exec program is resolved on. Never the gateway's own PATH.
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
 MAX_SUGGESTIONS = 5
 #: Programs that start an app in a sandbox of their own (:func:`runs_own_sandbox`).
 _OWN_SANDBOX_RUNNERS = frozenset({"flatpak", "snap"})
+#: Interpreters an entry may start an app through, by name without the version, each
+#: with its options whose value is the next word, and a pattern for the options that run
+#: a module, code or stdin, so that no later word is the script (:func:`_script_word`).
+_INTERPRETERS: dict[str, tuple[str, str]] = {
+    "python": ("-W -X --check-hash-based-pycs", r"-([^-WX]*[cm]|$)"),
+    "java": ("-p -cp -classpath --class-path --module-path --add-opens", r"--module(=|$)"),
+    "gjs": ("-I -C", r"-c|--command(=|$)"),
+    "mono": ("--config", r"-$"),
+    "node": ("-r --require -C --import", r"-p?e?$|--(eval|print)(=|$)"),
+    "perl": ("-I", r"-([^-CDFIMVdimx]*[eE]|$)"),
+    "ruby": ("-I -r -C -E", r"-([^-CEFIKTWirx]*e|$)"),
+}
+#: Bytes of a program read for its ``#!`` line: what the kernel itself reads.
+_SHEBANG_BYTES = 256
+#: Bytes of one ``/proc/<pid>/cmdline`` read.
+_CMDLINE_BYTES = 64 * 1024
 #: Where Snap keeps its programs and apps.
 _SNAP_ROOTS = ("/snap/", "/var/lib/snapd/")
 
@@ -79,6 +99,12 @@ ERR_TERMINAL = (
 ERR_UNSAFE_PROGRAM = (
     "'{name}' cannot be launched: its program is not a root-owned file on the system "
     "path ({detail})"
+)
+ERR_LAYOUT_UNSUPPORTED = (
+    "no application matches '{query}': computer use reads no applications on this host, "
+    "which keeps them in the NixOS system profile ({path}), a folder it does not read: "
+    "launching an app by name is not supported on this host, so another name will not "
+    "help. Call {tool} if the app is already running"
 )
 ERR_FLATPAK_DISPLAY = (
     "'{name}' was not started: it is a Flatpak app, which reaches the X display through "
@@ -229,7 +255,6 @@ def _matches(entry: DesktopEntry, wanted: str) -> bool:
     return wanted in (
         entry.name.casefold(),
         entry.desktop_id.casefold(),
-        os.path.basename(entry.argv[0]).casefold(),
     ) or entry.desktop_id.casefold().endswith("." + wanted)
 
 
@@ -248,6 +273,13 @@ def resolve_target(
     wanted = query.strip().casefold()
     exact = [e for e in entries if _matches(e, wanted)]
     if not exact:
+        # A program name is a key only when one entry runs it: many entries share
+        # a wrapper (env, flatpak, python3) or one suite program.
+        exact = [e for e in entries if os.path.basename(e.argv[0]).casefold() == wanted]
+        if len(exact) > 1:
+            names = ", ".join(sorted(e.name for e in exact)[:MAX_SUGGESTIONS])
+            raise AmbiguousLaunchTarget(names, len(exact))
+    if not exact:
         prefixed = [e for e in entries if e.name.casefold().startswith(wanted)]
         if len(prefixed) > 1:
             names = ", ".join(sorted(e.name for e in prefixed)[:MAX_SUGGESTIONS])
@@ -255,6 +287,12 @@ def resolve_target(
         exact = prefixed
     if not exact:
         near = sorted({e.name for e in entries if wanted in e.name.casefold()})
+        if not entries and os.path.isdir(NIXOS_PROFILE_APPLICATIONS):
+            raise ComputerUseError(
+                ERR_LAYOUT_UNSUPPORTED.format(
+                    query=query, path=NIXOS_PROFILE_APPLICATIONS, tool=TOOL_LIST_APPS
+                )
+            )
         raise NoSuchLaunchTarget(", ".join(near[:MAX_SUGGESTIONS]))
     entry = exact[0]
     if entry.terminal_emulator:
@@ -347,8 +385,107 @@ def runs_own_sandbox(target: str) -> bool:
     )
 
 
+def _launched_argv(target: str) -> tuple[str, list[str]]:
+    """The vetted program *target* ends up running (or ``""``) and its argv, past ``env``."""
+    program, *argv = target.split("\0")
+    if argv and os.path.basename(argv[0]) == "env":
+        inner = _wrapped(argv, 1)
+        if inner is None:
+            return "", []
+        argv = argv[argv.index(inner) :]
+        try:
+            program = resolve_program(inner)
+        except ValueError:
+            program = ""  # resolve_target vetted only env, so this file is never opened.
+    return program, argv
+
+
+def _interpreter_family(names: frozenset[str]) -> str:
+    """The known interpreter one of *names* is, less version and build (``3.13t``), or ``""``."""
+    families = (re.sub(r"\d[\d.]*[tdmu]*(-dbg)?$", "", name) for name in names)
+    return next((family for family in families if family in _INTERPRETERS), "")
+
+
+def _script_word(argv: list[str], names: frozenset[str]) -> str:
+    """The first word after ``argv[0]``, an interpreter called *names*, that is no option.
+
+    That is the script, the jar or a class. ``""`` when a module, code or stdin runs, or
+    when the word follows an unlisted ``--option``, whose value it may be.
+    """
+    takes_value, no_script = _INTERPRETERS.get(_interpreter_family(names), ("", r"(?!)"))
+    words = iter(argv[1:])
+    unsure = False
+    for word in words:
+        if word == "--" or re.match(no_script, word):
+            return next(words, "") if word == "--" else ""
+        if word in takes_value.split():
+            next(words, None)
+            unsure = False
+        elif not word or word.startswith("-"):
+            unsure = word[:2] == "--" and "=" not in word and word != "--debug"
+        else:
+            return "" if unsure else word
+    return ""
+
+
+def _shebang_interpreter(program: str) -> str:
+    """The interpreter *program*'s ``#!`` line names, past ``env``, or ``""``."""
+    try:
+        head = bounded_read_regular_file(program, _SHEBANG_BYTES)
+    except OSError:
+        return ""
+    words = os.fsdecode(head.split(b"\n", 1)[0][2:]).split() if head[:2] == b"#!" else []
+    if words and os.path.basename(words[0]) == "env":
+        return _wrapped(words, 1) or ""
+    return words[0] if words else ""
+
+
+def launched_script(target: str) -> "LaunchScript | None":
+    """The script *target* (:func:`resolve_target`'s) runs through an interpreter.
+
+    Either the entry starts a known interpreter on it, or its program is a ``#!``
+    file. ``None`` for any other program, whose own name its process reports.
+    """
+    program, argv = _launched_argv(target)
+    if not argv:
+        return None
+    names = frozenset({os.path.basename(argv[0]), os.path.basename(program or argv[0])})
+    if _interpreter_family(names):
+        word = _script_word(argv, names)
+        # A module, class or relative path can be another app elsewhere: it matches nothing.
+        known = {word, os.path.realpath(word)} if word.startswith("/") else ()
+        return LaunchScript(words=frozenset(known), interpreters=names, interpreter_led=True)
+    interpreter = program and _shebang_interpreter(program)
+    if not interpreter:
+        return None
+    real = os.path.realpath(shutil.which(interpreter, path=SYSTEM_PATH) or interpreter)
+    return LaunchScript(
+        words=frozenset({program, shutil.which(argv[0], path=SYSTEM_PATH) or program}),
+        interpreters=frozenset({os.path.basename(interpreter), os.path.basename(real)}),
+    )
+
+
+def runs_script(script: "LaunchScript | None", pid: int, *, proc_root: str = "/proc") -> bool:
+    """Whether *pid* is one of *script*'s interpreters running that script.
+
+    Both are required: an editor with the script open names it on its command line
+    too. The path is compared as text, so a path a process chose is never opened.
+    """
+    if script is None or exe_name(pid, proc_root=proc_root) not in script.interpreters:
+        return False
+    try:
+        raw = bounded_read_regular_file(f"{proc_root}/{pid}/cmdline", _CMDLINE_BYTES)
+    except OSError:
+        return False
+    return _script_word(os.fsdecode(raw).split("\0"), script.interpreters) in script.words
+
+
 def target_identity(target: str, display: str) -> LaunchIdentity:
-    return LaunchIdentity(display=display, key=launch_key(target.split("\0")[1:]))
+    return LaunchIdentity(
+        display=display,
+        key=launch_key(target.split("\0")[1:]),
+        script=launched_script(target),
+    )
 
 
 def exe_name(pid: int, *, proc_root: str = "/proc") -> str:
@@ -403,7 +540,7 @@ def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
     its accessibility bridge on, and
     ``PATH`` is :data:`SYSTEM_PATH`, never the gateway's: a bare name inside a
     root-owned launcher must not resolve to a file the agent wrote. Both Linux
-    launch paths, the built-in driver's and the downloaded driver's, build it here.
+    launch paths, the desktop session's and the private desktop's, build it here.
     """
     return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
 
@@ -497,10 +634,12 @@ __all__ = [
     "flatpak_app_id",
     "installed_apps",
     "launch_key",
+    "launched_script",
     "parse_entry",
     "resolve_program",
     "resolve_target",
     "runs_own_sandbox",
+    "runs_script",
     "spawn_detached",
     "spawn_env",
     "strip_field_codes",

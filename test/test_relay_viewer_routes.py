@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -24,9 +25,11 @@ from kiro_crew.auth import bridge
 from kiro_crew.dashboard.handlers import relay_viewer as rv
 from kiro_crew.dashboard.kiro_relay import limits
 from kiro_crew.dashboard.kiro_relay.caller import RELAY_CALLER_KEY, RelayCaller, RelayCallerKind
+from kiro_crew.dashboard.routes import connections as connections_routes
 from kiro_crew.dashboard.token_auth import token_auth_middleware
 from kiro_crew.member_memory_auth import LocalOwnerProvenance
 from kiro_crew.relay_viewer import cps
+from kiro_crew.testing.synthetic_credentials import ALNUM, synth
 
 SECRET = "local-secret-value"
 BEARER = "bearer-sign-in-9f8e7d6c5b4a"
@@ -1043,17 +1046,21 @@ async def test_a_personal_crew_is_minted_with_the_sign_ins_profile(viewer) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_team_crew_is_minted_with_no_profile_even_when_signed_in_with_one(
-    viewer, monkeypatch
+@pytest.mark.parametrize("profile", [PROFILE, ""])
+async def test_a_team_crew_is_minted_with_the_sign_ins_profile(
+    viewer, monkeypatch, profile
 ) -> None:
+    # CPS refuses a mint that names no profile with ValidationException, so a team
+    # Crew sends the sign-in's profile exactly as a personal one does. A sign-in with
+    # no profile of its own has none to send, and the mint goes out without one.
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
         return cps.CrewList((TEAM_CREW,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
-    viewer.profile_arn = PROFILE
+    viewer.profile_arn = profile
     async with _client() as client:
         assert (await _mint(client)).status == 200
-    assert viewer.profile_arns == [""]
+    assert viewer.profile_arns == [profile]
 
 
 @pytest.mark.asyncio
@@ -1352,3 +1359,45 @@ async def test_the_list_says_how_many_crews_the_relay_domain_alone_left_out(view
         body = await (await client.get("/api/relay-viewer/crews")).json()
     assert body["offDomain"] == 3
     assert [c["endpointId"] for c in body["crews"]] == [EP]
+
+
+def _redact_client() -> TestClient:
+    # The real route table, so a route that is not registered is a plain 404 here.
+    app = web.Application()
+    connections_routes.register(app)
+    return TestClient(TestServer(app))
+
+
+@pytest.mark.asyncio
+async def test_a_relay_crews_inbox_reply_is_redacted_as_a_peers(viewer) -> None:
+    key = "AIza" + synth(35, ALNUM, 11)
+    reply = {"enabled": True, "items": [{"id": "note:1", "title": f"use {key}", "ts": 1.5}]}
+    async with _redact_client() as client:
+        resp = await client.post("/api/relay-viewer/redact", json={"reply": reply})
+        text = await resp.text()
+        assert resp.status == 200
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert key not in text
+        out = (await resp.json())["reply"]
+        assert out["enabled"] is True
+        assert (out["items"][0]["id"], out["items"][0]["ts"]) == ("note:1", 1.5)
+        # A key hidden behind a JSON escape is found too, as in the instance proxy.
+        escaped = '{"reply": "\\u0041' + key[1:] + '"}'
+        hidden = await client.post("/api/relay-viewer/redact", data=escaped)
+        assert key not in json.dumps(await hidden.json())
+        deep = await client.post("/api/relay-viewer/redact", data="[" * 200_000)
+        assert deep.status == 400
+
+
+@pytest.mark.asyncio
+async def test_redact_needs_the_owner_and_never_answers_the_relay(viewer, monkeypatch) -> None:
+    viewer.owner = False
+    async with _redact_client() as client:
+        assert (await client.post("/api/relay-viewer/redact", json={"reply": 1})).status == 403
+        viewer.owner = True
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.kiro_relay.caller.published_relay_caller", lambda request: OWNER
+        )
+        assert (await client.post("/api/relay-viewer/redact", json={"reply": 1})).status == 403
+        monkeypatch.setattr(rv, "local_enable_locked", lambda control: True)
+        assert (await client.post("/api/relay-viewer/redact", json={"reply": 1})).status == 404

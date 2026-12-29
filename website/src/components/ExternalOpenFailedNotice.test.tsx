@@ -47,6 +47,14 @@ describe('ExternalOpenFailedNotice', () => {
     expect(screen.queryByTestId('external-open-failed')).toBeNull()
   })
 
+  it('names an editor, not a browser, when an editor link was refused', () => {
+    const { fail } = installBridge()
+    render(<ExternalOpenFailedNotice />)
+    fail('kiro://file/Users/me/a.py:1')
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't open your editor")
+    expect(screen.getByTestId('external-open-failed-url')).toHaveTextContent('kiro://file/Users/me/a.py:1')
+  })
+
   it('says Copied after a copy that worked', async () => {
     const { fail } = installBridge()
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true })

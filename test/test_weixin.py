@@ -8,9 +8,13 @@ without touching ilinkai.weixin.qq.com.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import stat
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.testing.wait import await_until
 from kiro_crew.weixin.client import (
@@ -141,6 +145,94 @@ def test_context_store_ignores_a_reply_context_file_that_is_not_an_object(
     again = ContextTokenStore(str(tmp_path))
     again.restore("acct1")
     assert again.get("acct1", "userB") == "ctx-B"
+
+
+def _fixed_temp_name(path):
+    """The guessable ``<file>.tmp`` name beside the store file."""
+    return path.with_name(path.name + ".tmp")
+
+
+@requires_symlinks
+@pytest.mark.parametrize("target_exists", [True, False], ids=["existing", "dangling"])
+def test_context_store_write_does_not_follow_a_link_at_a_fixed_temp_name(tmp_path, target_exists):
+    # An agent can write in the data home, and the gateway writes this file
+    # outside the agent sandbox. A link planted at a guessable temp name must not
+    # receive the write, nor be renamed into place as the store file.
+    target = tmp_path / "owner.key"
+    if target_exists:
+        target.write_text("owner bytes", encoding="utf-8")
+    store = ContextTokenStore(str(tmp_path))
+    path = store._path("acct1")
+    planted = _fixed_temp_name(path)
+    planted.symlink_to(target)
+
+    store.set("acct1", "userA", "ctx-A")
+
+    if target_exists:
+        assert target.read_text(encoding="utf-8") == "owner bytes"
+    else:
+        assert not target.exists()
+    assert not path.is_symlink()
+    assert json.loads(path.read_text(encoding="utf-8")) == {"userA": "ctx-A"}
+    assert planted.is_symlink(), "the write must not have touched the planted name"
+
+
+def test_context_store_write_survives_an_occupied_fixed_temp_name(tmp_path, caplog):
+    # The same property without a link, so it runs on every platform: a folder
+    # on the guessable temp name must not make the write fail.
+    store = ContextTokenStore(str(tmp_path))
+    path = store._path("acct1")
+    squatter = _fixed_temp_name(path)
+    squatter.mkdir()
+
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.client"):
+        store.set("acct1", "userA", "ctx-A")
+
+    assert "failed to persist reply context" not in caplog.text
+    assert json.loads(path.read_text(encoding="utf-8")) == {"userA": "ctx-A"}
+    assert squatter.is_dir()
+
+
+@requires_symlinks
+def test_context_store_write_replaces_a_link_at_the_store_path(tmp_path):
+    # A store path that is itself a link is replaced by a real file; the
+    # link's target is not written.
+    target = tmp_path / "owner.key"
+    target.write_text("owner bytes", encoding="utf-8")
+    store = ContextTokenStore(str(tmp_path))
+    path = store._path("acct1")
+    path.symlink_to(target)
+
+    store.set("acct1", "userA", "ctx-A")
+
+    assert target.read_text(encoding="utf-8") == "owner bytes"
+    assert not path.is_symlink()
+    assert json.loads(path.read_text(encoding="utf-8")) == {"userA": "ctx-A"}
+
+
+def test_context_store_failed_write_only_warns_and_leaves_no_temp(tmp_path, caplog):
+    # Best effort by contract: a write the disk refuses must not stop message
+    # handling. A folder at the store path makes the publishing rename fail.
+    store = ContextTokenStore(str(tmp_path))
+    path = store._path("acct1")
+    path.mkdir()
+
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.client"):
+        store.set("acct1", "userA", "ctx-A")
+
+    assert "failed to persist reply context" in caplog.text
+    assert store.get("acct1", "userA") == "ctx-A"
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_context_store_file_is_owner_only_in_the_data_home():
+    # The shared writer's default inside the data home is 0600, not the umask's.
+    store = ContextTokenStore(os.environ["KIROCREW_HOME"])
+
+    store.set("acct1", "userA", "ctx-A")
+
+    assert stat.S_IMODE(os.stat(store._path("acct1")).st_mode) == 0o600
 
 
 def test_typing_ticket_cache_expires_entries():

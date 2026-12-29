@@ -5,7 +5,7 @@ import { Skeleton } from '../ui'
 import type { FileDiffHunk, FileDiffSummary } from '../../api/fileDiffTypes'
 import ContextGap from './ContextGap'
 import HunkPages, { type FileDiffHunksQuery } from './HunkPages'
-import LineCutNotice from './LineCutNotice'
+import LineCutNotice, { linePartKey, type LinePartSource } from './LineCutNotice'
 import OpenInEditorLink from './OpenInEditorLink'
 import { gapAfter, gapBefore, gapKey, hunkOpenLine, hunkPatch } from './hunkPatch'
 import type { OpenInEditor } from './useOpenInEditor'
@@ -23,7 +23,8 @@ const CUT_LINE_ROWS = 12
  * viewport, and otherwise holds a placeholder of its estimated height: a diff
  * of thousands of hunks then costs the browser what is on screen.
  */
-function HunkCard({ hunk, fileName, path, canDownload, options, editor }: {
+function HunkCard({ diffId, hunk, fileName, path, canDownload, options, editor }: {
+  diffId: string
   hunk: FileDiffHunk
   fileName: string
   path: string
@@ -34,15 +35,13 @@ function HunkCard({ hunk, fileName, path, canDownload, options, editor }: {
   const [ref, near] = useNearViewport<HTMLDivElement>()
   const patch = useMemo(() => hunkPatch(fileName, hunk), [fileName, hunk])
   const rows = hunk.old_lines + hunk.new_lines + 1
+  const part = hunk.line_cut ? cutLinePart(diffId, hunk) : undefined
   return (
     <div ref={ref} data-testid="large-diff-hunk" data-hunk={hunk.index}>
       <div className="flex items-center gap-2 px-3 h-[26px] bg-bg-elevated border-y border-border">
         <code className="flex-1 min-w-0 truncate text-[11.5px] text-muted font-mono">{hunk.header}</code>
         {editor && <OpenInEditorLink editor={editor} line={hunkOpenLine(hunk)} compact />}
       </div>
-      {/* The download is the current file: a segment that only removes a line
-          holds nothing of it, so it offers none. */}
-      {hunk.line_cut && <LineCutNotice lineBytes={hunk.line_bytes} path={path} canDownload={canDownload && hunk.new_lines > 0} />}
       {!near && <HunkPlaceholder height={Math.min(rows, 4000) * ROW_PX} />}
       {near && !hunk.line_cut && <PierrePatch patch={patch} options={options} />}
       {/* A cut segment is one line of megabytes. Wrapped at full height it would
@@ -53,8 +52,23 @@ function HunkCard({ hunk, fileName, path, canDownload, options, editor }: {
           <PierrePatch patch={patch} options={options} />
         </div>
       )}
+      {/* After the line's start, so the part it reads follows the text it continues. The
+          download is the current file: a segment that only removes a line holds nothing
+          of it, so it offers none. Keyed by the part's source: a card kept across
+          comparisons starts a fresh notice. */}
+      {hunk.line_cut && <LineCutNotice key={linePartKey(part, `${diffId}:${hunk.index}`)} lineBytes={hunk.line_bytes} path={path} canDownload={canDownload && hunk.new_lines > 0} part={part} tint={hunk.new_lines === 0 ? 'old' : hunk.old_lines === 0 ? 'new' : undefined} />}
     </div>
   )
+}
+
+/** Where the rest of a cut segment's one line is read: a segment that only
+ *  removes it holds an old-side line, any other a new-side line (the context
+ *  line of a cut context segment reads the same on both). */
+export function cutLinePart(diffId: string, hunk: FileDiffHunk): LinePartSource | undefined {
+  if (typeof hunk.line_next_offset !== 'number') return undefined
+  return hunk.new_lines === 0
+    ? { diffId, side: 'old', line: hunk.old_start, offset: hunk.line_next_offset }
+    : { diffId, side: 'new', line: hunk.new_start, offset: hunk.line_next_offset }
 }
 
 /** The slot of a hunk whose patch is not mounted. It says the lines are
@@ -118,7 +132,7 @@ export default function HunkList({ summary, hunks, fileName, path, options, edit
           return (
             <Fragment key={hunk.index}>
               {gap && <ContextGap key={gapKey(summary.diff_id, gap)} diffId={summary.diff_id} fileName={fileName} gap={gap} options={options} path={path} canDownload={downloadable} />}
-              <HunkCard hunk={hunk} fileName={fileName} path={path} canDownload={downloadable} options={hunkOptions} editor={keepsSourceLines(summary, liveFile) ? editor : null} />
+              <HunkCard diffId={summary.diff_id} hunk={hunk} fileName={fileName} path={path} canDownload={downloadable} options={hunkOptions} editor={keepsSourceLines(summary, liveFile) ? editor : null} />
             </Fragment>
           )
         })}

@@ -6,8 +6,7 @@ at once, and the ``conductor.md`` files its conductor reads. It is read-only:
 nothing is ever written to a guidance file or to the ledger.
 
 Cookie-authed and owner-only, like the rest of ``/api/crew-board``. It answers
-``guidance_preview_off`` (404) while the ``conductor_worker_guidance`` preview is
-off, before anything is read.
+``guidance_off_in_lts`` (404) in the LTS edition, before anything is read.
 """
 
 from __future__ import annotations
@@ -25,10 +24,10 @@ from kiro_crew.dashboard.handlers._shared import (
 from kiro_crew.dashboard.handlers.work_ledger import _refuse_400, _refuse_404, _refuse_503
 
 
-def _preview_off() -> web.Response:
+def _lts_off() -> web.Response:
     return _refuse_404(
-        worker_guidance.CODE_PREVIEW_OFF,
-        "the 'Worker guidance for conductor chats' feature preview is off",
+        worker_guidance.CODE_LTS_OFF,
+        "worker guidance is turned off in the LTS edition",
     )
 
 
@@ -52,7 +51,7 @@ async def api_worker_guidance_get(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if not await asyncio.to_thread(worker_guidance.enabled):
-        return _preview_off()
+        return _lts_off()
     requested = str(request.query.get("conductor") or "").strip()
     if not requested:
         return _refuse_400("missing_conductor", "a conductor session key is required")

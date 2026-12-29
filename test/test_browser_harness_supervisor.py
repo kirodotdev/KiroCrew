@@ -348,6 +348,8 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     sup = HarnessSupervisor(tmp_path, base_env={})
@@ -424,6 +426,8 @@ async def test_kiro_chromium_launch_clears_the_tabs_it_would_reopen(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     state = install.InstallState(
@@ -614,10 +618,14 @@ async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
         while sup.handle.worker is None:
             await asyncio.sleep(0)
         held = sup.handle.worker
+        ended: list[tuple[int, bool]] = []
+        # Once the worker is gone, so nothing can attach after it.
+        sup.handle.relay.end_call = lambda call: ended.append((call, held.returncode is not None))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert sup.handle.worker is None and held.returncode is not None
+        assert ended == [(1, True)]
         assert await sup.call("page_info") == "page_info"
     finally:
         await supervisor._stop_process(sup.handle.worker)

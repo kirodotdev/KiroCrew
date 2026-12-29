@@ -34,6 +34,11 @@ def _stub_bin(name: str) -> str:
     return str(Path(tempfile.gettempdir()) / "stub-bin" / name)
 
 
+def _system_bin(name: str) -> str:
+    """What the trusted lookup answers for a tool in a fixed system folder."""
+    return f"/usr/bin/{name}"
+
+
 class _Resp(io.BytesIO):
     """A ``urlopen`` response: the body, usable as a context manager."""
 
@@ -46,15 +51,29 @@ class _Resp(io.BytesIO):
 
 @pytest.fixture
 def fake_platform(monkeypatch):
-    """Pin platform.system()/machine() and a controllable ``which`` allowlist."""
+    """Pin platform.system()/machine(), a ``which`` allowlist and the system-folder lookup.
 
-    def _apply(system: str, machine: str = "x86_64", available: tuple[str, ...] = ()) -> None:
+    ``available`` is what ``PATH`` finds; ``trusted`` is what the fixed system folders
+    hold. The second is pinned too because a build host can carry a real ``dnf``.
+    """
+
+    def _apply(
+        system: str,
+        machine: str = "x86_64",
+        available: tuple[str, ...] = (),
+        trusted: tuple[str, ...] = (),
+    ) -> None:
         monkeypatch.setattr(ssm.platform, "system", lambda: system)
         monkeypatch.setattr(ssm.platform, "machine", lambda: machine)
         monkeypatch.setattr(
             ssm.shutil,
             "which",
             lambda name: _stub_bin(name) if name in available else None,
+        )
+        monkeypatch.setattr(
+            ssm.platform_compat,
+            "trusted_system_bin",
+            lambda name: _system_bin(name) if name in trusted else None,
         )
 
     return _apply
@@ -223,12 +242,12 @@ class TestInstallPlan:
         assert commands == [["sudo", "dpkg", "-i", str(package_path)]]
 
     def test_rpm_plan_prefers_a_resolver_when_available(self, fake_platform, tmp_path) -> None:
-        fake_platform("Linux", "aarch64", available=("rpm", "yum"))
+        fake_platform("Linux", "aarch64", available=("rpm", "yum"), trusted=("yum",))
         plan = ssm._session_manager_plugin_install_plan(tmp_path)
         assert plan is not None
         url, _sha256, package_path, commands = plan
         assert "linux_arm64" in url
-        assert commands == [["sudo", _stub_bin("yum"), "install", "-y", str(package_path)]]
+        assert commands == [["sudo", _system_bin("yum"), "install", "-y", str(package_path)]]
 
     def test_rpm_plan_falls_back_to_rpm_upgrade(self, fake_platform, tmp_path) -> None:
         fake_platform("Linux", "x86_64", available=("rpm",))
@@ -236,6 +255,59 @@ class TestInstallPlan:
         assert plan is not None
         _url, _sha256, package_path, commands = plan
         assert commands == [["sudo", "rpm", "-Uvh", str(package_path)]]
+
+    @pytest.mark.parametrize(
+        ("on_path", "in_system_folders", "expected"),
+        [
+            pytest.param(("rpm", "dnf"), ("dnf",), "dnf", id="dnf-only"),
+            pytest.param(("rpm", "yum"), ("yum",), "yum", id="yum-only"),
+            pytest.param(("rpm", "dnf", "yum"), ("dnf", "yum"), "dnf", id="both"),
+            pytest.param(("rpm",), (), None, id="neither"),
+            pytest.param(("rpm", "dnf", "yum"), (), None, id="only-outside-system-folders"),
+            pytest.param(("rpm", "dnf"), ("yum",), "yum", id="dnf-outside-yum-inside"),
+            pytest.param(("rpm",), ("dnf",), "dnf", id="system-dnf-not-on-path"),
+        ],
+    )
+    def test_rpm_plan_never_hands_sudo_an_installer_found_on_path(
+        self, fake_platform, tmp_path, on_path, in_system_folders, expected
+    ) -> None:
+        """sudo runs an absolute path as given, so a ``PATH`` hit must not reach its argv."""
+        fake_platform("Linux", "x86_64", available=on_path, trusted=in_system_folders)
+
+        plan = ssm._session_manager_plugin_install_plan(tmp_path)
+
+        assert plan is not None
+        _url, _sha256, package_path, commands = plan
+        if expected is None:
+            assert commands == [["sudo", "rpm", "-Uvh", str(package_path)]]
+        else:
+            assert commands == [["sudo", _system_bin(expected), "install", "-y", str(package_path)]]
+        found_on_path = {_stub_bin(name) for name in on_path}
+        assert not found_on_path & {arg for argv in commands for arg in argv}
+
+    def test_rpm_plan_skips_a_dnf_planted_first_on_path(self, monkeypatch, tmp_path) -> None:
+        """The real lookups: a ``dnf`` in ``~/.local/bin`` loses to the system folder's."""
+        if ssm.platform_compat.IS_WINDOWS:  # pragma: no cover - POSIX binary resolution
+            pytest.skip("POSIX binary resolution")
+        user_bin = tmp_path / "home" / ".local" / "bin"
+        system_bin = tmp_path / "usr" / "bin"
+        for folder, names in ((user_bin, ("dnf",)), (system_bin, ("rpm", "dnf"))):
+            folder.mkdir(parents=True)
+            for name in names:
+                tool = folder / name
+                tool.write_text("#!/bin/sh\nexit 0\n")
+                tool.chmod(0o755)
+        monkeypatch.setattr(ssm.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(ssm.platform, "machine", lambda: "x86_64")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(user_bin), str(system_bin))))
+        monkeypatch.setattr(ssm.platform_compat, "_TRUSTED_SYSTEM_BIN_DIRS", (str(system_bin),))
+        assert shutil.which("dnf") == str(user_bin / "dnf")
+
+        plan = ssm._session_manager_plugin_install_plan(tmp_path)
+
+        assert plan is not None
+        _url, _sha256, package_path, commands = plan
+        assert commands == [["sudo", str(system_bin / "dnf"), "install", "-y", str(package_path)]]
 
     def test_linux_without_any_package_tool_has_no_plan(self, fake_platform, tmp_path) -> None:
         fake_platform("Linux", "x86_64")

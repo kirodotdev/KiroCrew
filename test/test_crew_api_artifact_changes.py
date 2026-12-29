@@ -17,6 +17,9 @@ import test_crew_api_app_credential as kit
 import test_crew_api_artifacts as f1
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -25,6 +28,7 @@ from kiro_crew.artifact_store.model import ArtifactPublication
 from kiro_crew.dashboard import crew_api_artifact_changes as changes
 from kiro_crew.dashboard import crew_api_artifacts as arts
 from kiro_crew.dashboard import crew_api_auth, route_access
+from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_scopes import ROUTES
 
 audit, clock, store, library = kit.audit, kit.clock, kit.store, f1.library
@@ -221,6 +225,170 @@ async def test_an_app_changes_its_own_artifact_and_content_is_a_new_version(
     assert library.store.get(made, version=1).content == SECRET_BODY
 
 
+async def _read_token(store, tokens, artifact_id: str) -> str:
+    request = _app_call("GET", artifact_id, store, tokens)
+    status, body = await _answer(await arts.api_artifact_read(request))
+    assert status == 200
+    _valid(body, "Artifact")
+    assert "content_token" in body
+    return str(body["content_token"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True], ids=["save", "snapshot"])
+@pytest.mark.parametrize("source", ["create", "read", "change"])
+async def test_a_change_from_an_earlier_read_is_409_and_keeps_the_owners_edit(
+    library, store, clock, source, snapshot
+) -> None:
+    """The token of a create, a read or a change of content names the content it answered."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    body = await f1._app_creates(store, tokens)
+    made = str(body["id"])
+    if source == "read":
+        token = await _read_token(store, tokens, made)
+    else:
+        if source == "change":
+            request = _app_call("PATCH", made, store, tokens, {"content": "second"})
+            _, body = await _patch(request)
+            _valid(body, "Artifact")
+        assert "content_token" in body
+        token = body["content_token"]
+    library.store.update(made, content="the owner's line", snapshot=snapshot)
+    version = library.store.get(made).version
+    change = {"content": "from the app's copy", "name": "New", "expected_token": token}
+    status, refused = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert (status, refused["error"]["code"]) == (409, "artifact_conflict")
+    art = library.store.get(made)
+    assert (art.content, art.name, art.version) == ("the owner's line", "Notes", version)
+    # Made again on what a new read gives, the change lands.
+    change["expected_token"] = await _read_token(store, tokens, made)
+    status, body = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert (status, body["version"]) == (200, version + 1)
+    assert library.store.get(made).content == "from the app's copy"
+
+
+@pytest.mark.asyncio
+async def test_a_change_without_a_token_replaces_the_content_whatever_it_is(
+    library, store, clock
+) -> None:
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    library.store.update(made, content="the owner's line")
+    status, _ = await _patch(_app_call("PATCH", made, store, tokens, {"content": "second"}))
+    assert (status, library.store.get(made).content) == (200, "second")
+
+
+@pytest.mark.asyncio
+async def test_no_token_is_given_for_content_the_answer_does_not_stand_for(
+    library, store, clock
+) -> None:
+    """A rename, a list and an old version must not hand a stale copy the current token."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    status, renamed = await _patch(_app_call("PATCH", made, store, tokens, {"name": "New"}))
+    assert status == 200
+    listing = _as_app(_request("GET", arts.PATH), store, tokens)
+    _, listed = await _answer(await arts.api_artifact_list(listing))
+    versioned = _as_app(_request("GET", _item(made) + "?version=1"), store, tokens)
+    status, old = await _answer(await arts.api_artifact_read(versioned))
+    assert (status, len(listed["data"])) == (200, 1)
+    assert all("content_token" not in row for row in (renamed, listed["data"][0], old))
+
+
+@pytest.mark.asyncio
+async def test_a_token_from_before_the_artifact_was_linked_to_a_file_is_409(
+    library, store, clock, tmp_path
+) -> None:
+    """The store compares no token for a linked artifact, so it refuses the app's write."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    token = await _read_token(store, tokens, made)
+    linked = tmp_path / "linked.txt"
+    linked.write_text("the owner's file", encoding="utf-8")
+    library.store.relocate(made, str(linked), str(tmp_path))
+    change = {"content": "second", "expected_token": token}
+    status, body = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert (status, body["error"]["code"]) == (409, "artifact_conflict")
+    assert linked.read_text(encoding="utf-8") == "the owner's file"
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_file_landing_after_the_judgement_is_409_and_the_file_is_kept(
+    library, store, clock, tmp_path, monkeypatch
+) -> None:
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    token = await _read_token(store, tokens, made)
+    linked = tmp_path / "linked.txt"
+    linked.write_text("the owner's file", encoding="utf-8")
+    real_judged = changes.judged
+
+    def _judged_then_linked(*args: Any) -> Any:
+        meta = real_judged(*args)
+        library.store.relocate(made, str(linked), str(tmp_path))
+        return meta
+
+    monkeypatch.setattr(changes, "judged", _judged_then_linked)
+    change = {"content": "second", "name": "New", "expected_token": token}
+    status, body = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert linked.read_text(encoding="utf-8") == "the owner's file"
+    assert (status, body["error"]["code"]) == (409, "artifact_conflict")
+    art = library.store.get_meta(made)
+    assert (art.name, art.version) == ("Notes", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_token_from_before_a_link_stays_stale_once_a_snapshot_took_the_files_text(
+    library, store, clock, tmp_path
+) -> None:
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    token = await _read_token(store, tokens, made)
+    linked = tmp_path / "linked.txt"
+    linked.write_text("the owner's file", encoding="utf-8")
+    library.store.relocate(made, str(linked), str(tmp_path))
+    library.store.update(made, snapshot=True)
+    library.store.relocate(made, "")
+    change = {"content": "second", "expected_token": token}
+    status, body = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert library.store.get(made).content == "the owner's file"
+    assert (status, body["error"]["code"]) == (409, "artifact_conflict")
+    change["expected_token"] = await _read_token(store, tokens, made)
+    status, _ = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert (status, library.store.get(made).content) == (200, "second")
+
+
+@pytest.mark.asyncio
+async def test_a_link_cleared_without_a_snapshot_keeps_the_token_of_the_unchanged_text(
+    library, store, clock, tmp_path
+) -> None:
+    """The stored text never changed, so an editor or app that holds it has no conflict."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    token = await _read_token(store, tokens, made)
+    linked = tmp_path / "linked.txt"
+    linked.write_text("the owner's file", encoding="utf-8")
+    library.store.relocate(made, str(linked), str(tmp_path))
+    library.store.relocate(made, "")
+    change = {"content": "second", "expected_token": token}
+    status, _ = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert (status, library.store.get(made).content) == (200, "second")
+    assert linked.read_text(encoding="utf-8") == "the owner's file"
+
+
+@pytest.mark.asyncio
+async def test_a_record_from_before_tokens_gets_one_on_its_read(library, store, clock) -> None:
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    record = library.store.get_meta(made)
+    record.content_token = None
+    library.store._write_meta(record)
+    token = await _read_token(store, tokens, made)
+    change = {"content": "second", "expected_token": token}
+    status, _ = await _patch(_app_call("PATCH", made, store, tokens, change))
+    assert status == 200
+
+
 @pytest.mark.asyncio
 async def test_an_apps_change_is_recorded_under_the_app_never_the_user(
     library, store, clock
@@ -283,6 +451,10 @@ async def test_a_kind_change_landing_after_the_judgement_is_put_back(
         {"tags": "a"},
         {"description": 1},
         {"name": "n" * 201},
+        {"expected_token": "0" * 64},
+        {"name": "x", "expected_token": "0" * 64},
+        {"content": "x", "expected_token": None},
+        {"content": "x", "expected_token": "not a token"},
     ],
 )
 async def test_a_change_the_contract_does_not_allow_is_400_and_changes_nothing(
@@ -382,6 +554,27 @@ async def test_a_delete_waits_for_a_publish_in_flight_and_then_is_409(
         library.store.set_publication(made, ArtifactPublication(artifact_id="p", view_url="u"))
     status, body = await asyncio.wait_for(deleting, timeout=30)
     assert (status, body["error"]["code"]) == (409, "artifact_published")
+    assert made in _stored(library)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_waited_for_a_publish_is_judged_again(
+    library, store, clock, monkeypatch
+) -> None:
+    """The owner took the scope away while the delete waited: nothing is deleted."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    asked = []
+
+    async def _taken(_request, key):
+        asked.append((key, publish_sync._publish_lock_users.get(made, 0)))
+        return contract_error(403, "insufficient_scope", "gone", "req_1")
+
+    monkeypatch.setattr(changes, "route_refusal_now", _taken)
+    status, body = await _delete(_app_call("DELETE", made, store, tokens))
+    assert (status, body["error"]["code"]) == (403, "insufficient_scope")
+    # Asked once, while this delete held the guard.
+    assert asked == [(changes.DELETE_KEY, 1)]
     assert made in _stored(library)
 
 

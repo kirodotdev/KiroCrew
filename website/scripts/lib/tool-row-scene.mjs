@@ -14,6 +14,7 @@
  * would.
  */
 import { json, makeFixedApi, handleBootRoute } from './boot-api.mjs'
+import { sendSlotList, shortList } from './short-list.mjs'
 
 const TOOL_ROW_PROJECT = '/home/user/workspace/demo-app'
 export const TOOL_ROW_VIEW = { width: 1180, height: 720 }
@@ -86,12 +87,13 @@ export function makeToolRowScene(slotKey) {
  */
 export async function openToolRowScene(page, { base, slotKey, scene }) {
   let wsServer = null
-  await page.routeWebSocket(/\/api\/ws/, ws => { wsServer = ws })
+  await page.routeWebSocket(/\/api\/ws/, ws => { wsServer = ws; sendSlotList(ws, scene.slots) })
 
   const fixedApi = makeFixedApi(TOOL_ROW_PROJECT)
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/chat/slots') return json(route, scene.slots)
+    if (path === '/api/chat/short-list') return json(route, shortList(scene.slots))
     if (path.startsWith('/api/chat/slots/')) return json(route, scene.detail)
     return handleBootRoute(route, path, { project: TOOL_ROW_PROJECT, theme: 'light', fixedApi })
   })

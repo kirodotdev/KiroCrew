@@ -569,6 +569,16 @@ class TestTheRefusalNamesItsBranch:
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
         assert self._ask(**overrides) == reason
 
+    def test_a_desktop_agent_chat_is_refused(self, monkeypatch):
+        """Its KAS process keeps the desktop tools loaded for every session on it."""
+        from kiro_crew.computer_use.desktop_agent import identity
+
+        monkeypatch.setattr(identity, "is_desktop_chat_key", lambda key: key == "dashboard:orb")
+        kas = {"backend": ACP_BACKEND_KAS}
+        assert self._ask(session_key="dashboard:orb", **kas) == "desktop_agent_chat"
+        assert self._ask(**kas) == ""
+        assert self._ask(session_key="dashboard:orb", backend=ACP_BACKEND_CLAUDE) == ""
+
     def test_a_member_session_is_refused(self):
         """A crew-member session keeps its own process: member memory and
         workspace isolation is a boundary chat sharing does not cross, so the
@@ -1286,6 +1296,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
             "pre_spawn_identity(self._identity_reader)",
             "_forward_ssh_auth_sock, self._sandbox_mode",
             "effective_sandbox_mode, self._sandbox_mode",
+            "asyncio.to_thread(self._read_backend_settings)",
         ):
             assert reread in read, f"the placement no longer re-reads {reread!r} after acquiring"
         # The comparison and its fail-closed era rule live in ``place``; their
@@ -1883,7 +1894,8 @@ class TestTheCodexSpawnEnvIsCoveredByTheKey:
     """codex adds env at spawn that ``extra_env`` does not carry; none of it varies
     between two chats that share a key.
 
-    ``DISABLE_MCP_CONFIG_FILTERING`` and ``CODEX_ACP_EXTERNAL_SANDBOX`` are constants.
+    ``DISABLE_MCP_CONFIG_FILTERING`` is a constant. ``CODEX_ACP_EXTERNAL_SANDBOX``, with
+    the terminal switch in ``CODEX_CONFIG``, follows a setting that is a field of the key.
     ``CODEX_CONFIG`` turns Codex's ``update_plan`` tool on for every spawn; its
     ``mcp_servers`` table (every configured MCP server disabled) is added only for the
     background agent and for a spec that mounts nothing. ``agent`` and
@@ -1943,7 +1955,7 @@ class FakeHandle:
     async def destroy(self) -> None:
         self.destroyed += 1
 
-    async def cancel(self) -> None:
+    async def cancel(self, *, recovery: bool = False) -> None:
         self.cancelled += 1
 
 

@@ -12,6 +12,7 @@ canned page, through ``search_registry``, the search behind ``/api/mcp/discover`
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -132,3 +133,17 @@ def test_the_alias_and_another_providers_row_keep_the_name_match(monkeypatch):
 def test_a_custom_name_marks_nothing_installed(monkeypatch):
     gh = McpServerInfo(name="gh", command="npx", args=["-y", "@acme/github-mcp@1.1.0"])
     assert _installed(monkeypatch, gh) == set()
+
+
+@pytest.mark.parametrize(
+    ("args", "installed"),
+    [(["-y", "@acme/tickets@1.0.0"], True), (["-y", "@other/tickets"], False)],
+)
+def test_an_id_that_is_only_a_short_name_is_matched_by_what_it_runs(args, installed):
+    # Docker's catalog names its entries ``tickets``, as another server may be named.
+    row = McpSearchResult(
+        id="tickets", name="tickets", description="", provider="docker", launches=("@acme/tickets",)
+    )
+    mine = McpServerInfo(name="tickets", command="npx", args=args)
+    assert mod._is_installed(row, {"tickets": mine}) is installed
+    assert mod._is_installed(replace(row, launches=()), {"tickets": mine}) is True

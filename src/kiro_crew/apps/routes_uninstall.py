@@ -20,7 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.bridges import app_conversation_keys, deregister_app_crons_reporting_failures
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependency_ledger import (
@@ -28,6 +28,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.lifecycle_scripts import run_lifecycle_script as _run_lifecycle_script
 from kiro_crew.apps.manager import (
@@ -41,6 +42,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
     _get_app_or_refuse,
     _record_damaged_refusal,
+    _redact_warning,
     _refuse_while_startup_hook_runs,
     _stop_backend_and_observe,
     _unregister_notification_channels,
@@ -173,7 +175,7 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
        the cron store stays busy — runs FIRST, before anything destructive)
     3. Run onUninstall script (if declared)
     4. Stop the backend (every app) + deregister resources (gateway-managed only)
-    5. Clean removable dependencies (unless keep_dependencies=true)
+    5. Clean removable dependencies (what stays is released after step 6)
     6. Remove app files (preserve data/ unless purge_data=true)
 
     Steps 2–6 run inside the per-app lifecycle lock so the whole teardown is
@@ -233,6 +235,11 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
     except Exception:
         # A missing or malformed body keeps the safe defaults set above.
         pass
+    if not keep_data:
+        # Nothing restores the app's data, so only the owner deletes it.
+        denied = await require_owner_dashboard_request(request, "app_data.delete", host_only=True)
+        if denied is not None:
+            return denied
 
     resp = await _run_uninstall_fenced(
         request,
@@ -248,6 +255,26 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
         # Gone, the app asks for nothing: its permissions-waiting note goes too.
         await permissions_waiting_note.publish(request.app.get("state"), name)
     return resp
+
+
+async def _leave_attached_hosts(request: web.Request, name: str) -> list[str]:
+    """Ask for the machines attached for the removed app to be detached; what to tell of them."""
+    from kiro_crew.apps.hosts_attach import RETRIES, ask_to_detach
+    from kiro_crew.dashboard import handlers_cloud
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
+
+    state = request.app.get("state")
+    if state is None:
+        return []
+    try:
+        store = await handlers_cloud._astore(state)
+        async with handlers_cloud._launch_lock(state):
+            told = await asyncio.to_thread(ask_to_detach, store, name)
+        announce_launch_change(state)
+        return told
+    except Exception as exc:  # noqa: BLE001 - the app is gone; the uninstall stands
+        logger.warning("could not detach the machines of %r", name, exc_info=True)
+        return [_redact_warning(f"machines attached for {name}: {exc}. {RETRIES}")]
 
 
 async def _run_uninstall(
@@ -301,7 +328,9 @@ async def _run_uninstall(
     dropped = 0
     pointer_flush_failed = False
     _uninstall_bot_chat_stop_failed: list[str] = []
-    async with app_lifecycle_lock(name):
+    # A gateway still starting the app holds this lock, and gives it up here. A refusal
+    # below leaves the app installed and on, so it then gets its start.
+    async with boot_start.given_up(name), app_lifecycle_lock(name):
         # Capture before teardown: the revoke may remove this lookup, or fail to write.
         from kiro_crew.apps.crew_api_grant import installed_grant_id
 
@@ -362,9 +391,10 @@ async def _run_uninstall(
                 {
                     "error": (
                         (
-                            f"{name} was not uninstalled because its third-party execution grant "
-                            f"could not be removed ({grant_blocked}). Clear the cause, then press "
-                            "Uninstall again."
+                            f"Nothing was changed and {name} was not uninstalled: its third-party "
+                            f"execution grant could not be removed ({grant_blocked}), and a later "
+                            "app of that name could use it to run code without asking. Clear the "
+                            "cause, then try again."
                         )
                     ),
                     "code": "trust_grant_not_removed",
@@ -662,9 +692,15 @@ async def _run_uninstall(
             deregistered = await _deregister_app_off_loop(name)
             if retired_builtin:
                 backend_warnings.extend(deregistered.errors)
+            else:
+                for error in deregistered.errors:
+                    warning = _redact_warning(error)
+                    backend_warnings.append(warning)
+                    uninstall_log.append(warning)
 
         # Step 4: Clean dependencies (atomic classify + ledger update)
         cleaned_deps: list[str] = []
+        keep_canonical: list[str] | None = None  # every dependency
         if not keep_dependencies:
             deps_data = manifest.get("dependencies", {})
             declared_deps = declared_capability_keys(deps_data)
@@ -682,8 +718,12 @@ async def _run_uninstall(
                 declared_deps,
                 keep_specific=keep_canonical,
             )
+            # In any case: a manager that ignores it has one dependency for both spellings.
+            keep_folded = {k.casefold() for k in keep_canonical}
             removable = [
-                d for d in classification.get("removable", []) if d.get("id") not in keep_canonical
+                d
+                for d in classification.get("removable", [])
+                if str(d.get("id")).casefold() not in keep_folded
             ]
             if removable:
                 cleaned_deps = await clean_dependencies(name, removable)
@@ -724,6 +764,13 @@ async def _run_uninstall(
                     else uninstall_app(name, keep_data=keep_data)
                 ),
             )
+        # Not before the app is gone: one that stays installed still uses them.
+        if result.ok:
+            not_released = await asyncio.to_thread(release_dependencies, name, keep_canonical)
+            if not_released:
+                backend_warnings.append(not_released)
+            # For a retired built-in too: one that a registry copy adopts never comes here.
+            backend_warnings.extend(await _leave_attached_hosts(request, name))
 
         # Step 6: drop the resume pointer of every conversation the app owned.
         #
@@ -873,6 +920,10 @@ async def _run_uninstall(
             error=result.error,
         )
         return web.json_response(result.to_dict(), status=400)
+    # What the uninstall left for the owner to do by hand (a kept work folder, a grant
+    # record that could not be withdrawn): the dashboard shows ``warnings``, not
+    # ``message``.
+    backend_warnings.extend(result.warnings)
     invalidate_app_secret_cache(name)
     _unregister_notification_channels(request, name)
     # The App is gone even if its grant's revoke could not be written. Stop the

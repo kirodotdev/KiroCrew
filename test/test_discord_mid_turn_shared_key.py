@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from discord_helpers import _drop_live_config_snapshot  # noqa: F401
-from discord_helpers import FakeProvider, _dispatcher, _Ev, _inbound_with_id
+from discord_helpers import FakeProvider, _dispatcher, _Ev, _inbound_with_id, _prime_live
 
 from kiro_crew.acp.types import EVENT_COMPLETE
 from kiro_crew.messaging.link import DM_SCOPE_PER_CHANNEL_PEER, DM_SCOPE_UNIFIED
@@ -43,6 +43,9 @@ class TestMidTurnSharedKey:
 
         monkeypatch.setattr(auto_title, "try_claim", lambda _key: False)
         d, cli, sess = _dispatcher({"u1", "u2"}, dm_scope=DM_SCOPE_UNIFIED)
+        # Only the owner steers at all, so u1, whose own follow-up steers, is the owner.
+        d.cfg.discord.owner_id = "u1"
+        _prime_live(d.cfg)
         provider = FakeProvider()
         sess._gp = provider
         started, finish = _held_turn(sess, provider)
@@ -86,6 +89,9 @@ class TestMidTurnSharedKey:
 
         monkeypatch.setattr(auto_title, "try_claim", lambda _key: False)
         d, cli, sess = _dispatcher({"u1", "u2"}, dm_scope=DM_SCOPE_UNIFIED)
+        # u2 is the owner, so its follow-up queues because the turn is u1's.
+        d.cfg.discord.owner_id = "u2"
+        _prime_live(d.cfg)
         provider = FakeProvider()
         sess._gp = provider
         started, finish = _held_turn(sess, provider)

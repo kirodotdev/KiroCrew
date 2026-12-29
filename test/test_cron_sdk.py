@@ -778,6 +778,8 @@ class TestCronApprovalAndTimeoutFieldsAgainstRealService:
                     captured_cb = on_job
                     stub = MagicMock()
                     stub.start = AsyncMock()
+                    # The per-request grant check reads the scheduler's current record.
+                    stub.get_job = svc.get_job
                     return stub
 
                 mock_cron_cls.create = AsyncMock(side_effect=capture_cron)

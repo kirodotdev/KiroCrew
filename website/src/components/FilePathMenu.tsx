@@ -43,8 +43,8 @@
  * so the backend degrades an `open` to a clipboard copy), which would make the
  * row promise a launch it can never perform. Reveal still works on Windows.
  */
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ExternalLink, FolderOpen, FolderTree, Copy, Check, AlertCircle, PenLine, PanelRight } from 'lucide-react'
+import { type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import { ExternalLink, FolderOpen, FolderTree, Copy, Check, AlertCircle, PenLine, SquareArrowOutUpRight, PanelRight } from 'lucide-react'
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -60,7 +60,9 @@ import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
 import { canOpenFileInEditor, openFileInEditor } from '../lib/electron'
 import { parentDir } from '../utils/parentDir'
+import { useOpenInEditor as useEditorLink } from './largeDiff/useOpenInEditor'
 import { useFilePopout } from './filePopoutContext'
+import { ChatRunsHereCtx } from './markdown/contexts'
 import { i18nT } from '../i18n/t'
 
 /** What the wrapped path is on disk. Directories cannot be "opened".
@@ -248,6 +250,9 @@ interface FilePathMenuItemsProps extends InAppPathHandlers {
   /** Whether the path is a file or a directory. The Open item is suppressed for
    *  directories, which the reveal endpoint cannot `open`. */
   kind?: FilePathKind
+  /** The line a reference such as `service.py:447` cites, which the IDE row opens
+   *  the file at. Line 1 when the reference cites none. */
+  line?: number
 }
 
 /**
@@ -327,7 +332,7 @@ export function useCopyAck(filePath: string, copy: () => Promise<boolean> = () =
  * Renders the file-path action items (in-app open / Open / Reveal / Copy path)
  * as ContextMenu items. Drop these into any ContextMenuContent.
  */
-function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePathMenuItemsProps) {
+function FilePathMenuItems({ filePath, kind, line, onFileOpen, onFolderOpen }: FilePathMenuItemsProps) {
   const revealErrorId = useId()
   const editorErrorId = useId()
   // `/api/reveal` refuses a path with a `..` segment and cannot expand `~`, and
@@ -388,6 +393,20 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
   // own error line separate from the gateway reveal's.
   const { canOpenInEditor, openInEditor, editorError, clearEditorError } = useOpenInEditor(filePath, kind)
   const openInEditorLabel = i18nT('components.markdownPanel.open_in_editor')
+
+  // The IDE row: this path in Kiro IDE (or the editor Settings names) through its
+  // `<editor>://file` link, for any file the editor can read. It sits beside the
+  // shell's default-app row above, which takes a short list of text types only. It
+  // is the local link only, offered once the desktop shell confirms this window's
+  // gateway runs on this computer (a tunnel from another machine does not) and the
+  // path's chat is confirmed to run here too (ChatRunsHereCtx), and never the SSH
+  // link: a path in a transcript may name a file on another machine.
+  const chatRunsHere = useContext(ChatRunsHereCtx)
+  const editorLink = useEditorLink(isDir || filePath.startsWith('~') || !chatRunsHere ? null : filePath, { remote: false })
+  const editorHref = editorLink?.hrefAt(line ?? 1) ?? null
+  const ideLabel = editorLink
+    ? i18nT('components.markdownPanel.open_in_remote_editor', { editor: editorLink.editorName })
+    : ''
 
   return (
     <>
@@ -457,6 +476,17 @@ function FilePathMenuItems({ filePath, kind, onFileOpen, onFolderOpen }: FilePat
       {/* The in-app rows are their own group, so they do not read as variants of
           the native rows below that act on the gateway host. */}
       {(openInPanel || containingFolder) && <ContextMenuSeparator />}
+      {editorHref && (
+        <ContextMenuItem
+          // A new window: the desktop app confirms an editor link before it
+          // hands it to the OS, and refuses an in-window navigation to one.
+          onSelect={() => { window.open(editorHref, '_blank', 'noopener,noreferrer') }}
+          aria-label={ideLabel}
+        >
+          <SquareArrowOutUpRight size={14} className="lucide-inline" aria-hidden="true" />
+          {ideLabel}
+        </ContextMenuItem>
+      )}
       {canOpenInEditor && !filePath.startsWith('~') && (
         <ContextMenuItem
           // preventDefault keeps the menu open so a launch failure can render
@@ -528,6 +558,8 @@ export interface FilePathMenuProps extends InAppPathHandlers {
   children: ReactNode
   /** File or directory — directories hide the Open item (see FilePathMenuItems). */
   kind?: FilePathKind
+  /** The line a reference cites; the IDE row opens the file there (see FilePathMenuItems). */
+  line?: number
   /** Head the menu with the path, which also names it: for a trigger whose
    *  text is not the path (a Markdown link), so the reader knows the target. */
   showPath?: boolean
@@ -545,7 +577,7 @@ export interface FilePathMenuProps extends InAppPathHandlers {
  * </FilePathMenu>
  * ```
  */
-export default function FilePathMenu({ filePath, children, kind, onFileOpen, onFolderOpen, showPath, disabled }: FilePathMenuProps) {
+export default function FilePathMenu({ filePath, children, kind, line, onFileOpen, onFolderOpen, showPath, disabled }: FilePathMenuProps) {
   const pathLabelId = useId()
   return (
     <ContextMenu>
@@ -568,6 +600,7 @@ export default function FilePathMenu({ filePath, children, kind, onFileOpen, onF
         <FilePathMenuItems
           filePath={filePath}
           kind={kind}
+          line={line}
           onFileOpen={onFileOpen}
           onFolderOpen={onFolderOpen}
         />

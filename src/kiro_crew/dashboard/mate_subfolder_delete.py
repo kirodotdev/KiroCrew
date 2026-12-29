@@ -82,7 +82,10 @@ async def delete_empty_bot_subfolder(
         logger.warning("bot sub-folder delete: session store not listed in full")
         return web.json_response(
             {
-                "error": "Archived sessions could not be read. Try again.",
+                "error": (
+                    "The folder was not deleted because archived sessions could not be read."
+                    " Try again."
+                ),
                 "code": "history_unreadable",
             },
             status=503,
@@ -133,7 +136,10 @@ async def delete_empty_bot_subfolder(
             logger.warning("bot sub-folder delete: cron store unreadable", exc_info=True)
             return web.json_response(
                 {
-                    "error": "Scheduled jobs could not be read. Try again.",
+                    "error": (
+                        "The folder was not deleted because scheduled jobs could not be read."
+                        " Try again."
+                    ),
                     "code": "cron_unreadable",
                 },
                 status=503,

@@ -106,6 +106,8 @@ def run_crew_create(args: dict[str, Any], ctx: ToolContext) -> str:
     resp = created.resp
     title = f" ({resp['title']})" if resp.get("title") else ""
     agent = f" bound to `{resp['agent']}`" if resp.get("agent") else ""
+    # The pin the crew stored, as the local create names its own.
+    on_model = f" on model `{resp['model']}`" if resp.get("model") else ""
     note = f" The title was not set: {resp['title_error']}." if resp.get("title_error") else ""
     if resp.get("work_item_id"):
         note += f" It is bound to {resp['work_item_id']}; do not bind it again."
@@ -148,7 +150,7 @@ def run_crew_create(args: dict[str, Any], ctx: ToolContext) -> str:
     if created.resent_unprotected:
         note += f" Warning: {possible_double('a second crew session may have been opened')}."
     return redact(
-        f"\U0001f195 Opened `{resp.get('target')}`{title} {_on(resp)}{agent}. It is empty "
+        f"\U0001f195 Opened `{resp.get('target')}`{title} {_on(resp)}{agent}{on_model}. It is empty "
         f"and waiting in that crew's sidebar group.{note} Pass crew and this key as "
         f"target to session_send, session_read_message, session_stop and session_close.{patrol}"
     )

@@ -7,9 +7,11 @@ stay fail-soft and honest.
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from service_helpers import (  # noqa: F401 -- fixtures are found by name
@@ -192,6 +194,26 @@ class TestLauncherExecPathIsSafeToAttach:
 
         assert resolved is None
         assert "glob syntax" in problem
+
+    @posix_only
+    def test_rejects_a_path_that_is_not_utf8(self, durable_dir):
+        """A raw 0xff byte decodes to a surrogate, which the UTF-8 profile cannot hold."""
+        from kiro_crew.service import apparmor as aa
+
+        folder = os.path.join(os.fsencode(str(durable_dir)), b"bad\xff")
+        try:
+            os.mkdir(folder)
+        except (OSError, UnicodeError):
+            pytest.skip("this filesystem refuses a name that is not UTF-8")
+        app = os.path.join(folder, b"kirocrew.AppImage")
+        with open(app, "wb") as fh:
+            fh.write(b"#!/bin/sh\n")
+        os.chmod(app, 0o755)
+
+        resolved, problem = aa.validate_exec_path(os.fsdecode(app))
+
+        assert resolved is None
+        assert "not valid UTF-8" in problem
 
     @posix_only
     def test_accepts_a_durable_path_with_a_space(self, durable_dir):
@@ -798,6 +820,56 @@ class TestLauncherStatusTellsTheTruth:
         assert "does not apply" in detail
         assert "re-point" in detail
 
+    @pytest.mark.parametrize(
+        "left",
+        [
+            "nothing",
+            pytest.param("a link", marks=posix_only),
+            pytest.param("a link to itself", marks=posix_only),
+            "the app",
+        ],
+    )
+    def test_a_terminal_checks_the_attached_file(self, monkeypatch, durable_dir, left):
+        """No $APPIMAGE and no --path: a renamed app is still reported as not covered."""
+        from kiro_crew.service import apparmor as aa
+
+        attached, app = (durable_dir.resolve() / f"{name}.AppImage" for name in ("old", "new"))
+        app.write_text("#!/bin/sh\n")
+        if left == "a link":
+            attached.symlink_to(app)
+        elif left == "a link to itself":
+            attached.symlink_to(attached)
+        elif left == "the app":
+            attached.write_text("#!/bin/sh\n")
+        self._restricted(monkeypatch, aa)
+        monkeypatch.setattr(aa, "installed_attachment", lambda: str(attached))
+        monkeypatch.setattr(aa, "default_exec_path", lambda: None)
+
+        ok, detail = aa.launcher_status(None)
+
+        assert ok is (left == "the app")
+        assert str(attached) in detail
+        assert (f"{aa.bundled_cli()} sandbox install-profile --path" in detail) is not ok
+
+    @pytest.mark.parametrize("name", ["unreadable", "damaged\0"], ids=["no rights", "a NUL byte"])
+    def test_an_attached_path_that_cannot_be_looked_at_stays_a_yes(
+        self, monkeypatch, durable_dir, name
+    ):
+        from kiro_crew.service import apparmor as aa
+
+        def realpath(path, *, strict=False):
+            if path.endswith("unreadable"):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return os.path.realpath(path, strict=strict)
+
+        own_path = SimpleNamespace(**{**vars(os.path), "realpath": realpath})
+        monkeypatch.setattr(aa, "os", SimpleNamespace(**{**vars(os), "path": own_path}))
+        self._restricted(monkeypatch, aa)
+        monkeypatch.setattr(aa, "installed_attachment", lambda: str(durable_dir.resolve() / name))
+        monkeypatch.setattr(aa, "default_exec_path", lambda: None)
+
+        assert aa.launcher_status(None)[0] is True
+
     def test_a_matching_attachment_is_reported_as_covered(self, monkeypatch, durable_dir):
         from kiro_crew.service import apparmor as aa
 
@@ -1059,6 +1131,8 @@ class TestAppArmorConflictingAttachment:
             '"/opt/KiroCrew.AppImage" flags=(attach_disconnected) {}',
             "profile local /opt/KiroCrew.AppImage {}",
             "profile local\n/opt/KiroCrew.AppImage",
+            "/opt/KiroCrew.AppImage flags=(unconfined) {}",
+            'profile own # mine\n"/opt/KiroCrew.AppImage" flags = (unconfined) # why\n{\n}\n',
         ],
     )
     def test_each_attachment_spelling_is_found(self, body: str, monkeypatch, tmp_path):
@@ -1069,7 +1143,8 @@ class TestAppArmorConflictingAttachment:
 
     def test_a_profile_for_another_path_is_not_a_conflict(self, monkeypatch, tmp_path):
         aa = self._dir(monkeypatch, tmp_path)
-        (tmp_path / "other").write_text('"/opt/SomethingElse.AppImage" {}')
+        body = '"/opt/Else" {\n  /opt/KiroCrew.AppImage ix,\n}\n# /opt/KiroCrew.AppImage {}\n'
+        (tmp_path / "other").write_text(body)
         assert aa.conflicting_attachment(_APPIMAGE) is None
 
     def test_a_subdirectory_is_skipped(self, monkeypatch, tmp_path):
@@ -1079,19 +1154,20 @@ class TestAppArmorConflictingAttachment:
         (tmp_path / "abstractions").mkdir()
         assert aa.conflicting_attachment(_APPIMAGE) is None
 
-    def test_an_unreadable_file_is_skipped_not_fatal(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("step", ["is_file", "read_text"])
+    def test_an_unreadable_file_is_skipped_not_fatal(self, step, monkeypatch, tmp_path):
         aa = self._dir(monkeypatch, tmp_path)
         (tmp_path / "unreadable").write_text("x")
         good = tmp_path / "zz-real"
         good.write_text('"/opt/KiroCrew.AppImage" {}')
-        real_read = Path.read_text
+        real_step = getattr(Path, step)
 
-        def _read(self, *a, **kw):
+        def _refused(self, *a, **kw):
             if self.name == "unreadable":
-                raise OSError("EACCES")
-            return real_read(self, *a, **kw)
+                raise PermissionError("EACCES")
+            return real_step(self, *a, **kw)
 
-        monkeypatch.setattr(Path, "read_text", _read)
+        monkeypatch.setattr(Path, step, _refused)
         assert aa.conflicting_attachment(_APPIMAGE) == str(good)
 
     def test_a_missing_directory_is_not_an_error(self, monkeypatch, tmp_path):

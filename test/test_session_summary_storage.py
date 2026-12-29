@@ -177,3 +177,10 @@ class TestWriteGuard:
 
         assert log.set_cached_intent_summary("s1", _payload(), sig) is False
         assert log.get_cached_intent_summary("s1") is None
+
+
+def test_a_bool_is_not_a_turn_number():
+    from kiro_crew.session_summary import _coerce_intent, _coerce_ranges
+
+    assert _coerce_ranges([True, [True, True], [1, 2]]) == [[1, 2]]
+    assert _coerce_intent({"title": "t", "origin_turn": True}).origin_turn is None

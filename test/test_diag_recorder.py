@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.diag import recorder as rec
+from kiro_crew.testing.links import make_dir_link
 
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
@@ -486,7 +487,7 @@ def test_fallback_append_and_retention_refuse_a_redirected_directory(
     outside.mkdir()
     stale = outside / f"{rec.FILE_PREFIX}20231101{rec.FILE_SUFFIX}"
     stale.write_text('{"ts":1}\n', encoding="utf-8")
-    recorder._dir().symlink_to(outside, target_is_directory=True)
+    make_dir_link(recorder._dir(), outside)
     monkeypatch.setattr(rec, "_pinned_dir_fd_supported", lambda: False)
 
     recorder._append({"ts": 1_700_000_000.0, "value": "must not escape"})

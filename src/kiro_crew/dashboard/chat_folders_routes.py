@@ -78,6 +78,7 @@ from kiro_crew.dashboard.mate_folders import (
     refuses_write_into,
 )
 from kiro_crew.dashboard.mate_subfolder_delete import delete_empty_bot_subfolder, is_person_browser
+from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
     slots_with_a_close_in_flight,
@@ -365,7 +366,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_folder_update(request: web.Request) -> web.Response:
-    """PATCH /api/chat/folders/{id} — rename or reorder a folder."""
+    """PATCH /api/chat/folders/{id} — set the folder fields the body names (never ``owner_app``)."""
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
@@ -540,7 +541,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             )
         changes["parent_id"] = new_parent
     if "project_dir" in body:
-        pd, err = _validate_project_dir(str(body["project_dir"] or "").strip())
+        pd, err = await asyncio.to_thread(
+            _validate_project_dir, str(body["project_dir"] or "").strip()
+        )
         if err:
             return web.json_response({"error": err}, status=400)
         if pd:
@@ -1322,6 +1325,17 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the person, so no check below stops
+    # it. The folders are the owner's: it deletes none, in a Bot's home or out
+    # of it, and it is answered before the lookup says whether the id exists.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
+    if denied is not None:
+        return denied
+    # A chat brought back after the delete would still name the folder, and a folder whose
+    # chats are not back yet looks empty.
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:
@@ -1430,7 +1444,10 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
             logger.warning("if_empty folder delete: session store not listed in full")
             return web.json_response(
                 {
-                    "error": "Archived sessions could not be read. Try again.",
+                    "error": (
+                        "The folder was not deleted because archived sessions could not be"
+                        " read. Try again."
+                    ),
                     "code": "history_unreadable",
                 },
                 status=503,

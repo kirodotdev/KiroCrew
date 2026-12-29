@@ -13,6 +13,7 @@ import './lib/installBasePath'
 // Empty in the stock build. See website/src/extensions.ts.
 import './extensions'
 import { startMemoryWatch } from './lib/memoryWatch'
+import { markSideInsetRail } from './lib/sideInsetRail'
 // Side effect only: when the slow frame log is on (Settings > Developer > Debug
 // tools), it starts here so it sees the page load. Off, it creates no observer.
 import './dev/slowFrameLog'
@@ -23,6 +24,7 @@ import { Provider } from 'react-redux'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { store } from './store'
+import { pageDrawn } from './lib/pageDrawn'
 import { BrandingProvider } from './hooks/useBranding'
 import { ProviderProvider } from './providers'
 import { ThemeProvider } from './hooks/useTheme'
@@ -32,8 +34,11 @@ import { NavigationLeaveGuardProvider, NavigationBackGuard } from './components/
 import { RouteHistoryTracker } from './components/NavHistoryArrows'
 import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
+import { openChatAtRoot } from './lib/chatLanding'
+import { beginFirstScreen } from './lib/firstScreen'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
+import { installPaneLeaseAnswer } from './lib/paneLeaseAnswer'
 import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
 import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
@@ -199,8 +204,12 @@ if (import.meta.env.DEV) {
 const idle: (cb: () => void) => void =
   typeof requestIdleCallback === 'function' ? cb => requestIdleCallback(cb) : cb => setTimeout(cb, 2000)
 if (!isEmbeddedPane()) {
-  idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
+  // After the sessions are on screen: the pool's workers would take the cores from the
+  // first render, and from the gateway a desktop launch starts beside this page.
+  void pageDrawn.then(() => idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) }))
 }
+
+markSideInsetRail()
 
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),
@@ -219,6 +228,9 @@ installCommitProfilerConsoleApi()
 // showed instead (#29497). Before the router mounts, so it reads the new URL.
 // A browser tab is left alone. See lib/standaloneLastRoute.ts.
 restoreStandaloneLastRoute()
+openChatAtRoot()
+// Until the session list and the open chat are on screen nothing else is asked for.
+beginFirstScreen()
 
 const appTree = (
   <StrictMode>
@@ -336,6 +348,7 @@ function announceBoot(stage: string): void {
   }
 }
 announceBoot('entry')
+if (isEmbeddedPane()) installPaneLeaseAnswer()
 // Tells the shell's boot-module reload in index.html that this entry and its
 // whole static import graph ran, so a module-script error it saw belongs to
 // something the app does not need, and reloading would only repeat the load.

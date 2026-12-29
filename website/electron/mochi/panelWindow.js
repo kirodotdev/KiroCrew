@@ -240,6 +240,10 @@ function createPanelWindow(baseUrl, token = "") {
     trafficLightPosition: { x: -100, y: -100 },
     transparent: false,
     backgroundColor: "#0f1117",
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     resizable: true,
     // Below ~300px the chat header's toggle row and the composer's send button
     // start overlapping; the docked side panels have their own widths on top.
@@ -261,7 +265,10 @@ function createPanelWindow(baseUrl, token = "") {
   // at capture time rather than assumed.
   registerCaptureSurface(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "panel.html", token));
-  win.setVisibleOnAllWorkspaces(true);
+  // On every Space. Without `skipTransformProcessType`, Electron on macOS shows the
+  // app in the Dock again here, and while the app is active that hands activation to
+  // the Dock and takes it back a moment later. The app is already Regular.
+  win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
   // "floating" (not "screen-saver"): the panel should sit above ordinary
   // windows but BELOW the pet, so the pet is never hidden behind its own panel.
   win.setAlwaysOnTop(true, "floating");

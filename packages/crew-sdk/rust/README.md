@@ -7,16 +7,15 @@ to list a Kiro Crew's models, run turns on it and read its events.
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the native-callable operations
-the gateway serves today. Once a maintainer has published it to crates.io, it
-is a pre-release there, which Cargo picks only when it is named exactly:
+the gateway serves today. It is a pre-release on crates.io, which Cargo picks
+only when it is named exactly:
 
 ```toml
 [dependencies]
-kiro-crew = "=1.0.0-preview.0"
+kiro-crew = "=1.0.0-preview.1"
 ```
 
-Until that version is on crates.io, or to use changes that are not released,
-depend on this repository instead:
+To use changes that are not released, depend on this repository instead:
 `kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.
 
 Rust 1.85 or newer, on a tokio runtime.
@@ -49,6 +48,12 @@ operation's type from `types`, or an `Error`. `Error::Api` holds a
 
 Approvals are answered by the machine owner with `api::decide_owner_approval`.
 
+With the machine owner's credential, `api::create_chat_message` sends a message
+to an existing dashboard chat, `crew.stream_chat` follows its turn and
+`api::cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+stop a turn when `features.chat_cancel` is `true` in the answer of
+`api::get_capabilities`.
+
 `Crew::builder().token_source(...)` takes a function that returns the current
 credential, for a token that expires. The credential is never logged or put in
 an error message, and a redirect is handed back, never followed.
@@ -65,6 +70,80 @@ limit for non-stream calls, including reading the response body. Both clients
 use a 60-second connect timeout (`CONNECT_TIMEOUT`). Streams have no total
 limit and a 60-second read timeout (`STREAM_IDLE_TIMEOUT`); the gateway sends
 a keep-alive comment every 15 seconds.
+
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```rust
+use std::{collections::HashMap, time::Duration};
+
+use kiro_crew::{api, types, Crew, Error};
+
+async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Error> {
+    let mut found = Vec::new();
+    let mut params = api::ListOwnerQuestionsParams {
+        limit: Some(100),
+        ..Default::default()
+    };
+    loop {
+        let page = match api::list_owner_questions(crew, &params).await {
+            // The question in `after` ended: start again.
+            Err(Error::Api(err))
+                if params.after.is_some() && err.code.as_deref() == Some("invalid_request") =>
+            {
+                found.clear();
+                params.after = None;
+                continue;
+            }
+            page => page?,
+        };
+        params.after = page.data.last().map(|question| question.id.clone());
+        found.extend(page.data);
+        if !page.has_more {
+            return Ok(found);
+        }
+    }
+}
+
+// Your UI calls this when the person chooses.
+async fn answer(crew: &Crew, id: &str, answers: HashMap<String, String>) -> Result<(), Error> {
+    let body = types::OwnerQuestionAnswer {
+        action: types::OwnerQuestionAnswerAction::Accept,
+        answers: Some(answers),
+        content: None,
+    };
+    api::answer_owner_question(crew, id, &body, &Default::default()).await?;
+    Ok(())
+}
+
+let crew = Crew::new("http://127.0.0.1:5476", owner_token)?;
+loop {
+    for question in waiting_questions(&crew).await? {
+        show(question); // your UI; it returns at once, so the reads go on
+    }
+    tokio::time::sleep(Duration::from_secs(25)).await;
+}
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`,
+such as `q1`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`, and the loop reads again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
 
 ## Features
 

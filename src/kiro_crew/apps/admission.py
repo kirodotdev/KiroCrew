@@ -94,6 +94,8 @@ class AppAdmissionPolicy:
     require_signature: bool = False
     # signer -> shared secret (POC: HMAC; real impl: publisher public key).
     trust_keys: Dict[str, str] = field(default_factory=dict)
+    # The policy file is there and did not read, so this is the closed default.
+    unread: bool = False
 
     @staticmethod
     def open_default() -> "AppAdmissionPolicy":
@@ -123,7 +125,7 @@ def _fail_closed_policy() -> AppAdmissionPolicy:
     app absent an allowlist entry. This is the fail-closed posture for a
     present-but-unreadable policy.
     """
-    return AppAdmissionPolicy(mode=MODE_ENFORCE, require_signature=True, approved=[])
+    return AppAdmissionPolicy(mode=MODE_ENFORCE, require_signature=True, approved=[], unread=True)
 
 
 def load_app_admission_policy() -> AppAdmissionPolicy:
@@ -273,7 +275,12 @@ def app_admission_denied(
     if policy.approved is not None:
         approved_norm = {_normalize_name(a) for a in policy.approved}
         if norm not in approved_norm:
-            return f"app {name!r} is not on the approved allowlist"
+            reason = f"app {name!r} is not on the approved allowlist"
+            if policy.unread:
+                from kiro_crew.apps.execution import UnreadDenial  # circular import
+
+                return UnreadDenial(reason)
+            return reason
 
     # 3) Verify-before-run signature (skipped unless required). A missing
     #    manifest cannot carry a valid signature, so require_signature denies it.

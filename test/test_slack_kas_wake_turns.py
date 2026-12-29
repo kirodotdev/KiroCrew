@@ -8,6 +8,8 @@ delivery, and the permission ladder against a fake provider and session manager.
 from __future__ import annotations
 
 import asyncio
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +19,7 @@ from conftest import MockSlackClient
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, SLACK_NAMESPACE
+from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import handler, wake_turns
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -38,14 +41,12 @@ def _typed_turn_ran_it_unbound():
 
 
 def _jobs_on(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: on)
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: on)
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: on)
     monkeypatch.setattr(bt, "_SLACK_BINDINGS", {})
     bt.note_slack_binding(_KEY, bound=False)  # the typed turn ran it with no Bot binding
 
 
-def test_a_native_slack_thread_gets_jobs_with_the_preview_on(monkeypatch):
+def test_a_native_slack_thread_gets_jobs(monkeypatch):
     _jobs_on(monkeypatch)
     assert jobs.session_gets_jobs(_KEY, "default", _CAPS) is True
     assert bt.jobs_need_cold_start(_KEY, "default") is True
@@ -73,14 +74,14 @@ def test_a_slack_key_that_is_not_a_native_thread_stays_off(monkeypatch, key, age
     assert jobs.session_gets_jobs(key, agent, _CAPS) is False
 
 
-def test_with_the_preview_off_a_native_slack_thread_states_jobs_off(monkeypatch):
+def test_with_started_turns_off_a_native_slack_thread_states_jobs_off(monkeypatch):
     _jobs_on(monkeypatch, on=False)
     assert jobs.session_gets_jobs(_KEY, "default", _CAPS) is False
     assert bt.jobs_need_cold_start(_KEY, "default") is False
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
 
 
-def test_with_the_preview_off_a_typed_turn_registers_no_wake_watch(monkeypatch):
+def test_a_session_started_with_jobs_off_registers_no_wake_watch(monkeypatch):
     registered: list[Any] = []
     import kiro_crew.agent_sdk as sdk
 
@@ -287,6 +288,16 @@ def wake(monkeypatch, tmp_path):
         async def fire(self):
             callbacks[-1]()
             await async_wait_until(lambda: not wake_turns._RUNNERS)
+
+        def count_on(self, cap=None, spent=0):
+            """Count wakes on a dashboard state; *cap* is the thread's cap, *spent* of it used."""
+            self.state = SimpleNamespace(slack_client=self.slack)
+            monkeypatch.setattr(handler, "get_dashboard_state", lambda: self.state)
+            if cap is not None:
+                monkeypatch.setattr(dash_bt, "WAKE_CAP", cap)
+            for _ in range(spent):
+                dash_bt.count_thread_wake(self.state, _KEY)
+            return self.state
 
     yield _Wake()
 
@@ -504,7 +515,7 @@ async def test_a_held_wake_stays_for_the_typed_prompt_that_takes_it_over(wake, m
     async def _review(channel):
         return True  # review mode: the wake would post nothing itself
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     ask = LLMEvent(kind="permission_request", title="rm -rf build", request_id="req-h")
     provider = _Provider([ask, LLMEvent(kind="text_chunk", text="job result")])
     w = wake.start(provider)
@@ -623,10 +634,6 @@ def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
 @pytest.mark.parametrize("path", ["capped", "stopped"])
 @pytest.mark.asyncio
 async def test_a_silent_wakes_running_tool_call_is_audited(wake, monkeypatch, path):
-    import time
-    from collections import deque
-    from types import SimpleNamespace
-
     logged: list[dict] = []
     monkeypatch.setattr(
         handler,
@@ -640,8 +647,7 @@ async def test_a_silent_wakes_running_tool_call_is_audited(wake, monkeypatch, pa
     provider = _Provider(events)
     w = wake.start(provider)
     if path == "capped":
-        monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
-        wake_turns._WAKES[_KEY] = deque([time.monotonic()])
+        w.count_on(cap=1, spent=1)
     else:
         real = provider.stream_unsolicited
 
@@ -670,23 +676,18 @@ async def test_a_wake_turns_agent_switch_ends_a_shared_users_grant(wake, monkeyp
     assert (_KEY, "text_chunk") in seen  # every event of the wake is shown to the grant check
 
 
-def test_an_evicted_threads_owed_cap_notice_is_forgotten(monkeypatch):
-    monkeypatch.setattr(wake_turns, "_THREADS_MAX", 1)
+def test_an_ended_pauses_owed_cap_notice_is_forgotten():
+    wake_turns._PAUSED[_KEY] = (time.monotonic() - 1.0, False)  # its pause has ended
     wake_turns._CAP_NOTICE_OWED.add(_KEY)
-    wake_turns._wake_allowed(_KEY, count=True)
-    wake_turns._wake_allowed("slack:1800000000.000100", count=True)  # evicts the old thread
-    assert _KEY not in wake_turns._CAP_NOTICE_OWED
+    wake_turns._wake_allowed("slack:1800000000.000100")  # another thread wakes
+    assert _KEY not in wake_turns._PAUSED and _KEY not in wake_turns._CAP_NOTICE_OWED
 
 
 @pytest.mark.asyncio
-async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake, monkeypatch):
-    import time
-    from collections import deque
-
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
-    wake_turns._WAKES[_KEY] = deque([time.monotonic()])  # the hour's one wake is spent
+async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake):
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
+    w.count_on(cap=1, spent=1)
     await w.sessions.permit.acquire()
     fired = asyncio.ensure_future(w.fire())
     await asyncio.wait_for(w.sessions.claim_waits.wait(), 30)
@@ -845,7 +846,7 @@ async def test_a_stopped_held_wake_that_compacted_rearms_context_for_the_typed_p
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider(
         [
             LLMEvent(kind="compaction_status", text="completed"),
@@ -909,10 +910,20 @@ async def test_a_stop_while_the_wake_waits_for_the_session_drains_it_unposted(wa
     assert w.log.rows == []
 
 
+@pytest.mark.parametrize("cap", ["thread", "gateway", "raced"])
 @pytest.mark.asyncio
-async def test_past_the_cap_a_wake_turn_is_cancelled_and_the_thread_told_once(wake, monkeypatch):
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
+async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, monkeypatch, cap):
     w = wake.start(_Provider([LLMEvent(kind="text_chunk", text="first")]))
+    state = w.count_on(cap=1 if cap == "thread" else None)
+    for n in range(0 if cap == "thread" else dash_bt.GATEWAY_WAKE_CAP - 1):
+        assert dash_bt.wake_allowed(state, f"chat-{n}") is True  # dashboard chats' wakes
+    expire = wake_turns._expire_options
+
+    async def _expire(key):  # raced: a chat takes the last slot between the check and count
+        assert cap != "raced" or dash_bt.wake_allowed(state, "chat-last") is True
+        await expire(key)
+
+    monkeypatch.setattr(wake_turns, "_expire_options", _expire)
     await w.fire()
     for _ in range(2):
         w.sessions.provider = provider = _Provider([LLMEvent(kind="text_chunk", text="late")])
@@ -922,6 +933,7 @@ async def test_past_the_cap_a_wake_turn_is_cancelled_and_the_thread_told_once(wa
     text = _thread_text(w.slack)
     assert "first" in text and "late" not in text
     assert text.count("the most Kiro Crew allows") == 1
+    assert ("across all chats" in text) is (cap != "thread")
 
 
 def test_a_pinned_answer_or_a_linked_key_registers_no_watch(monkeypatch):
@@ -943,7 +955,7 @@ async def test_in_a_review_channel_the_wake_waits_for_the_next_message(wake, mon
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="unreviewed")])
     w = wake.start(provider)
     await w.fire()
@@ -1063,7 +1075,7 @@ async def test_a_switch_to_review_while_the_runner_waits_posts_nothing(wake, mon
     async def _review(channel):
         return next(reads)
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="unreviewed")])
     w = wake.start(provider)
     await w.fire()
@@ -1078,7 +1090,7 @@ async def test_review_and_off_channels_hold_the_wake(monkeypatch, activation, he
 
     cfg = SimpleNamespace(channel_config=lambda channel: SimpleNamespace(activation=activation))
     monkeypatch.setattr(handler, "_orch_cfg", cfg)
-    assert await wake_turns._hold_now("C1") is held
+    assert await wake_turns.hold_now("C1") is held
 
 
 @pytest.mark.asyncio
@@ -1099,15 +1111,15 @@ async def test_a_stop_while_the_runner_prepares_drains_the_wake_unposted(wake, m
 
 @pytest.mark.asyncio
 async def test_a_held_wake_spends_no_slot_of_the_thread_cap(wake, monkeypatch):
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
     # Held at the admission check under the permit.
     held = [False, True]
 
     async def _hold(channel):
         return held.pop(0) if held else False
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     w = wake.start(_Provider([LLMEvent(kind="text_chunk", text="held")]))
+    w.count_on(cap=1)
     await w.fire()
     assert not held and "held" not in _thread_text(w.slack)
     provider = _Provider([LLMEvent(kind="text_chunk", text="the first counted wake")])
@@ -1175,9 +1187,9 @@ async def test_a_channel_the_policy_no_longer_admits_holds_the_wake(monkeypatch)
     cfg = SimpleNamespace(channel_config=lambda channel: SimpleNamespace(activation="mention"))
     monkeypatch.setattr(handler, "_orch_cfg", cfg)
     monkeypatch.setattr(channel_policy, "channel_refusal", lambda channel, **kw: "not allowed")
-    assert await wake_turns._hold_now("C1") is True
+    assert await wake_turns.hold_now("C1") is True
     monkeypatch.setattr(channel_policy, "channel_refusal", lambda channel, **kw: "")
-    assert await wake_turns._hold_now("C1") is False
+    assert await wake_turns.hold_now("C1") is False
 
 
 @pytest.mark.asyncio
@@ -1195,9 +1207,9 @@ async def test_slack_removed_from_the_channels_policy_holds_the_wake(monkeypatch
         return permitted[0]
 
     monkeypatch.setattr(handler, "channel_inbound_permitted", _permitted)
-    assert await wake_turns._hold_now("C1") is True
+    assert await wake_turns.hold_now("C1") is True
     permitted[0] = True
-    assert await wake_turns._hold_now("C1") is False
+    assert await wake_turns.hold_now("C1") is False
 
 
 @pytest.mark.asyncio
@@ -1328,6 +1340,7 @@ async def test_a_stop_while_the_reader_opens_cancels_and_posts_nothing(wake):
     ask = LLMEvent(kind="permission_request", title="rm -rf build", request_id="req-9")
     provider = _Provider([LLMEvent(kind="text_chunk", text="after the stop"), ask])
     w = wake.start(provider)
+    w.count_on()
     real = provider.stream_unsolicited
 
     async def _stopped_on_open(timeout=None):
@@ -1341,7 +1354,7 @@ async def test_a_stop_while_the_reader_opens_cancels_and_posts_nothing(wake):
     assert provider.rejected == ["req-9"] and provider.approved == []
     assert "after the stop" not in _thread_text(w.slack)
     assert w.log.rows == []
-    assert not wake_turns._WAKES.get(_KEY)  # a stopped wake spends no cap slot
+    assert not dash_bt._registry(w.state)["thread_wakes"].get(_KEY)  # it spends no cap slot
 
 
 @pytest.mark.asyncio
@@ -1479,7 +1492,7 @@ async def test_a_stop_while_a_wake_is_held_still_drops_it_later(wake, monkeypatc
     async def _hold(channel):
         return held[0]
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     provider = _Provider([LLMEvent(kind="text_chunk", text="after the stop")])
     w = wake.start(provider)
     await w.fire()  # review mode: the runner leaves the wake pending
@@ -1656,14 +1669,10 @@ async def test_a_wake_whose_send_fails_still_records_its_reply(wake):
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_over_cap_wake_posts_no_cap_notice(wake, monkeypatch):
-    import time
-    from collections import deque
-
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
-    wake_turns._WAKES[_KEY] = deque([time.monotonic()])  # the hour's one wake is spent
+async def test_a_stopped_over_cap_wake_posts_no_cap_notice(wake):
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
+    w.count_on(cap=1, spent=1)
     await w.sessions.permit.acquire()  # the wake waits behind a typed turn
     fired = asyncio.ensure_future(w.fire())
     await asyncio.wait_for(w.sessions.claim_waits.wait(), 30)
@@ -1716,7 +1725,7 @@ async def test_a_stopped_held_wake_drained_before_a_prompt_takes_its_origin(wake
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     taken: list[str] = []
     monkeypatch.setattr(bt.STORE, "take_wake", lambda sid: taken.append(sid))
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
@@ -1735,7 +1744,7 @@ async def test_a_stop_after_admission_held_a_wake_still_drops_it_later(wake, mon
     async def _hold(channel):
         return held.pop(0) if held else False
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     provider = _Provider([LLMEvent(kind="text_chunk", text="after the stop")])
     w = wake.start(provider)
     await w.fire()
@@ -1754,7 +1763,7 @@ async def test_a_retired_sessions_stop_count_never_drops_its_successors_wake(wak
     async def _hold(channel):
         return held[0]
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     old = _Provider([LLMEvent(kind="text_chunk", text="old result")])
     w = wake.start(old)
     await w.fire()  # held: the old wake stays pending with its hand-off count
@@ -1773,7 +1782,7 @@ async def test_a_stopped_held_wake_that_failed_compaction_is_owed_a_reset(wake, 
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
     real = provider.stream_unsolicited
@@ -1828,9 +1837,6 @@ async def test_a_stopped_wakes_stream_is_closed_past_a_native_stop_fence(wake):
 
 @pytest.mark.asyncio
 async def test_a_capped_wake_spends_no_options_buttons(wake, monkeypatch):
-    import time
-    from collections import deque
-
     from kiro_crew.dashboard import chat_utils_slack_options
 
     spent: list[str] = []
@@ -1839,9 +1845,8 @@ async def test_a_capped_wake_spends_no_options_buttons(wake, monkeypatch):
         spent.append(key)
 
     monkeypatch.setattr(chat_utils_slack_options, "expire_slack_options", _expire)
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
-    wake_turns._WAKES[_KEY] = deque([time.monotonic()])  # the hour's one wake is spent
     w = wake.start(_Provider([LLMEvent(kind="text_chunk", text="never shown")]))
+    w.count_on(cap=1, spent=1)
     await w.fire()
     assert spent == []
 
@@ -1864,16 +1869,12 @@ async def test_a_cancelled_wake_closes_its_open_stream(wake):
 
 
 @pytest.mark.asyncio
-async def test_an_unacknowledged_cancel_of_a_capped_wake_resets_the_session(wake, monkeypatch):
-    import time
-    from collections import deque
-
+async def test_an_unacknowledged_cancel_of_a_capped_wake_resets_the_session(wake):
     from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 
-    monkeypatch.setattr(wake_turns, "WAKE_CAP", 1)
-    wake_turns._WAKES[_KEY] = deque([time.monotonic()])  # the hour's one wake is spent
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
+    w.count_on(cap=1, spent=1)
     resets: list[str] = []
 
     async def _reset(key):

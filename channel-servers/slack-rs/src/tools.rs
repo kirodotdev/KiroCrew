@@ -125,7 +125,9 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
             format!(
                 "Upload a file into a Slack conversation, or into a thread when thread_id \
                  is given. path is relative to your work dir, or absolute under the outbox or the \
-                 workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes."
+                 workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. \
+                 message_id is the post's id, for update_message; null means the file was posted but \
+                 Slack did not give the id in time, so do not upload it again."
             ),
             vec![
                 conv(),
@@ -169,18 +171,6 @@ pub fn catalog(reply_only: bool, file_max: u64, real: bool, has_assistant: bool)
             ],
         ));
     }
-    out.push(ToolDef {
-        name: "events_poll",
-        description:
-            "Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor."
-                .into(),
-        params: vec![
-            opt("name", "Name", Ty::Str, json!("message.received")),
-            opt("cursor", "Cursor", Ty::Str, json!("0")),
-            opt("timeoutMs", "Timeoutms", Ty::Int, json!(30_000)),
-        ],
-        audience: HARNESS,
-    });
     out.push(ToolDef {
         name: "set_posting",
         description: "Kiro Crew only: whether this bot may use the channel now.".into(),

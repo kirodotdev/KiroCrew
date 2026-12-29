@@ -465,13 +465,17 @@ function EditableStatePlugin({ editable }: { editable: boolean }) {
   return null
 }
 
+/** The selected text with its paste chips written out, or null when the
+ *  selection holds no chip. It only reads: `RangeSelection.extract()` splits
+ *  the text nodes at the selection's edges, and when it splits more than one
+ *  the history plugin takes that for an edit, so a copy across lines or a chip
+ *  would add an undo step and drop the redo. */
 function expandedSelectionText(): string | null {
   const selection = $getSelection()
   if (!selection) return null
-  const nodes = $isRangeSelection(selection) ? selection.extract() : selection.getNodes()
-  const blocks = nodes.filter($isPasteTokenNode).map(node => node.getBlock())
+  const blocks = selection.getNodes().filter($isPasteTokenNode).map(node => node.getBlock())
   if (!blocks.length) return null
-  return expandAll(nodes.map(node => node.getTextContent()).join(''), blocks)
+  return expandAll(selection.getTextContent(), blocks)
 }
 
 function InteractionPlugin({

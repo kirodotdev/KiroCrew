@@ -86,7 +86,7 @@ home). Pass them with `-e` / compose `environment:`:
 | `WEBEX_BOT_TOKEN` | Webex bot |
 | `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD`, `MICROSOFT_APP_TENANT_ID` | Microsoft Teams bot (requires the `teams` extra) |
 | `FEISHU_APP_ID`, `FEISHU_APP_SECRET` | Feishu bot (requires the `feishu` extra) |
-| `KIRO_API_KEY` | Model credential alternative to `kirocrew kas login`. The engine uses it only with `agent.kas_api_key_sign_in` set to `true`: a first run (no `config.json` in the volume yet) with the key seeds that setting, and an existing `config.json` without it gets a startup note naming it. While the key is in use, the gateway start prints no `kirocrew kas login` step, and first-run setup offers Continue with Kiro with no sign-in: a sign-in would replace the key with a stored account |
+| `KIRO_API_KEY` | Model credential alternative to `kirocrew kas login`. The engine uses it while `agent.kas_api_key_sign_in` is on, its default. The start writes nothing for it. A `config.json` that a 0.17.0-rc.3 or older release wrote with `false` on its own gets a startup note: the gateway's load removes that `false` once, but not from a `config.json` mounted on its own or read-only, so remove the line there by hand. The gateway start then says key sign-in turns on as it starts, and prints no `kirocrew kas login` step. A `config.json` or `config.local.json` that turns the setting off gets a startup note naming it (with `--local` when `config.local.json` sets it, or naming that file when its `agent` section is not an object), and so does one that cannot be read, which keeps the key off until it is fixed. A `config.json` link whose target is gone counts as one that cannot be read: the start seeds nothing through it. The start reads the setting as the gateway does, with `config.local.json` over `config.json`, and the key as the gateway's `.env` parser reads it. While key sign-in is on, the gateway start says so (a Kiro Crew sign-in stored in the volume comes first unless `agent.kas_api_key_first` is true) and prints no `kirocrew kas login` step, and first-run setup offers Continue with Kiro with no sign-in: a sign-in would replace the key with a stored account |
 | `KIROCREW_PORT` | Dashboard port (default 5476) |
 | `KIROCREW_BIND` | Bind address inside the container (image default `0.0.0.0`; see below) |
 | `KIROCREW_ALLOW_UNSANDBOXED` | Set `1` on first run (no `config.json` in the volume yet) to explicitly allow agent exec without the inner sandbox (see Sandbox below) |
@@ -207,7 +207,8 @@ recreate the container as above, and it starts on the new image.
      kernel-verified unix socket) **plus** a filesystem secret, so they are
      unreachable through the published port by construction.
   4. **Self-authenticating routes** — inbound webhooks
-     (`POST /api/hooks/agent`, `GET /api/hooks/agent/status`,
+     (`POST /api/hooks/send`, `POST /api/hooks/agent`,
+     `GET /api/hooks/agent/status`,
      `POST /api/messaging/teams`), the connection OAuth callback
      (`GET /api/connections/oauth/callback`), and the HMAC-token frame
      documents (`/sandbox-doc/`, `/app-frame/`, `/app-frame-fetch/`) skip the
@@ -241,7 +242,7 @@ recreate the container as above, and it starts on the new image.
 
 ## Connecting GitHub and other OAuth providers
 
-**Settings → Connections** works in a container with the port mapping above
+**Settings → Connections & MCP** works in a container with the port mapping above
 and nothing more: no extra published port and no `dashboard.url` change.
 
 1. Register the provider's OAuth app with the redirect URI its card shows
@@ -528,6 +529,37 @@ docker exec kirocrew python3 -c \
 The image ships a `HEALTHCHECK` against `/api/health`. Orchestrators can use
 `/api/live` and `/api/ready` for liveness/readiness probes; all three are
 token-free and secret-free.
+
+## Restarts and the loop-stall budget
+
+When the gateway's event loop stays silent for longer than the loop-stall
+budget, the gateway dumps its thread stacks and exits. Some holds move the exit
+later, for example while the loop thread pages memory back in on Linux. With
+`dashboard.loop_stall_exit_after_secs` unset, the budget is 25 seconds, the
+default for a gateway that the desktop app watches. A container gateway that
+its supervisor starts again gets 90 seconds only when its environment carries
+`KIROCREW_SUPERVISED=1`, and the image does not set it. So when your
+deployment starts the container again after the gateway exits (a
+`docker run --restart` policy, an ECS service, a Kubernetes Deployment), pass
+`KIROCREW_SUPERVISED=1` to the container. Of the deployment files in this
+repository, only [`docker/compose.yaml`](../../docker/compose.yaml) sets it,
+next to its `restart: unless-stopped`. With `docker run`:
+
+```
+docker run -d --name kirocrew --restart unless-stopped \
+  -e KIROCREW_SUPERVISED=1 \
+  -p 127.0.0.1:5476:5476 \
+  -v kirocrew-home:/home/kirocrew \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+Only the value `1` counts. The gateway takes the marker out of its environment
+as it starts, so the terminals and app backends it starts do not inherit it.
+Commands that `docker exec` starts still see it; only a gateway reads it. An
+explicit `dashboard.loop_stall_exit_after_secs` overrides both defaults.
+Releases 0.17.0 and older do not read the marker. On 0.1.2 to 0.17.0, set
+`dashboard.loop_stall_exit_after_secs` to `90` in `config.json` instead, as in
+[Configuration](#configuration).
 
 ## Building locally
 

@@ -26,6 +26,9 @@ from test_telegram import _dispatcher, _dm
 
 from kiro_crew.telegram.commands import COMMAND_SPEC, bot_command_payload, parse_command
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # The command surface
 
 

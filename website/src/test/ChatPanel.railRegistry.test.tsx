@@ -1,12 +1,14 @@
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import React from 'react'
 
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { settingsRoute } from '../components/commandPalette/settingsRoute'
 import { i18nT } from '../i18n/t'
+import * as basePath from '../lib/basePath'
 
 /**
  * Settings ▸ Chat — every search hit lands on the rail page that renders it.
@@ -58,6 +60,8 @@ vi.mock('../api/client', () => ({
     // The Title instructions editor renders once the built-in prompt loads.
     titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     patchConfig: () => Promise.resolve({}),
+    // The owner: the Default Approval Mode row renders only for the machine owner.
+    viewerOwnerOk: () => Promise.resolve(true),
     updateDashboardConfig: () => Promise.resolve({}),
     updateVoiceConfig: () => Promise.resolve({}),
     updateSttConfig: () => Promise.resolve({}),
@@ -86,21 +90,35 @@ import { createTestStore } from './helpers'
 const CHAT_ENTRIES = SETTINGS_REGISTRY.filter(e => e.tab === 'chat')
 const RAIL_KEYS = [...new Set(CHAT_ENTRIES.map(e => String(e.params?.sub)))].sort()
 
+function renderPage(path: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <Provider store={createTestStore()}>
+        <QueryClientProvider client={qc}><UIModeProvider><ChatPanel basePath="/settings" /></UIModeProvider></QueryClientProvider>
+      </Provider>
+    </MemoryRouter>,
+  )
+}
+
 describe('ChatPanel — registry entries resolve on their tagged rail page', () => {
   it('has a page tag on every Chat entry', () => {
     expect(CHAT_ENTRIES.length).toBeGreaterThan(0)
     expect(CHAT_ENTRIES.filter(e => !e.params?.sub).map(e => e.id)).toEqual([])
   })
 
+  it('a relayed pane opens the default page for a direct link to Favorite sessions', async ({ onTestFinished }) => {
+    const relay = vi.spyOn(basePath, 'isRelayedPane').mockReturnValue(true)
+    onTestFinished(() => relay.mockRestore())
+    const favorite = CHAT_ENTRIES.find(entry => entry.id === 'chat.favorite-sessions')!
+    renderPage(settingsRoute(favorite))
+    expect(screen.queryByRole('option', { name: 'Favorite sessions' })).toBeNull()
+    expect(await screen.findByRole('option', { name: 'Transcript', selected: true })).toBeInTheDocument()
+    expect(screen.queryByTestId('session-favorites-editor')).toBeNull()
+  })
+
   it.each(RAIL_KEYS)('every entry tagged %s is on that page', async key => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <MemoryRouter initialEntries={[`/settings/chat/${key}`]}>
-        <Provider store={createTestStore()}>
-          <QueryClientProvider client={qc}><UIModeProvider><ChatPanel basePath="/settings" /></UIModeProvider></QueryClientProvider>
-        </Provider>
-      </MemoryRouter>,
-    )
+    renderPage(`/settings/chat/${key}`)
     await waitFor(() => expect(document.querySelector('[role="option"][aria-selected="true"]')).not.toBeNull())
 
     const tagged = CHAT_ENTRIES.filter(e => e.params?.sub === key)

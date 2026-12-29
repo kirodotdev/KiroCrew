@@ -683,6 +683,13 @@ def resume_in_flight(slot_key: str) -> bool:
     return _loaded_from == _path() and any(slot_key in keys for keys in _resuming.values())
 
 
+def resume_running(root: str) -> bool:
+    """Whether a Resume all of *root* itself runs now. Its mark always leaves with the
+    route, where the hand-back :func:`resume_in_flight` also counts can outlast a failed one.
+    """
+    return root in _resuming_roots
+
+
 @contextmanager
 def resuming_root(root: str) -> Iterator[None]:
     """Mark *root*'s Resume all as running (:func:`resume_in_flight`). Memory only."""
@@ -694,7 +701,11 @@ def resuming_root(root: str) -> Iterator[None]:
 
 
 def holds_slot(slot: Any) -> bool:
-    """:func:`holds_turn` for a live slot, which knows whether it is still a root."""
+    """:func:`holds_turn` for a live slot, which knows whether it is still a root. A slot whose
+    desktop request is being stopped is held too: a message waits in its queue, and no other
+    turn starts until what the request started has ended (``desktop_run_end.RunStop``)."""
+    if getattr(slot, "_desktop_stopping", False) is True:
+        return True
     return holds_turn(slot.key, lambda: slot_is_pause_root(slot))
 
 

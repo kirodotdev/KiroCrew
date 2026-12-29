@@ -54,6 +54,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
         "a session made for this one request and removed when it returns: it is born "
         "with no hold and nothing restores one into it"
     ),
+    ("dashboard/crew_api_responses.py", "_start_nudge"): (
+        "the json_schema retry on that same one-request session: no hold reaches it"
+    ),
     ("dashboard/crew_api_schedule_runs.py", "_turn"): (
         "a session made for this one schedule run and removed when it ends: it is born "
         "with no hold and nothing restores one into it"
@@ -80,6 +83,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ),
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
+    ),
+    ("dashboard/terminal_run_wake.py", "_start"): (
+        f"a terminal command the user ran has ended: {_AUTOMATIC}"
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"

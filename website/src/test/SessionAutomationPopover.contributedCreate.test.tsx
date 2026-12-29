@@ -67,14 +67,29 @@ describe('SessionAutomationPopover: creating a contributed-kind monitor', () => 
     expect(screen.queryByText('Enter a supported pull request URL.')).not.toBeInTheDocument()
   })
 
-  it('refuses the same URL in the browser when no contributed kind is active', async () => {
+  it('sends the same URL for the backend to infer before the runtime kind list arrives', async () => {
+    // The runtime contract is fetched once and can fail or land late; the
+    // backend tries every registered parser, so the form must not wait for it.
     resetRuntimeMonitorContract()
+    vi.mocked(api.monitorCreate).mockResolvedValue({ ok: true, monitor: {} })
 
     startMonitor(CONTRIBUTED_URL)
 
-    expect(await screen.findByText('Enter a supported pull request URL.')).toBeInTheDocument()
-    expect(api.monitorCreate).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.monitorCreate).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(api.monitorCreate).mock.calls[0][0]
+    expect(body).not.toHaveProperty('kind')
+    expect(body).toMatchObject({ slot_key: 'chat-1', target: CONTRIBUTED_URL })
   })
+
+  it.each(['not a url', 'http://review.example.test/reviews/7', 'https://user:pw@review.example.test/reviews/7'])(
+    'still refuses %s in the browser, since no kind can claim it',
+    async target => {
+      startMonitor(target)
+
+      expect(await screen.findByText('Enter a supported pull request URL.')).toBeInTheDocument()
+      expect(api.monitorCreate).not.toHaveBeenCalled()
+    },
+  )
 
   it('shows the backend refusal of a URL no kind accepts', async () => {
     vi.mocked(api.monitorCreate).mockRejectedValue(new ApiError(
@@ -87,5 +102,49 @@ describe('SessionAutomationPopover: creating a contributed-kind monitor', () => 
 
     await waitFor(() => expect(api.monitorCreate).toHaveBeenCalledTimes(1))
     expect(await screen.findByText('Enter a supported pull request URL.')).toBeInTheDocument()
+  })
+
+  it('shows a refused link once as a blocking notice under the link field', async () => {
+    vi.mocked(api.monitorCreate).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
+
+    startMonitor('https://github.com/o/r/issues/1')
+
+    await waitFor(() => expect(api.monitorCreate).toHaveBeenCalledTimes(1))
+    const notice = await screen.findByTestId('monitor-target-request-error')
+    // A failed submission blocks: ErrorNotice's alert, not a polite field hint.
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice).toHaveTextContent('Enter a supported pull request URL.')
+    const field = screen.getByRole('textbox', { name: 'Pull request URL' })
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field.getAttribute('aria-describedby')?.split(' ')).toContain(notice.id)
+    expect(field.parentElement).toContainElement(notice)
+    expect(screen.getAllByText('Enter a supported pull request URL.')).toHaveLength(1)
+    expect(screen.queryByTestId('monitor-request-error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    fireEvent.change(field, { target: { value: 'https://github.com/o/r/pull/1' } })
+
+    expect(screen.queryByTestId('monitor-target-request-error')).not.toBeInTheDocument()
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+    expect(field.getAttribute('aria-describedby')?.split(' ')).not.toContain(notice.id)
+  })
+
+  it('keeps a refused GitLab host in the request notice at the bottom of the form', async () => {
+    vi.mocked(api.monitorCreate).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'gitlab_host_not_allowed', error: 'target is not allowed' }),
+    ))
+
+    startMonitor('https://git.example/acme/widgets/-/merge_requests/2')
+
+    const notice = await screen.findByTestId('monitor-request-error')
+    expect(notice).toHaveTextContent("This GitLab host isn't allowed yet.")
+    expect(screen.queryByTestId('monitor-target-request-error')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Pull request URL' })).toHaveAttribute('aria-invalid', 'false')
   })
 })

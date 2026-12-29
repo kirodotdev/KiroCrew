@@ -68,7 +68,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Callable, Iterable
 
-from kiro_crew import asset_downloader, platform_compat
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -322,8 +322,9 @@ def custom_model_file(value: object) -> Path:
     same reason: there is no home directory in this check, only the models folder.
 
     Raises :class:`CustomModelPathError` with a code of ``custom_model_path_empty``,
-    ``custom_model_path_outside``, ``custom_model_path_missing`` or
-    ``custom_model_path_not_file``.
+    ``custom_model_path_outside``, ``custom_model_path_missing``,
+    ``custom_model_path_not_file``, ``custom_model_path_reserved``,
+    ``custom_model_unreadable`` or ``custom_model_not_a_model``.
     """
     raw = valid_custom_path(value)
     if not raw:
@@ -383,6 +384,21 @@ def custom_model_file(value: object) -> Path:
             "custom_model_path_reserved",
             "That file name belongs to a built-in model. Rename your file, "
             "for example to ggml-custom.bin.",
+        )
+    # whisper.cpp can end the process on a file that is no Whisper model. Each of those
+    # starts with this magic and the size of its vocabulary, 51,864 or a little more.
+    # whisper.cpp's other models share the magic: Parakeet has 8,192 there.
+    try:
+        with real.open("rb") as held:
+            head = held.read(8)
+    except OSError:
+        raise CustomModelPathError(
+            "custom_model_unreadable", "The model file could not be read."
+        ) from None
+    vocabulary = int.from_bytes(head[4:], "little")
+    if len(head) < 8 or head[:4] != b"lmgg" or not 50_000 < vocabulary < 1_000_000:
+        raise CustomModelPathError(
+            "custom_model_not_a_model", "That file is not a Whisper model in whisper.cpp's format."
         )
     return real
 
@@ -731,6 +747,10 @@ def stream_pinned_payload(
         # The pin bounds what we accept, but plaintext would still leak which
         # artifact an operator uses and let a network attacker waste the transfer.
         raise ModelDownloadError(f"{label}: refusing a non-https URL: {url}")
+    # Imported here: config load reads this module's catalog in every helper, and
+    # the downloader pulls in urllib.request, http.client and email.
+    from kiro_crew import asset_downloader
+
     digest = hashlib.sha256()
     written = 0
     with (
@@ -784,6 +804,8 @@ def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> Non
     one of *names*, a dot, mkstemp's eight random characters, *suffix* -- so no target can
     match.
     """
+    from kiro_crew import asset_downloader
+
     pattern = re.compile(
         "(?:" + "|".join(map(re.escape, names)) + r")\.[a-z0-9_]{8}" + re.escape(suffix)
     )

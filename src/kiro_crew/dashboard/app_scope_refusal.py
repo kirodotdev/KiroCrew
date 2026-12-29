@@ -82,6 +82,24 @@ def app_label(app_name: str, display_name: object) -> str:
     return cleaned or app_name
 
 
+def held_tool_refusal(app_name: str, label: str, tool: str, *, enabled: bool = True) -> str:
+    """What an agent is told when it calls app *app_name*'s *tool* before the owner approved it.
+
+    An update that adds or changes an agent tool holds it back. The agent cannot
+    approve it, so the second sentence names who can and where. It names no button:
+    the approve button's label depends on whether this is the app's first approval,
+    and the page's permissions notice is there in every state. A turned-off app is
+    turned on first, in the notice's own words (``grants_*_notice_disabled``).
+    """
+    steps = "turn the app on, then approve it" if not enabled else "approve it"
+    return (
+        f'The tool {tool!r} of app "{label}" is new or changed, and it waits for the '
+        f"dashboard owner's approval. Only the owner can approve it: on the app's page "
+        f"(Apps, Library, then Details on {label}, or /apps/detail/{app_name}) they "
+        f"{steps} in the permissions notice."
+    )
+
+
 def _quoted(entries: Sequence[str]) -> str:
     return ", ".join(f'"{entry}"' for entry in entries)
 

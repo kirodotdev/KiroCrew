@@ -1169,8 +1169,8 @@ class TestBuildChildEnvironment:
 
         Excluded from the sharded Backend Tests lane by the ``real_venv``
         marker (those shards use ``-m "not ipv6_required and not real_venv"``);
-        the ``wheel-engine-real-venv`` CI job runs it alone on a plain
-        ``ubuntu-latest`` runner with no shard contention.  The 300 s mark
+        the ``wheel-engine-real-venv`` CI job runs it alone on a runner of its
+        own with no shard contention.  The 300 s mark
         overrides the per-test timeout cap so a slow runner does not kill a
         valid real venv build.
         """

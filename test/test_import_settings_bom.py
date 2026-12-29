@@ -85,7 +85,7 @@ def _replace_from(archive: bytes, target: Path) -> dict:
     zip_path.write_bytes(archive)
     with patch("kiro_crew.portability.config_dir", return_value=target):
         with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
-            portability.apply_import_zip(zip_path, mode="replace")
+            portability.apply_import_zip(zip_path, mode="replace", include_settings=True)
     return json.loads(read_config_text(target / "config.json"))
 
 

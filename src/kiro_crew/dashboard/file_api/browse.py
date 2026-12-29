@@ -6,17 +6,19 @@ from __future__ import annotations
 import errno
 import ntpath
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
+        _BROWSE_DEADLINE_SECS,
         _WIN_DRIVE_ROOT_RE,
         _PathProbeBusy,
         _probe_busy_response,
         _run_path_probe,
         _sel,
+        _walk_monotonic,
         is_sensitive_canonical_path,
         logger,
         pinned_fs,
@@ -37,18 +39,57 @@ def _browse_entry_is_dir(entry) -> bool:
         return False
 
 
-def _browse_dirs_sync(base: str, skip: set[str]) -> list[dict]:
+class _PartialListing(list):
+    """A browse listing the deadline cut short: the reply carries ``truncated: true``."""
+
+    truncated = True
+
+
+def _scan_sorted(
+    base: str, key: Callable[[os.DirEntry[str]], Any], deadline: float | None
+) -> list[os.DirEntry[str]] | None:
+    """*base*'s entries sorted by *key*, or ``None`` when *deadline* passed first.
+
+    The deadline is checked per entry while the directory is still being read, and
+    before each key (which may stat), not only after the whole directory was read
+    and sorted. Without a deadline this is ``sorted(os.scandir(base), key=key)``.
+    """
+    keyed: list[tuple[Any, os.DirEntry[str]]] = []
+    scan = os.scandir(base)
+    try:
+        for entry in scan:
+            if deadline is not None and _walk_monotonic() >= deadline:
+                return None
+            keyed.append((key(entry), entry))
+    finally:
+        # Closed on the early return too, so the handle is not left for the
+        # collector. A stand-in scan without ``close`` (a list) has nothing to close.
+        close = getattr(scan, "close", None)
+        if close is not None:
+            close()
+    return [entry for _, entry in sorted(keyed, key=lambda pair: pair[0])]
+
+
+def _browse_dirs_sync(base: str, skip: set[str], *, bounded: bool = False) -> list[dict]:
     """Walk *base* one level deep and return its visible subdirectories.
 
-    Blocking, and unboundedly so: *base* is caller-chosen and defaults to ``$HOME``,
-    so the scan is as large as that directory, and every surviving entry additionally
-    pays a sensitive-path check against its ``realpath``. Run via
-    ``asyncio.to_thread`` so one large directory cannot hold the sole event loop for
-    the duration of the listing.
+    Blocking: *base* is caller-chosen and defaults to ``$HOME``, so the scan is as
+    large as that directory, and every surviving entry additionally pays a
+    sensitive-path check against its ``realpath``. Run via ``asyncio.to_thread`` so
+    one large directory cannot hold the sole event loop for the duration of the
+    listing. With *bounded* (the dashboard's own reads, ``deadline=1``) the entry
+    loop stops at :data:`_BROWSE_DEADLINE_SECS` and returns the entries kept so far
+    as a :class:`_PartialListing`; any other caller gets the whole listing.
     """
     dirs: list[dict] = []
+    deadline = _walk_monotonic() + _BROWSE_DEADLINE_SECS if bounded else None
     try:
-        for entry in sorted(os.scandir(base), key=lambda e: e.name.lower()):
+        entries = _scan_sorted(base, lambda e: e.name.lower(), deadline)
+        if entries is None:
+            return _PartialListing()
+        for entry in entries:
+            if deadline is not None and _walk_monotonic() >= deadline:
+                return _PartialListing(dirs)
             if not _browse_entry_is_dir(entry):
                 continue
             if entry.name in skip:
@@ -66,12 +107,14 @@ def _browse_dirs_sync(base: str, skip: set[str]) -> list[dict]:
 
 
 def _browse_files_sync(
-    base: str, skip: set[str], show_hidden: bool = False
+    base: str, skip: set[str], show_hidden: bool = False, *, bounded: bool = False
 ) -> tuple[list[dict], list[dict]]:
     """Walk *base* one level deep and return its ``(dirs, files)`` entries.
 
     The sibling of :func:`_browse_dirs_sync` and blocking for the same reasons, plus a
-    ``stat`` per entry for the mtime the browser sorts on. Offloaded the same way.
+    ``stat`` per entry for the mtime the browser sorts on. Offloaded the same way,
+    and, with *bounded*, stopped at the same deadline (both lists are then
+    :class:`_PartialListing`).
 
     *show_hidden* (the Files panel's "Show hidden files" toggle) lists dot-files too.
     It changes nothing else: the skip set and the sensitive-path check still apply to
@@ -79,13 +122,19 @@ def _browse_files_sync(
     """
     dirs: list[dict] = []
     files: list[dict] = []
+    deadline = _walk_monotonic() + _BROWSE_DEADLINE_SECS if bounded else None
     try:
         # Sort: dirs before files, then alphabetical. The key must not raise
         # on an unreadable child: DirEntry.is_dir stats the target, so one
         # bad sibling would abort sorted() and empty the whole listing.
-        for entry in sorted(
-            os.scandir(base), key=lambda e: (not _browse_entry_is_dir(e), e.name.lower())
-        ):
+        entries = _scan_sorted(
+            base, lambda e: (not _browse_entry_is_dir(e), e.name.lower()), deadline
+        )
+        if entries is None:
+            return _PartialListing(), _PartialListing()
+        for entry in entries:
+            if deadline is not None and _walk_monotonic() >= deadline:
+                return _PartialListing(dirs), _PartialListing(files)
             # An entry that cannot even be classified is skipped, not fatal:
             # without this, one unreadable child aborts the loop and drops
             # every entry after it.

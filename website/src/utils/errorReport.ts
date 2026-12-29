@@ -473,8 +473,10 @@ export function attachReport<E extends object>(error: E, report: ErrorReport): E
 }
 
 /** The report {@link attachReport} pinned to this rejection, if any. Shape-checked rather than
- *  trusted, because the error is `unknown` and the key is an ordinary property. */
-function attachedReport(error: unknown): ErrorReport | undefined {
+ *  trusted, because the error is `unknown` and the key is an ordinary property. Unlike
+ *  {@link reportForError} it never falls back to a message match, so a caller can tell
+ *  whether THIS rejection was journaled yet. */
+export function attachedReport(error: unknown): ErrorReport | undefined {
   if (typeof error !== 'object' || error === null) return undefined
   const pinned = (error as Record<string, unknown>)[ATTACHED_REPORT]
   if (typeof pinned !== 'object' || pinned === null) return undefined
