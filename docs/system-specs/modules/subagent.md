@@ -2448,7 +2448,16 @@ worker is held at admission on the same spec its start runs. The off-loop readin
 `validate_cwd` for an explicit folder, so equivalent path spellings share the reading
 for the starting agent and backend. A run-time failover hop
 still reads a bot's worker as its stock file. Kiro CLI reads its own file, so nothing
-is lost there. Configuration gives a chat a backend through the configured default,
+is lost there. An agent only a checkout's `.kiro/agents` declares reads as
+no file there (an untrusted checkout's spec never answers that reader, and KAS reads
+the user level alone), so it is never held, refused or narrowed for its limits. Its
+session still runs without some: a mirrored host runs the checkout's `toolsSettings`
+as it runs any spec's, and KAS is handed none of it. So beside a start that loses
+nothing, a task of its own (`_tell_checkout_loss`) reads the checkout's spec
+(`agent_sdk/checkout_agent_limits.py`), names its lost limits
+(`checkout_lost_limits`) and says them once through `say_once`, in the places the
+line below goes, on every backend. The start neither waits for that task nor fails
+with it, and a run that has already ended gets no line. Configuration gives a chat a backend through the configured default,
 the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
 a backend named when the chat was created (its pick, `members.session_backend_pick`)
 is not one. A start that loses a guard on a backend configuration gives (what it gives

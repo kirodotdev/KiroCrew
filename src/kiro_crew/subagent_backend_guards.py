@@ -104,11 +104,12 @@ def _declares_pre_tool_use(spec: dict) -> bool:
     return declares_pre_tool_use_hook(spec.get("hooks"))
 
 
-def _lost_limits(raw: Any, backend: str) -> list[str]:
+def _lost_limits(raw: Any, backend: str, *, handed: bool = True) -> list[str]:
     """The guard names of *raw* ``toolsSettings`` limits a session on *backend* runs without.
 
     Kiro CLI reads the field itself; KAS receives it translated
-    (``spec_limit_loss.kas_lost_names``); every other backend runs it as
+    (``spec_limit_loss.kas_lost_names``), or not at all when *handed* is false (a
+    checkout-only agent), so every limit is lost; every other backend runs it as
     ``tools_settings_unapplied`` says, with Crew's gate applying the shell and write
     allowlists where ``ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS`` holds.
     """
@@ -130,7 +131,7 @@ def _lost_limits(raw: Any, backend: str) -> list[str]:
     if not limits:
         return []
     if backend == ACP_BACKEND_KAS:
-        names = kas_lost_names(limits)
+        names = kas_lost_names(limits) if handed else ["toolsSettings"]
     else:
         enforced = backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
         names = tools_settings_unapplied(limits, gate_allowlists=enforced)
@@ -168,6 +169,31 @@ def lost_guards(agent: str, folder: str, backend: str, session_key: str = "") ->
     except Exception:  # noqa: BLE001 - an unreadable file is treated as a loss
         logger.warning("agent file of %r could not be read for its guards", agent, exc_info=True)
         return (GUARD_UNREADABLE,)
+    return tuple(g for g in _GUARD_ORDER if g in guards)
+
+
+def checkout_lost_limits(agent: str, folder: str, backend: str) -> tuple[str, ...]:
+    """The limit guards of *agent*'s checkout-only file a session on *backend* runs without.
+
+    For the line only (:func:`_tell_checkout_loss`): never part of :func:`lost_guards`,
+    so it never holds, refuses or narrows a start or a failover hop. A mirrored host
+    runs the checkout's ``toolsSettings``; KAS is handed none of it. Empty when the
+    user level or a Crew folder declares *agent*
+    (``checkout_agent_limits.checkout_only_tools_settings``). Blocking file reads.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.checkout_agent_limits import checkout_only_tools_settings
+
+    if backend == ACP_BACKEND_KIRO or not folder:
+        return ()
+    raw = checkout_only_tools_settings(agent, folder)
+    if not raw:
+        return ()
+    try:
+        guards = _lost_limits(raw, backend, handed=backend != ACP_BACKEND_KAS)
+    except Exception:  # noqa: BLE001 - the line is left out, the start is not touched
+        logger.debug("checkout agent %r: lost limits not read", agent, exc_info=True)
+        return ()
     return tuple(g for g in _GUARD_ORDER if g in guards)
 
 
@@ -942,6 +968,10 @@ async def _judge_run(
 
     agent, lost, configured = await asyncio.to_thread(_read)
     if not lost:
+        if say:
+            _tell_checkout_loss(
+                agent, folder, backend, info.root_session_key or info.parent_session_key, info
+            )
         return
     if configured:
         if say:
@@ -1062,6 +1092,8 @@ async def judge_step_session(
         folder = (own_cwd if isinstance(own_cwd, str) else "") or cwd or ""
         named = launch_provider_backend(provider)
         backend, name, lost, configured = await asyncio.to_thread(_read, asked, folder, named)
+        if backend is not None and not lost:
+            _tell_checkout_loss(name, folder, backend, origin_key, on_notice=on_notice)
         if backend is None or not lost:
             return
         if configured:
@@ -1075,6 +1107,42 @@ async def judge_step_session(
     logger.warning("workflow agent step refused: its backend runs without its guards")
     await _end_step_session(sessions, key, opened)
     raise WorkflowSpawnRefused(guard_refusal(name, lost, backend))
+
+
+#: The checkout-agent lines being worked out (:func:`_tell_checkout_loss`), held so a
+#: pending one is not collected before it is said.
+_telling: set["asyncio.Task[None]"] = set()
+
+
+def _tell_checkout_loss(
+    agent: str,
+    folder: str,
+    backend: str,
+    origin_key: str,
+    info: Any = None,
+    *,
+    on_notice: Callable[[str], None] | None = None,
+) -> None:
+    """Say a checkout-only agent's lost limits (:func:`checkout_lost_limits`) once.
+
+    Beside the start, never in its way: the read and the line run as their own task,
+    so the start neither waits for them nor fails with them.
+    """
+
+    async def _tell() -> None:
+        try:
+            told = await asyncio.to_thread(checkout_lost_limits, agent, folder, backend)
+            # shortcut: a run that already ended has reported; one ending during
+            # say_once's own reads keeps the line off its report and unsaid until a
+            # restart. Upgrade by settling the line before the run's report if that shows.
+            if told and not getattr(info, "done", False):
+                await say_once(agent, backend, told, origin_key, info, on_notice=on_notice)
+        except Exception:  # noqa: BLE001 - the line never stops a start
+            logger.warning("checkout agent line could not be said", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_tell())
+    _telling.add(task)
+    task.add_done_callback(_telling.discard)
 
 
 def failover_members(info: Any, members: list[str]) -> list[str]:

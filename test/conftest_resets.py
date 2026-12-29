@@ -1239,6 +1239,8 @@ def _reset_live_execution_records():
         # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
         guards = sys.modules.get("kiro_crew.subagent_backend_guards")
         getattr(guards, "_unreached", set()).clear()
+        # And the tasks still working out a checkout agent's line, whose loop is gone.
+        getattr(guards, "_telling", set()).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
