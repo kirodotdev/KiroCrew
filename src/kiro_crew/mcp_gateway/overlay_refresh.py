@@ -15,7 +15,9 @@ capabilities save and the worker-kit add (``save_and_refresh_overlays`` in
 ``dashboard/handlers/agent_capabilities.py``), which ask for a rewrite only when
 the write gave a Bot that owns its file a gateway-routed server; that change
 card, or the Add abilities pane, says a restart is needed unless the refresh
-applied and its ``serving_stub_servers`` holds every such server. With no
+applied and its ``serving_stub_servers`` holds every such server. A connection's
+access token that was changed or removed asks for a rewrite too
+(:func:`rewrite_after_token_change`), since the overlays hold the header as sent. With no
 broker running nothing is registered and the call does nothing: there is no
 overlay to keep current, and the next broker start builds it from scratch.
 """
@@ -65,6 +67,27 @@ def set_overlay_refresher(refresher: _Refresher | None) -> None:
     """Register (or clear, with ``None``) the running broker's overlay refresh."""
     global _refresher
     _refresher = refresher
+
+
+async def rewrite_after_token_change() -> bool:
+    """Rewrite the overlays after a connection's access token changed or went.
+
+    The overlays are copies of the agent files, whose headers hold the token as sent,
+    so they keep the old one until rewritten. Returns True when a copy may be left
+    until the next gateway start: a broker serves and the refresh asked for a restart
+    (for example after a restart-only setting changed) or failed. With no broker, or
+    one that serves no overlay to rewrite, the answer is False.
+    """
+    if _refresher is None:
+        return False
+
+    async def _written() -> bool:
+        return True
+
+    refreshed = await refresh_after_agent_change(_written)
+    if not isinstance(refreshed, dict):
+        return True  # the refresh failed, so the overlays are as they were
+    return refreshed.get("applied") is not True and refreshed.get("restart_required") is not False
 
 
 async def refresh_after_agent_change(register: Callable[[], Awaitable[bool]]) -> Any:

@@ -12641,6 +12641,7 @@
       "disconnect_census_incomplete_source": "A autorização armazenada foi mantida porque não foi possível ler {{source}} para descartar que outro servidor a use. Corrija ou remova esse arquivo e desconecte novamente.",
       "disconnect_entry_left_alone": "A configuração do seu servidor não foi alterada. Você pode gerenciar esta entrada na aba Servidores MCP.",
       "disconnect_spec_not_rewritten": "Esta cópia do {{productName}} não conseguiu atualizar a configuração do agente, então os novos chats ainda carregam esta conexão. Abra a página “Logs” para ver o motivo.",
+      "old_token_copy_left": "O gateway ainda pode guardar o token antigo nos arquivos do agente. Reinicie o gateway para removê-lo: Configurações → Sobre → Reiniciar o gateway.",
       "disconnect_entry_not_ours": "A autorização armazenada foi removida. A configuração do seu servidor não foi alterada. Você pode gerenciar esta entrada na aba Servidores MCP.",
       "connect_hand_written_row": "{{provider}} está configurado manualmente no seu próprio mcp.json como \"{{name}}\", que o {{productName}} não altera. Remova essa entrada e clique em Conectar para adicionar {{provider}} aqui.",
       "connect_rendered_copy_only": "{{provider}} não está mais no seu próprio mcp.json, mas o {{productName}} ainda mantém a própria cópia de \"{{name}}\". Remova \"{{name}}\" em Servidores MCP e depois clique em Conectar para adicionar {{provider}} aqui.",

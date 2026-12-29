@@ -342,6 +342,91 @@ async def test_disconnect_says_when_the_token_could_not_be_removed(card_home, mo
     assert body["grantSurviving"] == ["access_token"]
 
 
+def _refresher(answer: object) -> list:
+    """Register a broker refresh that answers *answer*; the list counts its calls."""
+    from kiro_crew.mcp_gateway import overlay_refresh
+
+    calls: list = []
+
+    async def _refresh(register):
+        calls.append(await register())
+        return answer
+
+    overlay_refresh.set_overlay_refresher(_refresh)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        ({"applied": True, "restart_required": False}, False),
+        ({"applied": False, "restart_required": True}, True),
+        ({"applied": False, "restart_required": False}, False),
+        (None, True),
+    ],
+)
+async def test_removing_a_token_rewrites_the_gateway_copies(card_home: CardHome, answer, left):
+    assert (await _post())[0] == 200
+    calls = _refresher(answer)
+    status, text = await _send("DELETE")
+    assert status == 200 and json.loads(text)["gateway_restart_required"] is left
+    assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_only_a_replaced_token_asks_for_a_rewrite(card_home: CardHome):
+    calls = _refresher({"applied": False, "restart_required": True})
+    status, body = await _post()
+    assert status == 200 and body["gateway_restart_required"] is False and calls == []
+    status, body = await _post(TOKEN + "x")
+    assert status == 200 and body["gateway_restart_required"] is True and calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_says_when_a_gateway_copy_is_left(card_home: CardHome):
+    calls = _refresher({"applied": False, "restart_required": True})
+    client = await card_client()
+    try:
+        assert (await client.post(PATH, json={"token": TOKEN})).status == 200
+        resp = await client.post("/api/connections/disconnect", json={"slug": "github"})
+        body = await resp.json()
+    finally:
+        await client.close()
+    assert body["ok"] is True and body["gatewayRestartRequired"] is True and calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_with_no_broker_nothing_is_left_to_rewrite(card_home: CardHome):
+    assert (await _post())[0] == 200
+    status, text = await _send("DELETE")
+    assert status == 200 and json.loads(text)["gateway_restart_required"] is False
+
+
+@pytest.mark.asyncio
+async def test_engines_waiting_with_the_old_token_are_shut_down():
+    import asyncio
+    from types import SimpleNamespace
+
+    discarded: list = []
+    refills: list = []
+
+    class _Sessions:
+        async def retire_stale_credentials(self):
+            return ["warm-1", "warm-2"]
+
+        async def _discard_pool_provider(self, provider, context):
+            discarded.append((provider, context))
+
+        def _schedule_replenish(self):
+            refills.append(True)
+
+    state = SimpleNamespace(sessions=_Sessions(), _background_tasks=set())
+    assert await routes.drop_old_token_copies(state) is False
+    await asyncio.gather(*state._background_tasks)
+    assert [p for p, _c in discarded] == ["warm-1", "warm-2"] and refills == [True]
+
+
 def test_the_secrets_panel_lists_the_token_and_does_not_edit_it():
     from kiro_crew.dashboard.handlers import secrets
 

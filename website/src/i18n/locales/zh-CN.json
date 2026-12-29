@@ -12001,6 +12001,7 @@
       "disconnect_census_incomplete_source": "由于无法读取 {{source}} 以排除其他服务器正在使用该授权，已保留存储的授权。请修复或删除该文件后再次断开连接。",
       "disconnect_entry_left_alone": "服务器配置未作更改。你可以在“MCP 服务器”标签页中管理该条目。",
       "disconnect_spec_not_rewritten": "此 {{productName}} 无法更新智能体配置，新聊天仍会加载此连接。请打开“日志”页面查看原因。",
+      "old_token_copy_left": "网关的智能体文件中可能仍保留旧令牌。请重启网关以将其删除:设置 → 关于 → 重启网关。",
       "disconnect_entry_not_ours": "已删除存储的授权。服务器配置未作更改。你可以在“MCP 服务器”标签页中管理该条目。",
       "connect_hand_written_row": "{{provider}} 是你在自己的 mcp.json 中以“{{name}}”手动配置的，{{productName}} 不会修改该文件。请删除那里的这个条目，然后点击“连接”在此添加 {{provider}}。",
       "connect_rendered_copy_only": "{{provider}} 已不在你自己的 mcp.json 中，但 {{productName}} 仍保留着“{{name}}”的自有副本。请在 MCP 服务器中移除“{{name}}”，然后点击“连接”在此添加 {{provider}}。",

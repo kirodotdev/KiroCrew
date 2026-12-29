@@ -719,6 +719,7 @@ class SessionManager:
     drain_warm_pool = _runtimes.drain_warm_pool
     warm_providers = _runtimes.warm_providers
     mark_mcp_config_changed = _runtimes.mark_mcp_config_changed
+    retire_stale_credentials = _runtimes.retire_stale_credentials
     # -- Context budget, compaction and owed history (session_parts.turn_context).
     compact_wait_budget_secs = _turn_context.compact_wait_budget_secs
     check_context_usage = _turn_context.check_context_usage

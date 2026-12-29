@@ -367,7 +367,10 @@ page never shows it again. Like the client secret below, it is also written into
 generated agent file that new chats read (`~/.kiro/agents/`, readable by your user only),
 so give the token only the access you need. What the agent can do on GitHub is what the
 token allows. **Disconnect** removes the token from this machine; it stays valid until you
-delete it on GitHub.
+delete it on GitHub. **Disconnect** and **Change token** also take the old token out of the
+gateway's own copies of the agent files, and chats waiting to start are started again. If
+the gateway cannot rewrite its copies, the card says so, and a gateway restart removes
+them. A chat that is open keeps its copy until you close it.
 
 If you decline a sign-in on the provider's page, the first Connect is undone: the server
 it had added is removed and the card is as it was. A declined **Reconnect** keeps the

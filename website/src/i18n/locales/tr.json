@@ -13140,6 +13140,7 @@
       "disconnect_grant_shared": "Saklanan yetki korundu, çünkü aynı uç nokta şunlar tarafından da yapılandırılmış: {{names}}. Sağlayıcı tarafında iptal etmek onların erişimini de keser.",
       "disconnect_grant_survived": "Saklanan yetkinin bir kısmı kaldırılamadı. Erişimi sağlayıcı tarafında iptal edin.",
       "disconnect_spec_not_rewritten": "Bu {{productName}} kopyası ajan yapılandırmasını güncelleyemedi, bu yüzden yeni sohbetler bu bağlantıyı yüklemeye devam ediyor. Nedenini görmek için Günlükler sayfasını açın.",
+      "old_token_copy_left": "Ağ geçidi eski belirteci aracı dosyalarında hâlâ tutuyor olabilir. Kaldırmak için ağ geçidini yeniden başlatın: Ayarlar → Hakkında → Ağ geçidini yeniden başlat.",
       "documentation": "Belgeler",
       "google_entry_name": "Google",
       "google_private_app_guide": "Özel Google uygulaması kılavuzu",
