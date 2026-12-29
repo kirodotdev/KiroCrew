@@ -141,9 +141,15 @@ class _TierProcessState:
     ceiling, and a compare against it would re-install on every quiet poll and bump
     the governance generation each time.  Read it through
     :func:`last_composed_ceiling`.
+
+    ``last_declared`` -- the distribution declaration the last boot fetched the central
+    document from, when the central tier loaded. A tier the fold leaves out (the home
+    file beneath an env document) can supply it, so boot and every refresh install it
+    as the pins when the fold itself declares none (:func:`_with_boot_pins`).
     """
 
     last_bundled: Optional[Mapping[str, object]] = None
+    last_declared: Optional["PolicyDistribution"] = None
     env_beneath_central_warned: bool = False
     home_unreadable_warned: bool = False
     tier_intersects_audited: "set[Tuple[str, str]]" = field(default_factory=set)
@@ -740,6 +746,17 @@ def _read_home_policy() -> Tuple[Optional[Dict[str, object]], Optional[Exception
         return None, exc, home_path
 
 
+def _with_boot_pins(composed: GovernanceCeiling) -> GovernanceCeiling:
+    """*composed* with the boot's declaration (``last_declared``) as its pins when it
+    declares none. The boot peek can take the source from a tier the fold leaves out (the
+    home file beneath an env document, or one skipped as unusable beneath the authority);
+    the central document fetched from it governs, so the refresher polls that source."""
+    declared = _process_state.last_declared
+    if declared is None or composed.distribution.declared:
+        return composed
+    return replace(composed, distribution=declared)
+
+
 def compose_installed_ceiling(central: GovernanceCeiling) -> GovernanceCeiling:
     """Re-apply the tier ladder around a freshly fetched *central* document.
 
@@ -750,7 +767,8 @@ def compose_installed_ceiling(central: GovernanceCeiling) -> GovernanceCeiling:
     refresh through the same :func:`compose_tier_ladder` boot uses, so the two cannot
     diverge.
 
-    Returns *central* unchanged when no other tier is present.
+    Returns *central* unchanged when no other tier is present and no boot pins are
+    kept (:func:`_with_boot_pins`).
     """
     home_data, home_error, home_path = _read_home_policy()
     subordinate = _subordinate_ceiling(
@@ -768,6 +786,7 @@ def compose_installed_ceiling(central: GovernanceCeiling) -> GovernanceCeiling:
     if central.tier != TIER_CENTRAL:
         central = replace(central, tier=TIER_CENTRAL)
     composed = compose_tier_ladder(central, subordinate)
+    composed = _with_boot_pins(composed) if composed is not None else None
     # compose_tier_ladder only returns None when every argument was None, and
     # ``central`` never is; the fallback keeps the signature honest for mypy.
     #
@@ -972,6 +991,9 @@ def _load_security_policy(
 
     stage.label = "tier composition"
     composed = compose_tier_ladder(central, subordinate)
+    _process_state.last_declared = declared if central is not None else None
+    if composed is not None:
+        composed = _with_boot_pins(composed)
     # Recorded even when None: a host with no policy at any tier has no fold for a
     # refresh to compare against, and a refresh cannot run there anyway.
     _process_state.last_composed = composed
