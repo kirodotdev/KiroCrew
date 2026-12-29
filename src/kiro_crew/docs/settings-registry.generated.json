@@ -2065,6 +2065,15 @@
       "guidable": true
     },
     {
+      "id": "developer.file-and-page-updates-wait-safely-for-a-busy-chat",
+      "label": "File and page updates wait safely for a busy chat",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.event_service",
+      "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
+      "configKey": "mcp_gateway.resource_subscriptions.event_service",
+      "guidable": true
+    },
+    {
       "id": "developer.folder-conductor",
       "label": "Folder conductor",
       "tab": "developer",
@@ -2140,6 +2149,15 @@
       "guidable": true
     },
     {
+      "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
+      "label": "Let tools on this computer message a chat on their own",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.event_subscriptions.enabled",
+      "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
+      "configKey": "mcp_gateway.event_subscriptions.enabled",
+      "guidable": true
+    },
+    {
       "id": "developer.link-peeks",
       "label": "Link peeks",
       "tab": "developer",
@@ -2162,6 +2180,15 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
       "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
+      "guidable": true
+    },
+    {
+      "id": "developer.messages-from-other-programs-wait-safely-for-a-busy-chat",
+      "label": "Messages from other programs wait safely for a busy chat",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_inbox",
+      "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
+      "configKey": "channel_servers.webhook_inbox",
       "guidable": true
     },
     {
@@ -2230,6 +2257,16 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
       "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "guidable": true
+    },
+    {
+      "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
+      "label": "Tell a chat when a file or page it follows changes",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.resource_subscriptions.enabled",
+      "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+      "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+      "configKey": "mcp_gateway.resource_subscriptions.enabled",
       "guidable": true
     },
     {
