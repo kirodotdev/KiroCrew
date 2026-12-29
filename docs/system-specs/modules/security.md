@@ -6618,7 +6618,13 @@ composition instead of saying no entry matches. The note decides nothing.
 `kas_spec_denies`, `platform/spec_denied_gate`) — a `toolsSettings.shell.deniedCommands`
 or write `deniedPaths` beside a grant does not keep that grant at the prompt
 when Crew can read every entry of the deny list itself
-(`allowed_commands.parse_deny`, `allowed_paths.parse`). `parse_deny` refuses an
+(`allowed_commands.parse_deny`, `allowed_paths.parse`) and the list holds at most
+1,024 distinct entries (`kas_spec_denies._MAX_CHECKED_DENIES`, the
+`allowedCommands` bound: each shell call is matched against every entry on one
+step budget). A longer list lifts nothing, so its grants keep the prompt, and the
+session-start notice names the list and its length as the reason
+(`kas_spec_denies.denies_past_bound`, `kas_unread_commands._denies_over_limit_notice`).
+`parse_deny` refuses an
 entry holding `\<`, `\>` or `\b{`, or a top-level alternation
 (`Pattern.top_level_alternates`: Rust reads `\Aa|b\z` as "starts with a or ends
 with b"; a `|` inside a group, `(a|b) .*`, reads alike in both and is read, and

@@ -191,6 +191,7 @@ from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases,
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
 from kiro_crew.acp.kas_spec_denies import (
     denied_command_items,
+    denies_past_bound,
     hook_added_shell_ask,
     spec_denies_record,
     uncarried_denied_commands,
@@ -205,7 +206,11 @@ from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
     _KAS_DISCARDED_ENTRY_KEYS,
 )
 from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions as _disabled_tool_exclusions
-from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_over_limit_items
+from kiro_crew.acp.kas_unread_commands import (
+    DENIES_OVER_LIMIT_HEAD,
+    name_unreadable_entries,
+    trusted_over_limit_items,
+)
 from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
@@ -408,6 +413,11 @@ def spec_keys_without_carrier(
             if isinstance(tools_settings.get(key), dict)
             and tools_settings[key].get("allowedCommands")
         )
+    # A deny list too long for the gate to check is named as why its grants prompt.
+    lost.extend(
+        f"toolsSettings.{as_authored(raw, path)}{DENIES_OVER_LIMIT_HEAD}: {count}"
+        for path, count in denies_past_bound(tools_settings)
+    )
     for tool, keys, answered in (
         ("fs_write", ("fs_write", "write"), crew_answered_paths),
         ("fs_read", ("fs_read", "read"), crew_answered_read_paths),

@@ -27,6 +27,7 @@ from typing import Any, cast
 from kiro_crew.acp.kas_deny_alternatives import top_level_branches
 from kiro_crew.acp.kas_grant_only_settings import without_grant_only_settings
 from kiro_crew.acp.kas_permissions import (
+    _MAX_ALLOWED_COMMANDS,
     _MAX_PATTERN_LENGTH,
     _SHELL_SETTINGS_KEYS,
     _WRITE_SETTINGS_KEYS,
@@ -53,8 +54,15 @@ _LIFTABLE: frozenset[str] = frozenset(
 )
 _SHELL_LIFTABLE: frozenset[str] = frozenset({"execute_bash", "execute_pwsh"})
 
-#: Bound on each recorded deny list, like the allowlists'.
+#: Bound on each recorded ``web_fetch`` list and scoped shell ``ask`` globs.
 _MAX_DENIES = 64
+
+#: Bound on the distinct ``deniedCommands`` and write ``deniedPaths`` entries the
+#: gate checks, the ``allowedCommands`` bound: each shell call is matched against
+#: every entry on one step budget, and a call that spends it is not granted. Past
+#: it no entry is lifted, so the grants beside the list keep their prompt, and the
+#: session-start notice says the bound is why (:func:`denies_past_bound`).
+_MAX_CHECKED_DENIES = _MAX_ALLOWED_COMMANDS
 
 #: The capabilities whose rule reaches a ``web_fetch`` call.
 _WEB_FETCH_CAPABILITIES = frozenset({"web_fetch", "builtin", "all"})
@@ -308,14 +316,10 @@ def web_fetch_carried(tools_settings: Any, authored_permissions: Any) -> frozens
     return frozenset(carried)
 
 
-def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any) -> list[str]:
-    """Every entry of *field* on *keys*, when *read* accepts each one; else ``[]``.
-
-    ``[]`` when no key sets the field, when any value is not a list of strings, when
-    any entry, blank-looking ones included, is outside what *read* accepts, or past
-    the bound: then the
-    deny is not lifted and keeps its grant at the prompt (fail toward ask).
-    """
+def _readable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any) -> list[str]:
+    """Every distinct entry of *field* on *keys*, when *read* accepts each one;
+    else ``[]``: no key sets the field, a value is not a list of strings, or an
+    entry, blank-looking ones included, is outside what *read* accepts."""
     if not isinstance(tools_settings, dict):
         return []
     out: list[str] = []
@@ -332,8 +336,36 @@ def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any
             if not isinstance(raw, str) or read(raw) is None:
                 return []
             out.append(raw)
-    out = list(dict.fromkeys(out))
-    return out if len(out) <= _MAX_DENIES else []
+    return list(dict.fromkeys(out))
+
+
+def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any) -> list[str]:
+    """:func:`_readable`, or ``[]`` past :data:`_MAX_CHECKED_DENIES` distinct
+    entries: then the deny is not lifted and keeps its grant at the prompt (fail
+    toward ask), and :func:`denies_past_bound` names the list for the notice."""
+    out = _readable(tools_settings, keys, field, read)
+    return out if len(out) <= _MAX_CHECKED_DENIES else []
+
+
+def denies_past_bound(tools_settings: Any) -> list[tuple[str, int]]:
+    """``(<key>.<field>, distinct entries)`` for each ``deniedCommands`` and write
+    ``deniedPaths`` list Crew reads whole but :func:`_checkable` refuses only for
+    its length, so the session-start notice can say the bound is why the grants
+    beside it prompt. *tools_settings* has one key per kiro-cli alias group."""
+    out = []
+    for keys, field, read in (
+        (_SHELL_SETTINGS_KEYS, "deniedCommands", allowed_commands.parse_deny),
+        (_WRITE_SETTINGS_KEYS, "deniedPaths", allowed_paths.parse),
+    ):
+        count = len(_readable(tools_settings, keys, field, read))
+        if count > _MAX_CHECKED_DENIES:
+            key = next(
+                k
+                for k in keys
+                if isinstance(tools_settings.get(k), dict) and field in tools_settings[k]
+            )
+            out.append((f"{key}.{field}", count))
+    return out
 
 
 def _refusable_deny(raw: object) -> bool:
@@ -376,7 +408,7 @@ def uncarried_denied_commands(tools_settings: Any, policy: Any) -> list[str]:
         for raw in entries if isinstance(entries, list) else ():
             if _refusable_deny(raw):
                 out.append(raw)
-    return list(dict.fromkeys(out))[:_MAX_DENIES]
+    return list(dict.fromkeys(out))[:_MAX_CHECKED_DENIES]
 
 
 def denied_command_items(
@@ -413,7 +445,7 @@ def denied_command_items(
             continue
         for raw in entries:
             readable = _refusable_deny(raw)
-            past = readable and raw not in kept and len(kept) >= _MAX_DENIES
+            past = readable and raw not in kept and len(kept) >= _MAX_CHECKED_DENIES
             if readable and not past:
                 kept.add(raw)
             if not (
@@ -446,7 +478,7 @@ def denied_command_notice(item: dict[str, Any]) -> str:
     if item["whole"]:
         return str(item["key"])
     if item["past_bound"]:
-        suffix = f" (past the first {_MAX_DENIES})"
+        suffix = f" (past the first {_MAX_CHECKED_DENIES})"
     elif item["conditional"]:
         suffix = GATE_JUDGED_MARK
     else:

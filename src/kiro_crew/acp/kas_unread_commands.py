@@ -57,6 +57,13 @@ OVER_LIMIT_HEAD = ".allowedCommands past the limit"
 #: limit: entry 65: /work/dir64/**``.
 PATHS_OVER_LIMIT_HEAD = ".allowedPaths past the limit"
 
+#: What follows ``<key>.deniedCommands`` or ``<key>.deniedPaths`` in the item for a
+#: deny list too long for the gate to check, with its distinct entry count:
+#: ``toolsSettings.shell.deniedCommands past the check limit: 1100``. It names no
+#: lost limit: the grants beside that list keep their prompt
+#: (``kas_spec_denies.denies_past_bound``).
+DENIES_OVER_LIMIT_HEAD = " past the check limit"
+
 #: How many entries past the bound that item names before it counts the rest.
 _NAMED_OVER_LIMIT = 10
 
@@ -477,11 +484,33 @@ def _trusted_over_limit_notice(agent: str, keys: list[str]) -> tuple[str, list[s
     )
 
 
+def _denies_over_limit_notice(agent: str, keys: list[str]) -> tuple[str, list[str]]:
+    """The session-start sentence for each :data:`DENIES_OVER_LIMIT_HEAD` item among
+    *keys*, and *keys* without them: why the grants beside that list prompt."""
+    from kiro_crew.acp.kas_spec_denies import _MAX_CHECKED_DENIES as limit
+
+    over = [key for key in keys if key.partition(": ")[0].endswith(DENIES_OVER_LIMIT_HEAD)]
+    sentences = []
+    for item in over:
+        named, _, count = item.partition(": ")
+        listed = named.removesuffix(DENIES_OVER_LIMIT_HEAD)
+        grants = "writes" if listed.endswith(".deniedPaths") else "commands"
+        sentences.append(
+            f"Agent {agent} sets {count} {listed} entries, more than the {limit} Kiro Crew "
+            f"checks, so Kiro Crew pre-approves none of the {grants} the agent's file "
+            f"allows beside them: each asks for approval, and a scheduled job fails it. "
+            f"To pre-approve them again, shorten that list to {limit} entries or fewer."
+        )
+    return " ".join(sentences), [k for k in keys if k not in over]
+
+
 def over_limit_notice(agent: str, keys: list[str]) -> tuple[str, list[str]]:
     """The session-start sentences for the entries past the bound Kiro Crew applies
     among *keys*, and *keys* without them: ``allowedCommands``
-    (:func:`_commands_over_limit_notice`) and ``web_fetch.trusted``
-    (:func:`_trusted_over_limit_notice`)."""
+    (:func:`_commands_over_limit_notice`), ``web_fetch.trusted``
+    (:func:`_trusted_over_limit_notice`), and a deny list too long to check
+    (:func:`_denies_over_limit_notice`)."""
+    denies, keys = _denies_over_limit_notice(agent, keys)
     trusted, keys = _trusted_over_limit_notice(agent, keys)
     commands, keys = _commands_over_limit_notice(agent, keys)
-    return " ".join(text for text in (commands, trusted) if text), keys
+    return " ".join(text for text in (denies, commands, trusted) if text), keys

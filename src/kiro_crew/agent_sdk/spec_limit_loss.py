@@ -71,7 +71,10 @@ def kas_lost_names(limits: dict) -> list[str]:
     (``fails_closed_on_uncarried_blocked``): it then refuses every fetch.
     """
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
-    from kiro_crew.acp.kas_unread_commands import fails_closed_on_uncarried_blocked
+    from kiro_crew.acp.kas_unread_commands import (
+        DENIES_OVER_LIMIT_HEAD,
+        fails_closed_on_uncarried_blocked,
+    )
     from kiro_crew.agent_sdk.tools_settings_reach import GATE_READ_MARK
 
     names = []
@@ -82,6 +85,9 @@ def kas_lost_names(limits: dict) -> list[str]:
             # A ``deniedCommand`` notice record names its key inside.
             name = str(json.loads(name).get("deniedCommand", {}).get("key", ""))
         if not name.startswith("toolsSettings") or name.endswith(GATE_READ_MARK):
+            continue
+        if DENIES_OVER_LIMIT_HEAD in name:
+            # A deny list too long to check loses its grants, never its limit.
             continue
         tool, _, rest = name.removeprefix("toolsSettings.").partition(".")
         key = rest.split(":", 1)[0].split(" ", 1)[0]
