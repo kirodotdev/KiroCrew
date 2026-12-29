@@ -233,6 +233,29 @@ async def test_a_state_given_its_services_later_installs_the_subagent_gate(
 
 
 @pytest.mark.asyncio
+async def test_the_installed_gate_reads_the_state_it_was_installed_on(tmp_path, repo):
+    """A run whose own folder is elsewhere still waits when its parent chat's project
+    is in the repository: the gate finds that chat on the state it was installed on."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    manager = SimpleNamespace()
+    state = _make_state(tmp_path, subagents=manager)
+    slot = _ChatSlot("chat-1")
+    slot.project = str(repo)
+    state._slots[slot.key] = slot
+    info = SimpleNamespace(
+        parent_session_key=effective_session_key(slot), cwd=str(tmp_path / "own")
+    )
+    root = os.path.realpath(repo)
+    event = _reserve_seen(root)
+    run = asyncio.create_task(manager.pre_run_gate(info))
+    await await_until(event.waiting)
+    assert not run.done()
+    guard.release(root)
+    await await_until(run)
+
+
+@pytest.mark.asyncio
 async def test_a_subagent_run_executes_only_after_the_gate(tmp_path):
     order: list[str] = []
     release = asyncio.Event()
@@ -698,6 +721,55 @@ async def test_a_session_that_reports_no_folder_leaves_the_turn_unplaced(
     assert slot._checkout_turn_unplaced is True
     assert await gb._repo_has_running_work(state, os.path.realpath(repo)) is True
     await _finish(turn)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_during_the_second_wait_releases_its_session(
+    tmp_path, repo, monkeypatch
+):
+    """The wait for the session's folder comes once the turn holds its session, so a
+    turn stopped while it waits still hands that session back."""
+    state = _turn_state(tmp_path, monkeypatch)
+    client = MagicMock()
+    client.cwd = str(repo / "sub")
+    root = os.path.realpath(repo)
+    seen: dict[str, _SeenEvent] = {}
+
+    async def get_or_create(*_args, **_kwargs):
+        # A switch of the repo starts while the session is being claimed.
+        seen["event"] = _reserve_seen(root)
+        return client, False, False
+
+    state.sessions.get_or_create = get_or_create
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    slot.project = str(tmp_path / "other")
+    slot._turn_admission_reserved = True
+
+    turn = asyncio.create_task(chat_runner._run_chat(state, slot, "edit a file"))
+    await async_wait_until(lambda: "event" in seen)
+    await await_until(seen["event"].waiting)
+    assert slot._checkout_turn_unplaced is False
+    state.sessions.release.assert_not_called()
+    await _finish(turn)  # stopped while the switch still holds the repository
+    state.sessions.release.assert_called()
+    guard.release(root)
+
+
+@pytest.mark.asyncio
+async def test_a_placed_turn_waits_out_only_the_checkout_of_its_sessions_folder(repo, tmp_path):
+    """A switch in another repository does not hold a turn whose session runs elsewhere."""
+    other = str(tmp_path / "other")
+    slot = _running_slot(other, turn_projects=(other,), unplaced=True)
+    root = os.path.realpath(repo)
+    event = _reserve_seen(root)
+
+    placing = asyncio.ensure_future(readers.place_turn(slot, other, SimpleNamespace(cwd=other)))
+    await await_until(placing)
+    assert slot._checkout_turn_projects == (other, other, other)
+    assert slot._checkout_turn_unplaced is False
+    assert not event.waiting.is_set()
+    guard.release(root)
 
 
 @pytest.mark.asyncio
