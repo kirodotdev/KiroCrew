@@ -46,7 +46,7 @@ import sys
 import wave
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, TypeGuard
+from typing import TYPE_CHECKING, Any, AsyncIterator, NamedTuple, TypeGuard
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -103,6 +103,21 @@ _MAX_QUEUED_EVENTS = 256
 #: OpenAI's item ids are ``item_`` and about twenty characters; a longer one is refused
 #: where it would be stored, so 32 open turns cannot hold 32 frames' worth of id.
 _MAX_ITEM_ID_CHARS = 128
+#: Realtime error codes named in the gateway log as they are; any other code is logged
+#: as "unrecognised", because the server writes it and could put a line break in it.
+_KNOWN_ERROR_CODES = frozenset(
+    {
+        "invalid_api_key",
+        "invalid_request_error",
+        "invalid_value",
+        "insufficient_quota",
+        "model_not_found",
+        "rate_limit_exceeded",
+        "server_error",
+        "session_expired",
+        "unknown_parameter",
+    }
+)
 _LOST_TURNS_MESSAGE = "The speech server could not transcribe part of the audio."
 _DRAIN_TIMEOUT_MESSAGE = "The speech server did not finish transcribing in time."
 _OVERFLOW_MESSAGE = "The speech server sent more than a turn can hold."
@@ -248,6 +263,29 @@ def availability(stt_config: Any) -> "Availability":
     return Availability(True)
 
 
+class _RedirectRefused(Exception):
+    """The server answered with a redirect. Never followed: see :func:`_client_session`."""
+
+
+def _client_session(timeout: Any) -> Any:
+    """An ``aiohttp`` session that refuses every redirect before following it.
+
+    The owner chose where the audio goes by storing the address; a redirect would let
+    the server at that address hand the socket, the uploads and the key to a host the
+    owner never named, or downgrade ``https`` to cleartext. ``ws_connect`` takes no
+    ``allow_redirects``, so the refusal is a trace hook that runs before the next hop.
+    """
+    import aiohttp
+
+    async def refuse(_session: Any, _context: Any, params: Any) -> None:
+        params.response.release()
+        raise _RedirectRefused()
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_redirect.append(refuse)
+    return aiohttp.ClientSession(timeout=timeout, trace_configs=[trace])
+
+
 def _headers(endpoint: Endpoint) -> dict[str, str]:
     return {"Authorization": f"Bearer {endpoint.api_key}"} if endpoint.api_key else {}
 
@@ -297,6 +335,19 @@ class _Resampler:
         return out.tobytes()
 
 
+class _Cut(NamedTuple):
+    """What :meth:`_Turn.feed` decided about one batch of PCM.
+
+    ``keep`` bytes of the batch belong to the turn and go upstream with it; when the
+    verdict is ``commit`` or ``discard``, ``carry`` opens the next turn: the audio after
+    the endpoint, or the onset of a word the idle cut would otherwise drop.
+    """
+
+    verdict: str
+    keep: int
+    carry: bytes = b""
+
+
 class _Turn:
     """One turn: the shared endpointer, the audio it holds, and how loud each frame was.
 
@@ -314,57 +365,100 @@ class _Turn:
     """
 
     def __init__(self, silence_ms: int) -> None:
-        from kiro_crew.stt.vad import FRAME_MS, Endpointer
+        from kiro_crew.stt.vad import FRAME_MS, FRAME_SAMPLES, MIN_SPEECH_FRAMES, Endpointer
 
         self.endpointer = Endpointer(silence_ms=silence_ms, max_utterance_ms=MAX_TURN_MS)
         self.ms = 0.0
+        self._frame_bytes = FRAME_SAMPLES * 2
         # The endpointer cuts a turn at MAX_TURN_MS, so a turn never holds more frames;
         # the deque bound states that instead of trusting it.
         self._levels: deque[float] = deque(maxlen=MAX_TURN_MS // FRAME_MS + 1)
+        # Frames are measured on whole frames across batches, so the newest levels name
+        # the newest bytes; ``_recent`` keeps the bytes a speech onset can span.
+        self._partial = b""
+        self._recent = bytearray()
+        self._recent_max = MIN_SPEECH_FRAMES * self._frame_bytes + self._frame_bytes
 
-    def feed(self, pcm: bytes) -> str:
-        """Take *pcm* (already sent upstream). Returns ``commit``, ``discard`` or ``""``.
+    def feed(self, pcm: bytes) -> _Cut:
+        """Take *pcm* BEFORE it goes upstream, and say how much of it this turn keeps.
 
-        A turn the endpointer ends, or one holding :data:`IDLE_DISCARD_MS` of audio the
-        endpointer never latched on, is committed when :meth:`heard` says it carries
-        speech and discarded otherwise, because transcribing room tone makes models
-        invent words.
+        A turn the endpointer ends keeps the batch up to the endpoint; the rest opens
+        the next turn. A turn holding :data:`IDLE_DISCARD_MS` of audio the endpointer
+        never latched on keeps the whole batch. Either is committed when :meth:`heard`
+        says it carries speech and discarded otherwise, because transcribing room tone
+        makes models invent words; a discarded turn hands the loud frames it ends on to
+        the next turn, so a word starting at the idle cut is not lost with the room tone.
         """
+        import numpy as np
+
+        pcm = pcm[: len(pcm) // 2 * 2]
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        samples /= 32768.0
+        update = self.endpointer.push(samples)
+        keep = len(pcm) - 2 * len(update.pending) if update.ended else len(pcm)
+        self._measure(pcm[:keep])
+        if update.ended:
+            return _Cut("commit" if self.heard() else "discard", keep, pcm[keep:])
+        if not self.endpointer.speech_frames_seen and self.ms >= IDLE_DISCARD_MS:
+            if self.heard():
+                return _Cut("commit", keep)
+            return _Cut("discard", keep, self._onset())
+        return _Cut("", keep)
+
+    def _measure(self, pcm: bytes) -> None:
         import numpy as np
 
         from kiro_crew.stt.vad import FRAME_SAMPLES
 
         self.ms += _pcm_ms(pcm)
-        samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32)
-        samples /= 32768.0
-        usable = samples.size - samples.size % FRAME_SAMPLES
-        if usable:
-            frames = samples[:usable].reshape(-1, FRAME_SAMPLES)
-            rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
-            self._levels.extend((20.0 * np.log10(rms + 1e-20)).tolist())
-        # shortcut: the update's ``pending`` tail (audio after the endpoint) is not carried
-        # into the next turn, because on the Realtime socket it is already in the committed
-        # buffer; carry it if turn starts are seen clipped.
-        ended = self.endpointer.push(samples).ended
-        if ended or (not self.endpointer.speech_frames_seen and self.ms >= IDLE_DISCARD_MS):
-            return "commit" if self.heard() else "discard"
-        return ""
+        self._recent += pcm
+        del self._recent[: max(0, len(self._recent) - self._recent_max)]
+        buf = self._partial + pcm
+        usable = len(buf) - len(buf) % self._frame_bytes
+        self._partial = buf[usable:]
+        if not usable:
+            return
+        frames = np.frombuffer(buf[:usable], dtype="<i2").astype(np.float32) / 32768.0
+        frames = frames.reshape(-1, FRAME_SAMPLES)
+        rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
+        self._levels.extend((20.0 * np.log10(rms + 1e-20)).tolist())
+
+    def _loud(self) -> list[bool]:
+        from kiro_crew.stt.vad import ABSOLUTE_SILENCE_DB, SPEECH_MARGIN_DB
+
+        floor = max(ABSOLUTE_SILENCE_DB, self.endpointer.noise_floor_db)
+        return [level > floor + SPEECH_MARGIN_DB for level in self._levels]
+
+    def _onset(self) -> bytes:
+        """The bytes of the loud frames this turn ends on: a word that has just begun."""
+        run = 0
+        for loud in reversed(self._loud()):
+            if not loud:
+                break
+            run += 1
+        if not run:
+            return b""
+        return bytes(self._recent[-(run * self._frame_bytes + len(self._partial)) :])
 
     def heard(self) -> bool:
         """Whether the turn carries speech: the endpointer latched, or, when it did not,
-        enough of the turn's frames sit a speech margin above the floor it settled on.
+        a run of consecutive frames sits a speech margin above the floor it settled on.
 
         The second half is what keeps the word that opened the capture. Against the
-        settled floor, room tone stays under the margin and a key click is too short to
-        reach :data:`kiro_crew.stt.vad.MIN_SPEECH_FRAMES`.
+        settled floor, room tone stays under the margin, and a key click, or a few
+        clicks spread over the turn, never makes a run of
+        :data:`kiro_crew.stt.vad.MIN_SPEECH_FRAMES`.
         """
-        from kiro_crew.stt.vad import ABSOLUTE_SILENCE_DB, MIN_SPEECH_FRAMES, SPEECH_MARGIN_DB
+        from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
 
         if self.endpointer.speech_frames_seen:
             return True
-        floor = max(ABSOLUTE_SILENCE_DB, self.endpointer.noise_floor_db)
-        loud = sum(1 for level in self._levels if level > floor + SPEECH_MARGIN_DB)
-        return loud >= MIN_SPEECH_FRAMES
+        run = 0
+        for loud in self._loud():
+            run = run + 1 if loud else 0
+            if run >= MIN_SPEECH_FRAMES:
+                return True
+        return False
 
     def worth_sending(self) -> bool:
         """Whether the turn still open when the session ends is committed or uploaded."""
@@ -526,7 +620,7 @@ class StreamingSession:
         # Before any network: an unset model must not reach the server as a guess.
         require_model(self._stt_config)
         endpoint = await asyncio.to_thread(resolve_endpoint)
-        self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None))
+        self._http = _client_session(aiohttp.ClientTimeout(total=None))
         self._ws = await asyncio.wait_for(
             self._http.ws_connect(
                 _realtime_url(endpoint.base_url),
@@ -628,7 +722,9 @@ class StreamingSession:
                 self._turn_settled()
                 return
             # The server's text is not relayed: it is third-party text bound for the DOM.
-            logger.warning("openai_compatible STT: the server reported an error (%s)", code)
+            # Nor is its code logged as sent: only a code this module knows is named.
+            label = code if code in _KNOWN_ERROR_CODES else "unrecognised code"
+            logger.warning("openai_compatible STT: the server reported an error (%s)", label)
             self._fail(CODE_FAILED, "The speech server reported an error.")
 
     def _finish_item(self, item: str, text: str) -> None:
@@ -669,15 +765,25 @@ class StreamingSession:
             return await self._chunked.feed(pcm)
         if self._finishing or self._closed or self._failure is not None or not pcm:
             return False
-        audio = base64.b64encode(self._resampler.process(pcm)).decode("ascii")
-        if not await self._send({"type": "input_audio_buffer.append", "audio": audio}):
-            return False
-        verdict = self._turn.feed(pcm)
-        if verdict == "commit":
-            return await self._commit()
-        if verdict == "discard":
-            self._reset_turn()
-            return await self._send({"type": "input_audio_buffer.clear"})
+        # The turn decides first, so the server's buffer holds exactly the turn: the
+        # audio past an endpoint, or a word starting at the idle cut, opens the next.
+        while pcm:
+            cut = self._turn.feed(pcm)
+            if cut.keep:
+                audio = base64.b64encode(self._resampler.process(pcm[: cut.keep]))
+                event = {"type": "input_audio_buffer.append", "audio": audio.decode("ascii")}
+                if not await self._send(event):
+                    return False
+            if cut.verdict == "commit":
+                if not await self._commit():
+                    return False
+            elif cut.verdict == "discard":
+                self._reset_turn()
+                if not await self._send({"type": "input_audio_buffer.clear"}):
+                    return False
+            else:
+                return True
+            pcm = cut.carry
         return True
 
     async def finish(self) -> None:
@@ -729,12 +835,12 @@ def _lacks_realtime(exc: Exception) -> bool:
     """Whether a failed connect means "this server has no Realtime socket".
 
     A handshake the server answers with an HTTP status (404 and 405 for a missing route,
-    426 for a refused upgrade, 403 from a gateway that only exposes the REST routes)
-    says nothing about the key; the fallback checks the key itself against ``/models``.
+    426 for a refused upgrade, 403 from a gateway that only exposes the REST routes, 200
+    from a catch-all page that never upgrades) says nothing about the key; the fallback checks the key itself against ``/models``.
     A refused TCP connection, a TLS failure or a timeout is a different problem and is
     reported as one.
     """
-    return getattr(exc, "status", None) in (400, 401, 403, 404, 405, 426, 501)
+    return getattr(exc, "status", None) in (200, 400, 401, 403, 404, 405, 426, 501)
 
 
 def _wav(pcm: bytes) -> bytes:
@@ -747,10 +853,38 @@ def _wav(pcm: bytes) -> bytes:
     return out.getvalue()
 
 
+#: The most of a transcription response body read for one live turn, and for one
+#: recorded file. A turn's text is bounded by ``_MAX_TURN_TEXT_CHARS``; JSON escaping can
+#: take a character to twelve bytes, and a server may add fields around it.
+_MAX_TURN_BODY_BYTES = 256 * 1024
+_MAX_FILE_BODY_BYTES = 4 * 1024 * 1024
+
+
+async def _read_bounded(resp: Any, limit: int) -> bytes | None:
+    """The response body, or None once it passes *limit* bytes (read no further)."""
+    body = bytearray()
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        body += chunk
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
 async def _post_transcription(
-    http: Any, endpoint: Endpoint, data: bytes, model: str, language: str
+    http: Any,
+    endpoint: Endpoint,
+    data: bytes,
+    model: str,
+    language: str,
+    *,
+    max_body: int | None = None,
 ) -> tuple[int, str | None]:
-    """Upload *data* to ``/audio/transcriptions``: the HTTP status and the text if it was 200."""
+    """Upload *data* to ``/audio/transcriptions``: the HTTP status and the text if it was 200.
+
+    The body is read at most *max_body* bytes deep (one live turn's bound by default)
+    before it is parsed; a longer one is no transcript (status 200, text None), so a
+    server cannot make the gateway hold it.
+    """
     import aiohttp
 
     form = aiohttp.FormData()
@@ -764,13 +898,22 @@ async def _post_transcription(
     ) as resp:
         if resp.status != 200:
             return resp.status, None
-        body = await resp.json(content_type=None)
+        raw = await _read_bounded(resp, _MAX_TURN_BODY_BYTES if max_body is None else max_body)
+    if raw is None:
+        logger.warning("openai_compatible STT: the transcription response was too large")
+        return 200, None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return 200, None
     text = body.get("text") if isinstance(body, dict) else None
     return 200, text.strip() if isinstance(text, str) else None
 
 
 _CHUNK_QUEUE_MAX = 8
 _PROBE_SECS = 10
+#: ``/models`` answers that say the route is missing or closed, not that the server failed.
+_PROBE_ROUTE_ABSENT = frozenset({403, 404, 405, 501})
 _CHUNK_FINAL_SECS = 60
 
 
@@ -826,15 +969,14 @@ class _ChunkedSession:
         except EndpointError as exc:
             self._failure = (exc.code, str(exc))
             return str(exc)
-        self._http = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=max(30, _CHUNK_FINAL_SECS))
-        )
+        self._http = _client_session(aiohttp.ClientTimeout(total=max(30, _CHUNK_FINAL_SECS)))
         try:
-            # The key is checked now, not on the first uploaded turn, so a wrong key is
-            # reported as the setup failure it is. A server with no /models route proves
-            # nothing either way and is let through, and so does a 403: a proxy that
-            # exposes only /audio/transcriptions forbids the route, not the key. A
-            # refused key on that proxy is still caught on the first upload.
+            # The key and the server are checked now, not on the first uploaded turn, so a
+            # wrong key or a failing server is reported as the setup failure it is,
+            # before the browser is told to record. A server with no /models route
+            # (404, 405, 501) proves nothing either way and is let through, and so does a
+            # 403: a proxy that exposes only /audio/transcriptions forbids the route, not
+            # the key. A refused key on that proxy is still caught on the first upload.
             async with self._http.get(
                 self._endpoint.base_url + "/models",
                 headers=_headers(self._endpoint),
@@ -847,6 +989,11 @@ class _ChunkedSession:
             return self._failure[1]
         if status == 401:
             self._failure = (CODE_AUTH, "The speech server refused the API key.")
+            return self._failure[1]
+        if not (200 <= status < 300 or status in _PROBE_ROUTE_ABSENT):
+            # A rate limit or a server error: recording now would only lose the speech.
+            logger.warning("openai_compatible STT: the server probe returned %d", status)
+            self._failure = (CODE_FAILED, "The speech server is not answering requests.")
             return self._failure[1]
         self._worker = asyncio.create_task(self._work())
         return None
@@ -899,12 +1046,17 @@ class _ChunkedSession:
     async def feed(self, pcm: bytes) -> bool:
         if self._finishing or self._failure is not None or not pcm:
             return False
-        self._audio += pcm
-        verdict = self._turn.feed(pcm)
-        if verdict == "commit":
-            return self._submit()
-        if verdict == "discard":
-            self._reset_turn()
+        while pcm:
+            cut = self._turn.feed(pcm)
+            self._audio += pcm[: cut.keep]
+            if cut.verdict == "commit":
+                if not self._submit():
+                    return False
+            elif cut.verdict == "discard":
+                self._reset_turn()
+            else:
+                return True
+            pcm = cut.carry
         return True
 
     async def finish(self) -> None:
@@ -913,11 +1065,11 @@ class _ChunkedSession:
         self._finishing = True
         try:
             if self._failure is None and self._worker is not None:
-                if self._turn.worth_sending():
-                    self._submit()
-                await self._jobs.put(None)
                 try:
-                    await asyncio.wait_for(asyncio.shield(self._worker), _CHUNK_FINAL_SECS)
+                    # One deadline covers queueing the last turn, the end marker and the
+                    # drain: a full queue at Stop waits for room rather than failing the
+                    # turns already accepted, and never holds the session past it.
+                    await asyncio.wait_for(self._drain(), _CHUNK_FINAL_SECS)
                 except asyncio.TimeoutError:
                     self._fail(CODE_FAILED, _DRAIN_TIMEOUT_MESSAGE)
                 if self._lost_turns:
@@ -926,6 +1078,15 @@ class _ChunkedSession:
             if not self._ended:
                 self._ended = True
                 self._queue.put_nowait(None)
+
+    async def _drain(self) -> None:
+        assert self._worker is not None
+        if self._turn.worth_sending():
+            turn = bytes(self._audio)
+            self._reset_turn()
+            await self._jobs.put(turn)
+        await self._jobs.put(None)
+        await asyncio.shield(self._worker)
 
     async def close(self) -> None:
         if self._worker is not None:
@@ -959,7 +1120,6 @@ _AUDIO_MAGIC: tuple[tuple[bytes, int, str], ...] = (
     (b"\x1aE\xdf\xa3", 0, ".webm"),
     (b"fLaC", 0, ".flac"),
     (b"ID3", 0, ".mp3"),
-    (b"\xff\xfb", 0, ".mp3"),
     (b"ftyp", 4, ".m4a"),
 )
 
@@ -973,7 +1133,21 @@ def sniff_extension(head: bytes) -> str:
     for magic, offset, ext in _AUDIO_MAGIC:
         if head[offset : offset + len(magic)] == magic:
             return ext
+    if _is_mpeg_audio_frame(head):
+        return ".mp3"
     return ".webm"
+
+
+def _is_mpeg_audio_frame(head: bytes) -> bool:
+    """Whether *head* opens with an MPEG audio frame header (an MP3 with no ID3 tag).
+
+    Eleven sync bits, then a version that is not the reserved ``01`` and a layer that
+    is not the reserved ``00``: MPEG-1, MPEG-2 and MPEG-2.5 frames of any layer.
+    """
+    if len(head) < 2 or head[0] != 0xFF or head[1] & 0xE0 != 0xE0:
+        return False
+    version, layer = (head[1] >> 3) & 0b11, (head[1] >> 1) & 0b11
+    return version != 0b01 and layer != 0b00
 
 
 def _read_upload(audio_path: str) -> bytes | None:
@@ -1001,8 +1175,10 @@ async def transcribe_file(audio_path: str, stt_config: Any) -> str | None:
         timeout = aiohttp.ClientTimeout(
             total=max(10, int(getattr(stt_config, "timeout_secs", 300)))
         )
-        async with aiohttp.ClientSession(timeout=timeout) as http:
-            status, text = await _post_transcription(http, endpoint, data, model, language)
+        async with _client_session(timeout) as http:
+            status, text = await _post_transcription(
+                http, endpoint, data, model, language, max_body=_MAX_FILE_BODY_BYTES
+            )
         if status != 200:
             logger.warning("openai_compatible STT: file transcription returned %d", status)
         return text

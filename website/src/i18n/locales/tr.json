@@ -21338,7 +21338,7 @@
         "retention_codex_detail": "Deneysel. Ayrı bir API anahtarı olmadan Codex ChatGPT oturumunuzu kullanır. Ses erişimi kayıt başladığında denetlenir. Kullanım ve sınırlar OpenAI planınıza bağlıdır. {{productName}} canlı dikte sesini kaydetmez.",
         "retention_on_device": "Hayır. Bu makinede işlenir ve kaydedilmez.",
         "retention_on_device_detail": "Dikte ettiğiniz metin, yazdığınız her şey gibi mesajınızla birlikte kaydedilir. Yazıya dökülemeyen bir kayıt, yeniden deneyebilmeniz veya kaydedebilmeniz için siz sekmeyi kapatana kadar yalnızca bu tarayıcı sekmesinde kalır.",
-        "retention_openai": "Ses, adresini gizli bilgi olarak sakladığınız konuşma sunucusuna gider.",
+        "retention_openai": "Ses, OpenAI'ye ya da adresini gizli bilgi olarak sakladığınız konuşma sunucusuna gider.",
         "retention_openai_detail": "{{productName}} canlı dikte sesini kaydetmez. Sunucunun ne sakladığı kendi politikasıdır. Adres ve API anahtarı yapılandırma dosyasında değil, gizli bilgi kasasında durur; bu yüzden bir ajan sesinizi başka yere yönlendiremez.",
         "retention_title": "Sesim saklanıyor mu?",
         "retention_transcribe": "{{productName}} tarafından veya AWS hesabınızda saklanmaz. AWS, hizmetlerini geliştirmek için bir kopya tutabilir.",

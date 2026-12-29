@@ -10,6 +10,7 @@ from __future__ import annotations
 import array
 import asyncio
 import base64
+import logging
 import math
 from types import SimpleNamespace
 
@@ -169,7 +170,7 @@ def test_resampler_is_chunk_invariant_and_scales_the_rate():
 
 
 def _verdicts(turn, chunks):
-    return [turn.feed(chunk) for chunk in chunks]
+    return [turn.feed(chunk).verdict for chunk in chunks]
 
 
 def test_turn_commits_after_speech_then_silence():
@@ -236,7 +237,13 @@ class FakeOpenAI:
         error_on_update=False,
         no_realtime=False,
         models_status=None,
+        realtime_page=False,
+        redirect_to=None,
+        reply_bytes=None,
     ):
+        self.realtime_page = realtime_page
+        self.redirect_to = redirect_to
+        self.reply_bytes = reply_bytes
         self.reject_with = reject_with
         self.models_status = models_status
         self.error_on_commit = error_on_commit
@@ -247,6 +254,8 @@ class FakeOpenAI:
         self.auth: list[str | None] = []
         self.updates: list[dict] = []
         self.audio = bytearray()
+        #: Bytes of 24 kHz audio each commit closed, from the buffer's start or last commit.
+        self.committed: list[int] = []
         self.commits = 0
         self.clears = 0
         self.upload: dict | None = None
@@ -257,6 +266,8 @@ class FakeOpenAI:
 
     async def models(self, request: web.Request) -> web.Response:
         self.auth.append(request.headers.get("Authorization"))
+        if self.redirect_to:
+            raise web.HTTPTemporaryRedirect(self.redirect_to + "/models")
         if self.reject_with:
             return web.Response(status=self.reject_with)
         if self.models_status:
@@ -266,6 +277,10 @@ class FakeOpenAI:
     async def realtime(self, request: web.Request) -> web.StreamResponse:
         self.auth.append(request.headers.get("Authorization"))
         assert request.query.get("intent") == "transcription"
+        if self.redirect_to:
+            raise web.HTTPTemporaryRedirect(self.redirect_to + "/realtime?intent=transcription")
+        if self.realtime_page:
+            return web.Response(text="<html>welcome</html>", content_type="text/html")
         if self.no_realtime:
             return web.Response(status=404)
         if self.reject_with:
@@ -290,6 +305,7 @@ class FakeOpenAI:
                 self.audio.clear()
             elif kind == "input_audio_buffer.commit":
                 self.commits += 1
+                self.committed.append(len(self.audio) - sum(self.committed))
                 if self.error_on_commit:
                     await ws.send_json(
                         {"type": "error", "error": {"code": "boom", "message": "SECRET-DETAIL"}}
@@ -316,6 +332,8 @@ class FakeOpenAI:
 
     async def transcriptions(self, request: web.Request) -> web.Response:
         self.auth.append(request.headers.get("Authorization"))
+        if self.redirect_to:
+            raise web.HTTPTemporaryRedirect(self.redirect_to + "/audio/transcriptions")
         if self.reject_with:
             return web.Response(status=self.reject_with)
         form = await request.post()
@@ -327,6 +345,8 @@ class FakeOpenAI:
             "size": len(upload.file.read()),
         }
         self.uploads.append(self.upload)
+        if self.reply_bytes:
+            return web.json_response({"text": "x" * self.reply_bytes})
         return web.json_response({"text": f" spoken words {len(self.uploads)} "})
 
 
@@ -510,6 +530,10 @@ def test_container_sniffing():
     assert oc.sniff_extension(b"\x00\x00\x00\x18ftypM4A ") == ".m4a"
     assert oc.sniff_extension(b"\x1a\x45\xdf\xa3....") == ".webm"
     assert oc.sniff_extension(b"???") == ".webm"
+    # A bare MPEG frame (no ID3 tag): MPEG-1 and MPEG-2 Layer III; ADTS AAC is not MP3.
+    assert oc.sniff_extension(b"\xff\xfb\x90\x00") == ".mp3"
+    assert oc.sniff_extension(b"\xff\xf3\x44\xc4") == ".mp3"
+    assert oc.sniff_extension(b"\xff\xf1\x50\x80") == ".webm"
 
 
 # ── wiring ──
@@ -1010,3 +1034,232 @@ async def test_a_session_refused_after_the_socket_opened_releases_it(fake):
     assert await session.start() == "The speech server reported an error."
     assert (session._http, session._ws, session._reader) == (None, None, None)
     await async_wait_until(lambda: server.sockets_closed == 1)
+
+
+# ── where the audio may go, what a server may make the gateway hold ──
+
+
+@pytest.mark.asyncio
+async def test_no_path_follows_a_redirect_to_another_host(fake, tmp_path):
+    elsewhere = await fake()
+    other = oc.resolve_endpoint()
+    await fake(redirect_to=other.base_url)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() == "Could not connect to the speech server."
+    await session.close()
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF" + bytes(64))
+    assert await oc.transcribe_file(str(clip), _stt()) is None
+    # The host the redirects named never saw the key, the socket or an upload.
+    assert elsewhere.auth == [] and elsewhere.uploads == []
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_transcription_reply_is_not_held(fake, monkeypatch, tmp_path):
+    monkeypatch.setattr(oc, "_MAX_FILE_BODY_BYTES", 4096)
+    await fake(reply_bytes=8192)
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF" + bytes(64))
+    assert await oc.transcribe_file(str(clip), _stt()) is None
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_turn_reply_counts_as_a_lost_turn(fake, monkeypatch):
+    monkeypatch.setattr(oc, "_MAX_TURN_BODY_BYTES", 4096)
+    await fake(no_realtime=True, reply_bytes=8192)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    collector = asyncio.create_task(_collect(session))
+    for chunk in [QUIET] + [SPEECH] * 3 + [QUIET] * 3:
+        assert await session.feed(chunk)
+    await session.finish()
+    events = await await_until(collector, what="the session's events")
+    await session.close()
+    assert events == [{"type": "error", "message": oc._LOST_TURNS_MESSAGE, "code": oc.CODE_FAILED}]
+
+
+@pytest.mark.asyncio
+async def test_a_catch_all_page_on_the_realtime_route_falls_back_to_uploads(fake):
+    server = await fake(realtime_page=True)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    collector = asyncio.create_task(_collect(session))
+    for chunk in [QUIET] + [SPEECH] * 3 + [QUIET] * 3:
+        assert await session.feed(chunk)
+    await session.finish()
+    events = await await_until(collector, what="the session's events")
+    await session.close()
+    assert events == [{"type": "final", "text": "spoken words 1"}]
+    assert len(server.uploads) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_a_failing_server_is_reported_before_recording_starts(fake, status):
+    await fake(no_realtime=True, models_status=status)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() == "The speech server is not answering requests."
+    assert session.failure_code == oc.CODE_FAILED
+    await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 405, 501])
+async def test_a_server_without_a_model_list_still_starts(fake, status):
+    await fake(no_realtime=True, models_status=status)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    await session.close()
+
+
+def test_a_server_error_code_cannot_write_its_own_log_line(caplog):
+    session = oc.StreamingSession(_stt())
+    with caplog.at_level(logging.WARNING, logger=oc.__name__):
+        session._on_event({"type": "error", "error": {"code": "x\nFORGED gateway line"}})
+        session2 = oc.StreamingSession(_stt())
+        session2._on_event({"type": "error", "error": {"code": "rate_limit_exceeded"}})
+    text = caplog.text
+    assert "FORGED" not in text
+    assert "(unrecognised code)" in text and "(rate_limit_exceeded)" in text
+
+
+# ── turn boundaries inside one batch ──
+
+
+def test_audio_after_an_endpoint_opens_the_next_turn():
+    turn = oc._Turn(silence_ms=300)
+    _verdicts(turn, [QUIET] + [SPEECH] * 3 + [QUIET] * 2)
+    # The endpoint falls at the end of this batch's quiet half; the word after it is
+    # not this turn's.
+    cut = turn.feed(QUIET + SPEECH)
+    assert cut.verdict == "commit"
+    assert cut.keep == len(QUIET)
+    assert cut.carry == SPEECH
+
+
+def test_a_word_starting_at_the_idle_cut_is_carried_into_the_next_turn():
+    from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
+
+    frame = 640  # bytes in one 20 ms frame
+    onset = SPEECH[: (MIN_SPEECH_FRAMES - 1) * frame]
+    turn = oc._Turn(silence_ms=300)
+    _verdicts(turn, [QUIET] * (oc.IDLE_DISCARD_MS // 100 - 1))
+    cut = turn.feed(QUIET[: 2 * frame] + onset)
+    assert cut.verdict == "discard"
+    assert cut.carry == onset
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_realtime", [False, True], ids=["realtime", "turn-by-turn"])
+async def test_the_next_word_never_rides_in_the_previous_turn(fake, no_realtime, monkeypatch):
+    server = await fake(no_realtime=no_realtime)
+    sent: list[bytes] = []
+    real = oc._post_transcription
+
+    async def spy(http, endpoint, data, model, language, **kw):
+        sent.append(data)
+        return await real(http, endpoint, data, model, language, **kw)
+
+    monkeypatch.setattr(oc, "_post_transcription", spy)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    collector = asyncio.create_task(_collect(session))
+    turns = [QUIET] + [SPEECH] * 3 + [QUIET] * 2 + [QUIET + SPEECH] + [SPEECH] * 2 + [QUIET] * 3
+    for chunk in turns:
+        assert await session.feed(chunk)
+    await session.finish()
+    await await_until(collector, what="the session's events")
+    await session.close()
+    if not no_realtime:
+        # 24 kHz PCM16: 700 ms up to the endpoint, then the word after it and its pause.
+        assert [abs(n // 2 - ms * 24) <= 4 for n, ms in zip(server.committed, (700, 600))] == [
+            True,
+            True,
+        ]
+    else:
+        import io
+        import wave
+
+        with wave.open(io.BytesIO(sent[0])) as w:
+            assert w.getnframes() == 1600 * 7
+        with wave.open(io.BytesIO(sent[1])) as w:
+            assert w.getnframes() == 1600 * 6
+
+
+def test_clicks_spread_over_a_quiet_turn_are_not_speech():
+    from kiro_crew.stt.vad import MIN_SPEECH_FRAMES
+
+    click = SPEECH[:640]  # one frame
+    chunks = []
+    for _ in range(MIN_SPEECH_FRAMES + 2):
+        chunks += [QUIET[: len(QUIET) - len(click)] + click, QUIET]
+    turn = oc._Turn(silence_ms=300)
+    seen = _verdicts(turn, chunks + [QUIET] * 60)
+    assert "commit" not in seen
+    assert not turn.heard()
+
+
+# ── Stop with a full upload queue ──
+
+
+async def _fill_the_upload_queue(session, chunked) -> None:
+    """One turn held by the stalled worker, then eight more filling the queue."""
+    turn = [QUIET] + [SPEECH] * 3 + [QUIET] * 3
+    for chunk in turn:
+        assert await session.feed(chunk)
+    await async_wait_until(lambda: chunked._jobs.empty())
+    for _ in range(oc._CHUNK_QUEUE_MAX):
+        for chunk in turn:
+            assert await session.feed(chunk)
+    assert chunked._jobs.full()
+
+
+@pytest.mark.asyncio
+async def test_stop_with_a_full_queue_keeps_every_accepted_turn(fake, monkeypatch):
+    await fake(no_realtime=True)
+    gate = asyncio.Event()
+    uploaded: list[int] = []
+
+    async def slow(http, endpoint, data, model, language, **kw):
+        await gate.wait()
+        uploaded.append(len(data))
+        return 200, f"turn {len(uploaded)}"
+
+    monkeypatch.setattr(oc, "_post_transcription", slow)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    chunked = session._chunked
+    assert chunked is not None
+    collector = asyncio.create_task(_collect(session))
+    await _fill_the_upload_queue(session, chunked)
+    for chunk in [QUIET] + [SPEECH] * 3:
+        assert await session.feed(chunk)
+    finishing = asyncio.create_task(session.finish())
+    gate.set()
+    await await_until(finishing, what="the drain")
+    events = await await_until(collector, what="the session's events")
+    await session.close()
+    assert [e["type"] for e in events] == ["final"] * (oc._CHUNK_QUEUE_MAX + 2)
+    assert chunked.failure_code is None
+
+
+@pytest.mark.asyncio
+async def test_stop_with_a_full_queue_still_ends_by_the_deadline(fake, monkeypatch):
+    await fake(no_realtime=True)
+    monkeypatch.setattr(oc, "_CHUNK_FINAL_SECS", 0)
+
+    async def stall(http, endpoint, data, model, language, **kw):
+        await asyncio.Event().wait()
+        return 200, "late"
+
+    monkeypatch.setattr(oc, "_post_transcription", stall)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    chunked = session._chunked
+    assert chunked is not None
+    await _fill_the_upload_queue(session, chunked)
+    for chunk in [QUIET] + [SPEECH] * 3:
+        assert await session.feed(chunk)
+    await await_until(asyncio.create_task(session.finish()), what="the drain")
+    assert chunked.failure_code == oc.CODE_FAILED
+    await session.close()

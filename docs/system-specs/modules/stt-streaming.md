@@ -2063,18 +2063,25 @@ pins that no `SttConfig` field names a URL or a key. Rules for the stored values
 - A key containing a line break is refused, so it cannot inject a header.
 - A base URL without a key is allowed, for a self-hosted server with no auth.
 - Refusals never echo the stored text: it comes from the vault and may be a credential pasted into the wrong field.
+- No redirect is followed, on the socket, the probe or an upload (`openai_compat._client_session`): the owner named the host, and a redirect would hand the audio and the key to one they did not name, or downgrade `https`. A redirected request fails as "Could not connect".
 
 **A server with no Realtime socket.** Many self-hosted servers expose only `/audio/transcriptions`.
-When the Realtime handshake is answered with an HTTP status (400, 401, 403, 404, 405, 426, 501),
+When the Realtime handshake is answered with an HTTP status (400, 401, 403, 404, 405, 426, 501, or a 200 page that does not upgrade),
 `StreamingSession` falls back to `_ChunkedSession` instead of failing: the same endpointer cuts the
 speech into turns, each turn is wrapped as a 16 kHz mono WAV and uploaded to `/audio/transcriptions`
 by one worker in order, and the result is a `final` per turn. There are no partials, so text appears one
-turn after it was spoken. The key is checked first with `GET <base>/models` (401/403 is
-`stt_openai_auth_failed` at start; a server with no such route is let through), because the handshake
-status alone cannot tell a missing route from a refused key. A refused connection, a TLS failure or a
+turn after it was spoken. The key and the server are checked first with `GET <base>/models`, before `ready` is sent: 401 is
+`stt_openai_auth_failed` at start; a 2xx, or 403, 404, 405 or 501 (a route that is closed or missing)
+is let through; any other status (a rate limit, a server error) is `stt_openai_failed` at start, so the
+browser does not record into a failing server. The handshake status alone cannot tell a missing route
+from a refused key. A refused connection, a TLS failure or a
 timeout is not a status and is reported as `stt_openai_failed` without falling back. At most
-`_CHUNK_QUEUE_MAX` (8) turns wait for upload; past that the session ends with `stt_openai_failed`
-rather than dropping speech. Verified by hand against a self-hosted server that exposes only
+`_CHUNK_QUEUE_MAX` (8) turns wait for upload; past that, while audio is still arriving, the session
+ends with `stt_openai_failed` rather than dropping speech. At Stop, one `_CHUNK_FINAL_SECS` deadline
+covers queueing the last turn, the end marker and the drain, so a full queue waits for room instead
+of failing the turns already accepted, and the session never outlives the deadline. An upload's
+response is read at most `_MAX_TURN_BODY_BYTES` (256 KiB) deep for a turn and
+`_MAX_FILE_BODY_BYTES` (4 MiB) for a file before it is parsed; a longer one counts as no transcript. Verified by hand against a self-hosted server that exposes only
 `/v1/audio/transcriptions`: one WAV gave the exact sentence, and two spoken points separated by
 a pause gave two finals in order.
 
@@ -2083,16 +2090,20 @@ a pause gave two finals in order.
 server-side turn detection. Turn boundaries are this module's, decided by the same
 `stt/vad.Endpointer` the local provider uses (imported lazily, one per turn): a turn
 commits after `stt.silence_ms` of quiet that followed speech, or at `MAX_TURN_MS` (15 s)
-of continuous speech. Audio that never held speech is `clear`ed when the endpointer
+of continuous speech. Each batch is offered to the turn before it goes upstream: the
+part up to the endpoint stays with the turn, and the rest of the batch opens the next one
+(`_Cut.carry`), so the next word never rides in the previous request. Audio that never held speech is `clear`ed when the endpointer
 ends without speech or after `IDLE_DISCARD_MS` (5 s), not transcribed, because models
 invent words from room tone. Like the local provider, a fresh endpointer seeds its
 noise floor from the turn's first real frame, so a short word spoken the moment capture
 opens never latches as speech. `_Turn` therefore keeps each 20 ms frame's level and,
 before it discards a turn the endpointer never latched on (or commits one at
-`finish()`), asks again against the floor the endpointer has settled on since: when at
-least `MIN_SPEECH_FRAMES` frames sit `SPEECH_MARGIN_DB` above it, the turn is committed
-(uploaded, turn by turn). Room tone stays under that margin and a key click is too short
-to reach it; a word followed by any pause clears it (`test_a_word_that_opens_the_capture_*`).
+`finish()`), asks again against the floor the endpointer has settled on since: when a run of at
+least `MIN_SPEECH_FRAMES` consecutive frames sits `SPEECH_MARGIN_DB` above it, the turn is committed
+(uploaded, turn by turn). Room tone stays under that margin, and a key click, or several spread over
+the turn, never makes such a run; a word followed by any pause clears it (`test_a_word_that_opens_the_capture_*`).
+When the idle cut discards a turn that ends on a shorter loud run, that run opens the next turn, so a
+word starting at the cut keeps its onset.
 This is the same "a dropped word is worse than a hallucination" choice the local provider
 makes with `_is_audible` at decode. The server's deltas become `partial` frames (the text of the turn
 so far); each `completed` becomes a `final`. Finals leave in commit order even when the
@@ -2132,7 +2143,9 @@ through `PUT /api/config/stt` clears the model.
 
 **Errors.** Codes: `stt_openai_not_configured`, `stt_openai_auth_failed` (HTTP 401/403 from
 `/models` or an upload), `stt_openai_failed` (everything else). The server's own error text is never
-relayed to the client: it is third-party text bound for the DOM. It is logged as a code only.
+relayed to the client: it is third-party text bound for the DOM. It is logged as a code only, and only
+a code in `_KNOWN_ERROR_CODES`; any other is logged as "unrecognised code", since the server could put a
+line break in it.
 Exception text is never logged either, since a connect error can carry the URL.
 
 **What core still does.** The provider is driven by `_drive_helper_session` through
@@ -2145,11 +2158,12 @@ redaction, the semantic endpointer and the SEL start/end audit pair all apply un
 `provider_splits_oversized` is `False`: the bound is the 25 MB upload limit
 (`MAX_FILE_BYTES`), and a larger file fails loudly (`transcribe_file` returns `None`) instead of
 being truncated. The upload is named from the container's magic bytes (`.wav`, `.ogg`, `.webm`,
-`.flac`, `.mp3`, `.m4a`), because the path can be a `/dev/fd/N` descriptor with no extension and
+`.flac`, `.mp3` from an ID3 tag or a bare MPEG audio frame header, `.m4a`), because the path can be a `/dev/fd/N` descriptor with no extension and
 the server picks its decoder from the name. No ffmpeg and no numpy are needed on this path.
 
 **Retention.** The gateway keeps no audio. What the server keeps is that server's policy;
-Settings > Voice says so under the provider picker (`retention_openai`).
+Settings > Voice says so under the provider picker (`retention_openai`), naming both places the
+audio can go: OpenAI when no address is stored, otherwise the stored server.
 
 **Not covered.** Older or non-OpenAI servers that expect the previous Realtime shape
 (`transcription_session.update`) are not adapted. The session waits for `session.created`,

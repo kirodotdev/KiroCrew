@@ -18768,7 +18768,7 @@
         "unavailable_openai_not_configured": "설정 › 음성에서 모델을 지정하세요. 설정 › Secrets에 OPENAI_STT_API_KEY를 추가하고, 서버가 OpenAI가 아니라면 OPENAI_STT_BASE_URL도 추가하세요.",
         "unavailable_openai_auth_failed": "음성 서버가 API 키를 거부했습니다. 설정 › Secrets에서 OPENAI_STT_API_KEY를 확인하세요.",
         "unavailable_openai_failed": "음성 서버에 연결할 수 없거나 요청이 수락되지 않았습니다. OPENAI_STT_BASE_URL과 서버가 음성 전사를 지원하는지 확인하세요.",
-        "retention_openai": "오디오는 시크릿으로 저장한 주소의 음성 서버로 전송됩니다.",
+        "retention_openai": "오디오는 OpenAI 또는 시크릿으로 저장한 주소의 음성 서버로 전송됩니다.",
         "retention_openai_detail": "{{productName}}은(는) 실시간 받아쓰기 오디오를 저장하지 않습니다. 서버가 무엇을 얼마나 오래 보관하는지는 해당 서버의 정책을 따릅니다. 주소와 API 키는 구성 파일이 아니라 시크릿 보관소에 저장되므로 에이전트가 오디오를 다른 곳으로 보낼 수 없습니다.",
         "openai_model": "음성 모델",
         "openai_model_desc": "서버가 제공하는 음성 모델(예: whisper-1)로, 실시간 오디오와 파일 모두에 사용합니다. 기본값은 없으며, 입력하기 전까지 받아쓰기는 꺼져 있습니다.",
