@@ -1828,7 +1828,7 @@ in its data home's `.env` (Settings > Kiro account), with no device code. Decisi
   HKDF-SHA256 with both public keys in its `info`, AES-256-GCM); and
   `printf '%s\n' <payload> | kirocrew kas login --api-key-sealed` on the host deletes the
   private key, opens the payload and saves the key as `POST /api/kas-login/api-key` does
-  (`.env` at 0600, `agent.kas_bundle`, `agent.acp_backend=kas`,
+  (`.env` at 0600, `agent.acp_backend=kas`,
   `agent.kas_api_key_sign_in`). AWS keeps a public key, a payload nothing it holds can
   open, and two fixed lines. A payload replayed later finds no private key. A host whose
   `kirocrew` predates the flags answers argparse's exit 2, and the step says the host is

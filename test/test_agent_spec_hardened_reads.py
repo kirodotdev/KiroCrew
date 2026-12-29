@@ -1169,7 +1169,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The fork/publish endpoints share _load_template_specs, which forwards
     # its ``operation`` argument -- each caller still names itself.
     "kiro_crew/dashboard/agent_admin/template_lineage.py": [("forward:operation", "dashboard")],
-    "kiro_crew/dashboard/agent_spec_grants.py": [("tool_grants", "dashboard")],
     # The templates tab's read-only rule for a definition PATCH reads the spec
     # file the PATCH targets, so it labels itself as that PATCH; create re-reads
     # the SOURCE it copies inside the spec lock (the fork/publish shape).
@@ -1570,6 +1569,7 @@ _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/session_mcp_spec_check.py": [("session_start_spec_check", "acp")],
     # The spawn roster's tool-less mark, judged on the claimant a spawn of the name runs.
     "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
+    "kiro_crew/dashboard/agent_spec_grants.py": [("tool_grants", "dashboard")],
 }
 _RATCHET_INVENTORY: dict[str, dict[str, list[tuple[str, str]]]] = {
     "declared_spec_claim": _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS,

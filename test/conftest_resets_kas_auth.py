@@ -36,6 +36,12 @@ def _forget_refused_refresh_tokens():
         refresh = sys.modules.get("kiro_crew.auth.refresh")
         if refresh is not None:
             refresh._identity_locks.clear()
+            # A 4xx that kept the login is answered from memory for a while,
+            # keyed on the fixture refresh token every test shares. Looked up,
+            # so a tree without the hold (prove.py's reverted run) still loads.
+            held = getattr(refresh, "_held_failures", None)
+            if held is not None:
+                held.clear()
 
     clear()
     try:

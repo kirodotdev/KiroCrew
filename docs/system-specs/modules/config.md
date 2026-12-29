@@ -286,7 +286,9 @@ The watcher shows it each version it loads (`loaded`), and each save of the gate
 it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
 another process. Half of them or more, one of one included, is a loss. What the gateway's own save
 removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
-**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+**Replace** import is the owner's too (`owner_replaces`). So is `kirocrew restore --mode replace`, which runs
+while the gateway is down: a replace that installs `config.json` keeps it as the newest version and ends an
+open loss (`owner_restored`), so the next start compares with the restored settings. A Bot is the same when its row, its `member_id`
 or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
 one `member_id` included. A load that ran beside
 a save says nothing, because it may hold the version from before it. At a start the version that was
@@ -2579,7 +2581,9 @@ is silent too on a field holding its own schema default (`_is_own_default`,
 which never equates a bool with a number): that value behaves exactly as an
 absent key, and the default-config writer serializes every field, so a config
 Kiro Crew has just created carries `agent.provider: "acp"` and the
-loader would otherwise warn about its own write on the first launch. For
+loader would otherwise warn about its own write on the first launch. A saved
+`agent.kas_bundle` is not announced either (`_IGNORED_AND_SELF_WRITTEN`): it changes
+nothing, and earlier builds wrote it themselves with an API key. For
 each populated field, `validation` warns once per process for each distinct
 `repr(value)`. It stores only a SHA-256 digest of that representation in the
 warning registry, so configured credentials do not stay there as raw text. A

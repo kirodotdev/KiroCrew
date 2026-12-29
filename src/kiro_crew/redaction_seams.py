@@ -321,6 +321,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_credential_clean decides whether a blocked link can open without sending a "
             "credential: a safety decision"
         ),
+        "security/mcp_body_fields.py": (
+            "_has_credential and _credential_matches decide whether a listed MCP body field "
+            "over the scan limit is refused for a credential: a refusal gate"
+        ),
         "security/deny_gate.py": (
             "_audit_clip: the SEL rows of the deny and injection gates, scanned before "
             "their clip: the security event log stays redacted"

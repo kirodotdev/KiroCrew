@@ -350,6 +350,8 @@ process.
 
 - `guide-window.js`: a `type: "panel"` window, frameless and transparent, at the
   floating level, shown with `showInactive()` so System Settings keeps focus.
+  It takes clicks and the drag but never the keyboard (`focusable: false`), so
+  the password macOS asks for after the drop goes to its own window.
   Its title stays "Kiro Crew". It loads the dashboard's `/desktop-agent/guide`
   route signed in as the desktop agent's panel is, admitted through
   `ipcRegistrar.admitLocalSurface`; its links open nothing and its top frame
