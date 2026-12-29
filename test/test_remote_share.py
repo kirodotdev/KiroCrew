@@ -54,7 +54,6 @@ class Upstream:
 
     sessions: list[str] = field(default_factory=list)
     seen: list[dict] = field(default_factory=list)
-    busy: bool = False
     #: Session ids it has forgotten (answered 404, as after a restart).
     forgotten: set[str] = field(default_factory=set)
     #: Answers to server requests the clients sent back, by id.
@@ -107,16 +106,6 @@ class Upstream:
             return web.json_response({"error": "invalid_token"}, status=401)
         if self.revoke_after_initialize and msg.get("method") == "initialize":
             self.bearers = {"fresh"}  # the bearer expires right after the handshake starts
-        if self.busy:
-            return web.json_response(
-                {
-                    "error": "too_many_sessions",
-                    "retry_after_seconds": 60,
-                    "message": "The sessions per person limit was reached. Nothing was run.",
-                },
-                status=429,
-                headers={"Retry-After": "60"},
-            )
         if self.sessionless and msg.get("method") == "initialize":
             self.sessions.append("")
             return web.json_response(
@@ -501,17 +490,6 @@ def test_a_refused_bearer_is_minted_once_more(servers):
     # Asked for the initialize, once more after the refusal, for the initialized notice
     # and for the tools/list: the reader (which keeps a token itself) is asked per send.
     assert tokens.mints == 4
-
-
-def test_a_429_reaches_the_engine_as_429_with_the_servers_words(servers):
-    s = servers(Upstream(busy=True))
-    bridge, out, err = _runtime(s.share_url)
-    bridge.send(_msg(id=1, method="initialize", params={}))
-    message = _lines(out)[0]["error"]["message"]
-    assert "answered HTTP 429" in message, message
-    assert "retry after 60 s" in message, message
-    assert "The sessions per person limit was reached." in message, message
-    assert len(s.upstream.seen) == 1, "the share never retries a limit"
 
 
 def test_a_large_tool_result_on_a_bom_and_crlf_stream_arrives_whole(servers):

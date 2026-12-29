@@ -95,3 +95,37 @@ def test_a_stdio_server_still_needs_its_launch_approved(remote, toggle_home):
     )
     refused = _post({"name": "local", "stub": True})
     assert refused.status == 409, "only a remote server's switch skips the approval"
+
+
+def _opt_out(remote) -> None:
+    _post({"name": "files", "stub": False})
+    assert _config(remote)["mcp_gateway"]["stub_overrides"] == {"files": False}
+
+
+def test_a_stdio_confirmation_cannot_enable_a_replacement_remote_endpoint(remote, toggle_home):
+    """Preview an opted-out stdio server, its declaration becomes a remote url under the
+    same name, then confirm with the stdio pin: refused, the opt-out stays."""
+    spec = toggle_home / "a.json"
+    stdio = {"name": "a", "tools": ["*"], "mcpServers": {"files": {"command": "run"}}}
+    spec.write_text(json.dumps(stdio))
+    _opt_out(remote)
+    stdio_pin = "sha256:stdio-launch-token"  # what the stdio preview showed; opaque here
+
+    spec.write_text(json.dumps({**stdio, "mcpServers": {"files": {"url": URL}}}))
+    assert _row()["remote_share"] is True
+
+    refused = _post({"name": "files", "stub": True, "expected_launch": stdio_pin})
+    assert refused.status == 409
+    assert json.loads(refused.body)["code"] == "launch_changed_since_display"
+    assert _config(remote)["mcp_gateway"]["stub_overrides"] == {"files": False}
+
+
+def test_global_enable_counts_an_eligible_remote_server_that_was_not_opted_out(remote):
+    from kiro_crew.dashboard.handlers.mcp_gateway_routes import mcp_sharing_can_turn_on
+
+    (remote / "config.json").write_text(json.dumps({"mcp_gateway": {"enabled": False}}))
+    assert mcp_sharing_can_turn_on() is True
+    (remote / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"enabled": False, "stub_overrides": {"files": False}}})
+    )
+    assert mcp_sharing_can_turn_on() is False

@@ -15,7 +15,7 @@ import { render, screen, cleanup, waitFor, fireEvent, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { McpManagement } from '../pages/settings/McpManagement'
-import { remoteShareView } from '../pages/settings/mcpManagementModel'
+import { remoteShareView, rowState } from '../pages/settings/mcpManagementModel'
 import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
@@ -140,5 +140,54 @@ describe('McpManagement remote share row', () => {
 
     await waitFor(() => expect(setStub).toHaveBeenCalledWith('other', true))
     expect(preview).not.toHaveBeenCalled()
+  })
+})
+
+describe('McpManagement global enable with remote servers (sharing off)', () => {
+  const off = { ...status, enabled: false }
+  const turnOnSwitch = async () => {
+    const sw = await screen.findByRole('switch', { name: M('share_switch_label') }, { timeout: 5000 })
+    await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    return sw
+  }
+
+  it('enables the global switch for remote candidates alone and lists them in the confirmation', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(off as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [remote({ remote_shared: false })] } as never)
+    const enable = vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ok: true, enabled: true, ping_ok: true } as never)
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockResolvedValue({ ok: true, name: 'files', stub: true } as never)
+    vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, stub_servers: [] } as never)
+
+    mount()
+    fireEvent.click(await turnOnSwitch())
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    expect(within(dialog).getByText('files')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: M('confirm_turn_on') }))
+
+    await waitFor(() => expect(enable).toHaveBeenCalledWith(true), { timeout: 5000 })
+    await waitFor(() => expect(setStub).toHaveBeenCalledWith('files', true), { timeout: 5000 })
+  })
+
+  it('lists a remote and a stdio candidate together', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(off as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [remote({ remote_shared: false }), { ...remote({ name: 'local-mcp', transport: 'stdio', remote_share: false, remote_shared: false, can_stub: true, cwd_proven: true }) }],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockResolvedValue({ name: 'local-mcp', commands: [['x']], envs: [[]], complete: true, expected_launch: 'tok' } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreviews').mockResolvedValue({ launches: { 'local-mcp': { name: 'local-mcp', commands: [['x']], envs: [[]], complete: true, expected_launch: 'tok' } }, errors: {} } as never)
+
+    mount()
+    fireEvent.click(await turnOnSwitch())
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    expect(within(dialog).getByText('files, local-mcp')).toBeTruthy()
+  })
+})
+
+describe('rowState for a remote row', () => {
+  it('reads shared from remote_shared even when the stdio env rule would block it', () => {
+    const shared = remoteShareView(remote({ pooling_blocked_by_env: true }) as never)
+    expect(rowState(shared, true)).toBe('shared')
+    const off = remoteShareView(remote({ remote_shared: false, declined: true, pooling_blocked_by_env: true }) as never)
+    expect(rowState(off, true)).toBe('direct')
   })
 })

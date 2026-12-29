@@ -379,6 +379,9 @@ export function rowState(
 ): McpRowState {
   if (!s.can_stub) return 'no_stub'
   if (s.stub && refused?.[s.name]) return 'needs_reapproval'
+  // A remote server has no stdio env to withhold: the gateway's own answer (`remote_shared`)
+  // decides, ahead of the env rule below.
+  if (s.remote_share === true) return s.remote_shared === true ? 'shared' : 'direct'
   if (s.stub && s.pooling_blocked_by_env === true) return 'direct_env'
   // A server whose env names a vault secret is wrapped onto a backend of its
   // own: started by the gateway, but never shared. That is what `stub` means
@@ -466,7 +469,6 @@ export function autoShareCandidates(
   return servers.filter(
     s =>
       s.can_stub &&
-      s.remote_share !== true &&
       !s.denylisted &&
       !s.stub &&
       s.declined !== true &&

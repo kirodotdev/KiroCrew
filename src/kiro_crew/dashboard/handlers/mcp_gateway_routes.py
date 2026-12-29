@@ -853,6 +853,7 @@ def mcp_sharing_can_turn_on() -> bool:
     """
     from kiro_crew.config.integration_sections import effective_cwd_answer
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+    from kiro_crew.mcp_gateway import folder_use, remote_share
     from kiro_crew.mcp_gateway.rewriter import UNPOOLABLE_SERVERS
 
     try:
@@ -866,7 +867,15 @@ def mcp_sharing_can_turn_on() -> bool:
         cwd_use = getattr(gw_cfg, "cwd_use", None) or {}
         cwd_launch = getattr(gw_cfg, "cwd_use_launch", None) or {}
         refused = refused_servers()
-        for name, row in _collect_server_rows().items():
+        rows = _collect_server_rows()
+        kept = folder_use.edition_per_chat(tuple(rows))
+        for name, row in rows.items():
+            # An eligible remote server that was not opted out is shared once sharing
+            # is on, so it is a candidate like a stdio one (``autoShareCandidates``).
+            if remote_share.row_shareable(name, row, kept):
+                if overrides.get(name) is not False and cwd_use.get(name) != "uses_cwd":
+                    return True
+                continue
             if row["transport"] != "stdio" or name in UNPOOLABLE_SERVERS:
                 continue
             if overrides.get(name) is False or name in refused:

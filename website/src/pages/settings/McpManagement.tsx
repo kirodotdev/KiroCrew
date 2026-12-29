@@ -431,7 +431,7 @@ export function McpManagement() {
   // the launch read here. A launch that cannot be approved is named as
   // skipped, never shared.
   const [sharePlan, setSharePlan] = useState<{
-    auto: Array<{ name: string; expected: string }>
+    auto: Array<{ name: string; expected: string; remote?: boolean }>
     skipped: string[]
     failed: string[]
   } | null>(null)
@@ -440,17 +440,20 @@ export function McpManagement() {
       const [freshStatus, fresh] = await Promise.all([api.mcpGatewayStatus(), api.mcpGatewayServers()])
       qc.setQueryData(['mcpGatewayStatus'], freshStatus)
       qc.setQueryData(['mcpGatewayServers'], fresh)
-      const auto: Array<{ name: string; expected: string }> = []
+      const auto: Array<{ name: string; expected: string; remote?: boolean }> = []
       const skipped: string[] = []
       // A read that failed is an error, not "cannot be approved": kept apart
       // so the confirm shows it through the error notice.
       const failed: string[] = []
-      const candidates = autoShareCandidates(fresh?.servers ?? [], freshStatus?.launch_refused)
+      const candidates = autoShareCandidates((fresh?.servers ?? []).map(remoteShareView), freshStatus?.launch_refused)
       // A candidate its env keeps unshared once sharing is on is named as
       // skipped: the write after the switch would skip it anyway.
       const envBlocked = candidates.filter(s => s.pooling_blocked_by_env_when_shared === true)
       skipped.push(...envBlocked.map(s => s.name))
-      const names = candidates.filter(s => s.pooling_blocked_by_env_when_shared !== true).map(s => s.name)
+      const shareable = candidates.filter(s => s.pooling_blocked_by_env_when_shared !== true)
+      // A remote server has no launch to read: its opt-out is dropped as it is.
+      for (const s of shareable) if (s.remote_share === true) auto.push({ name: s.name, expected: '', remote: true })
+      const names = shareable.filter(s => s.remote_share !== true).map(s => s.name)
       for (const { name, preview } of await readLaunchPreviews(names)) {
         if (!preview) failed.push(name)
         else if (launchIsApprovable(preview)) auto.push({ name, expected: preview.expected_launch as string })
@@ -468,7 +471,7 @@ export function McpManagement() {
   // pooled copy; then each auto server is written, pinned to its launch. The
   // endpoint's eligibility check may still skip one, and that is reported.
   const turnOn = useMutation({
-    mutationFn: async (auto: Array<{ name: string; expected: string }>) => {
+    mutationFn: async (auto: Array<{ name: string; expected: string; remote?: boolean }>) => {
       const res = await api.mcpGatewayEnable(true)
       const out = await shareMany(auto)
       return {

@@ -733,6 +733,17 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
         if name in remote_rows and remote_share.row_shareable(name, remote_rows[name], kept):
             from kiro_crew.dashboard.handlers.mcp_remote_share_switch import drop_remote_opt_out
 
+            # The shortcut is for an unpinned toggle only. A confirmation pins a launch
+            # that was shown, and the declaration is a remote one now: refused as stale.
+            if expected_launch is not None:
+                _log_stub_rejection("launch_changed_since_display")
+                return web.json_response(
+                    {
+                        "error": "the launch changed after it was shown; refresh before approving",
+                        "code": "launch_changed_since_display",
+                    },
+                    status=409,
+                )
             return await drop_remote_opt_out(request, name)
 
     # The toggle approves a NAME; what that name launches is approved by content
