@@ -1604,7 +1604,7 @@ class KasLoginService:
         here. An empty *region* becomes the one leg one names (its partition's default when
         that one has no control plane), else the default. A typed one wins, except over
         a leg-one Region in the other AWS partition: that ends the sign-in before
-        discovery.
+        discovery. A typed GovCloud Region also ends it when leg one names no Region.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
@@ -1614,14 +1614,21 @@ class KasLoginService:
             nonlocal region
             handoff = external_idp.handoff_from_callback(query)
             # No code is exchanged yet, so stopping here leaves no token to misroute.
-            if region and handoff.region:
-                found = kiro_cps_hosts.is_govcloud(handoff.region)
-                if kiro_cps_hosts.is_govcloud(region) != found:
+            # A callback without a Region counts as commercial: a typed GovCloud Region
+            # needs the page to confirm it.
+            if region and kiro_cps_hosts.is_govcloud(handoff.region) != kiro_cps_hosts.is_govcloud(
+                region
+            ):
+                if not handoff.region:
                     raise external_idp.ExternalIdpAuthError(
-                        f"Your organization was found in {handoff.region}, but you typed "
-                        f"{region}. Leave Region empty, or enter the Region your organization "
-                        "uses together with your work e-mail."
+                        f"Kiro could not confirm that your organization is in {region}. Check "
+                        "the Region and your work e-mail, then try again."
                     )
+                raise external_idp.ExternalIdpAuthError(
+                    f"Your organization was found in {handoff.region}, but you typed "
+                    f"{region}. Leave Region empty, or enter the Region your organization "
+                    "uses together with your work e-mail."
+                )
             region = region or (
                 kiro_cps_hosts.cps_region(handoff.region)
                 if handoff.region
