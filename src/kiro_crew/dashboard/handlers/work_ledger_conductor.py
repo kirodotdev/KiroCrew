@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger, work_ledger
+from kiro_crew import conductor_patrol, session_ledger, work_bar_path, work_ledger
 from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
@@ -588,6 +588,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
     if dispatch and cleaned.get("action") == "create":
+        scratch = await asyncio.to_thread(work_bar_path.scratch_refusal, cleaned.get("acceptance"))
+        if scratch:
+            _audit(key, "work_dispatch", "denied", error=work_bar_path.CODE_BAR_IN_SCRATCH)
+            return _refuse_400(work_bar_path.CODE_BAR_IN_SCRATCH, scratch)
         grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
         if grefusal is not None:
             return grefusal

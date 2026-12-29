@@ -19,7 +19,8 @@ central policy itself (over https, refreshing the sign-in through ``aiohttp``),
 and neither can get TLS back once ``asyncio`` and ``urllib`` loaded without it.
 So OpenSSL stays, exactly as before, whenever :func:`policy_signal` sees any sign
 of a policy: an LTS build, ``KIROCREW_POLICY_URL``, ``KIROCREW_SECURITY_POLICY``,
-a ``security_policy.json`` in the data home, or an installed companion edition.
+a ``security_policy.json`` in the data home that is not the empty placeholder
+(``kiro_crew.home_policy_placeholder``), or an installed companion edition.
 The one governed case it is skipped in is ``KIROCREW_POLICY_CACHE_ONLY``: that
 server adopts its gateway's policy cache and never fetches
 (``platform.policy_distribution_source.cache_only``). When in doubt, it loads.
@@ -42,7 +43,8 @@ shortcut: a server in the set that grows an https call fails it with
 take that server out of :data:`SERVERS` then. A policy file created while such a
 server runs is read by its next start. ``test_mcp_no_openssl`` holds both.
 
-Standard library only (``os``, ``sys``, ``json``, ``importlib.util``, and ``kiro_crew.edition``):
+Standard library only (``os``, ``sys``, ``json``, ``importlib.util``, and the equally
+light ``kiro_crew.edition`` and ``kiro_crew.home_policy_placeholder``):
 it runs from the package's ``__init__``, before anything imports ``asyncio``.
 """
 
@@ -128,7 +130,10 @@ def policy_signal():
 
     if edition.is_lts():
         return True
-    if any(os.path.lexists(os.path.join(home, POLICY_LEAF)) for home in _homes()):
+    from kiro_crew.home_policy_placeholder import is_placeholder
+
+    policies = [os.path.join(home, POLICY_LEAF) for home in _homes()]
+    if any(os.path.lexists(path) and not is_placeholder(path) for path in policies):
         return True
     return _companion_installed()
 

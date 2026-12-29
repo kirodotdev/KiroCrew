@@ -2592,7 +2592,11 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters not shown])`.
+`spawn_run(<preview> … [+N characters not shown])`. The dashboard card of a cut task opens
+the whole redacted text, up to `WHOLE_TEXT_CHARS`, as any card opens its input
+(`spawn_preview.whole_text_of`, set around the ask and read by
+`slack/gateway_runtime/turn_approvals.py`); a chat app's card keeps the one line. A task the
+screen hid opens nothing.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 
@@ -2682,8 +2686,10 @@ another value the run waits each card out. With no answer by then:
   may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
   card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
   it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
-  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
-  drops its yes.
+  for the session on another card, is not kept: it answers the call made again itself. A yes to
+  a call that creates a file, when one was made there while the card was open, is told with
+  that, as in a chat (`deferred_approvals.files_made_since`): by the next prompt alone, and the
+  yes waits for it. A call approved by any other route closes its card and drops its yes.
 - The call made again after a late approval is the turn its first ask was counted as
   (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
   asks for a command and then for its folder), so a run at its `max_turns` still

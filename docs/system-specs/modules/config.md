@@ -1840,7 +1840,11 @@ kirocrew config set agent.log_level debug
 
 Both forms check the dotted key (`_refuse_unknown_key`): a key the
 loaded config does not hold and the schema does not declare exits 1 with
-`Unknown key` before anything is written. The check matters most for `--local`:
+`Unknown key` before anything is written. The keys code reads from the raw `config.json`
+and no section declares (`_SECTION_KEYS_READ_FROM_THE_FILE`: `agent.kiro_hooks`,
+`agent.kiro_hooks_autoimport`, `agent.kiro_hooks_dir`) exit 1 too, naming
+`kirocrew config edit`, which also endorses the saved file where hand edits wait for review.
+The check matters most for `--local`:
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member
@@ -4928,7 +4932,7 @@ class DashboardConfig:
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
-    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
+    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped

@@ -276,13 +276,16 @@ _HISTORY_UNCONFIRMED = (
 )
 
 
-def _owner_history_refusal(session_key: str) -> str:
+def _owner_history_refusal(session_key: str, reads: str = "") -> str:
     """Why the transcript read for *session_key* must not go on, or ``""``.
+
+    *reads* is the one transcript the call is about to read, when it names one: a
+    conversation that others read may read its own (``dashboard/shared_conversation.py``).
 
     These tools read the transcripts in this process, so the gateway cannot refuse
     the read itself; it refuses this question instead, for a session a Slack shared
-    user drives (``dashboard/shared_turn.py``). The read goes on only when the
-    gateway answered ``{"ok": true}``, or when no gateway answered at all (the
+    user drives (``dashboard/shared_turn.py``) or that others read. The read goes on
+    only when the gateway answered ``{"ok": true}``, or when no gateway answered at all (the
     connection was refused) and the session key is the attended CLI's own (its use
     case is ``cli``). Any other answer stops it: the refusal, a timeout, an error
     status, an unexpected body, or a refused connection for any other session (a
@@ -291,7 +294,8 @@ def _owner_history_refusal(session_key: str) -> str:
     from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
     from kiro_crew.validation_parts.input_bounds import infer_use_case
 
-    answer = mcp_core._post("/api/sessions/history-access", {}, session_key=session_key)
+    body = {"session_key": reads} if reads else {}
+    answer = mcp_core._post("/api/sessions/history-access", body, session_key=session_key)
     if not isinstance(answer, dict):
         return _HISTORY_UNCONFIRMED
     if answer.get("refused") is True:
@@ -300,6 +304,8 @@ def _owner_history_refusal(session_key: str) -> str:
         return ""
     if answer.get("code") == SHARED_TURN_REFUSED_CODE:
         return str(answer.get("error") or SHARED_TURN_REFUSAL)
+    if answer.get("code") == "shared_conversation":
+        return str(answer.get("error") or _HISTORY_UNCONFIRMED)
     return _HISTORY_UNCONFIRMED
 
 
@@ -534,7 +540,8 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     )
     if refusal:
         return refusal
-    refusal = _owner_history_refusal(session_key)
+    local_key = "" if args.get("crew") else args["session_key"]
+    refusal = _owner_history_refusal(session_key, local_key)
     if refusal:
         return refusal
     key = args["session_key"]

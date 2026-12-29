@@ -98,8 +98,9 @@ async def test_a_new_sign_in_drops_an_unusable_slot_that_would_shadow_it(
 
     store = TokenStore(tmp_path)
     _store_higher(store, higher, state)
-    # A blocked or unregistered slot still reads signed in, but its refresh fails.
-    assert (resolve_signed_in(store) is None) is (state not in ("blocked", "unregistered"))
+    # A blocked slot still reads signed in, but its refresh fails. An unregistered
+    # one cannot renew at all, so it reads signed out (``KasToken.is_usable``).
+    assert (resolve_signed_in(store) is None) is (state != "blocked")
     result = await _sign_in_idc_from_the_card(store, monkeypatch)
     assert result["status"] == "authorized"
     signed_in = resolve_signed_in(store)

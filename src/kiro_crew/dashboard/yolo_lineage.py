@@ -81,6 +81,16 @@ def ask(state: Any, caller_session_key: str) -> Ask | None:
     return asked
 
 
+def capture() -> Ask:
+    """Record in this context which chat the next create opens; it links nothing.
+
+    A ready worker's create uses it, so its take hands over that very slot.
+    """
+    asked = Ask(None, -1)
+    _ASK.set(asked)
+    return asked
+
+
 def opened(slot: Any) -> None:
     """*slot* is the chat the request being served opened or handed over."""
     asked = _ASK.get()
@@ -103,12 +113,56 @@ def note_created(state: Any, target: str, asked: Ask | None, caller_session_key:
     chat_yolo.linked()
 
 
-def note_closed(slot: Any) -> None:
-    """*slot*'s chat closed: drop what it borrowed, and have its borrowers rechecked."""
+def note_closed(state: Any, slot: Any) -> None:
+    """*slot*'s chat closed: drop what it borrowed, and have its borrowers rechecked.
+
+    The ``"auto"`` a borrowed or ended YOLO left on its session is revoked first, unless
+    its own Trust wrote it too: no slot is left for the re-derive to write, and its
+    running sub-agents read it.
+    """
+    from kiro_crew.dashboard.approval_posture import trust_reaches_subagents
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    chat_yolo.unlinked(effective_session_key(slot))
+    key = effective_session_key(slot)
+    sessions = getattr(state, "sessions", None)
+    alone = not any(effective_session_key(s) == key for s in list(state._slots.values()))
+    if (
+        alone
+        and sessions is not None
+        and chat_yolo.borrowed_or_unsynced(key)
+        and not trust_reaches_subagents(slot)
+    ):
+        sessions.set_approval_policy(key, "")
+    chat_yolo.unlinked(key)
+    if alone:  # what it stored is settled now; no slot is left to re-derive it
+        chat_yolo.mark_synced({key})
     chat_yolo.linked()
+
+
+def note_close_ended(state: Any, name: str, slot: Any, popped: bool) -> None:
+    """A close that popped *slot* from *name* ended: :func:`note_closed` unless it came back.
+
+    Run once its teardown is over, never at the pop: a failed save puts the tab back,
+    and the job stop this sets off cannot be undone. Until then the popped chat
+    already lends and takes nothing (:func:`creator_of`). Never raises.
+    """
+    if not popped or state._slots.get(name) is slot:
+        return
+    try:
+        note_closed(state, slot)
+    except Exception:
+        logger.warning("Could not tell YOLO that chat %s closed", name, exc_info=True)
+
+
+def note_narrowed(slot: Any) -> None:
+    """Someone else's words reached *slot*: YOLO may not pass through it now.
+
+    The listeners recheck the jobs a link through it approved (:func:`creator_of`).
+    """
+    from kiro_crew.dashboard.deny_override import others_may_steer
+
+    if others_may_steer(slot):
+        chat_yolo.linked()
 
 
 def _chat_of(state: Any, session: str) -> Any:

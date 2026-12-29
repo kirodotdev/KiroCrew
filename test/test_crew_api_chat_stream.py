@@ -1847,6 +1847,7 @@ TURN_STARTS = {
         "queued send, nudge, inject, cron message: opens"
     ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): "a command's turn: opens",
+    ("channel_host/deliver.py", "_start_loop_turn"): "loop job's wake: opens",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "Bot wake: opens",
     ("dashboard/crew_api_responses.py", "_run"): "a /v1/responses turn's chat: not listed",
     (

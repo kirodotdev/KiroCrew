@@ -23,10 +23,22 @@ retype every conversation.
 
 | Scope | Location | Loaded for |
 |---|---|---|
-| Global (`user`) | `~/.kiro/steering/**/*.md` | every session |
-| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions whose project directory is that project |
+| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
+| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions on those backends whose project directory is that project |
 
-Two different mechanisms put them there. kiro-cli loads both roots itself: the
+KAS loads these roots natively (a saved `kiro` backend choice runs on KAS). On
+Claude Code, Codex, OpenCode, Pi and Antigravity, the gateway loads them for
+the Kiro Crew default agent when project context is included. Custom agents on
+those backends, and every session on Copilot, Goose, DeepSeek, Strands and
+MiMo Code, get neither root loaded whole: there a chat folder that lists a
+steering directory under folder steering delivers it, sharing that section's
+character cap. Two paths still reach a single file outside folder steering: a
+Bot's member chats read both roots into their essential context on any
+backend when project context is included and reads are allowed (a temporary
+member chat skips both roots), and on Claude Code a workspace rule that
+`CLAUDE.md` imports arrives with it.
+
+Three different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
 directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
@@ -55,7 +67,9 @@ with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` i
 can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
-cannot be globbed skips only itself.
+cannot be globbed skips only itself. KAS reports its own steering load
+(`native_steering`), so the gateway sends no `[Steering resources]` block
+there; when the shipped resource glob is still kept is the next paragraph.
 
 KAS loads both roots itself and honours `inclusion: manual` and `fileMatch`. So
 on a KAS session the shipped `file://.kiro/steering/**/*.md` entry is not sent
@@ -63,7 +77,8 @@ when KAS already loads every file it names; otherwise those files would load on
 every turn, and twice. When the workspace tree may hold `inclusion: auto` files,
 Crew sends just those files, each by its own path, in the entry's place. The entry
 itself is still sent when the tree holds a link or a folder Crew cannot read, or
-when KAS might read those paths otherwise or not load them all in full. The tree
+when KAS might read those paths otherwise or not load them all in full, and a
+rule in that tree can then arrive twice. The tree
 is checked when the session starts, so such a file added during a session loads
 from the next session (`src/kiro_crew/acp/kas_steering.py`).
 
@@ -77,7 +92,12 @@ with a fixed, window-independent allowance rather than a share of the budget
 base: every document in it is an every-session rule, and on a harness that does
 not load `.kiro/steering` itself that section is the only path the global and
 project trees have to the model. Past the allowance the section still names
-what it cut or left out.
+what it cut or left out. The `[Steering resources]` load on the backends above
+is bounded too, at 64 documents and 65,000 characters, the member-essentials
+limits: documents are kept whole in load order, one that does not fit is left
+out, and a closing `[STEERING RESOURCES OMISSION: ...]` line, counted inside the
+budget, names what was left out. The chat's Steering list marks a left-out file
+as not included.
 
 ### What a document declares
 
@@ -910,8 +930,12 @@ it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
-`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
-without `..`, to use the configured folder.
+`~/.kiro/hooks` folder instead and logs a warning. The Hooks page and
+`kirocrew doctor` name the unused folder and the reason. Write an encodable path to a folder,
+without `..`, to use the configured folder. Change the setting with
+`kirocrew config edit`: `kirocrew config set` does not change
+`agent.kiro_hooks_dir`, `agent.kiro_hooks` or
+`agent.kiro_hooks_autoimport`.
 A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
 from the new folder at its next turn, but its sandbox keeps sealing the folder it
 started with, so start a new chat after you change the setting.
