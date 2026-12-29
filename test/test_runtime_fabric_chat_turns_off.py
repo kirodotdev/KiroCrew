@@ -637,7 +637,7 @@ _MAIN_OFF_DIGESTS = {
         _timing_point,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (
-        "305a310a4221386098cc8e520d7882ed5df9f0b5006b0c94ae0a8cf5332ebc08",
+        "d0623729468d4b5e0f53ee50423447b29742d9fa24fd00347a6091b75dfb0f48",
         _keep,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
