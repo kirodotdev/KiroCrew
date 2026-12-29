@@ -455,6 +455,7 @@ def spawn_supervised(
     exec_path: str | None = None,
     parent_death: bool = False,
     cwd: str | None = None,
+    stdout: int | IO[Any] | None = None,
 ) -> tuple[subprocess.Popen[bytes], int]:
     """Start *argv* under the supervisor; ``(supervisor process, control write end)``.
 
@@ -464,7 +465,9 @@ def spawn_supervised(
     supervisor holds them open too, for as long as it runs, so end of file on a pipe
     passed this way arrives only once the supervisor has exited as well. Its stdin is
     the null device, and stdout and stderr both go to *log* (a descriptor, a file, or
-    ``subprocess.DEVNULL``). The program is *exec_path* when given, else ``argv[0]``;
+    ``subprocess.DEVNULL``), stdout to *stdout* instead when given (``subprocess.PIPE``
+    reads it from the returned process; end of file comes once the supervisor exited,
+    so after what the command left is ended). The program is *exec_path* when given, else ``argv[0]``;
     either must be absolute. With *exec_path*, ``argv[0]`` is only the command's name
     and may be any non-empty string. The supervisor and the command start in *cwd*,
     which must be absolute when given; ``None`` keeps this process's own.
@@ -498,7 +501,7 @@ def spawn_supervised(
                 parent_death=parent_death,
             ),
             stdin=subprocess.DEVNULL,
-            stdout=log,
+            stdout=log if stdout is None else stdout,
             stderr=log,
             env=dict(env),
             cwd=cwd,
