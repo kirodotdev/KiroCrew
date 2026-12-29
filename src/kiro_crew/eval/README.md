@@ -62,6 +62,26 @@ and the JSON summary adds `runs` and `runs_passed` per scenario and a top-level
 `repeat`. The JSON also records `agent` and `model` when you gave them. Without the
 new flags the command and its files are unchanged.
 
+## What a run used
+
+`kirocrew eval --dir ./evals --usage` keeps what the backend said each turn used and
+adds a `## Usage` section to the report: one table line per scenario and one for the
+run, with input, output and cache tokens, credits, cost in US dollars, model calls and
+the seconds the turns took (their sum, p50 and p95), then `Cost per passed run` and
+`Served models`. Each scenario row of the JSON summary gains a `usage` object, and the
+top level gains the run's `usage`, `passed_runs`, `cost_unit` (`credits` or `usd`,
+whichever the backend reported, credits first), `cost_total`, `cost_per_pass` and
+`served_models`. The cost of one passed run is what every run spent, passed or not,
+over the runs that passed (with `--repeat N` each repeat is a run); it is `null` when
+none passed. Only scenario turns are counted: the memory consolidation between
+sessions and the `--judge` calls are not.
+
+A backend fills only the counts it bills, so a count it did not report reads
+`not reported` (`null` in the JSON), never 0, and `Turns reported` says how many of a
+scenario's turns carried tokens, credits or a cost. A spend is shown to six decimal
+places, or whole when that would read as zero. `kirocrew eval run` does not take
+`--usage`, and without it the report and the JSON summary are unchanged.
+
 ## Gating on a saved run
 
 ```bash
