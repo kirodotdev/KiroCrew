@@ -565,6 +565,16 @@ _CREW_SECRET_LEAVES: list[str] = [
     # the doctor open the directory directly rather than through this gate, so
     # both keep working; nothing legitimate reads a marker through a file tool.
     "cron-running",
+    # The hook store (``hooks._HOOKS_FILE``). Every entry names a command the
+    # GATEWAY executes in its own identity on a lifecycle event, so a file-tool
+    # write is persistent code execution and a read enumerates the commands the
+    # host already trusts. ``hook_runtime`` and the hooks routes open it directly
+    # rather than through this gate, and it stays read-write inside the sandbox
+    # (``sandbox._CREW_SANDBOX_VISIBLE_LEAVES``) because the in-sandbox
+    # ``register_hook`` MCP tool writes it; that direct writer does not route
+    # through this gate either. `hooks.json.lock` is covered as a derived
+    # keystone artifact.
+    "hooks.json",
     # Saved workflow definitions are executable capabilities whose presence is
     # authorized only by an explicit dashboard action. Same-UID owner-only file
     # modes do not stop an agent file tool from planting or rewriting a valid

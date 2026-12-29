@@ -1,0 +1,2 @@
++10
+The hook store leaf (hooks.json) in paths_lists: each entry names a command the gateway runs, so a file-tool write is persistent code execution.
