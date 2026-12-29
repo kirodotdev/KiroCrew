@@ -18551,7 +18551,7 @@
           "conductor_mode_off": "オフ",
           "conductor_mode_code_only": "コードチャンネルのみ",
           "conductor_mode_everywhere": "スレッドとコードチャンネル",
-          "conductor_mode_helpers_off": "ヘルパーエージェントがオフの間、コンダクターは作業を割り振れません。このページの「コードチャンネル」で><toggle>コードチャンネルにヘルパーエージェントの起動を許可する</toggle>>をオンにしてください。",
+          "conductor_mode_helpers_off": "ヘルパーエージェントがオフの間、コンダクターは作業を割り振れません。このページの「コードチャンネル」で<toggle>コードチャンネルにヘルパーエージェントの起動を許可する</toggle>をオンにしてください。",
           "conductor_mode_overlay_unreadable": "{{path}} を読み取れない間、このスイッチはオフのままです。そのファイルを修正してから、{{productName}} を再起動してください。",
           "agent_conductor_note": "「常に Conductor mode を使う」がオンの間はそちらがエージェントを選びます。ここでの選択はオフにしたときのために保存されます。",
           "model_hint": "エージェント自身のモデルを使うには「継承済み」を選択します。",

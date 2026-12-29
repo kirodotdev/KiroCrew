@@ -19479,7 +19479,7 @@
           "conductor_mode_off": "Désactivé",
           "conductor_mode_code_only": "Canaux de code uniquement",
           "conductor_mode_everywhere": "Fils et canaux de code",
-          "conductor_mode_helpers_off": "Le conducteur ne peut pas distribuer de travail tant que les agents auxiliaires sont désactivés. Active ><toggle>Autoriser les canaux de code à lancer des agents auxiliaires</toggle>> sous Canaux de code sur cette page.",
+          "conductor_mode_helpers_off": "Le conducteur ne peut pas distribuer de travail tant que les agents auxiliaires sont désactivés. Active <toggle>Autoriser les canaux de code à lancer des agents auxiliaires</toggle> sous Canaux de code sur cette page.",
           "conductor_mode_overlay_unreadable": "Cet interrupteur reste désactivé tant que {{path}} est illisible. Corrige ce fichier, puis redémarre {{productName}}.",
           "agent_conductor_note": "Tant que « Toujours utiliser Conductor mode » est activé, c’est lui qui choisit l’agent. Ton choix ici est conservé pour quand tu le désactiveras.",
           "model_hint": "Choisis « Hérité » pour conserver le modèle propre de l’agent.",
