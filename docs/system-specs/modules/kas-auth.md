@@ -1040,7 +1040,7 @@ and an LTS build are not checked: nothing can be chosen there.
 |---|---|
 | Refused, or nothing stored | Ends signed out, with the sign-in card |
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
-| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which never says to sign in |
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
@@ -1049,8 +1049,10 @@ When the engine did (`forceRefresh` above), the callback records the new token
 for a recorded token is answered with the stored one, so other engines refused with it,
 a chat title's included, make no renewal. Both read the vault, so a new sign-in is
 served at once. The error then carries
-`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
-that row sends the refused message again, attachments included
+`AcpError.signed_in_refused` and none of the sign-in tags. The text says to send
+the message again; a dashboard row with a Resume button says to press it instead
+(`RESUME_KEY` in `gatewayNotice.ts`). On the dashboard, Resume on that row sends the
+refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
 turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
