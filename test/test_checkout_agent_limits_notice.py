@@ -260,3 +260,77 @@ async def test_the_probe_runs_before_say_onces_lock(project, monkeypatch):
         release.set()
     await _told()
     assert getattr(info, "guard_note", "")
+
+
+def _start_info(project: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        root_session_key="",
+        parent_session_key="",
+        execution_context=None,
+        guard_consent=None,
+        cwd=str(project),
+    )
+
+
+async def _start(project: Path, agent: str = _AGENT, backend: str = ACP_BACKEND_KAS) -> None:
+    await guards._judge_run(
+        SimpleNamespace(_manager=None),
+        _start_info(project),
+        agent,
+        backend,
+        session_key="",
+        say=True,
+        folder=str(project),
+    )
+
+
+@pytest.mark.asyncio
+async def test_racing_starts_of_one_agent_leave_one_line_task(project):
+    await asyncio.gather(*(_start(project) for _ in range(20)))
+    assert len(guards._telling) == 1
+    await _told()
+
+
+@pytest.mark.asyncio
+async def test_pending_line_tasks_stop_at_their_cap(project, monkeypatch):
+    held = asyncio.Event()
+
+    async def pending_read(*_args):  # type: ignore[no-untyped-def]
+        await held.wait()
+
+    monkeypatch.setattr(guards, "LINE_TASKS_MAX", 3)
+    monkeypatch.setattr(guards, "_line_read", pending_read)
+    await asyncio.gather(*(_start(project, agent=f"agent-{n}") for n in range(10)))
+    await asyncio.sleep(0)
+    assert len(guards._telling) == 3
+    held.set()
+    await _told()
+    assert not guards._telling and not guards._telling_for
+
+
+@pytest.mark.asyncio
+async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(project, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    real = guards._way_forward
+
+    def hung(*args):  # type: ignore[no-untyped-def]
+        release.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(guards, "_way_forward", hung)
+    monkeypatch.setattr(guards, "LINE_READ_TIMEOUT_S", 0.2)
+    try:
+        for backend in _BACKENDS:
+            await _start(project, backend=backend)
+        await _told()
+        lines = [t for t in threading.enumerate() if t.name == "checkout-line" and t.is_alive()]
+        assert len(lines) <= guards.LINE_THREADS_MAX
+        # The default executor every start shares is untouched: a start of any
+        # agent, and any other off-loop work, runs at once.
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 5)
+        await asyncio.wait_for(_start(project, agent="any-other-agent"), 5)
+        await _told()
+    finally:
+        release.set()

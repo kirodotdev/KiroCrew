@@ -2460,7 +2460,12 @@ line below goes, on every backend. The start neither waits for that task nor fai
 with it, and a run that has already ended gets no line. The task reads the checkout
 and probes the harness that runs the limits before `say_once`'s lock (handing the
 answer in as `way`), so the lock covers only the said check and the write and no other
-start's line waits on the probe. Configuration gives a chat a backend through the configured default,
+start's line waits on the probe. Every blocking read of that task runs on its own
+daemon threads (`_line_read`, at most `LINE_THREADS_MAX`), never on the loop's default
+executor, and is awaited for at most `LINE_READ_TIMEOUT_S`; a read that finds every
+line thread busy is dropped, not queued, and so is its line. One task per (agent,
+backend) is pending at a time, at most `LINE_TASKS_MAX` in all, and a pair worked out
+to the end is not worked out again for `LINE_REPEAT_S`. Configuration gives a chat a backend through the configured default,
 the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
 a backend named when the chat was created (its pick, `members.session_backend_pick`)
 is not one. A start that loses a guard on a backend configuration gives (what it gives
