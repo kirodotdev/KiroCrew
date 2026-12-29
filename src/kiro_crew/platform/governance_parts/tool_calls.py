@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Dict, Iterable, Mapping, Optional, Tuple
 
 from kiro_crew.platform.governance_parts.matching import (
+    _NETWORK_SCHEMES,
     _Marker,
     _UnmatchableCommand,
     _url_host,
@@ -37,8 +38,9 @@ from kiro_crew.platform.tool_paths import (
 def egress_hosts(url: str) -> Tuple[str, ...]:
     """Every host a ``host``-matcher list is asked about for *url*; ``()`` when it names none.
 
-    ``()`` when ``_url_host`` finds no network host (``file:``, ``mailto:``,
-    ``s3:``), as before. Otherwise the host as ``_url_host`` reads it, plus every
+    ``()`` for a URL that contacts no network host (``file:``, ``mailto:``,
+    ``s3:``), as before. Otherwise the host as ``_url_host`` reads it, when it reads
+    one (``https://h\\@/`` gives it none, while another client reads ``h``), plus every
     reading ``url_policy_hosts`` gives (percent-decoded, backslash, IDNA, numeric
     IP), so a deny that names the plain host or IP refuses each spelling, and an
     allow admits only when every reading is allowed. A scheme-less input is read
@@ -46,13 +48,21 @@ def egress_hosts(url: str) -> Tuple[str, ...]:
     written as ``example.test.`` still admits that spelling and a deny, which
     also judges a host without its root dot, still refuses it.
     """
+    from urllib.parse import urlsplit
+
     host = _url_host(url)
-    if not host:
-        return ()
     text = url.strip()
+    if not host:
+        # Only a network-scheme URL can still name a host another client reads.
+        try:
+            network = "://" in text and urlsplit(text).scheme.lower() in _NETWORK_SCHEMES
+        except ValueError:
+            network = False
+        if not network:
+            return ()
     if "://" not in text:
         text = "http:" + text if text.startswith("//") else "http://" + text
-    hosts = [host]
+    hosts = [host] if host else []
     for reading in url_policy_hosts(text, keep_root_dot=True):
         if reading and reading not in hosts:
             hosts.append(reading)

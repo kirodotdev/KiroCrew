@@ -167,3 +167,34 @@ def test_registry_readings_share_one_profile_snapshot(install, monkeypatch):
     monkeypatch.setattr(gp, "resolve_active_scope", _counted)
     assert eg.registry_host_denied("skill", "https://blocked%2Etest/api") is not None
     assert len(calls) == 1
+
+
+def test_a_host_only_another_parser_reads_is_still_judged():
+    # ``_url_host`` reads no host here; urllib3 and yarl read ``blocked.test``.
+    assert not _permitted(DENY, "fetch", {"url": "https://blocked.test\\@/x"})
+    assert not _permitted(DENY, None, {"url": "https://blocked.test\\@/x"})
+
+
+def test_a_deny_entry_with_a_root_dot_refuses_the_plain_host():
+    rule = {"mode": "deny", "deny": ["blocked.test.", "10.0.0.5."]}
+    assert not _permitted(rule, "fetch", {"url": "https://blocked.test/x"})
+    assert not _permitted(rule, "fetch", {"url": "http://10.0.0.5/"})
+    assert _permitted(rule, "fetch", {"url": "https://ok.test/x"})
+
+
+def test_an_uncompressed_ipv6_allow_entry_admits_its_own_address():
+    rule = {"mode": "allow", "allow": ["2001:db8:0:0:0:0:0:1"]}
+    assert _permitted(rule, "fetch", {"url": "http://[2001:db8:0:0:0:0:0:1]/"})
+    assert _permitted(rule, "fetch", {"url": "http://[2001:db8::1]/"})
+    assert not _permitted(rule, "fetch", {"url": "http://[2001:db8::2]/"})
+
+
+def test_a_python_only_integer_spelling_stays_a_host_name():
+    rule = {"mode": "allow", "allow": ["0b101"]}
+    assert _permitted(rule, "fetch", {"url": "http://0b101/"})
+    assert classify_tool_args("fetch", {"url": "http://0b101/"}) == ((EGRESS, "0b101"),)
+
+
+def test_registry_judges_a_host_only_another_parser_reads(install):
+    install(DENY)
+    assert eg.registry_host_denied("skill", "https://blocked.test\\@/api") is not None

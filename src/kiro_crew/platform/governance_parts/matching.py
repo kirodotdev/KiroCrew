@@ -322,18 +322,37 @@ def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
 
 
 def _match_host(item: str, pattern: str) -> bool:
-    """Case-insensitive fnmatch for network egress hosts / globs (DNS is CI)."""
-    return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
+    """Case-insensitive fnmatch for network egress hosts / globs (DNS is CI).
+
+    Two IP literals in standard notation also match when they name one address,
+    so an entry ``2001:db8:0:0:0:0:0:1`` meets the reading ``2001:db8::1``.
+    """
+    item, pattern = item.strip().casefold(), pattern.strip().casefold()
+    if fnmatch.fnmatch(item, pattern):
+        return True
+    if ":" not in item or ":" not in pattern:
+        return False
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(item) == ipaddress.ip_address(pattern)
+    except ValueError:
+        return False
 
 
 def _match_denied_host(item: str, pattern: str) -> bool:
-    """A deny's host match: the host as written and without its trailing root dots.
+    """A deny's host match: host and entry as written and without their trailing root dots.
 
     ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
     to either reaches the same server, so a deny of one refuses both readings.
     """
     bare = item.strip().rstrip(".")
-    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
+    bare_pattern = pattern.strip().rstrip(".") or pattern
+    return (
+        _match_host(item, pattern)
+        or (bare != item.strip() and _match_host(bare, pattern))
+        or (bare_pattern != pattern.strip() and _match_host(bare, bare_pattern))
+    )
 
 
 def _match_mcp(item: str, pattern: str) -> bool:
@@ -829,6 +848,12 @@ def _canonical_ip(host: str) -> str:
 
     from kiro_crew.security import canonicalize_ip
 
+    # An IPv4 spelling a resolver (``inet_aton``) reads as numbers: one to four
+    # parts, each decimal, ``0``-led octal or ``0x`` hex. ``0b101`` or ``1_0`` is a
+    # name to a resolver, though Python's ``int(..., 0)`` reads it as a number.
+    numeric = re.fullmatch(r"(0x[0-9a-f]+|[0-9]+)(\.(0x[0-9a-f]+|[0-9]+)){0,3}", host.strip(), re.I)
+    if ":" not in host and not numeric:
+        return ""
     try:
         return str(ipaddress.ip_address(canonicalize_ip(host)))
     except ValueError:
