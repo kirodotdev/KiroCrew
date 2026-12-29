@@ -1827,8 +1827,17 @@ also read for some twenty apps on ordinary desktops.
   desktop between the two lists is in neither.
 - **Reading.** Many apps leave such a window out of `AXWindows` (Chrome, Finder, System
   Settings, PowerPoint, Excel) and still answer `AXFocusedWindow` and `AXMainWindow` with it,
-  so `snapshot_macos` asks those two by window id. Of several windows there,
-  `resolve_app` takes the one an app hands out. An app that hands out none is refused
+  so `snapshot_macos` asks those two by window id. Any other window there is asked for by its
+  own id (`macos_ffi.ax_windows_by_id`): the app's elements are gone through by number, from 0,
+  until one is a window with the id and the pid that are wanted. That is private too
+  (`_AXUIElementCreateWithRemoteToken`). It is done only for a window that
+  `macos_skylight.on_other_spaces` puts on another Space, that the app handed out nowhere and whose title in the window list is no refused one,
+  for at most 0.1 s and 1,000 numbers. A call that names one window looks for that one, and
+  the list for those with a title in the window list.
+  Measured with TextEdit: 1 to 3 ms for a window that is there, 32 to 54 ms for one that is
+  not. All checks of a window's title, its keys and its picture are the same for it. A macOS
+  without the symbol, and an app that has the window under a higher number, get what they had
+  before: of several windows there, `resolve_app` takes the one an app hands out, and an app that hands out none is refused
   (`ERR_OTHER_SPACE_UNREADABLE`), and no other window is read in its place. An app that did not
   answer keeps its own error, so a missing grant and a cold Electron app are handled as on
   the screen. `AXFocusedWindow`, `AXMainWindow` and an element's `AXWindow` get the messaging
@@ -1986,14 +1995,12 @@ gives the name that the list gives it (`with_windows` for both), or none.
   looked at (`AppRef.windows_cut`). All apps of a list are asked at once
   (`apps_macos.ask_at_once`, 1 s), and only for `computer_list_apps` (`backend.with_windows`):
   the setup check and the look for the app in front do not wait for it.
-- **On another Space** many apps hand out only their focused and their main window. That one has
-  a name. Another one there cannot be read or used, so it has none: the app's line says how many
+- **On another Space** many apps hand out only their focused and their main window. The others
+  are found by their id (see the section above), so each titled one has a name, whichever window
+  was used last. One that is not found cannot be read or used, so it has none: the app's line says how many
   there are (`AppRef.more_away`), and a request for one says that it is on another desktop
   (`_ERR_AWAY`). One whose title is missing or shortened in the window list can be a refused one: it is
-  not counted, and a request for it gets the one answer. The windows on this desktop keep their names. Which window has the focus in the
-  app decides this: text typed into the one here takes the focus, and the one there is out of
-  reach until the person uses it again or goes to that desktop (measured with TextEdit). For work
-  in both, the one on the other desktop comes first.
+  not counted, and a request for it gets the one answer. The windows on this desktop keep their names.
 - **Policy.** The window list's title and the app's own are both judged. A refused one on the
   screen, or one that neither gives in full, names none of the app's windows; one off the screen is left out by itself. An app that is refused as a
   whole is not asked for its windows.
@@ -2393,11 +2400,11 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   changes a byte offset or drops a symbol has one review boundary. The SkyLight
   framework and its recipe live in `macos_skylight.py`, the only module that loads a
   private framework. `macos_ffi.py` and its owners load none, which keeps them
-  reviewable against Apple's documentation. Their two private-but-stable lookups,
-  `_AXUIElementGetWindow` and libproc's `responsibility_get_pid_responsible_for_pid`,
+  reviewable against Apple's documentation. Their three private-but-stable lookups,
+  `_AXUIElementGetWindow`, `_AXUIElementCreateWithRemoteToken` and libproc's `responsibility_get_pid_responsible_for_pid`,
   are optional rows of `_OPTIONAL_FN_SPECS` in `macos_ffi_bind.py`, each with a
   documented fallback, and their callers read the bound function through that file's
-  `ax_get_window_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
+  `ax_get_window_function()` and `ax_from_token_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
   (`macos_ffi_window.py`). Their one private dictionary key, the session dictionary's
   `CGSSessionScreenIsLocked`, is held and read in `macos_ffi_window.py` alone, and its
   absence reads as unlocked.
@@ -12623,7 +12630,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer) and the key window the keyboard verbs borrow (`key_window`); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()`, `ax_from_token_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
