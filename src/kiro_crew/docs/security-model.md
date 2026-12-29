@@ -387,8 +387,9 @@ paths each tier hides — live in one place,
 [Configuration → Sandbox](configuration.md); this page describes what the choice
 *means* rather than repeating the table:
 
-- **`auto`** (the default) runs the sandbox at its **standard** tier. Standard
-  hides a set of credential and Kiro Crew directories, but it deliberately leaves
+- **`auto`** (the default) selects the **standard** tier. Where Kiro Crew's own
+  sandbox runs (a Linux host with user namespaces, macOS under Kiro Crew's
+  Seatbelt profile), standard hides a set of credential and Kiro Crew directories, but it deliberately leaves
   `~/.aws`, `~/.ssh`, `~/.kube` and `~/.config/gh`, plus the credential files
   `~/.npmrc`, `~/.pypirc`, `~/.netrc` and `~/.git-credentials`, **visible**,
   because the `aws` CLI, boto3, `credential_process`, git-over-SSH, `gh`,
@@ -400,7 +401,7 @@ paths each tier hides — live in one place,
   still refuse every one of those paths but `~/.config/gh` (in `~/.kube`, its
   `config` file), and the credential-shaped commands are still denied, but a
   direct shell read of them is not fenced at this tier.
-- **`strict`** additionally masks every path in that list (`~/.ssh` keeps only
+- **`strict`**, where that sandbox runs, additionally masks every path in that list (`~/.ssh` keeps only
   `known_hosts` readable), at the cost of those same tools inside the agent. Set
   it when the host holds credentials the agent must never read and you accept
   that trade.
@@ -436,9 +437,9 @@ Two further properties:
   it, and
   `agent.sandbox="strict"` changes nothing on Windows. The
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
-  covers this posture in full. On macOS, a
-  spawn is delegated the same way when kiro-cli's internal sandbox is enabled,
-  because the two seatbelt sandboxes cannot nest. On any delegated path — Windows
+  covers this posture in full. On macOS, only a launch of kiro-cli itself can
+  use its internal sandbox. Kiro chats run on KAS, even for a saved `kiro`
+  selection. At an effective tier of `off`, they run without a sandbox. On any delegated path — Windows
   or macOS — Kiro Crew's own credential-directory masks do **not** apply; the
   delegated sandbox's confinement is what holds. The
   [limits](#where-the-layers-stop) section returns to this.
@@ -595,8 +596,8 @@ that should drive the host-versus-container decision at the end.
   files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
   a line to them. A write there is a genuine persistence vector, held back only by
   the approval gate and the destructive-command rules. At `cc` and `strict`, the
-  shell start files and global git files that already exist are read-only (Linux
-  and macOS); a new one can still be created. On Linux, the folders whose files a
+  shell start files and global git files that already exist are read-only where Kiro Crew's own
+  sandbox runs; a new one can still be created. On a Linux host with user namespaces, the folders whose files a
   program outside the sandbox runs later (systemd user units, session-bus
   services, autostart) are read-only at every tier. The one exception is a Linux
   spawn that keeps the session services (the pod tools): it writes its own user
