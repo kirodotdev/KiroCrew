@@ -24,7 +24,10 @@ setting ``truncated``.
 **A failed read is never "no change".** Any subject the provider could not read,
 a rate limit or a cooldown included, fails the whole poll with
 :data:`PROVIDER_ERROR` and its kind, and the client keeps its cursor. An empty
-``events`` list means every subject was read and none changed.
+``events`` list means every subject was read and none changed. The one exception is
+an ``also_wake_on`` extra of a subscription that set ``max_extra_read_errors``: its
+failed read counts in the cursor (``e``) instead, and at that count the extra is
+retired with one ``unreadable`` event, as ``monitoring.also_wake`` retires it.
 
 **Nothing here decides whether a change is worth a wake.** Every new fingerprint
 is an occurrence; the provider's own classification rides along as data.
@@ -52,11 +55,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from kiro_crew.monitoring.github_provider_errors import is_unattempted_probe
 from kiro_crew.monitoring.github_workflow_run import parse_github_workflow_run_target
 from kiro_crew.monitoring.models import (
     DEFAULT_MONITOR_CADENCE_SECS,
     MAX_MONITOR_ALSO_WAKE_ON,
     MAX_MONITOR_CADENCE_SECS,
+    MAX_MONITOR_PROVIDER_ERRORS,
     MIN_MONITOR_CADENCE_SECS,
     PULL_REQUEST_CHECK_FIELDS,
     MonitorObservationStatus,
@@ -163,7 +168,7 @@ EVENT_TYPES: tuple[dict[str, Any], ...] = (
         "name": PR_CHANGED,
         "description": "Fires each time the pull request's checks, reviews, mergeability or "
         "state change, and once for each also_wake_on pull request when it is merged or "
-        "closed. Starts from now: the first poll (cursor null) reads the pull requests and "
+        "closed, or (with max_extra_read_errors) retired as unreadable. Starts from now: the first poll (cursor null) reads the pull requests and "
         "returns no events, or error -32001 (data.reason already_ended, with the subject and "
         "its state) when one of them is already merged or closed. timestamp is when the "
         "change was seen, since the provider gives no time for a check or review moving; for "
@@ -180,6 +185,16 @@ EVENT_TYPES: tuple[dict[str, Any], ...] = (
                     "maxItems": MAX_MONITOR_ALSO_WAKE_ON,
                     "description": "Up to 3 more GitHub pull requests; each fires once when "
                     "merged or closed. Only with a GitHub url.",
+                },
+                "max_extra_read_errors": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_MONITOR_PROVIDER_ERRORS,
+                    "description": "Failed reads in a row after which an also_wake_on pull "
+                    "request is retired: it fires once with state unreadable and is not read "
+                    "again. Until then its failed read does not fail the poll; a good read "
+                    "resets the count, and a rate-limited or skipped read moves nothing. "
+                    "Without it, any failed read of an extra fails the poll.",
                 },
                 "interval_secs": _INTERVAL_SCHEMA,
             },
@@ -274,6 +289,9 @@ class Subscription:
     target: str
     extras: tuple[str, ...]
     interval_secs: int
+    #: Failed reads in a row that retire an extra; None fails the poll on the first.
+    #: Like the interval, not part of the key: the counts in the cursor stay valid.
+    max_extra_read_errors: int | None = None
 
     @property
     def key(self) -> str:
@@ -323,6 +341,7 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
         or seq < 0
         or not isinstance(state.get("f", ""), str)
         or not isinstance(state.get("x", {}), dict)
+        or not isinstance(state.get("e", {}), dict)
         or state.get("d", 0) not in (0, 1)
         or not isinstance(state.get("s", ""), str)
         or not isinstance(state.get("q", ""), str)
@@ -369,7 +388,9 @@ class Watch:
         args = arguments if arguments is not None else {}
         if not isinstance(args, dict):
             raise _invalid("arguments must be an object")
-        allowed = {"url", "interval_secs"} | ({"also_wake_on"} if name == PR_CHANGED else set())
+        allowed = {"url", "interval_secs"} | (
+            {"also_wake_on", "max_extra_read_errors"} if name == PR_CHANGED else set()
+        )
         unknown = sorted(set(args) - allowed)
         if unknown:
             raise _invalid(f"unknown argument(s): {', '.join(unknown)}")
@@ -408,7 +429,16 @@ class Watch:
                 extras = tuple(normalize_also_wake_on(kind, target, raw_extras))
             except ValueError as exc:
                 raise _invalid(str(exc)) from None
-        return Subscription(name, kind, target, extras, interval)
+        max_errors: int | None = None
+        if "max_extra_read_errors" in args:
+            # Only an omitted key means "fail the poll"; a null is not a count.
+            max_errors = _json_integer(args["max_extra_read_errors"])
+            if max_errors is None or not 1 <= max_errors <= MAX_MONITOR_PROVIDER_ERRORS:
+                raise _invalid(
+                    "max_extra_read_errors must be an integer from 1 to "
+                    f"{MAX_MONITOR_PROVIDER_ERRORS}"
+                )
+        return Subscription(name, kind, target, extras, interval, max_errors)
 
     @staticmethod
     def _pull_request(url: str, hosts: tuple[str, ...]) -> tuple[str, str]:
@@ -485,10 +515,11 @@ class Watch:
         if state is not None and state.get("d") == 1:
             # Already ended or completed and sent: nothing is left to read.
             return self._result([], state, sub, False, False)
-        results = await self._read(sub, state)
+        results, failed = await self._read(sub, state)
         now = self._clock()
         if state is None:
-            return self._result([], self._baseline(sub, results, now, reset), sub, reset, False)
+            baseline = self._baseline(sub, results, failed, now, reset)
+            return self._result([], baseline, sub, reset, False)
         # The floor ``maxAgeMs`` sets passed this cursor's last read: what happened
         # before the floor is not delivered, which SEP-3415 signals with truncated.
         last_read = state.get("t")
@@ -502,7 +533,8 @@ class Watch:
         events: list[dict[str, Any]] = []
         has_more = False
         seen = self._against_previous(sub, state, results)
-        changes = self._changes(sub, state, results, seen)
+        retiring = _count_extra_reads(sub, state, results, failed)
+        changes = self._changes(sub, state, results, seen, retiring)
         for change in changes:
             occurred = change.occurred_at(now)
             if max_age is not None and occurred < now - max_age:
@@ -558,7 +590,10 @@ class Watch:
 
     async def _read(
         self, sub: Subscription, state: Mapping[str, Any] | None
-    ) -> dict[str, MonitorProbeResult]:
+    ) -> tuple[dict[str, MonitorProbeResult], dict[str, MonitorProbeResult]]:
+        """The whole reads, and the extras' failed reads that count toward retiring
+        them (only with ``max_extra_read_errors``). An extra that is neither, a
+        rate-limited or skipped read, was not read this time."""
         subjects: tuple[str, ...] = (sub.target,)
         if sub.name == PR_CHANGED:
             # An extra whose end was sent can fire nothing more, so it is not read:
@@ -574,10 +609,22 @@ class Watch:
         else:
             answered = await self._probe(sub.kind, subjects)
         results: dict[str, MonitorProbeResult] = {}
+        failed: dict[str, MonitorProbeResult] = {}
         for subject in subjects:
             result = resolve_probe_result(answered, subject)
             observation = result.observation
             if observation.status is MonitorObservationStatus.PROVIDER_ERROR:
+                if subject != sub.target and sub.max_extra_read_errors is not None:
+                    # As ``also_wake.apply_also_wake_results``: an extra's failure is
+                    # its own, never the watch's. A rate limit is GitHub's for every
+                    # read (this process's cooldown answers one with no request
+                    # sent), so like a skip it neither counts nor resets.
+                    if not (
+                        is_unattempted_probe(observation)
+                        or observation.provider_error is ProviderErrorKind.RATE_LIMITED
+                    ):
+                        failed[subject] = result
+                    continue
                 raise self._error(sub, subject, observation.provider_error, observation.reason_code)
             supplemental = observation.supplemental_provider_error
             if sub.name == PR_CHANGED and subject == sub.target and supplemental is not None:
@@ -586,11 +633,15 @@ class Watch:
                 # did not happen. An extra and ``ended`` read only the lifecycle.
                 raise self._error(sub, subject, supplemental, f"supplemental_{supplemental.value}")
             results[subject] = result
-        return results
+        return results, failed
 
     @staticmethod
     def _baseline(
-        sub: Subscription, results: Mapping[str, MonitorProbeResult], now: float, reset: bool
+        sub: Subscription,
+        results: Mapping[str, MonitorProbeResult],
+        failed: Mapping[str, MonitorProbeResult],
+        now: float,
+        reset: bool,
     ) -> dict[str, Any]:
         """The cursor of "now", or :data:`ALREADY_ENDED` for a subject already over.
 
@@ -617,7 +668,7 @@ class Watch:
         ended = {
             subject: str(results[subject].canonical.get("state"))
             for subject in (sub.target, *sub.extras)
-            if results[subject].canonical.get("state") in _ENDED_STATES
+            if subject in results and results[subject].canonical.get("state") in _ENDED_STATES
         }
         if ended and not reset:
             subject, lifecycle = next(iter(ended.items()))
@@ -626,6 +677,12 @@ class Watch:
             state["f"] = facts_fingerprint(sub.kind, target)
             state["s"] = str(target.canonical.get("state", ""))
             state["x"] = {_digest(e): ended.get(e, "open") for e in sub.extras}
+            if failed:
+                # shortcut: a first poll sends nothing, so a first failed read counts
+                # one and never retires; at max_extra_read_errors 1 the retirement
+                # comes one read later than the old watch's. Fine until a subscriber
+                # passes 1 and needs that read back.
+                state["e"] = {_digest(e): 1 for e in failed}
             state["q"] = condition_keys_digest(target)
             state["p"] = previous_reading_view(target.canonical)
         else:
@@ -638,6 +695,7 @@ class Watch:
         state: Mapping[str, Any],
         results: Mapping[str, MonitorProbeResult],
         seen: PullRequestProbeResult | None = None,
+        retiring: Mapping[str, MonitorProbeResult] | None = None,
     ) -> list[_Change]:
         target = results[sub.target]
         if sub.name == PR_ENDED:
@@ -667,8 +725,11 @@ class Watch:
                 )
             )
         for extra in sub.extras:
+            if retiring and extra in retiring:
+                changes.append(_ExtraUnreadable(extra, retiring[extra]))
+                continue
             if extra not in results:
-                continue  # its end was already sent
+                continue  # its end was already sent, or it was not read this time
             lifecycle = results[extra].canonical.get("state")
             if lifecycle in _ENDED_STATES:
                 changes.append(_ExtraEnded(extra, sub.kind, results[extra], str(lifecycle)))
@@ -689,6 +750,38 @@ class Watch:
             "hasMore": has_more,
             "nextPollMs": sub.interval_secs * 1000,
         }
+
+
+def _count_extra_reads(
+    sub: Subscription,
+    state: dict[str, Any],
+    results: Mapping[str, MonitorProbeResult],
+    failed: Mapping[str, MonitorProbeResult],
+) -> dict[str, MonitorProbeResult]:
+    """Move each read extra's count of failed reads in a row (``e``) and return the
+    extras this failure retires. A good read resets the count; a failure below the
+    limit adds one. A retiring extra's count moves only with its event (``apply``),
+    so a page cut by ``maxEvents`` before it leaves the cursor as it was."""
+    if sub.max_extra_read_errors is None and "e" not in state:
+        return {}
+    counts: dict[str, Any] = dict(state.get("e", {}))
+    retiring: dict[str, MonitorProbeResult] = {}
+    for extra in sub.extras:
+        key = _digest(extra)
+        if extra in results:
+            counts.pop(key, None)
+        elif extra in failed and sub.max_extra_read_errors is not None:
+            prior = counts.get(key)
+            errors = (prior if isinstance(prior, int) and not isinstance(prior, bool) else 0) + 1
+            if errors >= sub.max_extra_read_errors:
+                retiring[extra] = failed[extra]
+            else:
+                counts[key] = errors
+    if counts:
+        state["e"] = counts
+    else:
+        state.pop("e", None)
+    return retiring
 
 
 def _json_integer(value: object) -> int | None:
@@ -920,6 +1013,42 @@ class _ExtraEnded(_End):
 
     def apply(self, state: dict[str, Any]) -> None:
         state.setdefault("x", {})[_digest(self.subject)] = self.lifecycle
+
+
+class _ExtraUnreadable(_Change):
+    """An extra retired after ``max_extra_read_errors`` failed reads in a row."""
+
+    def __init__(self, subject: str, result: MonitorProbeResult) -> None:
+        self.subject = subject
+        self.result = result
+
+    def occurred_at(self, seen: float) -> float:
+        return seen
+
+    def event_id(self, sub: Subscription, state: Mapping[str, Any]) -> str:
+        # Retired at most once per subscription, so the subscription and the extra
+        # name it; a replay from an older cursor that retires it again has this id.
+        identity = json.dumps([sub.key, self.subject, "unreadable"])
+        return f"{sub.name}:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]}"
+
+    def data(self, sub: Subscription) -> dict[str, Any]:
+        return {
+            "subject": self.subject,
+            "kind": sub.kind,
+            "change": "ended",
+            "state": "unreadable",
+            "watching": sub.target,
+            "reason_code": self.result.observation.reason_code,
+        }
+
+    def apply(self, state: dict[str, Any]) -> None:
+        key = _digest(self.subject)
+        state.setdefault("x", {})[key] = "unreadable"
+        counts = state.get("e")
+        if isinstance(counts, dict):
+            counts.pop(key, None)
+            if not counts:
+                state.pop("e", None)
 
 
 class _Ended(_End):
