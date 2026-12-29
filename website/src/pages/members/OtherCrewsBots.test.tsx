@@ -10,6 +10,7 @@ import { createTestStore, renderWithProviders } from '../../test/helpers'
 import OtherCrewsBots from './OtherCrewsBots'
 import { api, type InstanceView } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { ERROR_HANDOFF_KEY } from '../../utils/errorReport'
 import { namedCeiling } from '../../test/namedCeiling'
 
 vi.mock('../../api/client', async importOriginal => {
@@ -74,15 +75,24 @@ describe('OtherCrewsBots', () => {
     expect(screen.getByText('Lab box')).toBeInTheDocument()
     expect(screen.getByText('Cloud box')).toBeInTheDocument()
     // `b`'s read failed and `c`'s tab is in the error state (it is not in the
-    // reply): each gets the notice with its cause as the message; `d`,
-    // disconnected, shows its tab's state as text.
+    // reply): each gets one short notice with no cause on screen (#61357);
+    // its hand-off carries the crew and the cause. `d`, disconnected, shows
+    // its tab's state as text.
     expect(screen.getByText('Old box')).toBeInTheDocument()
     const notices = screen.getAllByTestId('other-crew-error')
     expect(notices).toHaveLength(2)
-    expect(notices[0]).toHaveTextContent(i18nT('pages.membersPage.other_crews_unreachable'))
-    expect(notices[0]).toHaveTextContent('capability_unreachable')
-    expect(notices[1]).toHaveTextContent(i18nT('pages.membersPage.other_crews_unreachable'))
-    expect(notices[1]).toHaveTextContent('ssh: connection refused')
+    const ask = i18nT('components.askAgent.ask_the_agent')
+    for (const n of notices) {
+      expect(n).toHaveAttribute('role', 'status')
+      expect(n).toHaveTextContent(new RegExp(`^${i18nT('pages.membersPage.other_crews_unreachable')}${ask}$`))
+    }
+    expect(screen.queryByText(/capability_unreachable/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/ssh: connection refused/)).not.toBeInTheDocument()
+    for (const [i, cause] of [[0, /Cloud box: capability_unreachable/], [1, /Old box: ssh: connection refused/]] as const) {
+      sessionStorage.removeItem(ERROR_HANDOFF_KEY)
+      fireEvent.click(within(notices[i]).getByText(ask))
+      expect(sessionStorage.getItem(ERROR_HANDOFF_KEY) || '').toMatch(cause)
+    }
     expect(screen.queryByText(i18nT('pages.chatSidebar.crew_status_error'))).not.toBeInTheDocument()
     expect(screen.getByText('Spare box')).toBeInTheDocument()
     expect(screen.getByTestId('other-crew-status')).toHaveTextContent(i18nT('pages.chatSidebar.crew_status_offline'))
