@@ -33,7 +33,7 @@ import json
 import sys
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway import transport
@@ -1009,6 +1009,7 @@ async def _reconnect(
     *,
     poolable: bool,
     pool_label: str,
+    read_launch: Optional[Callable[[], Awaitable[dict[str, str]]]] = None,
 ) -> Optional[tuple[asyncio.StreamReader, asyncio.StreamWriter, dict, str]]:
     """Re-attach to a restarted gateway, or give up within a finite budget.
 
@@ -1027,6 +1028,11 @@ async def _reconnect(
     connection. Nothing is dropped and nothing is closed until the budget is
     genuinely spent -- see the ``_RECONNECT_TOTAL_BUDGET_SECS`` comment for why
     that budget is minutes, not seconds.
+
+    *read_launch* gives the Register's launch fields as they are now, and every
+    attempt sends those. An edit of the server's env can be written while no daemon
+    runs, and the next daemon starts only the edited launch: the fields read when the
+    old one went away would be refused for good.
     """
     started = _reconnect_now()
     deadline = started + _RECONNECT_TOTAL_BUDGET_SECS
@@ -1041,6 +1047,11 @@ async def _reconnect(
         return True
 
     while not stop_event.is_set() and _reconnect_now() < deadline:
+        if read_launch is not None:
+            try:
+                payload = {**payload, **await read_launch()}
+            except Exception as exc:  # noqa: BLE001 - the launch it has may still be right
+                logger.warning("stub reconnect: keeping the previous launch (%s)", exc)
         # A fresh handle per ATTEMPT, not merely per reconnect. The daemon keys
         # attach, refcount and the private-backend map on this uuid, and an
         # attempt that died mid-replay may leave its registration in place for a
@@ -1253,6 +1264,7 @@ async def _reconnect_while_draining(
     *,
     poolable: bool,
     pool_label: str,
+    read_launch: Optional[Callable[[], Awaitable[dict[str, str]]]] = None,
 ) -> Optional[tuple[asyncio.StreamReader, asyncio.StreamWriter, dict, str]]:
     """:func:`_reconnect`, with kiro-cli's stream still being read while it runs.
 
@@ -1283,6 +1295,7 @@ async def _reconnect_while_draining(
             stop_event,
             poolable=poolable,
             pool_label=pool_label,
+            read_launch=read_launch,
         )
     finally:
         # ASKED to stop, not cancelled: the drain removes a frame from its hold
