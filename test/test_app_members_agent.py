@@ -312,6 +312,44 @@ def test_the_undo_does_not_ask_the_grant_again(granted, rows, own_agent, monkeyp
     assert _made() == set()
 
 
+@pytest.mark.parametrize("outcome", ["default_agent", "identity_changed"])
+def test_an_undo_that_deletes_nothing_is_logged_with_the_member_id(
+    granted, own_agent, monkeypatch, caplog, outcome
+) -> None:
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    def _refuse(member: str, body: Any) -> Any:
+        raise WorkerKitError("template_unreadable")
+
+    asked: list[str] = []
+
+    async def _kept(state: Any, name: str, **kwargs: Any) -> str:
+        asked.append(kwargs["expected_member_id"])
+        return outcome
+
+    monkeypatch.setattr(mate_worker_kit, "_plan", _refuse)
+    monkeypatch.setattr(agents_mod, "_delete_crew_member", _kept)
+    caplog.set_level("WARNING", logger=members_sdk.__name__)
+    assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.AGENT_UNCARRIED
+    # Asked once: the undo is not retried.
+    assert len(asked) == 1
+    lines = [r.getMessage() for r in caplog.records if "was not deleted" in r.getMessage()]
+    assert lines == [f"app {APP}: Bot {asked[0]} was not deleted: {outcome}"]
+
+
+def test_an_undo_that_deletes_the_bot_logs_no_warning(
+    granted, own_agent, monkeypatch, caplog
+) -> None:
+    def _refuse(member: str, body: Any) -> Any:
+        raise WorkerKitError("template_unreadable")
+
+    monkeypatch.setattr(mate_worker_kit, "_plan", _refuse)
+    caplog.set_level("WARNING", logger=members_sdk.__name__)
+    assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.AGENT_UNCARRIED
+    assert _made() == set()
+    assert [r for r in caplog.records if "was not deleted" in r.getMessage()] == []
+
+
 def test_an_undone_create_rebuilds_the_session_defaults(granted, own_agent, monkeypatch) -> None:
     def _refuse(member: str, body: Any) -> Any:
         raise WorkerKitError("template_unreadable")

@@ -165,7 +165,7 @@ _BASE_REACHED_IMPORTS = frozenset(
 #: twelve hex digits of the SHA-256 of ``_signature_text`` -- every parameter, ``self``/``cls``
 #: included, with its kind, default and annotation, and the return annotation.
 _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
-    "__init__": ("method", "4864a5958612"),
+    "__init__": ("method", "19e5f5ceebe4"),
     "_acquire_mutation_lock": ("method+async", "34bd8c98b4d6"),
     "_add_locked": ("method+async", "71d798975d9e"),
     "_add_monitor_locked": ("method+async", "b4507b9f02c8"),
@@ -285,7 +285,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "mark_terminal_notification_delivered": ("method+async", "32d2569e33bd"),
     "monitor_dispatch_is_authorized": ("method+async", "909258b72a58"),
     "notify_approval_stalled": ("method", "2a34976b11b0"),
-    "notify_cycle_failed": ("method+async", "64f8660b7bbb"),
+    "notify_cycle_failed": ("method+async", "9cc2bf74b5b6"),
     "notify_cycle_landed": ("method", "2a34976b11b0"),
     "notify_cycle_start_failed": ("method", "2a34976b11b0"),
     "notify_turn_complete": ("method", "295ffab180e4"),
@@ -836,9 +836,9 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         calls: list[tuple[str, str]] = []
         real_replace, real_fsync = autonudge.replace_with_retry, autonudge.fsync_dir
 
-        def _replace(src, dst):
+        def _replace(src, dst, **kwargs):
             calls.append(("replace", Path(dst).name))
-            real_replace(src, dst)
+            real_replace(src, dst, **kwargs)
 
         def _fsync(directory):
             calls.append(("fsync_dir", Path(directory).name))

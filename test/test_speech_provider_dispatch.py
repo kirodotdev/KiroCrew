@@ -40,7 +40,7 @@ from kiro_crew.platform.interfaces import (
     ProviderAction,
     ProviderStatus,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
 
 _SIGN_IN = ProviderAction(PROVIDER_ACTION_LOGIN, "Sign in to Acme")
 
@@ -698,6 +698,40 @@ class TestStreaming:
         assert session.fed == [b"\x00\x01" * 8]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("endpointing", [False, True])
+    async def test_a_vad_stream_ends_each_utterance_with_no_model(
+        self, monkeypatch, endpointing
+    ) -> None:
+        from kiro_crew.dashboard import stt_stream
+
+        acme = _AcmeStt(streaming=True)
+        _install(stt=(acme,))
+        cfg = _cfg(provider="acme", endpointing=endpointing, silence_ms=0)
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load", classmethod(lambda cls: cfg)
+        )
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True)
+        asked: list[str] = []
+
+        async def judge(_sessions, prompt, **_kwargs):
+            asked.append(prompt)
+            return "COMPLETE"
+
+        monkeypatch.setattr(stt_stream, "run_bg_oneliner", judge)
+        app = _make_app()
+        app["state"] = SimpleNamespace(sessions=object())
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/api/ws/stt?endpoint=vad")
+            assert (await _recv_json(ws))["type"] == "ready"
+            for pairs in (8, 4):
+                await ws.send_bytes(b"\x00\x01" * pairs)
+                assert await _recv_json(ws) == {"type": "final", "text": f"heard {2 * pairs} bytes"}
+                assert await _recv_json(ws) == {"type": "endpoint", "complete": True}
+            await ws.send_json({"type": "stop"})
+            await ws.close()
+        assert asked == []
+
+    @pytest.mark.asyncio
     async def test_a_non_streaming_provider_is_refused(self, monkeypatch) -> None:
         acme = _AcmeStt(streaming=False)
         _install(stt=(acme,))
@@ -762,6 +796,306 @@ def _record_deadline(monkeypatch) -> list[float]:
         stt_stream, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": recording_sleep})
     )
     return delays
+
+
+class _RefusedStt(_AcmeStt):
+    """A provider whose session does not start, or ends, and what its check says then."""
+
+    def __init__(
+        self, *, status: ProviderStatus, problem: Optional[str] = None, error: Optional[dict] = None
+    ) -> None:
+        super().__init__(streaming=True, status=status)
+        self._problem = problem
+        self._error = error
+
+    def open_stream(self, stt_config: Any) -> _Session:
+        session = _EndingSession(self._error or {})
+        problem = self._problem
+
+        async def start() -> Optional[str]:
+            return problem
+
+        session.start = start  # type: ignore[method-assign]
+        return session
+
+
+_SIGNED_OUT = ProviderStatus(
+    False, reason="Not signed in to Acme.", action=ProviderAction("login", "Acme account")
+)
+_UNAVAILABLE_FRAME = {
+    "type": "error",
+    "code": "stt_provider_unavailable",
+    "message": "Not signed in to Acme.",
+    "account": "Acme account",
+}
+_GENERAL_FRAME = {
+    "type": "error",
+    "code": "stt_session_failed",
+    "message": "speech helper stopped",
+}
+
+
+class TestAProviderThatCannotRunNow:
+    """The person sees the provider's own reason, and what to sign in to, at once."""
+
+    @pytest.fixture(autouse=True)
+    def _acme(self, _floor_monkeypatch) -> None:
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.KiroCrewConfig.load",
+            classmethod(lambda cls: _cfg(provider="acme")),
+        )
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream.check_origin", lambda r, require: True
+        )
+
+    async def _failure(self, provider: _AcmeStt, *, starts: bool) -> dict:
+        _install(stt=(provider,))
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            if starts:
+                assert (await _recv_json(ws))["type"] == "ready"
+                await ws.send_bytes(b"\x00\x01" * 8)
+                assert (await _recv_json(ws))["type"] == "final"
+            frame = await _recv_json(ws)
+            await ws.close()
+        return frame
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_does_not_start(self) -> None:
+        acme = _RefusedStt(status=_SIGNED_OUT, problem="internal words")
+        assert await self._failure(acme, starts=False) == _UNAVAILABLE_FRAME
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_that_goes_in_the_middle(self) -> None:
+        error = {**_UNAVAILABLE_FRAME, "message": " Not signed in\nto Acme. "}
+        acme = _RefusedStt(status=ProviderStatus(True), error=error)
+        assert await self._failure(acme, starts=True) == _UNAVAILABLE_FRAME
+
+    async def _frames_after_refused_audio(self, acme, *, feed=None, finish=None) -> list:
+        """Every frame after ``ready`` of a session of *acme* that takes no audio."""
+
+        async def refuse(_pcm: bytes) -> bool:
+            if feed is not None:
+                await feed(session)
+            return False
+
+        async def end() -> None:
+            if finish is not None:
+                await finish(session)
+            await session._events.put(None)
+
+        session = _Session()
+        session.feed = refuse  # type: ignore[method-assign]
+        session.finish = end  # type: ignore[method-assign]
+        acme.open_stream = lambda _config: session
+        _install(stt=(acme,))
+
+        async def collect(ws) -> list:
+            return [json.loads(msg.data) async for msg in ws]
+
+        async with TestClient(TestServer(_make_app())) as client:
+            ws = await client.ws_connect("/api/ws/stt")
+            assert (await _recv_json(ws))["type"] == "ready"
+            await ws.send_bytes(b"\x00\x01" * 8)
+            return await finished(collect(ws), "the server closing the socket")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["unavailable", "available", "raises", "hangs"])
+    async def test_a_session_that_takes_no_more_audio(self, monkeypatch, answer) -> None:
+        """Only an answered "not available" names a reason; the rest is the general one."""
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                if answer == "raises":
+                    raise RuntimeError("no answer")
+                if answer == "hangs":
+                    await asyncio.Event().wait()
+                return _SIGNED_OUT if answer == "unavailable" else ProviderStatus(True)
+
+        if answer == "hangs":
+            monkeypatch.setattr(speech_providers, "CHECK_TIMEOUT_SECS", 0)
+        frames = await self._frames_after_refused_audio(_Asked())
+        assert frames == [_UNAVAILABLE_FRAME if answer == "unavailable" else _GENERAL_FRAME]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("judge", ["in flight", "after a late final"])
+    async def test_no_end_of_speech_goes_out_while_the_provider_is_asked(
+        self, monkeypatch, judge
+    ) -> None:
+        """The words are incomplete, so neither a verdict that lands during the check
+        nor one for a final that arrives then may send them before the error."""
+        from kiro_crew.dashboard import stt_stream
+
+        final = {"type": "final", "text": "said so far"}
+        in_flight = judge == "in flight"
+        judging, asked = asyncio.Event(), asyncio.Event()
+        made: list[Any] = []
+        sessions: list[_Session] = []
+
+        async def verdict(*_args, **_kwargs) -> str:
+            judging.set()
+            await await_until(asked, what="the provider being asked")
+            return "COMPLETE"
+
+        def build(ws, _cfg, _request):
+            if in_flight:
+                made.append(stt_stream._Endpointer(ws, object(), debounce=0))
+            else:
+                made.append(stt_stream._VadEndpointer(ws, silence_ms=0))
+            return made[0]
+
+        monkeypatch.setattr(stt_stream, "run_bg_oneliner", verdict)
+        monkeypatch.setattr("kiro_crew.dashboard.stt_stream._build_endpointer", build)
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                asked.set()
+                if not in_flight:
+                    await sessions[0]._events.put(final)
+                # The final is noted and every judgment has run to its end.
+                await async_wait_until(lambda: sessions[0]._events.empty() and not made[0]._tasks)
+                return _SIGNED_OUT
+
+        monkeypatch.setattr(speech_providers, "CHECK_TIMEOUT_SECS", default_timeout())
+
+        async def feed(session) -> None:
+            sessions.append(session)
+            if in_flight:
+                await session._events.put(final)
+                await await_until(judging, what="the judge running")
+
+        frames = await self._frames_after_refused_audio(_Asked(), feed=feed)
+        assert frames == [final, _UNAVAILABLE_FRAME]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("event_first", [True, False])
+    async def test_the_sessions_own_error_and_cores_are_one(self, monkeypatch, event_first) -> None:
+        """Whichever goes out first stands alone, on the socket and in the metrics."""
+        from kiro_crew.metrics import voice as voice_metrics
+
+        own = {**_UNAVAILABLE_FRAME, "message": "The session says so."}
+        counted: list[str] = []
+        relayed = asyncio.Event()
+        real_observe = voice_metrics.observe_stt_frame
+
+        def observe(frame) -> None:
+            if frame["type"] == "error":
+                counted.append(frame["code"])
+                relayed.set()
+            real_observe(frame)
+
+        monkeypatch.setattr(voice_metrics, "observe_stt_frame", observe)
+
+        class _Asked(_AcmeStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                if event_first:
+                    await await_until(relayed, what="the session's own error going out")
+                return _SIGNED_OUT
+
+        async def say(session) -> None:
+            await session._events.put(dict(own))
+
+        frames = await self._frames_after_refused_audio(
+            _Asked(), **{"feed" if event_first else "finish": say}
+        )
+        assert frames == [own if event_first else _UNAVAILABLE_FRAME]
+        assert counted == ["stt_provider_unavailable"]
+
+    @pytest.mark.asyncio
+    async def test_the_words_of_an_event_are_cut_and_its_account_is_optional(self) -> None:
+        error = {"type": "error", "code": "stt_provider_unavailable", "message": "x" * 500}
+        frame = await self._failure(_RefusedStt(status=_SIGNED_OUT, error=error), starts=True)
+        assert 0 < len(frame["message"]) <= 200 and "account" not in frame
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_names_no_reason_leaves_the_words_to_the_page(self) -> None:
+        acme = _RefusedStt(status=ProviderStatus(False), problem="internal words")
+        frame = await self._failure(acme, starts=False)
+        assert frame == {"type": "error", "code": "stt_provider_unavailable", "message": ""}
+
+    @pytest.mark.asyncio
+    async def test_a_request_cancelled_while_the_provider_is_asked_is_audited(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard import stt_stream
+
+        ends: list[str] = []
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.stt_stream._emit_end_audit",
+            lambda _caller, *, outcome: ends.append(outcome),
+        )
+        asked = asyncio.Event()
+
+        async def refusal() -> None:
+            asked.set()
+            await asyncio.Event().wait()
+
+        async def start() -> str:
+            return "could not start"
+
+        ws = MagicMock(closed=True)
+        running = asyncio.ensure_future(
+            stt_stream._drive_helper_session(
+                ws,
+                "test",
+                SimpleNamespace(start=start),
+                None,
+                start_failure_code=lambda: "stt_session_failed",
+                label="acme",
+                refusal=refusal,
+            )
+        )
+        await await_until(asked, what="the provider was asked")
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert ends == ["error"]
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_can_run_keeps_the_general_failure(self) -> None:
+        acme = _RefusedStt(status=ProviderStatus(True), problem="it broke")
+        frame = await self._failure(acme, starts=False)
+        assert frame == {"type": "error", "code": "stt_session_failed", "message": "it broke"}
+
+    @pytest.mark.asyncio
+    async def test_a_check_that_fails_is_no_sign_in_to_ask_for(self) -> None:
+        class _Broken(_RefusedStt):
+            async def check(self, stt_config: Any) -> ProviderStatus:
+                raise RuntimeError("no answer")
+
+        frame = await self._failure(_Broken(status=_SIGNED_OUT, problem="it broke"), starts=False)
+        assert frame["code"] == "stt_session_failed"
+
+    @pytest.mark.asyncio
+    async def test_another_code_names_no_account(self) -> None:
+        error = {"type": "error", "message": "x", "code": "acme_words", "account": "Acme account"}
+        frame = await self._failure(_RefusedStt(status=_SIGNED_OUT, error=error), starts=True)
+        assert frame == {"type": "error", "code": "stt_session_failed", "message": "x"}
+
+
+class TestTheLanguageNobodyChose:
+    """The picker says Auto for a registered provider, not a locale nobody picked."""
+
+    @pytest.mark.parametrize(
+        "provider, stored, shown, offered",
+        [
+            ("acme", "auto", "auto", True),
+            ("acme", "fr-FR", "fr-FR", True),
+            ("local", "auto", "auto", True),
+            ("transcribe", "auto", "en-US", False),
+            ("apple", "auto", "en-US", False),
+        ],
+    )
+    def test_the_picker(self, provider, stored, shown, offered) -> None:
+        from kiro_crew.config.sections import SttConfig
+        from kiro_crew.dashboard.handlers import core_stt_settings as settings
+
+        _install(stt=(_AcmeStt(),))
+        cfg = SttConfig(provider=provider, language_code=stored)
+        assert settings._stt_language_code(cfg) == shown
+        codes = settings._stt_language_codes(cfg)
+        assert ("auto" in codes) is offered
+        assert codes.count(shown) == 1
 
 
 class TestProviderOwnedSessionLimit:

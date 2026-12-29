@@ -9,6 +9,7 @@ import asyncio
 import re
 from typing import TYPE_CHECKING, Literal
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_RETRY_KIND,
     RecoveryPayload,
@@ -22,6 +23,7 @@ from kiro_crew.dashboard.state import (
     TOOL_STALL_RECOVERY_PREFIX,
     build_tool_stall_recovery_prompt,
 )
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, SESSION_RECOVERY_MAX_ATTEMPTS, default_ladder
 from kiro_crew.timed_out_call import is_silence_timeout
 
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
         save_slot_off_loop,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _flush_file_changes_off_loop
+    from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.queue_drain import _next_queued_is_recovery_continuation
     from kiro_crew.dashboard.chat_turn.recovery import (
         _COMPACTION_FAILED_RETRIES,
@@ -53,7 +56,6 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
-    from kiro_crew.dashboard.chat_turn.tool_approval import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.turn_context import _record_consumed_merge_contexts
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -62,7 +64,11 @@ if TYPE_CHECKING:
         _requeue_owed_completion,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_marker import _retire_local_turn_marker
+    from kiro_crew.dashboard.chat_turn.turn_marker import (
+        _gateway_shutdown_requested,
+        _retire_local_turn_marker,
+        land_turn_end,
+    )
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _emit_error,
         _emit_stale,
@@ -89,7 +95,7 @@ def _user_intent_blocks_replay(turn: _ChatTurn) -> bool:
     return (
         _should_suppress_requeue(slot)
         or _stop_pressed(turn)
-        or bool(getattr(slot, "_pending_steers", None))
+        or bool(person_pending_steers(slot))
         or turn._person_steered_turn
         or _has_user_queued_followup(slot)
     )
@@ -153,8 +159,9 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     _prompt_depth = turn._prompt_depth
     # A turn the agent started has no prompt to continue or replay, so it takes
     # the arms a nested turn takes below: it gives up with its notice, spends no
-    # retry budget and queues nothing.
-    _requeues = _prompt_depth == 0 and not turn._agent_started
+    # retry budget and queues nothing. So does a capped request's turn.
+    _single_attempt = turn_credit_cap.ends_on_error(turn)
+    _requeues = _prompt_depth == 0 and not turn._agent_started and not _single_attempt
     _stall_evidence = turn._stall_evidence
     _stop_class = turn._stop_class
     _stop_reason = turn._stop_reason
@@ -413,6 +420,19 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_COMPACTION_RETRYING),
                 },
             )
+        else:
+            if _single_attempt:
+                slot._request_error = "Compaction failed before the turn finished."
+            if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+                # No retry is queued, so the turn ends here. The compaction row was
+                # written before the turn was abandoned and cannot say that it
+                # ended, so this row closes the turn and says how to go on. A Stop
+                # the person pressed already says the turn ended.
+                _emit_error(
+                    turn,
+                    gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT,
+                    notice=gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED,
+                )
         return _Flow.END
 
     # CC process died mid-turn: re-queue message for automatic retry
@@ -594,30 +614,37 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
     _turn_start_mid = turn._turn_start_mid
     slot = turn.slot
     state = turn.state
+    # Attach per-turn stats (elapsed / credits) to the reply this turn
+    # recorded so the footer can show them (parity with kiro-cli).
+    # Scoped to this turn's rows via _turn_msg_boundary and
+    # _turn_start_mid, like the file-change flush below. A turn that the
+    # empty-response ladder or the capacity retry continues gets it only on a
+    # reply it recorded: text it showed before its last tool call is a reply the
+    # user read, and the continuation's footer covers only the continuation. With
+    # none recorded the position rule could name a workflow's row.
+    _reply_mids = getattr(slot, "_turn_reply_mids", None)
+    _continued = _retrying_empty or _recovering_infra
+    _stats_attached = (not _continued or bool(_reply_mids)) and _attach_turn_stats(
+        slot,
+        _turn_elapsed_ms,
+        _turn_credits,
+        _turn_cost_usd,
+        turn_boundary=_turn_msg_boundary,
+        model=_turn_model,
+        reasoning_effort=turn._turn_reasoning_effort,
+        model_source=turn.client,
+        ttft_ms=_ttft_visible.ms,
+        first_event_ms=turn._first_event.ms,
+        first_visible_ms=_ttft_visible.visible_ms,
+        turn_start_mid=_turn_start_mid,
+        retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
+        cache_rewrite=turn._turn_cache_rewrite,
+        cache_likely=turn._turn_cache_likely,
+    )
+    turn._turn_footer_attached = True
+    if _prompt_depth == 0 and _stats_attached:
+        slot._carried_ttft_clock = None
     if not _retrying_empty:
-        # Attach per-turn stats (elapsed / credits) to the reply this turn
-        # recorded so the footer can show them (parity with kiro-cli).
-        # Scoped to this turn's rows via _turn_msg_boundary and
-        # _turn_start_mid, like the file-change flush below.
-        _reply_mids = getattr(slot, "_turn_reply_mids", None)
-        _stats_attached = _attach_turn_stats(
-            slot,
-            _turn_elapsed_ms,
-            _turn_credits,
-            _turn_cost_usd,
-            turn_boundary=_turn_msg_boundary,
-            model=_turn_model,
-            ttft_ms=_ttft_visible.ms,
-            first_event_ms=turn._first_event.ms,
-            first_visible_ms=_ttft_visible.visible_ms,
-            turn_start_mid=_turn_start_mid,
-            retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
-            cache_rewrite=turn._turn_cache_rewrite,
-            cache_likely=turn._turn_cache_likely,
-        )
-        turn._turn_footer_attached = True
-        if _prompt_depth == 0 and _stats_attached:
-            slot._carried_ttft_clock = None
         # Attach accumulated file changes to this turn's assistant row before
         # persist. Awaited: the turn-end disk reads, diffs (a whole file of up
         # to two megabytes for a large edited file), redaction and budget run
@@ -645,6 +672,10 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # shutdown check in _run_chat's finally must still see the marker to preserve it.
         if _stop_reason != STOP_REASON_CANCELLED:
             _retire_local_turn_marker(slot, _local_turn_marker_generation)
+            land_turn_end(turn)
+        elif _stop_pressed(turn) and not _gateway_shutdown_requested(state):
+            # A Stop did end it: the mark rides this save, not a later rewrite.
+            land_turn_end(turn)
         # Record consumption in the process guard and durable stamp before
         # this save, so neither a restart nor a later drain replays context
         # the native session already holds. The guard is registered first
@@ -722,6 +753,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
                 _turn_retry_outcomes(slot, "recovered")
         slot._empty_response_retries = 0
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
         slot._prompt_busy_retries = 0
         slot._acp_pipe_death_retries = 0
         slot._stale_recovery_retries = 0

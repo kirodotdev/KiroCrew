@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -527,6 +528,7 @@ class TestSyncKillProviderTree:
         runtime's own ``_child_pids`` snapshot is the only record that still
         names it, so the sweep has to read that too.
         """
+        from kiro_crew import kqueue_child_watcher
         from kiro_crew.acp.client import _capture_child_records
         from kiro_crew.session_pid import _sync_kill_provider
 
@@ -536,6 +538,9 @@ class TestSyncKillProviderTree:
         try:
             # Not a descendant of root at all — exactly the reparented case.
             provider = self._provider(root.pid, child_pids=_capture_child_records([stray.pid]))
+            # An attached watcher that does not track the root leaves its reap here.
+            watcher = SimpleNamespace(_children={stray.pid: object()})
+            monkeypatch.setattr(kqueue_child_watcher, "_attached", watcher)
 
             _sync_kill_provider(provider)
 

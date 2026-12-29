@@ -50,7 +50,6 @@ class _Engine:
         self._next_id = 0
         self._open: int | None = None
         self.prompt_open = asyncio.Event()
-        self.gated: list[bool] = []
         # For each session/cancel received: did the engine hold a prompt then?
         self.cancels: list[bool] = []
         # Die on a cancel that arrives while a prompt is open, as a broken pipe does.
@@ -76,7 +75,6 @@ class _Engine:
         gate = kwargs.get("before_write")
         if callable(gate):
             gate()
-        self.gated.append(callable(gate))
         self._next_id += 1
         self._open = self._next_id
         self._queue.put_nowait(self._chunk("Working on it. "))
@@ -159,7 +157,8 @@ async def test_a_stop_during_the_prompt_build_cancels_the_prompt_the_engine_rece
     monkeypatch, gated
 ):
     t = _Turn(monkeypatch)
-    turn = t.start(prompt_gate=(lambda: None) if gated else None)
+    asked: list[bool] = []
+    turn = t.start(prompt_gate=(lambda: asked.append(True)) if gated else None)
     # The person presses Stop now (the channel stop verbs cancel with no ack wait).
     await t.stop_during_build()
     cancels_while_open = sum(1 for held in t.engine.cancels if held)
@@ -168,7 +167,7 @@ async def test_a_stop_during_the_prompt_build_cancels_the_prompt_the_engine_rece
         t.engine.finish()
     await finished(turn, "the stopped turn")
 
-    assert t.engine.gated == [gated]
+    assert asked == [True] * gated
     assert t.engine.cancels[0] is False, "the Stop's own cancel went out before the prompt"
     assert cancels_while_open == 1, (
         f"the engine got no session/cancel while it held the prompt "

@@ -85,11 +85,26 @@ describe('AppDetailPage — approved flag grants', () => {
     enableApp.mockResolvedValue({ ok: true })
   })
 
+  it('does not say the app can use an approval that may not be in effect', async () => {
+    const said = 'The permissions you approved are saved. They may not all be in effect yet.'
+    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', warnings: [said] })
+    getApp.mockResolvedValue(installedApp({ podsGrant: { approved: false, staged: true } }))
+    renderDetail()
+    await screen.findByTestId('app-icon')
+    getApp.mockResolvedValue(installedApp({}))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    expect(await screen.findByText(said, { exact: false })).toBeTruthy()
+    expect(screen.queryByText(/^Approved: /)).toBeNull()
+  })
+
   it('names a held-back pods grant by its label', async () => {
     const text = await approve({ podsGrant: { approved: false, staged: true } }, () => {
       expect(screen.getByTestId('pods-staged').textContent).toMatch(/^Reading a running pod's API/)
+      expect(screen.getByTestId('pods-staged').textContent).toContain('starting, restarting and deleting a pod for a checkout it names')
     })
-    expect(text).toBe('Approved: Pod reads. The app can use them now.')
+    // Both entries go back: an approval from before the lifecycle entry held only the first.
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ pods: ['pinnedCheckouts', 'detachedLifecycle'] }))
+    expect(text).toBe('Approved: Pod reads, starts, restarts and deletes. The app can use them now.')
   })
 
   it('names a held-back pull requests grant by its label', async () => {
@@ -98,6 +113,22 @@ describe('AppDetailPage — approved flag grants', () => {
     })
     expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ pullRequests: ['read'] }))
     expect(text).toBe('Approved: Pull request reads. The app can use them now.')
+  })
+
+  it('names a held-back hosts grant by its label', async () => {
+    const text = await approve({ hostsGrant: { approved: false, staged: true } }, () => {
+      expect(screen.getByTestId('hosts-staged').textContent).toMatch(/^Launching machines in your AWS account, billed to you, .* about \$0\.13 to \$0\.17 an hour each/)
+    })
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ hosts: ['ownLaunches'] }))
+    expect(text).toBe('Approved: Machine launches. The app can use them now.')
+  })
+
+  it('names a held-back webhook connections grant by its label', async () => {
+    const text = await approve({ webhookConnectionsGrant: { approved: false, staged: true } }, () => {
+      expect(screen.getByTestId('webhook-connections-staged').textContent).toMatch(/^Connecting programs to its own Bots and chats/)
+    })
+    expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ webhookConnections: ['ownTargets'] }))
+    expect(text).toBe('Approved: Webhook connections. The app can use them now.')
   })
 
   it('names every held-back flag grant by its label, never by its manifest key', async () => {
@@ -110,12 +141,14 @@ describe('AppDetailPage — approved flag grants', () => {
       slackGrant: { approved: false, staged: true },
       podsGrant: { approved: false, staged: true },
       pullRequestsGrant: { approved: false, staged: true },
+      hostsGrant: { approved: false, staged: true },
+      webhookConnectionsGrant: { approved: false, staged: true },
     })
-    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads', 'Pull request reads']) {
+    for (const label of ['Whole link addresses', 'Whole addresses of opened links', 'Background approvals', 'Bots of its own', 'Unattended tasks', 'Slack posts', 'Pod reads, starts, restarts and deletes', 'Pull request reads', 'Machine launches', 'Webhook connections']) {
       expect(text).toContain(label)
     }
     const words = text.split(/[\s,.:]+/)
-    for (const key of ['fullUrl', 'workerAutoApprove', 'members', 'unattended', 'slack', 'pods', 'pullRequests']) {
+    for (const key of ['fullUrl', 'workerAutoApprove', 'members', 'unattended', 'slack', 'pods', 'pullRequests', 'hosts', 'webhookConnections']) {
       expect(words).not.toContain(key)
     }
   })

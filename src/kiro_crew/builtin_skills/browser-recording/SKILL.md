@@ -1,6 +1,6 @@
 ---
 name: browser-recording
-description: Record a browser flow as video/GIF evidence for animations, transitions and multi-step interactions a still screenshot cannot prove. Uses the project's Playwright via a bundled runner, then ffmpeg to mp4 + GIF. Use when asked to record a demo or GIF, or when a UI change involves motion.
+description: "Use when asked to record a demo, video or GIF, or a UI change has motion a screenshot cannot prove (animations, transitions, multi-step interactions): mp4/GIF evidence of a browser flow (Playwright)."
 triggers: screen recording, gif, record a video, video capture, demo video, capture the animation
 ---
 

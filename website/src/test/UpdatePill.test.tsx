@@ -105,11 +105,22 @@ describe('UpdatePill', () => {
     expect(pill()).toBeInTheDocument()
   })
 
+  it('reads "Installing update…" while the desktop app installs on its quit', async () => {
+    // It used to fall through to "Update available" for the whole install.
+    await mount({ desktop: true, state: { state: 'installing', version: '9.9.9', stage: 'preparing', reopens: true } })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing')))
+  })
+
   it('shows live percent while the desktop build downloads', async () => {
     await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', percent: 41.6 } })
     // React Query batches cache notifications, so the label lands a tick
     // after setQueryData — poll rather than assert synchronously.
     await waitFor(() => expect(pill()).toHaveTextContent('42'))
+  })
+
+  it('says that the update is prepared once Windows unpacks what it downloaded', async () => {
+    await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', stage: 'preparing' } })
+    await waitFor(() => expect(pill()?.textContent).toBe('Preparing the update.'))
   })
 
   it('marks its label for the desktop top bar to fold it, keeping the pill named', async () => {

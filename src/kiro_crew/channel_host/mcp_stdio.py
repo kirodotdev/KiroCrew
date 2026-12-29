@@ -9,7 +9,8 @@ reserved ``KIROCREW_`` keys dropped from the entry's ``env``. A loader key the
 launcher must not see (``PYTHONPATH`` and the rest of
 ``env.sanitize_spec_env``'s deny list) is set inside the sandbox instead, through
 the ``env`` program in front of the command, which is how the harness passes it to
-the server (on a host without ``env``, on the child's own environment).
+the server (on a host without ``env``, or for a Windows ``.cmd`` or ``.bat`` server,
+which must head its ``cmd.exe`` line, on the child's own environment).
 
 Both MCP handshakes are spoken. The :data:`MODERN_PROTOCOL` era (``server/discover``, each
 request carrying the ``_meta`` envelope) is tried first, because the SEP-3415
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.channel_host.mcp_http import ChannelServerError
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +140,7 @@ def _open_log(path: Path) -> Any:
     """Open *path* for appending without following a link: the gateway runs outside
     the agents' sandbox and an agent can write in the data home, so a link planted at
     the log path must not hand the child a descriptor to another file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(path.parent)
     if path.parent.is_symlink():
         raise ChannelServerError("log folder is a link")
     if os.name == "nt":
@@ -225,8 +227,14 @@ class McpStdioClient:
 
         # Off the loop: finding the command may search the PATH.
         argv, env, own, inner = await asyncio.to_thread(_entry_argv_env, self.entry, self.cwd)
+        from kiro_crew.deploy.engine import aws_spawn_command
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
+        # Off the loop: finding the system cmd.exe can walk PATH. A .cmd or .bat server
+        # must head its cmd.exe line, so no `env` program goes in front of it.
+        batch = isinstance(await asyncio.to_thread(aws_spawn_command, argv), WindowsCommandLine)
         # Off the loop: a PATH search can stall on a slow mount.
-        env_tool = await asyncio.to_thread(shutil.which, "env") if inner else None
+        env_tool = await asyncio.to_thread(shutil.which, "env") if inner and not batch else None
         if inner and env_tool:
             # Set inside the sandbox, after confinement, as the harness sets them.
             argv = [env_tool, *[f"{k}={v}" for k, v in inner.items()], *argv]
@@ -248,8 +256,9 @@ class McpStdioClient:
         # The entry's own declarations, after the wrap: the harness passes them too.
         env = {**env, **own}
         if inner and not env_tool:
-            # shortcut: no `env` program (Windows), so the keys go on the wrapped
-            # child's own environment; revisit if a Windows sandbox wraps a launcher.
+            # shortcut: no `env` program (Windows) or a batch-file server, so the keys go
+            # on the wrapped child's own environment; revisit if a Windows sandbox wraps
+            # a launcher.
             env = {**env, **inner}
         log: Any = None
         if self.stderr_path is not None:
@@ -264,10 +273,9 @@ class McpStdioClient:
         )
 
         try:
-            # A long-lived server, as the gateway's own MCP backends are.
-            self._proc = await create_subprocess_limited(
-                *wrapped,
-                profile=RLIMIT_PROFILE_SESSION_HOST,
+            # Off the loop: finding the system cmd.exe can walk PATH.
+            command = await asyncio.to_thread(aws_spawn_command, wrapped)
+            spawn_kwargs: dict[str, Any] = dict(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE if log is not None else asyncio.subprocess.DEVNULL,
@@ -276,6 +284,18 @@ class McpStdioClient:
                 limit=_LINE_MAX,
                 start_new_session=True,
             )
+            if isinstance(command, WindowsCommandLine):
+                from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                self._proc = await create_subprocess_command_line(
+                    command, program=wrapped[0], **spawn_kwargs
+                )
+            else:
+                # A long-lived server, as the gateway's own MCP backends are.
+                self._proc = await create_subprocess_limited(
+                    *wrapped, profile=RLIMIT_PROFILE_SESSION_HOST, **spawn_kwargs
+                )
         except BaseException:
             if log is not None:
                 log.close()

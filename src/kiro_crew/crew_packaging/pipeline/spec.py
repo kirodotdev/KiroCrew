@@ -8,9 +8,15 @@ tools that survive.
 
 from __future__ import annotations
 
+import getpass
 import json
+import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+from kiro_crew.agent_sdk.mcp_refs import entry_grants
 
 from . import prompt as _prompt
 from . import scan as _scan
@@ -43,7 +49,18 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
 
     ``args`` and ``url`` are LOAD-BEARING: a credential there refuses the export
     rather than being edited out, because a server minus one arg connects and
-    misbehaves. (Ported unchanged from spec.py.)
+    misbehaves. The JSON text of a list of ``args`` puts ``", "`` between a flag and
+    its value, and the detectors need the label next to the value, so
+    ``["--token", "<value>"]`` is not a finding there. So each option (a word that
+    starts with ``-`` and holds no ``=``) is also read with the word after it, the
+    same way ``candidates.mcp_candidates`` reads it for the plan. As
+    ``--flag=value`` in JSON text, which is exactly what the one-element form
+    scans, so a pair answers as that form does: splitting a flag from its value
+    never hides it, and never refuses a pair that form lets through. One case goes
+    further. A value that holds a space is also read as ``--flag 'value'``,
+    shell-quoted, because the detectors end a value at a space unless it is quoted.
+    Only such a pair is joined: a whole joined line would put a finished value next
+    to the following word and read the two as one thing.
     """
     out = dict(server)
     for field_name in ("env", "headers"):
@@ -71,13 +88,115 @@ def _clean_mcp_server(name: str, server: dict, notes: list[str]) -> dict:
         value = out.get(field_name)
         if not value:
             continue
-        if _scan.scan_text(json.dumps(value, ensure_ascii=False), f"mcp/{name}/{field_name}"):
+        views = [json.dumps(value, ensure_ascii=False)]
+        if field_name == "args" and isinstance(value, list):
+            words = [str(element) for element in value]
+            for flag, word in zip(words, words[1:]):
+                if flag.startswith("-") and "=" not in flag:
+                    views.append(json.dumps(f"{flag}={word}", ensure_ascii=False))
+                    if any(char.isspace() for char in word):
+                        views.append(f"{flag} {shlex.quote(word)}")
+        if any(_scan.scan_text(view, f"mcp/{name}/{field_name}") for view in views):
             raise ExportRefused(
                 f"MCP server {name!r} carries a credential in {field_name!r}. That "
                 f"field cannot be stripped without breaking the server, so the export "
                 f"refuses. Move the value into an env var or a vault reference and re-plan."
             )
     return out
+
+
+# What a host path looks like anywhere inside a string value. A POSIX home, ``/root`` or a
+# WSL drive mount counts only where a path starts: after ``file://`` or ``skill://``, glued
+# to a one-letter flag (``-I/home/a``), or where no word, path or URL host runs into it, so
+# ``http://host/home/x``, ``and/or`` and ``./home/x`` are not one. A Windows drive counts
+# with either slash and either case, and a UNC share with backslashes. A system path such
+# as ``/usr/bin/node`` is the same on every machine and names no one, so it is not one.
+#
+# Each branch opens on a literal (``/``, ``:``, two backslashes) and looks BEHIND from
+# there, so the scan skips to those characters and no branch backtracks past its start.
+_HOST_PATH_RE = re.compile(
+    r"/(?:(?<![\w.~%/\\})\]-]/)|(?<=(?i:file):///)|(?<=(?i:skill):///)"
+    r"|(?<=-[A-Za-z]/)(?<![\w.-]-[A-Za-z]/))"
+    r"(?:(?:home|Users)/[^\s/]|root(?![\w-]|\.\w)|mnt/[A-Za-z]/)"
+    r"|:(?<=[A-Za-z]:)(?:(?<!\w.:)|(?<=-[A-Za-z].:)(?<![\w.-]-[A-Za-z].:))[\\/]"
+    r"|\\\\(?<!\\\\\\)[^\s\\/]+\\[^\s\\/]"
+)
+
+# Account names an operating system, an image or a build service creates by itself. They
+# are the same on every such machine, so they name no one, and most are ordinary words:
+# looking for one would note every sentence that says "user". Their paths are still noted.
+_STOCK_ACCOUNT_NAMES = frozenset(
+    "admin administrator agent app build codespace dev docker ec2-user guest nobody node "
+    "root runner runneradmin test ubuntu user vagrant vscode".split()
+)
+
+# A shorter account name is not looked for: one or two letters match ordinary words.
+_ACCOUNT_NAME_MIN_LEN = 3
+
+# The only dict keys a note prints: field names of the agent spec format, which are the
+# same in every spec. Top-level fields, then the fields of an MCP server, of a tool's
+# settings and of a resource entry. Every other key is text the owner wrote (a server
+# name, a tool name, a key of their own), and a note names it by its position instead.
+_KNOWN_SPEC_FIELDS = frozenset(
+    "name description prompt mcpServers tools excludedTools toolAliases allowedTools "
+    "permissions toolsSettings resources hooks includeMcpJson useLegacyMcpJson includePowers "
+    "model keyboardShortcut welcomeMessage managedToolPolicy includeCrewContext "
+    "includeCrossSessionContext slashCommand systemPrompt "
+    "command args cwd url env headers type disabled timeout oauth oauthScopes "
+    "allowedPaths deniedPaths allowedCommands deniedCommands autoAllowReadonly denyByDefault "
+    "source indexType autoUpdate".split()
+)
+
+
+def _host_path_notes(spec: dict) -> list[str]:
+    """Name each field of the bundle's spec whose value keeps a host path or the account name.
+
+    Nothing here changes ``spec``: the bundle ships these values as written. A note never
+    prints text the owner wrote, because build output lands in logs. A field's name is built
+    only from a key in ``_KNOWN_SPEC_FIELDS``, ``<key N>`` for any other key (its place in
+    its dict as the bundle writes it, from 0) and ``[N]`` for a list entry, and what follows
+    it is one of two fixed texts. Only string VALUES are read, never a key. A field gets one
+    note per kind however often it matches. ``mcp.json`` is ``spec["mcpServers"]`` and the
+    inlined persona is ``spec["prompt"]``, so one walk reads both files. The walk keeps its
+    own stack, so a value nested deep or wide cannot fail here.
+    """
+    try:
+        account = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        # No passwd entry (a container), no name in the environment: skip this one check.
+        account = ""
+    account_re = None
+    if len(account) >= _ACCOUNT_NAME_MIN_LEN and account.casefold() not in _STOCK_ACCOUNT_NAMES:
+        # In either case, with no letter or digit on either side. The look-behind comes
+        # first: a name of one repeated letter is then not compared at every position.
+        account_re = re.compile(rf"(?<![^\W_]){re.escape(account)}(?![^\W_])", re.IGNORECASE)
+
+    def _name(field: Any) -> str:
+        # ``field`` is ``(parent field, ".key" or "[index]")``, and None at the top.
+        parts: list[str] = []
+        while field is not None:
+            field, part = field
+            parts.append(part)
+        return "".join(reversed(parts)).removeprefix(".")
+
+    notes: list[str] = []
+    stack: list[tuple[Any, object]] = [(None, spec)]
+    while stack:
+        field, value = stack.pop()
+        children: list[tuple[Any, object]] = []
+        if isinstance(value, str):
+            if _HOST_PATH_RE.search(value):
+                notes.append(f"{_name(field)}: absolute host path kept")
+            if account_re is not None and account_re.search(value):
+                notes.append(f"{_name(field)}: build account name kept")
+        elif isinstance(value, dict):
+            for position, (key, child) in enumerate(value.items()):
+                shown = key if key in _KNOWN_SPEC_FIELDS else f"<key {position}>"
+                children.append(((field, f".{shown}"), child))
+        elif isinstance(value, list):
+            children = [((field, f"[{index}]"), child) for index, child in enumerate(value)]
+        stack.extend(reversed(children))
+    return notes
 
 
 @dataclass
@@ -175,8 +294,33 @@ def build_spec(
             notes.append("removed tool references with no surviving server: " + ", ".join(orphans))
 
     # allowedTools cannot inflate past the surviving tools: a grant for a tool the
-    # bundle does not carry is dropped.
+    # bundle does not carry is dropped. A grant stays when it is a ``tools`` entry, or
+    # when it names one tool and a ``tools`` entry of the documented whole-set shapes
+    # carries it (``*``, a bare ``@server``, and ``@builtin`` for a bare built-in
+    # name) and, for an ``@server/...`` grant, the bundle keeps that server. A grant
+    # that is itself a pattern stays only as an exact ``tools`` entry.
     final_tools = set(spec.get("tools") or [])
+    whole_sets = {e for e in final_tools if e == "*" or (e.startswith("@") and "/" not in e)}
+    # The characters that make an ``allowedTools`` entry a pattern rather than one name.
+    pattern_chars = frozenset("*?[]{}!\\")
+
+    def _carried(grant: str) -> bool:
+        if _is_orphan(grant):
+            return False
+        if grant in final_tools:
+            return True
+        # globset, which kiro-cli matches grants with, also reads braces, ``!`` and a
+        # backslash as pattern syntax.
+        if not grant or not pattern_chars.isdisjoint(grant):
+            return False
+        if grant.startswith("@"):
+            server = grant[1:].split("/", 1)[0]
+            if server not in _BUILTIN_TOOL_GROUPS and server not in mcp:
+                return False
+        elif "@builtin" in final_tools:
+            return True
+        return any(entry_grants(entry, grant) for entry in whole_sets)
+
     # REFUSE a non-string allowedTools element rather than silently dropping it (the same
     # invented-vs-omitted concern as tools above: a dropped grant is a silent capability
     # change in a signed bundle). Shape of the list itself is checked at the top of this
@@ -189,7 +333,7 @@ def build_spec(
                 f"It grants a capability in a signed bundle and cannot be coerced or dropped "
                 f"silently. Fix the spec."
             )
-    granted = sorted(t for t in raw_allowed if t in final_tools)
+    granted = sorted(t for t in raw_allowed if _carried(t))
     if sorted(raw_allowed) != granted:
         notes.append(f"allowedTools narrowed to surviving tools ({len(granted)} kept)")
     spec["allowedTools"] = granted
@@ -198,4 +342,5 @@ def build_spec(
     if _scan.scan_text(rendered, "agent.json"):
         raise ExportRefused("the agent spec contains a credential after cleaning")
 
+    notes.extend(_host_path_notes(spec))
     return SpecResult(spec=spec, mcp=mcp, notes=notes)

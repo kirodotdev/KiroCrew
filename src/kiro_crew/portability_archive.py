@@ -28,6 +28,7 @@ from kiro_crew.history import (
     _safe_key,
     memory_mode_from_header_line,
 )
+from kiro_crew.history_files import damaged_segment_header
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot import COMPONENTS
 
@@ -117,7 +118,13 @@ def _in_rebuildable_dir(rest: tuple[str, ...]) -> bool:
 def _mc_dir() -> Path:
     from kiro_crew.cron_service.store_location import LEGACY_CRONS_FILE, migrate_legacy_store
 
-    home = Path(os.environ.get("KIROCREW_HOME", config_dir()))
+    home = config_dir()
+    raw = os.environ.get("KIROCREW_HOME")
+    # An empty value, and a leading "~" whose expansion is by its spelling alone the folder
+    # the shared resolver returned, are read as that folder. Nothing is tested or resolved
+    # here, so the import's own opens judge the path. Every other value stays as typed.
+    if raw and not (raw.startswith("~") and Path(os.path.expanduser(raw)) == home):
+        home = Path(raw)
     if os.path.lexists(home / LEGACY_CRONS_FILE):
         migrate_legacy_store(home)  # for the reason ``snapshot_components._mc_dir`` gives
     return home
@@ -342,6 +349,17 @@ def _is_rotation_header(first_line: bytes | None) -> bool:
         and header.get("_type") == "archive"
         and header.get("reason") == "rotate"
     )
+
+
+def _is_damaged_segment(first_line: bytes | None) -> bool:
+    """Whether a segment left behind was left because its header does not read."""
+    if first_line is None:
+        return True
+    try:
+        header = json.loads(first_line)
+    except (ValueError, RecursionError):
+        return True
+    return damaged_segment_header(header)
 
 
 # Zip-bomb guards for import archives (CWE-409). A real personal snapshot is far

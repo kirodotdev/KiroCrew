@@ -6,6 +6,7 @@ checks the verdict against what ``git diff`` / ``git status`` answer for the sam
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -65,12 +66,157 @@ def test_a_latin_1_working_tree_encoding_is_read(repo: Path) -> None:
     assert _status(f) == "modified"
 
 
-def test_single_byte_working_tree_codecs_are_only_those_git_agrees_with() -> None:
-    for name, codec in (("iso-8859-1", "latin-1"), ("LATIN1", "latin-1"), ("ASCII", "ascii")):
-        assert sides._text_encoding(name) == codec
-    assert sides._text_encoding("ISO-8859-15") == "iso8859-15"
-    for name in ("CP1252", "WINDOWS-1252", "SHIFT_JIS", "UTF-7"):
-        assert sides._text_encoding(name) is None
+def test_a_shift_jis_working_tree_encoding_is_read_as_git_reads_it(repo: Path) -> None:
+    # git's iconv maps 0x5c and 0x7e apart from Python's codec; the answer is git's own.
+    _commit(repo, ".gitattributes", b"*.txt working-tree-encoding=SHIFT-JIS\n")
+    try:
+        f = _commit(repo, "a.txt", "\u65e5\u672c \\ ~\n".encode("shift_jis"))
+    except subprocess.CalledProcessError:
+        pytest.skip("this git's iconv has no SHIFT-JIS")
+    assert _git(repo, "diff", "HEAD", "--name-only").split() == []
+    assert _status(f) == "clean"
+    f.write_bytes("\u65e5\u672c!\n".encode("shift_jis"))
+    assert _status(f) == "modified"
+
+
+def _stage_bytes(repo: Path, name: str, data: bytes) -> None:
+    """Put *data* in the index for *name* as it is, with no conversion."""
+    (repo / name).write_bytes(data)
+    oid = _git(repo, "hash-object", "-w", "--no-filters", name).strip()
+    _git(repo, "update-index", "--cacheinfo", f"100644,{oid},{name}")
+
+
+def test_a_crlf_the_index_already_holds_is_kept_as_git_keeps_it(repo: Path) -> None:
+    # Under `text=auto` git keeps a CRLF its index entry holds: against an LF HEAD the
+    # CRLF file is a change, and against that index it is not.
+    _commit(repo, ".gitattributes", b"* text=auto\n")
+    f = _commit(repo, "a.txt", b"one\ntwo\n")
+    _stage_bytes(repo, "a.txt", b"one\r\ntwo\r\n")
+    assert _git(repo, "diff", "HEAD", "--name-only").split() == ["a.txt"]
+    assert _status(f) == "modified"
+    assert _status(f, base="index") == "clean"
+
+
+def test_a_spelled_out_text_set_is_no_text_rule(repo: Path) -> None:
+    # `text=set` is the string `set`, which git reads as no rule; `check-attr` prints the
+    # same word for the boolean.
+    _commit(repo, ".gitattributes", b"a.txt text=set\nb.txt text\n")
+    a = _commit(repo, "a.txt", b"one\ntwo\n")
+    b = _commit(repo, "b.txt", b"one\ntwo\n")
+    a.write_bytes(b"one\r\ntwo\r\n")
+    b.write_bytes(b"one\r\ntwo\r\n")
+    assert _git(repo, "diff", "HEAD", "--name-only").split() == ["a.txt"]
+    assert (_status(a), _status(b)) == ("modified", "clean")
+
+
+def test_an_attributes_file_outside_the_repository_declines_the_shortcut(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `core.autocrlf` would fold the CRLF, but the user's own attributes say `-text`: git
+    # shows a change. The probe cannot read that file, so it never answers "clean".
+    f = _commit(repo, "a.txt", b"one\ntwo\n")
+    _git(repo, "config", "core.autocrlf", "true")
+    f.write_bytes(b"one\r\ntwo\r\n")
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "attributes").write_text("a.txt -text\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert _status(f) == "modified"
+    # A `core.attributesFile` named in the repository's own config, in an included file of
+    # the operator's global config, or in a global config, declines it the same way.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "none"))
+    assert _status(f) == "clean"
+    named = tmp_path / "attrs"
+    named.write_text("a.txt text eol=crlf\n", encoding="utf-8")
+    _git(repo, "config", "core.attributesFile", str(named))
+    assert _status(f) == "modified"
+    _git(repo, "config", "--unset", "core.attributesFile")
+    inner = tmp_path / "inner.gitconfig"
+    inner.write_text(f"[core]\n\tattributesFile = {named.as_posix()}\n", encoding="utf-8")
+    config = tmp_path / "global.gitconfig"
+    config.write_text(f"[include]\n\tpath = {inner.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    assert _status(f) == "modified"
+
+
+def test_an_ident_or_filter_attribute_declines_the_shortcut(repo: Path) -> None:
+    # Git collapses `$Id: ... $` while it reads a file in; the probe does not, so a file
+    # under `ident` is never answered "clean" by it.
+    _commit(repo, ".gitattributes", b"*.txt text eol=crlf ident\n")
+    f = _commit(repo, "a.txt", b"$Id: old $\nx\n")
+    f.write_bytes(b"$Id: old $\r\nx\r\n")
+    assert _status(f) == "modified"
+
+
+def test_the_operators_own_global_config_file_is_read(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An exported `GIT_CONFIG_GLOBAL` is the operator's own git config, not `~/.gitconfig`.
+    f = _commit(repo, "a.txt", b"one\ntwo\n")
+    f.write_bytes(b"one\r\ntwo\r\n")
+    config = tmp_path / "global.gitconfig"
+    config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    assert _status(f) == "clean"
+
+
+def _shortcut(path: Path, tmp_path: Path, deadline: float, bound: float) -> tuple[bool, bool]:
+    """``worktree_matches_base`` for *path* against HEAD under *deadline*; *bound* stages it."""
+    env = sides.git_env()
+    where = sides.repo_of(str(path), env=env, deadline=bound)
+    staging = tmp_path / "staging"
+    staging.mkdir(exist_ok=True)
+    base = sides.stage_git(f"HEAD:{where.rel}", where, staging / "old.raw", env=env, deadline=bound)
+    work = staging / "new.raw"
+    work.write_bytes(path.read_bytes())
+    matched = sides.worktree_matches_base(base, work, where, env=env, deadline=deadline)
+    return matched, base.oid != ""
+
+
+def test_the_clean_shortcut_fails_to_no_not_to_a_refusal(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With no time left, or a probe that stalls, the file stays `modified`: the diff goes on.
+    _commit(repo, ".gitattributes", b"*.txt text eol=crlf\n")
+    f = _commit(repo, "a.txt", b"one\ntwo\n")
+    f.write_bytes(b"one\r\ntwo\r\n")
+    later = engine.time.monotonic() + FALLBACK_TIMEOUT_SECS  # flake-ok: a bound, not a barrier
+    assert _shortcut(f, tmp_path, later, later) == (True, True)
+    assert _shortcut(f, tmp_path, -math.inf, later) == (False, True)  # a deadline already passed
+    real = sides.run_git
+
+    def stall(args, **kwargs):
+        if "hash-object" in args:
+            raise sides.DiffRefusal("timeout")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(sides, "run_git", stall)
+    assert _shortcut(f, tmp_path, later, later) == (False, True)
+
+
+def _repo_of(path: Path, deadline: float) -> sides.Repo:
+    return sides.repo_of(str(path), env={"PATH": "x"}, deadline=deadline)
+
+
+def test_a_git_older_than_2_32_is_refused_before_any_repository_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    def fake(args, **kwargs):
+        asked.append(args)
+        if args != ["version"]:
+            raise AssertionError(f"a repository command ran: {args}")
+        return 0, version
+
+    monkeypatch.setattr(sides, "_git_text", fake)
+    for version in ("git version 2.28.0", "git version 2.31.8", "not a version"):
+        with pytest.raises(sides.DiffRefusal) as refused:
+            _repo_of(tmp_path / "a.txt", math.inf)
+        assert (refused.value.reason, refused.value.detail) == ("unsafe_repo_driver", "git_too_old")
+    version = "git version 2.32.0 (Apple Git-1)"
+    with pytest.raises(AssertionError, match="rev-parse"):
+        _repo_of(tmp_path / "a.txt", math.inf)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no `*` in a file name")

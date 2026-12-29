@@ -52,12 +52,19 @@ export const crewWebhooksQueryKey = ['webhooks', 'crew-editor']
 interface WebhookTokenLike {
   agent?: string
   enabled?: boolean
+  /** Epoch seconds; 0 or absent means never. */
+  expires_at?: number | null
+  /** Set on a connection, which reaches that one place and no agent. */
+  target?: { kind: string; id: string } | null
 }
 
 /** The fields of a crew record that decide which tokens can start its turns. */
 export interface CrewBindingLike {
   name: string
   kiro_agent: string
+  /** The Bot's immutable id, which a connection's target holds: a name can be a
+   *  derived one, and a display name can change. */
+  slug: string
   /** Optional: a caller without it never matches a registered hook. */
   memory_store?: string
 }
@@ -87,6 +94,8 @@ export function webhookBoundToCrew(
   crew: CrewBindingLike | undefined,
   contexts: readonly WebhookContextLike[] | undefined,
 ): boolean {
+  // A connection pins no agent: it reaches the one Bot it was made for, by id.
+  if (token.target) return token.target.kind === 'bot' && !!crew && token.target.id === crew.slug
   const agent = token.agent || ''
   if (agent === '') return false
   if (crew?.kiro_agent === agent || crew?.name === agent) return true
@@ -95,11 +104,15 @@ export function webhookBoundToCrew(
   return store !== 'default' && (contexts || []).some(c => c.store_id === store)
 }
 
-/** Whether `token` can actually start a turn right now. Two switches silence a
- *  token the same way — its own admission switch and the store-wide kill
+export function tokenHasExpired(token: Pick<WebhookTokenLike, 'expires_at'>): boolean {
+  return !!token.expires_at && token.expires_at <= Date.now() / 1000
+}
+
+/** Whether `token` can actually start a turn right now. Past its expiry it cannot.
+ *  Two switches silence a token the same way — its own admission switch and the store-wide kill
  *  switch — and every "live" claim (rail count, row dimming, the any-crew
  *  disclosure) must hold both, or the surfaces drift into contradicting each
  *  other about a security-relevant fact. */
 export function webhookCanCallIn(token: WebhookTokenLike, switchOn: boolean): boolean {
-  return switchOn && token.enabled !== false
+  return switchOn && token.enabled !== false && !tokenHasExpired(token)
 }

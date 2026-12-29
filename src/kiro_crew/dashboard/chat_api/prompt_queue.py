@@ -61,14 +61,35 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
             status=409,
         )
     _user_origin = queue_entry_is_user_origin(_entry)
+    # A webhook message the webhook inbox keeps is recorded as dropped there first, so a
+    # restart cannot run it again (``channel_servers.webhook_inbox``; off, a no-op).
+    from sys import modules as _loaded
+
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY as _INBOX_ID
+
+    _inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+    _inbox_id = ((_entry or {}).get("meta") or {}).get(_INBOX_ID)
+    if _inbox is not None and isinstance(_inbox_id, str) and _inbox_id:
+        if not await _inbox.drop_card(slot.key, _inbox_id):
+            return web.json_response(
+                {
+                    "error": "the message could not be cancelled just now; try again",
+                    "code": "queue_cancel_not_saved",
+                },
+                status=503,
+            )
     content = slot.queue_remove_by_id(queue_id)
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
+    from kiro_crew.dashboard.queue_removal import save_removal, unsaved_removal_warning
+
+    _removal = save_removal(state, slot, [_entry] if _entry is not None else [])
     _remove_queued_by_id(slot.messages, queue_id)
     # A requeued steer's row says it runs as its own message; cancelled, it never will.
     from kiro_crew.dashboard import steer_retract
 
     steer_retract.settle_cancelled_requeue(state, slot, _entry)
+    steer_retract.forget_refused_steer(slot, content)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender
@@ -103,7 +124,9 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
         outcome="allowed",
         metadata={"queue_id": queue_id, "slot": name},
     )
-    return web.json_response({"ok": True, "content": _redacted})
+    # Cancelled either way. Not saved yet, only a crash before the save can bring it back.
+    unsaved = await unsaved_removal_warning(state, slot, _removal)
+    return web.json_response({"ok": True, "content": _redacted, **unsaved})
 
 
 async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
@@ -147,7 +170,9 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     if not slot.queue_edit_by_id(
         queue_id,
@@ -155,12 +180,14 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         directive_user_origin=not bool(request.get("app", "")),
         # The replacement words are the editor's: see ``api_chat``.
         directive_owner_origin=is_host_owner_dashboard_request(request),
+        directive_teammate_origin=sender_of(request),
     ):
         return web.json_response({"error": "queue item not found"}, status=404)
     # The stored text is what the edit normalized to (attachment markers are
     # renumbered when the edit dropped one), so the row and the broadcast echo
     # the ENTRY, not the request body.
     entry = next((i for i in slot._queue if i["id"] == queue_id), None)
+    outside_text.note_queue_edit(slot, queue_id, by_app=bool(request.get("app", "")))
     stored = entry.get("content") if entry is not None else None
     if isinstance(stored, str):
         content = stored

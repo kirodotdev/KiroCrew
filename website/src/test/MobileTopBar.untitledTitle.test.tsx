@@ -47,6 +47,7 @@ function props(over: Partial<Props>): Props {
     showActionError: vi.fn(),
     setActionError: vi.fn(),
     currentSlot: { key: KEY, title: 'New Session…' } as ChatSlot,
+    sessionOpening: false,
     sidebarAutoHidden: { current: true },
     openSidebar: vi.fn(),
     effectiveMode: 'normal',
@@ -83,6 +84,16 @@ describe('the phone top bar title of an untitled session', () => {
     const menu = screen.getByTestId('header-menu')
     expect(menu).toHaveTextContent(i18nT('pages.artifactDetailPage.untitled_session'))
     expect(menu).not.toHaveTextContent(KEY)
+  })
+
+  it('holds both menus while a closed session opens under its title', () => {
+    const held = () => [screen.getByTestId('header-menu'), screen.getByTestId('mobile-topbar-more')].map(el => el.closest('[inert]') !== null)
+    const { rerender } = render(<MobileTopBar {...props({ title: 'Closed plan', sessionOpening: true })} />)
+    expect(held()).toEqual([true, true])
+    // The way to the sessions list stays.
+    expect(screen.getByText('toggle').closest('[inert]')).toBeNull()
+    rerender(<MobileTopBar {...props({ title: 'Closed plan' })} />)
+    expect(held()).toEqual([false, false])
   })
 
   it('reads a real title as it is', () => {

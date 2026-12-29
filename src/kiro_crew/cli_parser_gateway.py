@@ -1,7 +1,7 @@
 """Argparse definitions for the ``Start here``, ``Run the gateway`` and ``Set it up`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: doctor, service,
-status, usage, restart, stop, gateway-pid, mcp, logs, token, logout, ledger-sweep, tmp,
+status, usage, restart, stop, gateway-pid, mcp, logs, token, logout, ledger-sweep, slack-posts, tmp,
 update, setup, config, sandbox, kas and manifest. ``kiro_crew.cli.main`` builds the top-level
 parser and
 calls every registrar in the command line's registration order, so a new command of these
@@ -26,8 +26,7 @@ from kiro_crew.cli_arg_types import non_negative_int, positive_int
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 class _ModeDroppedNote(argparse.Action):
@@ -146,6 +145,31 @@ def register_ledger_sweep_parser(sub: _Commands) -> None:
             "(they are listed but kept by default)"
         ),
     )
+
+
+def register_slack_posts_parser(sub: _Commands) -> None:
+    # slack-posts -- reads the local record ``slack.sent_log`` writes; no gateway needed.
+    sp_parser = cli_help.add_command(
+        sub,
+        "slack-posts",
+        description=(
+            "List the Slack posts this install's app made, oldest first: time, channel, "
+            "ts, thread, kind and sender (a cron job, a session or a Bot). Message text "
+            "is not kept."
+        ),
+    )
+    sp_parser.add_argument(
+        "--days",
+        type=positive_int,
+        default=7,
+        metavar="N",
+        help="UTC days to cover, today included (default: 7)",
+    )
+    sp_parser.add_argument("--channel", default="", help="Only posts in this channel id")
+    sp_parser.add_argument(
+        "--sender", default="", help="Only posts whose sender starts with this (e.g. cron:<id>)"
+    )
+    sp_parser.add_argument("--json", action="store_true", help="Print JSON instead of a table")
 
 
 def register_setup_parser(sub: _Commands) -> None:
@@ -456,7 +480,7 @@ Examples:
   kirocrew kas login --provider idc --start-url https://my-org.awsapps.com/start --region us-east-1
   kirocrew kas whoami --format json      # who the vault is signed in as; exit 1 when signed out
   kirocrew kas logout
-  kirocrew kas route                     # kas-bundle | kiro-cli: which program owns the sign-in here
+  kirocrew kas route                     # kas-bundle: Kiro Crew's own engine owns the sign-in here
 
 KAS always runs this engine.
 The engine signs in through Kiro Crew's own login (dashboard → Sign in, or `kas login`).
@@ -486,7 +510,12 @@ def register_logs_parser(sub: _Commands) -> None:
 def register_grants_parser(sub: _Commands) -> None:
     """``kirocrew grants``: answer an app's grant request and manage the grants apps
     hold, from a terminal (``cli_grants``, ``cli_grants_held``)."""
-    from kiro_crew.cli_grants import MEMORY_SETTINGS
+    from kiro_crew.cli_grants import (
+        MEMORY_SETTINGS,
+        REMOTE_DAYS,
+        REMOTE_DAYS_MAX,
+        REMOTE_SCOPES,
+    )
 
     # No flag abbreviations here or on a verb: the deny floor reads these words, and an
     # accepted ``--po`` for ``--port`` is one more spelling it would have to know.
@@ -582,6 +611,42 @@ def register_grants_parser(sub: _Commands) -> None:
     )
     revoke.add_argument("grant_id", help="The grant's id (grt_...)")
     revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    remote = verbs.add_parser(
+        "create-remote",
+        help="Make a credential for your own program on another machine",
+        description=(
+            "Make a credential that your own program on another machine uses through the "
+            "entry port. It shows what the credential may do, asks you to type its name, "
+            f"and prints the secret once. {person}"
+        ),
+        allow_abbrev=False,
+    )
+    remote.add_argument("name", help="A name you will know it by in `kirocrew grants list`")
+    remote.add_argument(
+        "--scope",
+        action="append",
+        choices=REMOTE_SCOPES,
+        required=True,
+        help="Give this scope; repeat it",
+    )
+    renew = verbs.add_parser(
+        "renew-remote",
+        help="Give a credential made with create-remote a new secret and a new end",
+        description=(
+            "Renew a credential made with create-remote, an expired one included. It keeps "
+            "its id, name and scopes; its old secret stops working at once. It shows the "
+            f"credential, asks you to type its name, and prints the new secret once. {person}"
+        ),
+        allow_abbrev=False,
+    )
+    renew.add_argument("grant_id", help="The credential's grant id (grt_...)")
+    for issued in (remote, renew):
+        issued.add_argument(
+            "--days",
+            type=int,
+            default=REMOTE_DAYS,
+            help=f"Days until it ends, 1 to {REMOTE_DAYS_MAX} (default: {REMOTE_DAYS})",
+        )
 
 
 def register_token_parser(sub: _Commands) -> None:
@@ -693,7 +758,7 @@ def register_usage_parser(sub: _Commands) -> None:
     usage_parser = cli_help.add_command(
         sub,
         "usage",
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         epilog="""
 Reads this install's usage store directly; no running gateway is needed.
 
@@ -785,7 +850,7 @@ Examples:
 The dashboard port comes from the port in dashboard.url; the KIROCREW_PORT
 env var overrides it.
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cfg_sub = cfg_parser.add_subparsers(dest="config_action")
     cfg_get = cfg_sub.add_parser("get", help="Get a config value (or all if no key)")
@@ -831,6 +896,16 @@ env var overrides it.
         action="store_true",
         help="Record the stored values as intentional and stop reporting them",
     )
+    cfg_restore = cfg_sub.add_parser(
+        "restore",
+        help="List the kept earlier versions of config.json and put one back",
+    )
+    cfg_restore.add_argument(
+        "id",
+        nargs="?",
+        help="The version to put back (default: list them and ask)",
+    )
+    cfg_restore.add_argument("--all", action="store_true", help="List more than the newest 20")
     cfg_pending = cfg_sub.add_parser(
         "pending",
         help="Apply or discard a settings file changed outside Kiro Crew (no dashboard needed)",

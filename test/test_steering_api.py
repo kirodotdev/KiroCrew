@@ -1196,7 +1196,7 @@ class TestReadEndpoint:
         real.unlink()
         real.symlink_to(secret)
 
-        content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is not None
         assert "aws_secret_access_key" not in content
 
@@ -1207,7 +1207,7 @@ class TestReadEndpoint:
         path = fake_home / ".kiro" / "steering" / "a.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"\xef\xbb\xbf---\ninclusion: manual\n---\n# Doc\n")
-        content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is None
         assert content == "---\ninclusion: manual\n---\n# Doc\n"
 
@@ -1224,7 +1224,7 @@ class TestReadEndpoint:
 
         # steering.py imports the helper at module scope, so patch it there.
         monkeypatch.setattr(mod, "safe_read_file_bytes_nolink", _boom)
-        _content, _display, err = mod._resolve_and_read_blocking("user/a.md", None)
+        _content, _display, err, _digest = mod._resolve_and_read_blocking("user/a.md", None)
         assert err is not None and err.startswith("toolarge:")
 
         async with TestClient(TestServer(_make_app(_state()))) as client:

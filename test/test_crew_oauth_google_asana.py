@@ -178,7 +178,7 @@ async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one(tmp_path,
     store = TokenStore(SecretVault(tmp_path))
     store.replace(slug, Tokens("a1", "r1", time.time() - 10, "", "acct-1", "cid"))
     try:
-        assert await crew_oauth.access_token(slug, store=store) == "a2"
+        assert (await crew_oauth.access_grant(slug, store=store))[0] == "a2"
     finally:
         await server.close()
     assert seen[0][1]["grant_type"] == "refresh_token" and seen[0][1]["refresh_token"] == "r1"
@@ -199,7 +199,7 @@ async def test_a_400_invalid_grant_asks_the_user_to_reconnect(tmp_path, monkeypa
     store.replace(slug, Tokens("a1", "r1", time.time() - 10, ""))
     try:
         with pytest.raises(CrewOAuthError) as err:
-            await crew_oauth.access_token(slug, store=store)
+            await crew_oauth.access_grant(slug, store=store)
     finally:
         await server.close()
     assert err.value.code == "needs_auth"
@@ -225,6 +225,34 @@ async def test_asana_revokes_its_refresh_token_with_the_client(tmp_path, monkeyp
         await server.close()
     assert seen == [("revoke", {"token": "r1", "client_id": "cid", "client_secret": "sec"})]
     assert not store.present("asana")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slug", "issued_by", "sent"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("asana", "old", None),
+        ("asana", "cid", {"token": "r1", "client_id": "cid", "client_secret": "sec"}),
+        # A token-only revoke names no client, so a replaced one never stops it.
+        ("gmail", "old-1.apps", {"token": "r1"}),
+    ],
+)
+async def test_a_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, slug, issued_by, sent
+):
+    seen: list = []
+    server = await _serve(monkeypatch, [slug], seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda s: _client())
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace(slug, Tokens("a1", "r1", None, "", "acct-1", issued_by))
+    try:
+        result = await crew_oauth.disconnect(slug, store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent is not None}
+    assert seen == ([("revoke", sent)] if sent else [])
+    assert not store.present(slug)
 
 
 @pytest.mark.asyncio

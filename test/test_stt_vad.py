@@ -88,6 +88,36 @@ def test_the_utterance_ceiling_always_terminates():
     assert ep.state is vad.VadState.ENDED
 
 
+def _syllables(seconds: float) -> np.ndarray:
+    """A voice: a 4 Hz syllable envelope over the tone, so the floor keeps
+    falling between syllables instead of rising under a steady level."""
+    t = np.arange(int(seconds * vad.SAMPLE_RATE_HZ), dtype=np.float32) / vad.SAMPLE_RATE_HZ
+    return (0.5 + 0.5 * np.sin(2 * np.pi * 4.0 * t)).astype(np.float32) * _tone(seconds)
+
+
+def test_only_the_ceiling_marks_the_utterance_it_ended_as_capped():
+    """The ceiling says the speaker may still be talking; silence says they stopped."""
+    capped = vad.Endpointer(silence_ms=10_000, max_utterance_ms=200)
+    assert capped.push(_tone(1.0)).ended
+    assert capped.capped
+    quiet = vad.Endpointer(silence_ms=400)
+    quiet.push(_quiet_room(0.3))
+    assert not quiet.push(_syllables(0.8)).ended
+    assert not quiet.capped
+    assert quiet.push(_silence(0.6)).ended
+    assert not quiet.capped
+
+
+def test_a_detector_with_no_ceiling_ends_only_on_silence():
+    ep = vad.Endpointer(silence_ms=400, max_utterance_ms=None)
+    ep.push(_quiet_room(0.3))
+    update = ep.push(_syllables(vad.DEFAULT_MAX_UTTERANCE_MS / 1000 + 1.0))
+    assert update.speech
+    assert not update.ended
+    assert ep.push(_silence(0.6)).ended
+    assert not ep.capped
+
+
 def test_silence_reaching_the_ceiling_is_not_speech():
     ep = vad.Endpointer(max_utterance_ms=200)
     assert ep.push(_silence(0.3)).ended

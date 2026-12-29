@@ -859,14 +859,21 @@ class TestTheDriftWalkHonoursTheSnapshotBudget:
     """
 
     @staticmethod
-    def _wide_tree(count: int = 1500):
+    def _wide_tree(count: int = 1500, *, named_from: int = 0):
+        """*count* buttons under one window; those before *named_from* are plain images,
+        which a tree cut to fit the reply leaves out first."""
         from kiro_crew.testing.fake_computer_use import FakeNode
 
         return FakeNode(
             role="AXWindow",
             title="Wide",
             children=tuple(
-                FakeNode(role="AXButton", title=f"b{i}", actions=("AXPress",)) for i in range(count)
+                (
+                    FakeNode(role="AXImage")
+                    if i < named_from
+                    else FakeNode(role="AXButton", title=f"b{i}", actions=("AXPress",))
+                )
+                for i in range(count)
             ),
         )
 
@@ -874,7 +881,7 @@ class TestTheDriftWalkHonoursTheSnapshotBudget:
         self, keystone: Path, fake_backend: FakeComputerUseBackend
     ):
         _enable(keystone)
-        fake_backend.trees[FAKE_FILES_APP.key] = self._wide_tree()
+        fake_backend.trees[FAKE_FILES_APP.key] = self._wide_tree(named_from=1390)
         shown = _dispatch(
             TOOL_GET_STATE, app=FAKE_FILES_APP.name, max_tree_nodes=2001, screenshot=False
         )

@@ -35,13 +35,13 @@ from __future__ import annotations
 import asyncio
 import math
 import secrets
-import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.messaging.approval import TRUST
 from kiro_crew.messaging.renderer import nonce_eq
 from kiro_crew.slack.approval_tokens import (
@@ -64,14 +64,14 @@ _CHOICES_BY_KIND = {"approval": BRIDGED_CHOICES, "question": QUESTION_CHOICES}
 
 
 def bridge_clock() -> float:
-    """Monotonic seconds: the one clock every bridged expiry reads.
+    """Seconds that go on while the host sleeps: the one clock every bridged expiry reads.
 
     The deadline is per surface on main (the Slack race on
     ``DashboardState._APPROVAL_TIMEOUT`` / ``_BACKGROUND_APPROVAL_TIMEOUT_SECS``,
     the reply path on ``messaging.approval.TEXT_APPROVAL_TIMEOUT_S``), so each
     caller passes its own ``ttl_s`` and the expiry tests drive this seam instead.
     """
-    return time.monotonic()
+    return platform_compat.deadline_now()
 
 
 #: The Slack ``action_id`` prefix of a bridged action button; the answer follows

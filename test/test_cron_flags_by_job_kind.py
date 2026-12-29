@@ -433,5 +433,11 @@ def test_a_goal_check_in_runs_in_the_bots_thread_whatever_its_flags_say(
     assert args[1] is slot and slot.key == members_mod.DM_SLOT_KEY_PREFIX + slug
     assert args[2].startswith("[Heartbeat]")
     # A goal check-in is runtime-authored, so its routine finish plays no chime.
-    assert kwargs == {"human_seen": False, "mirror_reply_only": True, "sound_automation": True}
+    # It is the Bot's own check-in, the one turn a self-apply list skips a card in.
+    assert kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": True,
+        "sound_automation": True,
+        "goal_checkin": True,
+    }
     assert gateway.acquired == [] and gateway.builds == []

@@ -204,7 +204,7 @@ def test_a_kept_notice_claimed_while_the_thread_is_busy_follows_its_next_turn_en
 
     async def _drive():
         state = _State(slot)
-        slot._queue.append("a queued message")  # busy: the flush waits
+        slot._queue.append({"id": "q1", "content": "a queued message"})  # busy: the flush waits
         await _offer(state)
         assert dispatched == []
         slot._queue.clear()

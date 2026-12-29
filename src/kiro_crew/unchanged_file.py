@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -34,16 +35,50 @@ def already_holds(path: Path | str, payload: bytes, *, mode: int | None = None) 
     """
     if os.name == "nt":
         return False
+    return _holds(path, payload, lambda info: _same_shape(info, len(payload), mode))
+
+
+def already_written(path: Path | str, text: str | bytes) -> bool:
+    """Whether ``atomic_write(path, text)``, with no option, would leave *path* as it is.
+
+    For a pass that derives many files again and changes few of them. That writer sets
+    the default mode, owner-only inside the data home, and no access list on Windows. So
+    a regular, single-link file of this user with the same bytes and no permission bit
+    beyond that mode is what the write would leave; on Windows, where neither a mode nor
+    a uid says anything, the shape and the bytes decide.
+    """
+    from kiro_crew.atomic_write import _get_default_mode, text_bytes  # noqa: PLC0415  near-leaf
+    from kiro_crew.owner_only_files import (  # noqa: PLC0415  near-leaf import
+        OWNER_ONLY_FILE_MODE,
+        is_owner_only_target,
+    )
+
+    payload = text if isinstance(text, bytes) else text_bytes(text)
+    given = OWNER_ONLY_FILE_MODE if is_owner_only_target(path) else _get_default_mode()
+
+    def unchanged(info: os.stat_result) -> bool:
+        if os.name == "nt":
+            plain = stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+            return plain and info.st_nlink == 1 and info.st_size == len(payload)
+        return _same_shape(info, len(payload), None, beyond=~given)
+
+    return _holds(path, payload, unchanged)
+
+
+def _holds(path: Path | str, payload: bytes, unchanged: Callable[[os.stat_result], bool]) -> bool:
+    """Whether *path* passes *unchanged*, before and after it is opened, and holds *payload*."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         info = os.lstat(path)
-        if not _same_shape(info, len(payload), mode):
+        if not unchanged(info):
             return False
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, flags)
         try:
             opened = os.fstat(fd)
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 return False
-            if not _same_shape(opened, len(payload), mode):
+            if not unchanged(opened):
                 return False
             data = b""
             while len(data) <= len(payload):
@@ -58,8 +93,11 @@ def already_holds(path: Path | str, payload: bytes, *, mode: int | None = None) 
     return data == payload
 
 
-def _same_shape(info: os.stat_result, size: int, mode: int | None) -> bool:
-    """Regular, single-link, *size* bytes, ours, and the permissions the writer would set."""
+def _same_shape(info: os.stat_result, size: int, mode: int | None, *, beyond: int = 0o077) -> bool:
+    """Regular, single-link, *size* bytes, ours, and the permissions the writer would set.
+
+    With no *mode*, none of the bits *beyond* what the writer gives.
+    """
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != size:
         return False
     # The write would leave a file this process owns, so another owner's is replaced.
@@ -72,4 +110,4 @@ def _same_shape(info: os.stat_result, size: int, mode: int | None) -> bool:
     perms = stat.S_IMODE(info.st_mode)
     if mode is not None:
         return perms == mode
-    return perms & 0o077 == 0
+    return perms & beyond == 0

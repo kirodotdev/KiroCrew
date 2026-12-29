@@ -35,6 +35,12 @@
               }
             },
             "command": "pinned-cron",
+            "env": [
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
+              }
+            ],
             "name": "kirocrew-cron"
           },
           {
@@ -45,6 +51,12 @@
               }
             },
             "command": "pinned-core",
+            "env": [
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
+              }
+            ],
             "name": "kirocrew-core"
           }
         ]
@@ -101,6 +113,10 @@
               {
                 "name": "KIROCREW_STUB_SESSION_TOKEN",
                 "value": "pinned-session-token"
+              },
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
               }
             ],
             "name": "kirocrew-cron"
@@ -117,6 +133,10 @@
               {
                 "name": "KIROCREW_STUB_SESSION_TOKEN",
                 "value": "pinned-session-token"
+              },
+              {
+                "name": "KIROCREW_TOOL_REPLY_LIMIT",
+                "value": "29999"
               }
             ],
             "name": "kirocrew-core"

@@ -188,6 +188,11 @@ async def test_a_regenerate_of_an_answer_opened_from_history_expands_no_skill_fr
         assert _save_slot_to_history(turn_state, slot, force=True)
 
     monkeypatch.setattr(crew_api_responses, "_run_chat", _turn_that_saves)
+    # The default engine signs in through Kiro, and the person who regenerates is signed in.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_regenerate.reject_if_kiro_unverified",
+        AsyncMock(return_value=None),
+    )
     client.turn.rows = [("assistant", "The hosts are up.", None)]
     prompt, _kwargs = await _responses_handoff(
         client, {"model": MODEL, "instructions": "Answer briefly.", "input": items}

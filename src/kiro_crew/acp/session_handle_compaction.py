@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
+    add_credits,
     parse_codex_compaction_update,
     parse_metadata,
     parse_native_compaction_update,
@@ -44,6 +45,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_STRUCTURED_REFUSAL,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
     EVENT_COMPACTION_STATUS,
+    METHOD_COMPACTION_STATUS,
     METHOD_KAS_SESSION_COMPACT,
     STOP_REASON_END_TURN,
     AcpEvent,
@@ -267,8 +269,7 @@ async def wait_for_compaction(
                 # restored) so the live turn / next consumer also sees death.
                 poisoned = True
                 raise self._died("Runtime died while waiting for compaction")
-            # Check for compaction status
-            if msg.method == "_kiro.dev/compaction/status":
+            if msg.method == METHOD_COMPACTION_STATUS:
                 params = msg.params or {}
                 status = params.get("status", {})
                 s_type = status.get("type", "") if isinstance(status, dict) else str(status)
@@ -429,9 +430,12 @@ def _track_metadata(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
         self._backfill_context_window(pct_f)
     turn_done = getattr(self, "_turn_done", None)
     if credits and turn_done is not None and turn_done.is_set():
-        self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
+        self._between_turn_credits = add_credits(
+            getattr(self, "_between_turn_credits", 0.0), credits
+        )
     else:
-        self.last_prompt_stats.credits += credits
+        stats = self.last_prompt_stats
+        stats.credits = add_credits(stats.credits, credits)
         # Per-call context readings and the metered call count, shared with the
         # AcpClient tracker so both transports report the same turn. A
         # between-turns frame belongs to no turn's window, like its credits.

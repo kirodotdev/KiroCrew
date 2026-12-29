@@ -3,10 +3,10 @@ title: Conductor worker guidance and repo conductor rules (v0, conductor mode ch
 status: draft
 author: zejiangg
 created: 2026-12-04
-last-audited: 2026-12-06
-audited-at: 4132a6d9d1f
+last-audited: 2026-12-20
+audited-at: a43d0315582
 doc-pr: 47382
-implementation-prs: []
+implementation-prs: [50644]
 tracking-issues: [47375]
 supersedes: []
 superseded-by: []
@@ -15,13 +15,15 @@ revision: 3
 
 # RFC: Conductor worker guidance and repo conductor rules
 
-**Status:** draft. v0 ships behind the default-off
-`conductor_worker_guidance` Feature Preview (Settings > Developer > Feature
-previews); with it off, nothing here is read and Kiro Crew behaves as before.
-It answers
-[#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
+**Status:** draft. v0 shipped in
+[#50644](https://github.com/kirodotdev/KiroCrew/pull/50644) behind the
+`conductor_worker_guidance` Feature Preview. On 2026-12-20 maintainer bolichen97
+ruled that it leaves Feature previews: it is on in every build but LTS, with no
+switch (`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`).
+The LTS edition, which does not offer conductor mode, reads nothing here. It
+answers [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
 requested from a maintainer. Every claim was checked at `origin/main`
-`4132a6d9d1f`. Citations name a file and a symbol.
+`4132a6d9d1f`; the graduation at `a43d0315582`. Citations name a file and a symbol.
 
 - **Amended 2026-12-06 (owner decision):** "worker profiles" become **worker
   guidance**: named text only, no new agent-definition format. The `model`,

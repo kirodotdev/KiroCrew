@@ -339,7 +339,17 @@ def _opts(caps=None, **kw):
     return o
 
 
-def _run(opts, gw, monkeypatch, *, items=None, credits=0.0, cfg=None, poll_secs=1.0):
+def _run(
+    opts,
+    gw,
+    monkeypatch,
+    *,
+    items=None,
+    credits=0.0,
+    cfg=None,
+    poll_secs=1.0,
+    clock=None,
+):
     monkeypatch.setattr(
         h, "ledger_items", lambda client, slot: items() if callable(items) else (items or [])
     )
@@ -349,7 +359,7 @@ def _run(opts, gw, monkeypatch, *, items=None, credits=0.0, cfg=None, poll_secs=
     monkeypatch.setattr(
         h, "transcript_path", lambda slot: __import__("pathlib").Path(f"/x/dashboard_{slot}.jsonl")
     )
-    clock = Clock()
+    clock = clock if clock is not None else Clock()
     return h.run(opts, gw, cfg or _cfg(""), clock=clock, sleep=clock.sleep, poll_secs=poll_secs)
 
 
@@ -1612,11 +1622,23 @@ def _owned_run_calls(gw):
     return [c for c in gw.calls if c[0] == "DELETE" or "stop" in c[1] or "autonudge" in c[1]]
 
 
-def test_detach_parses_and_is_headless_only():
+def test_detach_parses_and_is_headless_only(monkeypatch):
+    monkeypatch.delenv("KIROCREW_HEADLESS_DETACH_START_SECS", raising=False)
     o = h.options_from_args(_parse(["--headless", "-m", "x", "--detach"]))
-    assert o.detach is True
+    assert (o.detach, o.detach_start_secs) == (True, 180.0)
+    monkeypatch.setenv("KIROCREW_HEADLESS_DETACH_START_SECS", "0.5")
+    assert (
+        h.options_from_args(_parse(["--headless", "-m", "x", "--detach"])).detach_start_secs == 0.5
+    )
     assert h.options_from_args(_parse(["--headless", "-m", "x"])).detach is False
     assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--detach"])) == "--detach"
+
+
+@pytest.mark.parametrize("value", ["nope", "0", "-1", "nan", "inf", "1e999"])
+def test_detach_start_deadline_env_refuses_invalid_values(monkeypatch, value):
+    monkeypatch.setenv("KIROCREW_HEADLESS_DETACH_START_SECS", value)
+    with pytest.raises(h.UsageError, match="positive finite number"):
+        h.options_from_args(_parse(["--headless", "-m", "x", "--detach"]))
 
 
 @pytest.mark.parametrize(
@@ -1664,6 +1686,26 @@ def test_detach_waits_through_a_turn_that_has_not_started_yet(monkeypatch):
     gw = DetachGateway([{"row": {}}, {"row": {}}, RUNNING])
     r = _run(_opts(detach=True), gw, monkeypatch)
     assert r.status == "detached" and gw.i == 2 and _owned_run_calls(gw) == []
+
+
+def test_detach_start_wait_begins_after_setup(monkeypatch):
+    clock = Clock()
+
+    class SlowSignIn(DetachGateway):
+        def sign_in(self):
+            clock.sleep(8)
+            super().sign_in()
+
+    gw = SlowSignIn([SPAWNING, RUNNING])
+    r = _run(
+        _opts(detach=True, caps={"detach_start_secs": 10}),
+        gw,
+        monkeypatch,
+        poll_secs=5.0,
+        clock=clock,
+    )
+    assert (r.status, r.started, r.wall_s) == ("detached", True, 18.0)
+    assert gw.i == 1 and _owned_run_calls(gw) == []
 
 
 def test_detach_waits_while_the_turn_is_admission_queued(monkeypatch):
@@ -1714,6 +1756,16 @@ def test_detach_closes_an_admission_queued_chat_at_the_start_deadline(monkeypatc
     gw = DetachGateway([queued])
     r = _run(_opts(detach=True), gw, monkeypatch, poll_secs=30.0)
     assert r.status == "error" and "did not start" in r.error
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_detach_start_deadline_can_be_extended_by_env(monkeypatch):
+    monkeypatch.setenv("KIROCREW_HEADLESS_DETACH_START_SECS", "240")
+    opts = h.options_from_args(_parse(["--headless", "-m", "x", "--detach"]))
+    gw = DetachGateway([SPAWNING])
+    r = _run(opts, gw, monkeypatch, poll_secs=30.0)
+    assert opts.detach_start_secs == 240
+    assert r.wall_s >= 240 and "did not start within 240 s" in r.error
     assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
 
 

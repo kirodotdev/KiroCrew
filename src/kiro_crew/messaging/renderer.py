@@ -1041,6 +1041,11 @@ class Renderer(ABC):
         """Called once before the provider stream begins. Default no-op."""
         return None
 
+    async def on_person_wait(self) -> None:
+        """Called when the agent is done for now and the turn waits for an open approval
+        card: show the reply so far, and stop looking busy. Default no-op."""
+        return None
+
     async def close(self) -> None:
         """Release whatever the renderer opened for this turn. Default no-op.
 

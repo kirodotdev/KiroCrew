@@ -80,9 +80,9 @@ def _read_build_identity() -> tuple[str, str]:
 #: so a record still names the build that wrote it after an update.
 BUILD_IDENTITY = _read_build_identity()
 
-#: Process exit status for "my install is gone, replace me". ``EX_TEMPFAIL``,
-#: the same status the gateway's stale-asset watchdog exits with, so a
-#: restart-on-failure supervisor relaunches it.
+#: Process exit status for "my install is gone, replace me". ``EX_TEMPFAIL``:
+#: an MCP server (``mcp_shared``) exits with it, so the pool records a death
+#: and the next call respawns the server from the current install.
 INSTALL_PRUNED_EXIT_CODE = 75
 
 

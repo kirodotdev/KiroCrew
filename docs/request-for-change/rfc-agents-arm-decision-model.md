@@ -296,7 +296,7 @@ in-process reflection to reach the model cells is answered by this paragraph,
 not by more code.
 
 One residual follows from the same model: an owner token is the owner.
-`/api/token/local` (`dashboard/handlers/core_local_token.py`) mints a plain owner
+`/api/token/local` (`dashboard/local_secret_routes.py`) mints a plain owner
 token with no `app` claim for any caller that
 `member_memory_auth.local_owner_bootstrap_provenance` admits. That includes a
 gateway-spawned app backend and an agent process outside the namespace sandbox

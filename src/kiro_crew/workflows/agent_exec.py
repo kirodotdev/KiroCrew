@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -418,6 +419,7 @@ async def vet_step_spawn(
     # ``slack/gateway.py`` imports ``workflows/service.py`` (which imports this
     # module); that chain is acyclic only while ``slack/__init__`` stays lazy.
     from kiro_crew.subagent import _vet_spawn_governance, validate_cwd
+    from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
     for name in (agent,) if agent else unnamed_step_agents(sessions, can_claim_pool=can_claim_pool):
         denial = _vet_spawn_governance(session_key, name, app=app)
@@ -432,7 +434,7 @@ async def vet_step_spawn(
         from kiro_crew.config.loader import KiroCrewConfig
 
         try:
-            allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+            allowed_roots = allowed_cwd_roots(KiroCrewConfig.load())
         except Exception:
             # Fail closed, as the admission gate does: an unreadable config must
             # not re-enable an override an operator disabled with an empty list.
@@ -698,7 +700,7 @@ def build_agent_fn(
                 agent=opts.get("agent") or default_agent or "",
                 turn_t0=_turn_t0,
             ):
-                text = await stream_and_collect(
+                turn = stream_and_collect(
                     provider,
                     prompt,
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
@@ -710,6 +712,7 @@ def build_agent_fn(
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
                 )
+                text = await under_launch(opts, turn)
             text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
             # Apply canonical output redaction to prevent credential or

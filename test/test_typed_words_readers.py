@@ -156,6 +156,11 @@ READERS: dict[str, Reader] = {
         "the same way as the replayed text, so a credential the person typed is rewritten "
         "before either is read",
     ),
+    "src/kiro_crew/dashboard/desktop_run.py::_person_asked": Reader(
+        {"_message_is_typed": 1},
+        1,
+        _EVERY_USE_GATED,
+    ),
     "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
         {"SOURCE_USER": 1, "_message_is_typed": 2},
         0,
@@ -207,6 +212,12 @@ READERS: dict[str, Reader] = {
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
         {"_message_is_typed": 2}, 0, _PUT_BACK
     ),
+    "src/kiro_crew/dashboard/chat_turn/turn_settle.py::_refusal_echo_texts": Reader(
+        {"user_typed_message": 2},
+        0,
+        "compares the person's message with the final reply only to skip an echo in "
+        "a shadow log; it grants nothing",
+    ),
     "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
         {"_carried_user_segment": 1, "_message_is_typed": 1},
         0,
@@ -227,6 +238,11 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/crew_api_responses.py::_start_nudge": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the retry prompt is composed, not typed",
     ),
     "src/kiro_crew/dashboard/crew_api_schedule_runs.py::_turn": Reader(
         {"_message_is_typed": 1},

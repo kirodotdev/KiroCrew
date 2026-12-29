@@ -248,10 +248,7 @@ class TestTheFinallyProbeHoldsACancel:
         _install_git(monkeypatch, dest, fail="clone")
         _origin(monkeypatch, _STALE_URL)
 
-        async def leave_in_place(_path):
-            return None
-
-        monkeypatch.setattr(registry, "_rmtree_force_settled", leave_in_place)
+        monkeypatch.setattr(registry, "_rmtree_force_waiting", lambda _path: False)
         return dest
 
     @pytest.mark.asyncio

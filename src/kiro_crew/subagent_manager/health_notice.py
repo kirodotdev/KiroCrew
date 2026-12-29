@@ -1,15 +1,23 @@
-"""The health notices a running sub-agent sends its parent.
+"""The health notice a running sub-agent sends its parent.
 
 A sub-agent has no tool-call or wall-clock limit by default, so the parent model is
-the one that decides whether a quiet or long-running child is working or stuck. These
-notices give it the facts to decide with: the liveness reading, how long the run has
-gone, its idle time, tool calls and credits. The parent answers with the tools it already
-has (``spawn_status``, ``spawn_steer``, ``spawn_stop``, ``spawn_continue``).
+the one that decides whether a quiet child is working or stuck. The notice gives it the
+facts to decide with: the liveness reading, how long the run has gone, its idle time,
+tool calls and credits. The parent answers with the tools it already has
+(``spawn_status``, ``spawn_steer``, ``spawn_stop``, ``spawn_continue``).
 
-Two things send one: the reaper flagging a run stalled, and a long run passing a
-milestone (an hour, then each doubling). Each run sends at most
-:data:`NOTICE_MAX_PER_RUN`, at least :data:`NOTICE_MIN_GAP_SECS` apart, so a flapping
-stall or a day-long run wakes its parent a bounded number of times.
+The reaper sends it when it flags a run stalled, no tool call of the run's own is in
+flight, and the liveness reading is not ``working`` (:func:`notice_fact_holds`). Only
+calls stored by ``toolCallId`` count. A native child's own call takes the id-less slot
+because its result never reaches the run loop. The run's dispatch of that child (a KAS
+subtask or a Claude Task call) is stored by id and holds the notice while the child works.
+A matching terminal KAS roster row retires the KAS dispatch.
+
+A run inside its own tool call is waiting on that tool, not idle. The session's tool-stall
+watchdog uses the same liveness oracle to end a hung call, and the run's completion reaches
+the parent. Each run sends at most :data:`NOTICE_MAX_PER_RUN`, at least
+:data:`NOTICE_MIN_GAP_SECS` apart, so a flapping stall wakes its parent a bounded number of
+times.
 
 Delivery is the gateway's: the manager holds the callback the gateway installed
 (``SubagentManager._on_health_notice``, called as ``callback(info, text, reason=...)``)
@@ -43,18 +51,14 @@ logger = logging.getLogger(__name__)
 #: queue under ``SUBAGENT_HEALTH_PROMPT_KIND``, which is how it is classified.
 SUBAGENT_HEALTH_PREFIX = "[Subagent health notice]"
 
-#: Notices one run may send in its life. Bounds what a flapping stall or a very long
-#: run can cost its parent in woken turns.
+#: Notices one run may send in its life. Bounds what a flapping stall can cost its
+#: parent in woken turns.
 NOTICE_MAX_PER_RUN = 12
 
 #: Least time between two notices of one run, on the monotonic clock.
 NOTICE_MIN_GAP_SECS = 600.0
 
-#: The first run-time milestone; each later one is twice the one before.
-MILESTONE_FIRST_SECS = 3600.0
-
 REASON_STALLED = "stalled"
-REASON_LONG_RUNNING = "long_running"
 
 
 def _parked_on_dependency(info: SubagentInfo) -> bool:
@@ -88,17 +92,43 @@ def crew_owns_the_wait(info: SubagentInfo) -> bool:
     )
 
 
+def _read_as_working(info: SubagentInfo) -> bool:
+    """Whether the liveness reading the run's stall was flagged on said ``working``.
+
+    The reaper flags a run stalled on a ``working`` reading once its silence passes the
+    suppression ceiling, which keeps the card's badge honest about a misattributed
+    child. The parent is not woken for it: the reading it would carry says the child is
+    progressing (``info._stall_notice_owed`` holds that reading until the notice is
+    delivered or the stall ends).
+    """
+    # Imported here: the facade imports this module, and the verdict words reach
+    # application code through it, not from the ACP layer.
+    from kiro_crew.subagent import VERDICT_WORKING
+
+    owed = info._stall_notice_owed
+    return owed is not None and owed[0] == VERDICT_WORKING
+
+
 def notice_fact_holds(info: SubagentInfo, reason: str) -> bool:
     """Whether the child is still running and, for a stall notice, still stalled.
 
     A run that is done, has claimed its ending (its result is being written) or is being
     stopped is not running: the reaper's sweep skips the first two the same way. A stall
-    notice also needs the flag still set and no wait of Kiro Crew's own in progress, the
-    reaper's own test before it flags a stall.
+    notice also needs the flag still set, no wait of Kiro Crew's own in progress (the
+    reaper's own test before it flags a stall), no tool call of the run's own still
+    stored by ``toolCallId``, and a liveness reading other than ``working``. A native
+    child's own call in the id-less slot does not count: its result never reaches the
+    run loop. The manager, the gateway and the queue drain all ask this, so a notice
+    that is sent is one that still holds when its turn starts.
     """
     if info.done or info._ending_claimed or _stop_in_progress(info):
         return False
-    return reason != REASON_STALLED or (info.stalled is True and not crew_owns_the_wait(info))
+    return reason != REASON_STALLED or (
+        info.stalled is True
+        and not crew_owns_the_wait(info)
+        and not info._tool_tracker.any_active
+        and not _read_as_working(info)
+    )
 
 
 def active_run_secs(info: SubagentInfo, mono_now: float) -> float:
@@ -137,7 +167,6 @@ def _credits_now(info: SubagentInfo) -> float:
 
 def build_notice(
     info: SubagentInfo,
-    reason: str,
     *,
     idle_secs: float,
     elapsed_secs: float,
@@ -145,20 +174,16 @@ def build_notice(
     verdict_at: float | None = None,
     now: float | None = None,
 ) -> str:
-    """The notice text for *info*, dated *now* (the wall clock when not given).
+    """The stall notice text for *info*, dated *now* (the wall clock when not given).
 
     *verdict* is a word from the liveness oracle, and *verdict_at* is the wall time of
     that reading. The notice carries only the run ID, measured facts and fixed text.
     """
     seen_at = _clock(time.time() if now is None else now)
-    what = (
-        f"has had no output for {format_duration(idle_secs)} and may be stuck"
-        if reason == REASON_STALLED
-        else f"has been running for {format_duration(elapsed_secs)}"
-    )
     lines = [
         SUBAGENT_HEALTH_PREFIX,
-        f"Sub-agent `{info.id}` {what}.",
+        f"Sub-agent `{info.id}` has had no output for {format_duration(idle_secs)} and may "
+        "be stuck.",
         (
             f"Running {format_duration(elapsed_secs)}, idle {format_duration(idle_secs)}, "
             f"{info.tool_count} tool calls, {_credits_now(info):.1f} credits."
@@ -193,8 +218,10 @@ async def notify_parent(
 ) -> bool:
     """Send *info*'s parent a health notice; whether the gateway took it.
 
-    Nothing is sent when no gateway installed a callback, the run has ended, the run
-    has used its :data:`NOTICE_MAX_PER_RUN`, or its last attempt was less than
+    Nothing is sent when no gateway installed a callback, the fact does not hold
+    (:func:`notice_fact_holds`: the run has ended, or its stall is over, is Kiro Crew's own
+    wait, has a tool call stored by id or was read as working), the run has used its
+    :data:`NOTICE_MAX_PER_RUN`, or its last attempt was less than
     :data:`NOTICE_MIN_GAP_SECS` ago. Only a delivered notice counts toward the cap; an
     attempt the gateway declined (a parent that is busy or cannot be reached) is tried
     again after the gap, so a stall that begins inside a gap is still told.
@@ -211,7 +238,6 @@ async def notify_parent(
     try:
         text = build_notice(
             info,
-            reason,
             idle_secs=idle_secs,
             elapsed_secs=elapsed_secs,
             verdict=verdict,
@@ -225,30 +251,4 @@ async def notify_parent(
         info._health_notices += 1
         if reason == REASON_STALLED:
             info._stall_notice_owed = None
-    return delivered
-
-
-async def notify_run_milestone(
-    manager: SubagentManager, info: SubagentInfo, elapsed_secs: float
-) -> bool:
-    """Send a ``long_running`` notice when active *elapsed_secs* passes the next milestone.
-
-    The milestones are one hour, two, four and so on. A run that passes several at once
-    (the reaper was not sweeping) sends one notice for all of them.
-    """
-    before = info._health_milestones_passed
-    if elapsed_secs < MILESTONE_FIRST_SECS * (2**before):
-        return False
-    passed = before
-    while elapsed_secs >= MILESTONE_FIRST_SECS * (2**passed):
-        passed += 1
-    info._health_milestones_passed = passed
-    from kiro_crew.subagent import idle_since_activity
-
-    idle = idle_since_activity(info, time.time(), time.monotonic())
-    delivered = await notify_parent(
-        manager, info, REASON_LONG_RUNNING, idle_secs=idle, elapsed_secs=elapsed_secs
-    )
-    if not delivered:
-        info._health_milestones_passed = before  # owed: tried again after the gap
     return delivered

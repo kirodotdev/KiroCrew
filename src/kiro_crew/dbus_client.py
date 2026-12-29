@@ -36,6 +36,7 @@ budget across its replies, so a batch cannot hold more than that alive at once.
 
 from __future__ import annotations
 
+import errno
 import logging
 import socket
 import string
@@ -84,6 +85,10 @@ _LISTEN_ONLY_KEYS = ("dir", "tmpdir", "runtime")
 #: accessibility bridge, and writing ``org.a11y.Status`` turns accessibility on for
 #: the whole desktop session, which is the operator's switch, not ours.
 _A11Y_STATUS_INTERFACE = "org.a11y.Status"
+#: The connect errors that prove nothing listens at a socket's address: no such file, a
+#: path through something that is no directory, and a socket nobody accepts on. Every
+#: other one (``EACCES`` first of all) leaves open that a bus is there.
+_NO_LISTENER_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ECONNREFUSED})
 _SASL_WORDS = ("REJECTED", "ERROR", "DATA", "OK", "AGREE_UNIX_FD")
 
 
@@ -104,9 +109,16 @@ class DBusAddressError(DBusError):
 
 
 class DBusConnectError(DBusError):
-    """Nothing is listening at any candidate of the address."""
+    """No candidate of the address could be connected to."""
 
     default_name = "local.ConnectError"
+
+
+class DBusNoListener(DBusConnectError):
+    """Each candidate is proven absent (:data:`_NO_LISTENER_ERRNOS`; ``ECONNREFUSED`` only on
+    Linux). One that failed any other way, such as with ``EACCES``, makes it a plain
+    :class:`DBusConnectError`.
+    """
 
 
 class DBusPeerRefused(DBusConnectError):
@@ -126,6 +138,24 @@ class DBusAuthError(DBusError):
     """The bus refused authentication, answered with a malformed line, or there is no uid."""
 
     default_name = "local.AuthError"
+
+
+class _Rejected(DBusAuthError):
+    """The bus answered ``REJECTED``: it does not take us for who we say we are."""
+
+
+class DBusForeignBus(DBusAuthError):
+    """The bus is not this user's and did not let us in: another user owns the socket, or
+    a bus of root's (the system bus) rejected who we are. It says nothing about this
+    user's desktop; a bus of this user's own that refuses is a :class:`DBusAuthError`.
+
+    ``owner`` is the uid the kernel gave for the socket's other end. In a user namespace
+    one that is not mapped there reads as the overflow uid, whoever it is.
+    """
+
+    def __init__(self, message: str, *, owner: int) -> None:
+        super().__init__(message)
+        self.owner = owner
 
 
 class DBusTimeout(DBusError):
@@ -303,6 +333,9 @@ def connect(
     to the next candidate, as one that does not connect; when no later candidate
     connects, this raises :class:`DBusPeerRefused` with that reason.
 
+    When no candidate connects it raises :class:`DBusNoListener` if every one is proven
+    absent, else a plain :class:`DBusConnectError`, whichever came first.
+
     On Linux and macOS a unix-domain connect does not wait for the listener: one
     whose accept queue is full answers at once. Linux says ``EAGAIN``, which marks
     that bus busy (as would a connect that waited and ran out of time), and when no
@@ -316,9 +349,11 @@ def connect(
     if family is None:
         raise DBusConnectError("this platform has no unix-domain sockets, so no D-Bus bus")
     busy = False
+    absent = True
     refused = ""
     for kind, value in candidates:
         if kind == "abstract" and not platform_compat.IS_LINUX:
+            absent = False
             continue
         bound = min(deadline, clock() + call_timeout)
         left = bound - clock()
@@ -332,32 +367,47 @@ def connect(
             sock.close()
             busy = True
             continue
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             sock.close()
+            code = getattr(exc, "errno", None)
+            # Elsewhere a listener whose accept queue is full refuses in the same words.
+            told = code != errno.ECONNREFUSED or platform_compat.IS_LINUX
+            absent = absent and told and code in _NO_LISTENER_ERRNOS
             continue
         peer = platform_compat.unix_socket_peer_uid(sock)
         if uid is not None and peer is not None and peer not in (uid, 0):
             sock.close()
-            raise DBusAuthError("the D-Bus socket belongs to another user, so it was not used")
+            raise DBusForeignBus(
+                "the D-Bus socket belongs to another user, so it was not used", owner=peer
+            )
         reason = refusal(sock) if refusal is not None else ""
         if reason:
             sock.close()
             refused = reason
             continue
-        return DBusConnection.handshake(
-            sock,
-            uid=uid,
-            deadline=deadline,
-            clock=clock,
-            call_timeout=call_timeout,
-            max_message_bytes=max_message_bytes,
-            max_elements=max_elements,
-        )
+        try:
+            conn = DBusConnection.handshake(
+                sock,
+                uid=uid,
+                deadline=deadline,
+                clock=clock,
+                call_timeout=call_timeout,
+                max_message_bytes=max_message_bytes,
+                max_elements=max_elements,
+            )
+            conn.owner = peer
+            return conn
+        except _Rejected as exc:
+            if uid is None or peer is None or peer == uid:
+                raise
+            raise DBusForeignBus(str(exc), owner=peer) from exc
     if refused:
         raise DBusPeerRefused("the D-Bus bus that answered was not used", reason=refused)
     if busy:
         raise DBusTimeout("the D-Bus bus was too busy to accept the connection")
-    raise DBusConnectError("nothing is listening at the D-Bus address")
+    if absent:
+        raise DBusNoListener("nothing is listening at the D-Bus address")
+    raise DBusConnectError("the D-Bus address could not be connected to")
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +465,8 @@ class DBusConnection:
         self._serial = 0
         self._unique_name = unique_name
         self._closed = False
+        #: The uid behind the socket, as :func:`connect` read it; ``None`` when unknown.
+        self.owner: int | None = None
         self._max_message_bytes = max_message_bytes
         self._max_elements = max_elements
         self._max_batch_elements = max_batch_elements
@@ -769,5 +821,6 @@ class DBusConnection:
         if not line.startswith(b"OK "):
             word = line.split(b" ", 1)[0].decode("ascii", "replace")
             shown = word if word in _SASL_WORDS else "an unexpected line"
-            raise DBusAuthError(f"the bus refused SASL EXTERNAL authentication ({shown})")
+            kind = _Rejected if word == "REJECTED" else DBusAuthError
+            raise kind(f"the bus refused SASL EXTERNAL authentication ({shown})")
         self._send_all(b"BEGIN\r\n", bound)

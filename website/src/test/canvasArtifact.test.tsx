@@ -823,16 +823,15 @@ describe('New canvas on the Artifacts page', () => {
     createArtifact.mockReset()
   })
 
-  it('an import whose text the store would redact is refused and removed, never left to corrupt itself', async () => {
-    // The store hands back different text than it was sent: what a redaction looks like.
-    createArtifact.mockResolvedValueOnce({ slug: 'notes', name: 'notes', content: 'value=[REDACTED]' })
-    deleteArtifact.mockResolvedValueOnce({})
+  it('an import whose text a read would redact is refused by the gateway, and nothing is opened or removed', async () => {
+    createArtifact.mockRejectedValueOnce(new ApiError(400, 'refused', JSON.stringify({ code: 'content_redacted' })))
     const { result, navigate } = hook({ view: 'grid', filtersActive: false, scopeFolderId: '' })
     await act(async () => {
       result.current.addArtifactMut.mutate({ name: 'notes', content: 'value=plain', kind: 'text', folder: '' })
       await vi.runAllTimersAsync()
     })
-    expect(deleteArtifact).toHaveBeenCalledWith('notes')
+    expect(createArtifact).toHaveBeenCalledWith(expect.objectContaining({ refuse_redacted: true }))
+    expect(deleteArtifact).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
     expect(result.current.addError).toBeTruthy()
   })

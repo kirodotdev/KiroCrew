@@ -202,6 +202,7 @@ def _client_with_array(monkeypatch, tmp_path, backend: str) -> AcpClient:
         derived_spec_snapshot=None,
         restricted_servers=frozenset(),
         disabled_servers=frozenset(),
+        hidden_tools=frozenset(),
     )
     mirror = SimpleNamespace(session_projection=lambda *a, **k: projection)
     monkeypatch.setattr(client_mod, "mirror_for", lambda _backend: mirror)
@@ -316,7 +317,7 @@ def _replay(path: str, backend: str, tmp_path, args):
 
 
 def _goose_event(args, tmp_path):
-    """goose 1.62.0 in approve mode: identity on ``_meta.goose.toolCall``, and both
+    """goose 1.63.0 in approve mode: identity on ``_meta.goose.toolCall``, and both
     frames' ``rawInput`` is the ``arguments`` its MCP server received."""
     return _replay("goose/crew-oauth-bridge-args-live.jsonl", ACP_BACKEND_GOOSE, tmp_path, args)
 

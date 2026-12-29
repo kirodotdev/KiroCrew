@@ -16,7 +16,7 @@ file there holds only a pointer: read that file before you answer about it.
 |---------|-------------|
 | `kirocrew setup` | Interactive wizard — install agent config (messaging channels connect later) |
 | `kirocrew setup --slack` | Also run the guided Slack credential setup (opt-in; ignored with `--agent-only`) |
-| `kirocrew setup --agent-only` | Only install kiro-cli agent config, skip the other wizard steps |
+| `kirocrew setup --agent-only` | Only install the agent config, skip the other wizard steps |
 | `kirocrew setup --clean` | Fresh install — don't merge from existing config |
 | `kirocrew doctor` | Verify Kiro Crew setup (checks all dependencies) |
 | `kirocrew doctor --bundle` | Collect logs + crash reports into a redacted diagnostics zip |
@@ -38,7 +38,7 @@ which would over-grant.
 
 ## Kiro Crew's Own Engine (KAS)
 
-Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle and holds its own Kiro identity in the vault.
+`kas` installs Kiro Crew's own engine bundle and holds its own Kiro identity in the vault.
 
 | Command | Description |
 |---------|-------------|
@@ -48,7 +48,7 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`) |
 | `kirocrew kas whoami` | Show the vault's Kiro identity (machine mode: token file check) (`--format text\|json`) |
 | `kirocrew kas logout` | Remove every Kiro identity from the vault |
-| `kirocrew kas route` | Print which program owns the Kiro sign-in here: `kas-bundle` or `kiro-cli` |
+| `kirocrew kas route` | Print which program owns the Kiro sign-in here (`kas-bundle`: Kiro Crew's own engine) |
 
 ## Gateway (Server)
 
@@ -204,7 +204,7 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew learn list` | List all saved lessons |
 | `kirocrew learn add "rule text"` | Save a lesson (category: knowledge) |
 | `kirocrew learn add "rule text" --category tool` | Save with category (tool/preference/knowledge) |
-| `kirocrew learn add "rule text" --negative "avoid X"` | Save with negative example |
+| `kirocrew learn add "rule text" --negative "X"` | Save with the thing to avoid |
 | `kirocrew learn add "rule text" --applies on_topic` | Save as a past finding loaded only when relevant (`always`: a standing rule for every session) |
 | `kirocrew learn remove "query"` | Remove lessons matching substring (add `--repo-scope FRAG` to remove only that scope, `--repo-scope=` for global only) |
 | `kirocrew memory list` | Show semantic memory entries |
@@ -287,12 +287,13 @@ Read `references/apps-and-artifacts.md` for the `kirocrew app` commands.
 |---------|-------------|
 | `kirocrew config get` | Show all config |
 | `kirocrew config get agent.provider` | Get specific value (dot-separated key) |
-| `kirocrew config set dashboard.url http://localhost:5476` | Set a config value (port is the KIROCREW_PORT env var, not a config key) |
-| `kirocrew config set --file config.json` | Load full config from JSON file |
-| `kirocrew config pending list` | Show each settings file changed outside Kiro Crew and held for review, and what changed (the default of `kirocrew config pending`; needs no dashboard) |
-| `kirocrew config pending apply FILE SIGNATURE` | Keep the outside change (`FILE` is the file name, e.g. `config.json`; `SIGNATURE` the version `kirocrew config pending` printed) |
+| `kirocrew config set dashboard.url http://localhost:5476` | Set a config value (the port is the KIROCREW_PORT env var) |
+| `kirocrew config set --file config.json` | Load full config from JSON file (refused if it drops every Bot) |
+| `kirocrew config pending list` | Show each settings file changed outside Kiro Crew and held for review, and what changed (the default) |
+| `kirocrew config pending apply FILE SIGNATURE` | Keep the outside change (`FILE`: e.g. `config.json`; `SIGNATURE`: as `kirocrew config pending` printed it) |
 | `kirocrew config pending discard FILE SIGNATURE` | Put the saved version back |
 | `kirocrew config edit` | Open config in $EDITOR |
+| `kirocrew config restore [ID]` | List earlier config.json versions, put one back |
 | `kirocrew config defaults [KEYS…]` | Review stored values that still hold a superseded default |
 | `kirocrew config defaults [KEYS…] --adopt` | Remove those stored keys so the current defaults apply |
 | `kirocrew config defaults [KEYS…] --keep` | Record the stored values as intentional and stop reporting them |

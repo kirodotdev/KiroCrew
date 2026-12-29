@@ -28,7 +28,7 @@ def _provider(active: bool):
 
 
 class TestCountInFlightWork:
-    """Cover GatewayOrchestrator._count_in_flight_work (stale-asset drain)."""
+    """Cover GatewayOrchestrator._count_in_flight_work (the work a restart would interrupt)."""
 
     def test_zero_when_idle(self):
         orch = _make_orchestrator()

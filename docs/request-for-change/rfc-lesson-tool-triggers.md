@@ -143,15 +143,25 @@ An optional `trigger` object on the lesson value:
 
 - `tool`: a canonical tool identity (`shell`, `fs_write`, `web_fetch`) or an MCP
   form `@server/tool`. Matched against the trusted names from
-  `pre_tool_match_names` only, never the model-written title.
+  `pre_tool_match_names` only, never the model-written title. Another shell
+  name (`bash`, `execute_bash`, ...) meets every shell call, as `shell` does.
+  On a shell call, `prefix` reads the `command` argument as `shell` reads a
+  command, whatever name the trigger gives the tool.
 - For `shell`: `command` plus `match` in `contains` | `prefix`. `prefix`
   matches the argv start of any command in the line: the command is split at
   newlines and at `&&` `||` `|` `;` `&` `|&` (quoted text is not split), and the
-  pattern is read the same way, so `~` and `$HOME` expand on both sides. There is
+  pattern is read the same way, so `~` and `$HOME` expand on both sides. A
+  pattern of several commands meets as many consecutive commands of the line,
+  each by its argv start; which separator joins them is not compared. There is
   no `regex` kind: Python's `re` holds the GIL while it backtracks, so an
   agent-written pattern could stall the gateway.
 - For other tools: optional `arg` (a top-level argument key) and `value` with the
-  same `match` kinds, applied to the string form of that argument.
+  same `match` kinds, applied to the string form of that argument. On an
+  argument other than a shell call's `command`, `prefix` also meets text that
+  starts with `value`, so `src/generated/` meets the path
+  `src/generated/models.py`. A `value` of several commands meets such an
+  argument only that way, since `;` and `&` can be part of a path:
+  `reports/Q1; draft/notes.md` does not meet `reports/Q1 & draft/notes.md`.
 - There is no `action` key: every trigger warns.
 - Validation at every writer (`learn_add`, `learn_update`, the Lessons table, CLI
   `kirocrew learn`): unknown keys refused.
