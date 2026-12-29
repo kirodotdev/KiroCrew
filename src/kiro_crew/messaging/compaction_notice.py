@@ -1,4 +1,4 @@
-"""Keep a KiroCrew compaction notice, which can hold a summary, off a channel.
+"""Keep a Kiro Crew compaction notice, which can hold a summary, off a channel.
 
 :class:`~kiro_crew.messaging.driver.TurnDriver` passes a turn's text through
 :class:`_CompactionNoticeFilter`; a replay of saved text asks
@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-# These are KiroCrew-generated status prefixes, not model-authored prose. A
+# These are Kiro Crew-generated status prefixes, not model-authored prose. A
 # legacy dashboard transcript can contain the completed summary as an assistant
 # message; after a cold resume that provenance is lost and kiro-cli can echo it
 # back as an ordinary text chunk. The channel boundary is the last layer that
