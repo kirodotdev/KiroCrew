@@ -21,6 +21,7 @@ from kiro_crew.autonudge import (
     NudgeAdmissionRefused,
     binding_key_for,
 )
+from kiro_crew.autonudge import enabled as _autonudge_enabled
 from kiro_crew.autonudge import get_instance as _autonudge_get
 from kiro_crew.autonudge import (
     is_channel_key,
@@ -735,6 +736,17 @@ async def api_monitor_contract(request: web.Request) -> web.Response:
     return web.json_response(monitor_frontend_contract())
 
 
+def _starting(svc: object) -> dict[str, bool]:
+    """``{"starting": True}`` while the service is on but has not loaded its store.
+
+    The gateway answers before ``AutoNudgeService.start`` publishes the service, and
+    an install with the service turned off has no service either. Only this field
+    tells the two apart, so a reader does not take "not loaded yet" for "nothing is
+    armed". Additive: the off answer and ``enabled`` stay as they were.
+    """
+    return {"starting": True} if svc is None and _autonudge_enabled() else {}
+
+
 async def api_autonudge_list(request: web.Request) -> web.Response:
     """GET /api/autonudge — list every loop, structured monitors included.
 
@@ -747,7 +759,7 @@ async def api_autonudge_list(request: web.Request) -> web.Response:
     """
     svc = _autonudge_get()
     if svc is None:
-        return web.json_response({"enabled": False, "loops": []})
+        return web.json_response({"enabled": False, "loops": [], **_starting(svc)})
     loops = [_serialize_for_legacy_reader(lp) for lp in svc.list_all()]
     return web.json_response({"enabled": True, "loops": loops})
 
@@ -763,7 +775,7 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
     svc = _autonudge_get()
     slot_key = request.match_info["slot_key"]
     if svc is None:
-        return web.json_response({"enabled": False, "loop": None})
+        return web.json_response({"enabled": False, "loop": None, **_starting(svc)})
     loop = svc.get_by_slot(slot_key)
     return web.json_response(
         {
@@ -864,7 +876,7 @@ async def api_monitors_list(request: web.Request) -> web.Response:
         if svc is None
         else [_serialize_monitor(lp) for lp in svc.list_all() if is_structured_monitor_loop(lp)]
     )
-    return web.json_response({"enabled": svc is not None, "monitors": monitors})
+    return web.json_response({"enabled": svc is not None, "monitors": monitors, **_starting(svc)})
 
 
 async def api_monitor_slot_get(request: web.Request) -> web.Response:
@@ -888,6 +900,7 @@ async def api_monitor_slot_get(request: web.Request) -> web.Response:
             # the absolute maximum any install may configure; a form validated
             # against the contract alone can only fail as a post-submit 400.
             "max_runtime_ceiling_secs": runtime_ceiling_secs(),
+            **_starting(svc),
         }
     )
 
@@ -1476,7 +1489,7 @@ async def api_autonudge_delete(request: web.Request) -> web.Response:
             return _monitor_error(
                 # The popover renders this verbatim, and every string it shows
                 # calls the thing a goal.
-                "this goal's state changed, so close and reopen this dialog",
+                "This goal changed after the dialog opened. Close it and open it again.",
                 "monitor_intent_mismatch",
                 status=409,
             )
@@ -1724,7 +1737,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "session_busy")
         return web.json_response(
             {
-                "error": "nudge not sent: the agent is still working, so try again when it finishes",
+                "error": "The agent is still working. Try again when it finishes.",
                 "code": "session_busy",
             },
             status=409,
@@ -1734,8 +1747,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         # timer was re-armed, so the loop is exactly as the operator left it.
         return web.json_response(
             {
-                "error": "audit log unavailable: the nudge was NOT sent, "
-                "so fix the audit store and press again",
+                "error": ("The audit log is unavailable. Fix the audit store, then try again."),
                 "code": "audit_unavailable",
             },
             status=503,
@@ -1764,8 +1776,7 @@ async def api_autonudge_fire(request: web.Request) -> web.Response:
         await _audit("denied", existing.slot_key, "approval_hold_release_failed")
         return web.json_response(
             {
-                "error": "nudge not sent: the loop is paused for approval and could "
-                "not be resumed, so press again",
+                "error": ("The loop is paused for approval and could not be resumed. Try again."),
                 "code": "approval_hold_release_failed",
             },
             status=503,

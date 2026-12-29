@@ -758,8 +758,8 @@ A refused press shows one plain sentence, chosen by `stopRefusalCopy` in
 | Reason | Read from | Message (`components.chatPane.*`) | Detail line |
 |---|---|---|---|
 | proxy sign-in | `edgeChallenge` | the proxy's own remedy text (`r.error`) | none |
-| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out, so nothing was stopped. Sign in again, then press Stop." | none |
-| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found, so nothing was stopped. Reload the page." | none |
+| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out. Sign in again, then press Stop." | none |
+| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found. Reload the page." | none |
 | server error | HTTP 5xx | `stop_failed_server`: "The server hit a problem and couldn't stop this turn. Press Stop again." | backend text |
 | other | anything else | `stop_failed`: "Couldn't stop this turn. Press Stop again." | backend text |
 
@@ -1629,9 +1629,9 @@ the innermost one.
 new chat mounts the spec's `<app>:<server>` entries when it starts; on a harness that
 does not watch the spec file, a chat already open keeps the set it started with. So
 these routes end with the step an MCP page write ends with,
-`dashboard/handlers/template_server_request.py::_reach_sessions`: where every live
-session applies an MCP change itself (`_mcp_hot_reload_active`), it marks the ones
-that apply it at their next turn and resets nothing; otherwise it resets every
+`dashboard/handlers/template_server_request.py::_reach_sessions`: it marks the
+sessions that apply an MCP change at their next turn (`_mcp_hot_reload_active`), and
+where every live session applies one itself it resets nothing; otherwise it resets every
 session and drains the warm pool, so the next message starts from the new spec. A
 route takes the step after its lifecycle lock, and only when the app declares
 `mcpServers` and was enabled or is being enabled, or an update registered one: a
@@ -4468,7 +4468,12 @@ id of the form the gateway issues (eight lowercase hex digits), the install dial
 app's page, the enable dialog and `kirocrew app enable` add two lines
 (`session_approval_channels`, `session_approval_channels_lasting`): what the
 grant lets the app answer there, the three trust answers included, and how long
-that trust lasts. The path test is `callsChannelApprove` (website) and
+that trust lasts. On the app's page the box that holds the paths the owner has
+not approved yet (an update's added paths, or every declared path when approvals
+are stored and their `api` list is empty or missing) shows the same two lines
+when `permissions.sessionApproval` is JSON `true` and a held entry admits the
+route: approving them there opens no consent dialog, so that box is where the
+owner reads them. The path test is `callsChannelApprove` (website) and
 `_calls_channel_approve` (CLI), one rule: pytest holds its rows and sweeps to
 `_api_pattern_matches` by run over ids of that form, takes real ids from
 `ChannelManager.create` and `Channel.add_agent`, and holds the website's id
@@ -8217,12 +8222,75 @@ fence. The offer card and the pill name the app by its display name
 (`useGuideTitleVars`). A control the app draws inside its own frame
 (`ui.frameSources`) is not reached, and reads as a missing target.
 
+**The page's own guide, and the app's own drawing (seam level 128).** `AppHost` puts
+`AppGuideHost` around that root: one store per mounted routed page
+(`guide/appGuideStore.ts`), given to the page by context and found by app name from
+`GuideLayer`. `AppGuide` puts the page's steps in it and `PageGuide` draws them with
+`GuideLayer`'s own arrow, panel and tracker; no request is sent and the gateway knows
+nothing of them. `useGuideUi` puts the app's `highlight` and `showStep` in it. For a page
+step or an agent's `app.show` whose control is on screen, the guide lends two elements and
+`AppGuideHost` portals the app's components into them, each in its own error boundary. It
+is a sibling of the app's page, so a press there never reaches the page's React handlers
+and a throw never reaches `AppErrorBoundary`; a part that threw is drawn by the dashboard
+until the document reloads.
+
+- The host keeps the strip ("From &lt;app&gt;", Close, and an error after a failed Next)
+  outside the app's element and stacked above it. The caution line and an agent's note
+  are ours too: they sit right under the strip, above the app's element and outside it,
+  and are drawn not at all for a step that has neither. Both elements carry
+  `data-guide-untrusted` and `contain: layout paint`; the highlight layer is the box of
+  `#main-content` and is `inert`.
+- A page's guide panel, and an `app.show` card the app draws, never leave the box of
+  `#main-content` on any side, waiting or anchored (`panelRoom`, used by
+  `popoverPlacement`'s `within` and `GuidePanel`'s `area`): the panel narrows to fit it,
+  is never taller than it, and over a control that
+  fills the box it covers part of the control instead. The chip shown while the control
+  is missing sits above the box's bottom edge (a terminal docked under the page). The box
+  is measured again whenever `#main-content` changes size while a step is up. In a card
+  cut short, the dashboard's own card scrolls only the step's text, keeping Close at the
+  top and Next at the bottom; in a card the app draws, our strip with Close stays at the
+  top, and the caution, the note and the app's part scroll under it together, so a long
+  note never leaves the app's part without room. Either scroller fades at the bottom
+  (`MORE_BELOW_MASK`) while text is hidden below, and is a Tab stop while it hides any.
+- These guides (a page's, and an `app.show` part the app draws) are drawn at the page's
+  own level (`guide/pageAreaLayer.tsx`): one `data-guide-layer` element, the last child of
+  `#main-content`, at `z-[45]`, under every cover the dashboard puts over the page (the
+  phone nav scrim at `z-[46]`, the full-screen terminal at `z-[51]` over an isolated
+  `<main>`, dialogs and the command palette in roots outside the shell). So a cover hides
+  them with no list of surfaces. While something covers the card (`elementFromPoint` at
+  its centre is not in it), a page's guide passes Escape on and does not take focus. The
+  dashboard's own guides stay in the overlay root.
+- `next()` and `close()` make the reports the dashboard's own buttons make. The app's page
+  can already press those buttons, so this grants nothing. Each showing of a step has its
+  own pair; one kept from an earlier showing, or from a guide that closed, does nothing.
+  A showing ends when the app stops drawing the step, or when the step's guide, number,
+  total, control or words change: another `AppGuide`, steps swapped for another tour, or
+  another agent guide (by its id) on the same control is a new showing. A re-render
+  with the same words keeps the pair, and the app's components are not drawn again.
+- When the app's card and ours swap in a page's guide, a keyboard that was in the card
+  goes to the panel. `GuideLayer` moves no focus for this.
+- One guide at a time: a page's guide hides while `GuideLayer` shows anything, while a
+  modal dialog (`aria-modal`, Radix, or a native `showModal()`) is open and while its page
+  is hidden. A dialog that is not drawn, such as one in another app's page kept alive off
+  screen, does not count (`modalDialogInSight`; `GuideLayer` and `paneVisibility` do count
+  it). The same test (`inSight`) picks what takes Escape first and what its card keeps
+  clear of. It reads all three in the render itself, and the tracker asks again before
+  each look at the page (`covered`), so it never scrolls to its control behind a dialog
+  that was open first or that opens together with the step. It returns `false` from the
+  tracker's `onMissing`, so it never stops looking for a control.
+- The page's card takes the keyboard only from where it was when the guide started
+  (`AppGuideHost`), not from a field the person moved to while the guide was loading.
+- That the person starts a page's guide, and that a drawing does not look like an
+  approval, are documented rules for the app, not checks.
+
 Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 `guide_app_show.py`, `guide_catalog.py`, `dashboard/handlers/guide.py`,
 `dashboard/guide_runs.py`, `mcp_guide.py`, `mcp_guide_tool_list.py`;
 `website/src/guide/appTargets.ts`, `website/src/guide/guideActions.ts`,
 `website/src/guide/useGuideTitleVars.ts`, `website/src/components/AppHost.tsx`,
-`website/src/app-sdk/index.ts`.
+`website/src/app-sdk/index.ts`, `website/src/app-sdk/appGuide.ts`,
+`website/src/guide/appGuideStore.ts`, `website/src/guide/AppGuideHost.tsx`,
+`website/src/guide/appDrawing.tsx`, `website/src/guide/PageGuide.tsx`.
 
 ## 18p. A routed app page on screen may show a hover card's chat link itself
 
@@ -19513,8 +19581,9 @@ a platform without the pinned walk refuses (`unsupported_platform`), as the buil
 sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
 with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
 add kiro-cli's conversation tables under `conversations/` (`apps/host_export_conversations.py`):
-the store at a fixed, home-anchored location only (a relocated or linked one is skipped with
-a reason), read read-only under one snapshot, the two allowlisted tables copied into a fresh
+the store at a fixed, home-anchored location only (a relocated one, or one behind a link
+below the home, is skipped with a reason; a link at or above the home is followed, except on
+Windows, where it is skipped too), read read-only under one snapshot, the two allowlisted tables copied into a fresh
 database with every text cell redacted by the same pass and every cell bounded, under core's own
 credential-read audit row (`apps.host_export.conversations` in `hooks._AUDIT_ONLY_READ_IDS`),
 fail-closed when the audit cannot be recorded; the answer's `conversationsSkipped` names why
@@ -19580,7 +19649,8 @@ for a private chat, a
 transcript the walk left out and a folder with no transcript, and a link at or in the
 folder, a hard link, another file type, a subfolder and a picture past either bound left out
 and counted; the conversation tables carried redacted under
-the audit, a relocated or linked store skipped, an unrecorded audit dropping them; and the
+the audit, and from a home that is itself behind a link, a relocated store or one behind a
+link below the home skipped, an unrecorded audit dropping them; and the
 writer refusing a linked `exports` folder and an existing name, and removing a partial file.
 `website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box, the pictures'
 own line and the copies box's lead with them, and the app page's held entry and the

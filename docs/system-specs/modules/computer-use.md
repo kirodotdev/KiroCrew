@@ -9900,6 +9900,110 @@ a second press (`escalate=False`). The answer waits `STOP_WAIT_SECS`; past it th
 Stop for, and every ask answers `desktop_agent_busy`. A second press joins the same work. The
 hold refuses all desktop acts from the first moment.
 
+**Routines** (`dashboard/desktop_routine.py`). A routine is a scheduled job that works in
+apps as a run of the desktop agent (`CronJob.works_in_apps`). Only `cron_add` with
+`works_in_apps: true` makes one, with a name, a message and a time and nothing else, no channel
+either, at most once a day since every run opens a chat, and only from the panel's own chat
+while its turn does the person's own request (`refusal`): the call's session is that chat's, the
+run is running and is that chat's, and the turn is the owner's (`_turn_owner_sent`). So a
+sub-agent, a job, a routine's own turn, an app, another chat and anyone else's words make none.
+A call that did not come through the gateway's route is refused
+(`CallerContext.works_in_apps`). While sub-agents of the panel's request still work, the owner's
+own words in that chat on the chat page count as theirs. **No card is shown for it**: the
+repository owner decided so on 2026-12-26. Whatever the chat's own permission mode asks for
+before `cron_add` stays (Normal asks, Trust and YOLO do not). The tool's answer states
+as facts (`MADE`) the routine's name, its time, that it works in apps, that it is removed on the Schedule
+page, and that somebody must be there then to allow each step unless its Approval is set to Trust there. It gives no order to say them: with one
+the model often answered in another language than the request's. It is stored at its very time (`strict_schedule`).
+
+The mark counts only as Kiro Crew wrote it: the record of a routine is signed as an auto
+approval is (`auto_vouch`), and one that was changed outside loses it. So does one that
+an update changes in anything it stores but its name, its folder, its note and its approval mode (`apply_job_update`),
+from the Schedule page, the tool or the CLI; pause and resume are no update. The job is paused with it, with a note on
+the Schedule page (`CronJob.end_routine`), and an import does the same, listed in its summary:
+resumed, it is an ordinary job. Any other job the panel makes is an ordinary job from the start.
+
+When one is due, the scheduler hands it over (`cron_fire._cron_callback`). It never waits. In
+this order: a one-shot more than `LATE_SECS` (10 minutes) past its time is missed, unless the
+person runs it by hand; no run goes on or is being stopped, and no desktop chat has a turn or an
+ask's words on their way; the scheduler's gates (the host sign-in wait and the fire-time
+governance); the mark could be checked; fewer than `MAX_LIVE_SLOTS` chats are open; the feature
+preview and Computer Use are on; the screen is not locked, and that could be read; and the panel
+answered in time (`panel_takes_run`, the question of `open_in_app` with `run: true`), which it
+does with Ask Kiro Crew on in the app and once the app took its report of a run. That report says
+`show`: the app first puts a hidden panel on the screen, without the keys, and takes the report
+only when its window is visible (`broughtUp`), so Stop and the run's cards are there to see. An app
+from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
+while the panel is asked counts. The
+panel answers only once it was opened since the app started, and stays on the screen after the
+run. Then it opens a new panel chat, as New does, which is
+the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
+does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
+own permission mode are an ask's. A new chat is on Normal,
+where every click and keystroke asks, so with nobody there the run is not done.
+
+**Trust is the owner's own switch**, the job's Approval field on the Schedule page (or the CLI), which
+no tool call can set (`_refuse_tool_auto_approval`). A Shared Crew teammate cannot set it, nor start the
+routine or resume it, and an agent cannot start or resume one in a turn that runs a teammate's words
+(`routines.start` in `OWNER_RULES`, `cron_shared._refuse_teammate_routine`). They may pause it or take it
+off Trust, and the Schedule page holds the rest (`RoutineStart.tsx`). The owner decided that no card is shown when a routine is made
+([comment 8146252368](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8146252368)) and that
+Trust can be set on one routine
+([comment 8161844728](https://github.com/kirodotdev/KiroCrew/pull/61115#issuecomment-8161844728)). It is the one setting that may change and
+leave a routine one, Normal and Trust only; every other change ends the routine and takes Trust
+away (`end_routine`). While it holds, every call of the run goes without a card, a command as much
+as a click: not one app's steps alone. Deny rules and the policy hold as in any chat on Trust
+(`run_mode.routine_trusts`).
+The chat's own mode is never written: the run lends the job's (`run_mode.lent_to_chat`), read at
+each call, while the hold says that this run goes on. So the chat is on Normal once the run is over or
+failed, and after a gateway that went down in the middle.
+
+**It is taken back for good, for the chat and for every sub-agent under it, the moment something
+ends it** (`run_mode.take_back`), and never found out at a later call: a turn that asks for nothing
+would hide it. Words end it wherever they are let in, before their turn starts:
+
+- a turn that is not the routine's own (`turn_entry`, where every turn of a chat starts, from the panel, the
+  chat page, a linked Slack thread, the Crew API or a wake-up);
+- a turn of a Discord, Telegram or Teams conversation that resumed the chat, which runs under the chat's key
+  and passes no `turn_entry` (`turn_gate.run_channel_turn`, which every channel's turn passes);
+- text that reaches a running turn (`forget_turn_requester`: a steer from the page or a channel, a typed answer
+  or reason);
+- a person's message that waits in the chat's queue (`queue_append`, by who sent it);
+- text queued as context (`append_pending_context`), except Kiro Crew's own note about a call that leaked as
+  text (`own_note`, which its one caller sets; the entry's text and source are any sender's to choose);
+- a person's words to one of its sub-agents (`api_spawn_steer`) or workflows (`kas_workflows._noted`).
+
+So do a Stop (`DesktopAgent.run_changed`, and `note_user_stop` for one written in such a conversation), the
+job's removal, and an update that ends the routine or its Trust, also when Trust is
+set again before the run is over. That is read from what the store holds, after each save and each
+load (`run_mode.jobs_stored`): a save that failed ends nothing, and a change from the CLI counts once the
+scheduler reads it, at most one poll later. A question to a side chat or in a reply thread goes to another session and
+ends nothing. What counts as the routine's run (`routine_runs`, for the two minutes at a card) is
+kept apart, so the run itself goes on, on the chat's own mode.
+
+The run's request
+entry is its own (`DESKTOP_AGENT_ROUTINE_ROUTES`): the shortest route, which puts a connector, a file
+or a command before the app, is for a person who is there to allow it. A routine works in the app
+itself, and uses one of those only when its words ask for it; nothing of the app in front is in the
+entry. A notice opens the chat
+and names the routine (`meta.routine`), and the opened run in the panel shows that name above its
+steps, beside Stop, so a person who comes back sees what started it.
+
+Anything missing skips the run (`run_skipped`: neither a success nor a failure) with one line in
+the job's history, such as "Not run: the Mac was locked". The person's Stop is recorded the same
+way with `run_row`, as "Stopped by you", and ends the run, not the schedule. The history row
+of a skipped run of any job has the status `skipped` and that of a stopped one `stopped`; the
+Schedule page shows them as a grey "Not run", with no duration, and a grey "Stopped". A turn that
+ends on an error, or with no answer, is the job's failure, and so is a run that stood at a card for two
+minutes with no answer (`CARD_SECS`), its own or a sub-agent's: it ends there as at a Stop, which closes the
+card, with "Not done: nobody was there to allow one of its steps". Its turn waits at every card meanwhile, also at one
+that another chat's turn goes on from after 30 s (`run_mode.routine_runs`), and the panel shows the card as in any
+request. While only sub-agents still work the person can ask for something else in the field, which joins the
+run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust, and every card, a sub-agent's
+too, waits as in any chat, since somebody is there. A steer alone leaves the two minutes on, and the line then says "one of its steps was not allowed in
+time". A failure is as any other: it counts toward the job's auto-pause
+and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
+
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
   (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
   the run's own session. A caller with an unattested key has no root, and is a
@@ -11689,8 +11793,9 @@ from the last one's own tail by the level alone, so the server says it: an endpo
 speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
 "The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
 `useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
-a marked endpoint takes no question window and leaves it to the next one (the
-name-only window, opened by the name's own endpoint, still takes it), and no roll
+a marked endpoint takes no reply's window and leaves it to the next one (the
+name-only window, opened by the name's own endpoint, still takes it, and so does the
+window after the person's start, which nothing on that capture predates), and no roll
 ends the capture before that utterance's own end; a capture's start forgets the
 mark. Sound of the reply's own at
 `SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
@@ -11756,7 +11861,37 @@ end, because nothing counts until the turn is over and nothing is still queued,
 playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
 opens only while a session is open, takes one utterance, the first that began in it
 (one that began before it opened leaves it to the next), and closes with the
-session. These are all the core rules take without consent.
+session.
+
+*The turn window: no name with no decision model.* Two moments open one window of
+`FOLLOW_UP_MS` (`turn`), and the newer one replaces the older. One is the session's
+first capture, from the moment it records: only the person opens a session (the
+shortcut, the microphone button or **Retry**), and a capture that the session starts by
+itself (`roll`, a stream that ended) opens nothing. The other is the end of a whole
+reply, by the ledger above, whatever it ended with; a reply that was stopped, talked
+over or not heard opens none, and neither does one whose turn ended
+late, after another sentence began. After a reply that ended on a question the window takes
+the utterance as a follow-up, before the check and with no regard to the echo tail, as
+above. In every other case the utterance goes through all the rules above first, the
+echo rule with its tail among them, and then to the check. The window takes it only
+when the check answers `unjudged`: no decision model answered. An `act`, a `reply` or a
+`none` of a model decides alone.
+The window also asks when the words came (`SpeechStart.came`): the sound that dates them
+began in its 8 s, and they came at the latest `SOUND_WITHOUT_WORDS_MS` after those, so a
+noise that never stops does not hold it open. A speech model still loading
+(`voice.download`) gets the first sound only once it is ready: that sound is kept until
+its words came or the window's time from there is over (`keep`), or another sound
+begins. Words of no sound the meter showed began at some moment up to
+`SOUND_WITHOUT_WORDS_MS` before they came: the window takes them when all of that lies
+in it, and they use it up when any of it does, unless they repeat what the voice said.
+Echo uses up no window, and any other utterance that began in one does, also one said
+with the name. The spans of the agent's voice are kept over the opening of a session, so
+the tail of a reply that this press cut off is still echo. The cost, which the owner
+accepted: words said to somebody else in those 8 s can go to the agent. A sound the
+recognizer writes as a word can go there too. A sentence that holds what the decision
+gate refuses to send (`scrub_reason`: a credential, an address that looks like it
+collects data) is `none` instead of `unjudged`, and so is one longer than the clip: only
+a press or the name sends it.
 Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
 last written one) and whether it spoke within 8 s. `voice.addressed` is a
 `DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
@@ -11772,8 +11907,10 @@ state carries the utterance, the last line and the front app's name, each clippe
 `ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
 section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
 (0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
-(all three in `addressed.py`); no consent, a slow provider, a missed wait, no answer, a
-low score, a failure, a request past the panel's deadline and every client error read as `none`.
+(all three in `addressed.py`); no
+consent, a slow provider, a missed wait, no answer and a failure at the provider read as
+`unjudged`, which holds the utterance as a `none` does unless the turn window takes it; a
+low score, a request past the panel's deadline and every client error read as `none`.
 
 **What each answer does.** `act` and `reply` are the person's send, as a typed send
 (there is no planner yet, so a reply is a send too), unless a later utterance's words
@@ -12679,6 +12816,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
 | `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
+| `dashboard/desktop_routine.py` | A scheduled job that works in apps: who may make one, and a run of it in a new panel chat |
 | `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |

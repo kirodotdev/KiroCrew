@@ -1351,6 +1351,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/segment_flush.py",
         "dashboard/chat_turn/session_events.py",
         "dashboard/chat_turn/session_reset.py",
+        "dashboard/chat_turn/turn_failures.py",
     ),
     r"ensure_future\(": (
         "dashboard/chat_turn/file_changes.py",

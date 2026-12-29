@@ -1,6 +1,6 @@
 """A subscriber on the crew-log bus: the ``work`` fold moved -> fire its conductor's loop.
 
-TWO TRIGGERS, AND BOTH ARE A WORKER TRYING TO SPEAK. A conductor is pulled forward when
+THREE TRIGGERS, EACH A WORKER THAT SPOKE OR COULD NOT. A conductor is pulled forward when
 the ``work`` fold advances on the crew-log bus -- a worker's ``work/recorded`` report
 landed and was folded -- and only when that report's status is one the conductor must
 act on (:func:`~kiro_crew.work_vocab.wake_statuses`: ``done``, ``blocked``,
@@ -10,6 +10,9 @@ batch window (:meth:`_Registry.note_seqs`). And it is pulled forward when a work
 ``work_report`` / ``work_brief`` call never reached the ledger because the harness could not deliver it
 (:func:`wake_for_undelivered_report`, :mod:`kiro_crew.work_ledger_undelivered`): the
 worker meant to say something, and the conductor would otherwise hear nothing at all.
+The same push follows a worker's turn that ended in an error before its prompt reached
+the agent (:func:`kiro_crew.undelivered_call_watch.worker_turn_not_started`): it had no
+way to say anything.
 Nothing else here wakes anybody.
 
 WHY NOT A TURN END OR A CLOSE. Both were triggers once, on the reading that a worker's
@@ -1092,12 +1095,13 @@ async def _fire(
 
 def wake_for_undelivered_report(conductor_slot_key: str, item_id: str) -> "Any | None":
     """Pull *conductor_slot_key*'s work-ledger tick forward: *item_id*'s worker tried to
-    report and the harness never delivered the call. The scheduled future, or ``None``.
+    report and the harness never delivered the call, or its turn never started. The
+    scheduled future, or ``None``.
 
     The second trigger the module docstring anticipates, and the same push as a
     report's: the batch window, the per-item budget and every refusal of
     :func:`_fire` apply unchanged, and the tick that runs reads the item's
-    ``report_undelivered`` flag off the ledger like any other fact. Without it a
+    ``report_undelivered`` flag (or its failed start) off the ledger like any other fact. Without it a
     conductor on an hours-long cadence would learn hours later that the report it is
     waiting for never left the worker.
 

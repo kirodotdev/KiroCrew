@@ -34,8 +34,8 @@ if TYPE_CHECKING:
 
 #: The words of the refusal when a launch job file cannot be read.
 UNREADABLE_RECORD = (
-    "a crew setup record cannot be read, so a setup may still be running; remove the "
-    "launch job file {name}.json before starting another"
+    "A crew setup record could not be read, and a setup may still be running. Remove the "
+    "launch job file {name}.json before you start another."
 )
 #: The words of the refusal when another launch is still running.
 ALREADY_RUNNING = "a crew setup is already running; cancel it before starting another"

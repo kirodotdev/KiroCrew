@@ -283,7 +283,14 @@ document is the **authority**; every tier below it may only **tighten** it:
 2. `KIROCREW_SECURITY_POLICY` env path — the local operator channel.
 3. companion-bundled resource (the `amazon` edition packages it; the public core
    passes `None`).
-4. `~/.kiro/crew/security_policy.json` — standalone operator-authored.
+4. `~/.kiro/crew/security_policy.json` — standalone operator-authored. On Linux the
+   sandbox launcher creates an absent one with a fixed placeholder document
+   (`home_policy_placeholder.PLACEHOLDER`), so its read-only mount has a file to land
+   on ([security](security.md)). A file with exactly those bytes counts as no file for
+   every reader: this loader, the CLI, the dashboard, the update checks and
+   `mcp_no_openssl`. Any other content is the operator's policy. Tier 2 naming a file
+   that holds the placeholder is refused as a missing file is. The document is also a
+   valid policy that names no scope, so an older build that finds it starts.
 5. none → `None` → editable secure-defaults (ungoverned ceiling).
 
 **Tiers 2–4 are mutually exclusive** (first present wins among them) and
@@ -1317,7 +1324,7 @@ pair cannot be removed either — usually the same reason the write failed — n
 the cache agree with the ceiling being adopted, and that is a boot refusal rather than
 something to log and continue past.
 
-`policy_cache` is bind-mount-hidden in **every sandbox tier** (`_STRICT_DIRS`,
+`policy_cache` is on the sandbox's Hides lists (`_STRICT_DIRS`,
 `_STANDARD_DIRS`, `_CC_DIRS`) as well as being in `security._SENSITIVE_HOME_DIRS`. Both
 are needed and they cover different things: `is_sensitive_path` gates the agent's
 in-process TOOL CALLS, but a spawned `python -c` does an OS `open()` that never routes

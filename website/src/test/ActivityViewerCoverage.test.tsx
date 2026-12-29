@@ -376,8 +376,29 @@ describe('ActivityViewer — subagent card controls', () => {
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(tgt('ap-1'), 'reject'))
     // A rejected spawn emits nothing further, so the card is finished locally.
     await waitFor(() => {
-      expect(store.getState().chat.subagents.p1?.status).toBe('error')
+      expect(store.getState().chat.subagents.p1?.status).toBe('stopped')
     })
+    expect(store.getState().chat.subagents.p1?.startRejected).toBe(true)
+  })
+
+  it('says a rejected start was rejected, with no output and no error notice', () => {
+    const { container } = renderPanel(
+      <ActivityViewer
+        {...baseProps}
+        view="subagents"
+        subagents={{ p1: mkAgent('p1', { status: 'stopped', startRejected: true }) }}
+      />,
+    )
+    expect(screen.getByText('Rejected')).toBeInTheDocument()
+    // The slashed circle, not the stop sign of a run that was cut off.
+    expect(container.querySelector('.lucide-ban')).not.toBeNull()
+    expect(container.querySelector('.lucide-circle-stop')).toBeNull()
+    fireEvent.click(cardHeader(container))
+    // Open, or the missing output would prove nothing.
+    expect(screen.getByText('Input')).toBeInTheDocument()
+    expect(screen.queryByTestId('subagent-output-body')).not.toBeInTheDocument()
+    expect(api.spawnStatus).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('releases the approving flag when the approval call fails', async () => {

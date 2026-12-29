@@ -1253,6 +1253,7 @@ async def stop_slot_turn_for_person(
     *by_agent* is an agent's stop of its own chat, which the route takes as the person's.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
     from kiro_crew.undelivered_call_watch import person_stops
 
@@ -1270,7 +1271,9 @@ async def stop_slot_turn_for_person(
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
         # Its conductor, if it has one, hears of a person's Stop at once.
-        answer = await (person_stops(slot, stop) if person and not by_agent else stop)
+        told = person_stops(slot, stop) if person and not by_agent else stop
+        # Nor does Resume all continue the turn.
+        answer = await crew_pause.stop_for_person(slot, told)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
