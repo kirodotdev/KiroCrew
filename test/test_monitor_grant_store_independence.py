@@ -20,9 +20,9 @@ from kiro_crew.monitoring.models import MonitorBudgets, MonitorCreationSurface, 
 
 
 @pytest.fixture(autouse=True)
-def _home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(trust, "data_home", lambda: tmp_path)
-    monkeypatch.setattr(
+def _home(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _floor_monkeypatch.setattr(trust, "data_home", lambda: tmp_path)
+    _floor_monkeypatch.setattr(
         autonudge_authz,
         "sel",
         lambda: SimpleNamespace(log_tool_invocation=lambda **_kwargs: None),
@@ -178,3 +178,94 @@ async def test_an_unreadable_grant_record_blocks_only_watches_that_need_one(
         assert path.read_text(encoding="utf-8") == "{not-json", "the store was not touched"
     else:
         assert loop is None and status == 503
+
+
+class _HeldService(_Service):
+    """A service whose write waits until the test lets it finish."""
+
+    def __init__(self) -> None:
+        import asyncio
+
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.committed: list[str] = []
+        self.rolled_back: list[str] = []
+
+    def commit_monitor_replacement(self, loop_id: str) -> None:
+        self.committed.append(loop_id)
+
+    async def rollback_monitor_replacement(self, loop_id: str) -> bool:
+        self.rolled_back.append(loop_id)
+        return True
+
+    async def add_monitor(self, **kwargs: Any) -> Any:
+        self.entered.set()
+        await self.release.wait()
+        return await super().add_monitor(**kwargs)
+
+
+async def _stop_inside_the_write(
+    svc: _HeldService, *, replace_stopped: bool
+) -> tuple[Any, BaseException | None]:
+    import asyncio
+
+    from kiro_crew.testing.wait import await_until
+
+    monitor = MonitorState(
+        kind="bitbucket_pull_request",
+        target="bitbucket.org/acme/widgets#10",
+        objective="review_ready",
+        created_ts=1_000.0,
+        budgets=MonitorBudgets(max_runtime_secs=600),
+        cadence_secs=60,
+    )
+    arm = asyncio.ensure_future(
+        autonudge_authz.authorize_and_add_nudge(
+            svc=svc,
+            state=_state(),
+            slot_key="chat-1",
+            message="watch",
+            monitor=monitor,
+            source="dashboard",
+            creation_surface=MonitorCreationSurface.DASHBOARD,
+            grant_owner_provider_credentials=True,
+            replace_stopped=replace_stopped,
+        )
+    )
+    await await_until(svc.entered, what="the monitor write to start")
+    arm.cancel()  # the owner presses Stop inside the awaited write
+    svc.release.set()
+    outcome = (await asyncio.gather(arm, return_exceptions=True))[0]
+    return monitor, outcome
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_stopped", [False, True], ids=["new_watch", "replaces_stopped"])
+async def test_a_stop_inside_the_write_still_activates_and_commits_the_grant(
+    replace_stopped: bool,
+) -> None:
+    import asyncio
+
+    svc = _HeldService()
+    monitor, outcome = await _stop_inside_the_write(svc, replace_stopped=replace_stopped)
+
+    assert isinstance(outcome, asyncio.CancelledError), "the cancel still reaches the caller"
+    (loop_id,) = svc.committed
+    assert trust.is_monitor_owner_credentials_recorded(
+        loop_id, "chat-1", monitor.kind, monitor.target
+    ), "the grant the write prepared was activated"
+    assert autonudge_authz._DETACHED_ARMS == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_inside_the_write_still_rolls_back_a_failed_activation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(trust, "activate_monitor_owner_credentials", _fail)
+    svc = _HeldService()
+    _monitor, outcome = await _stop_inside_the_write(svc, replace_stopped=True)
+
+    assert isinstance(outcome, asyncio.CancelledError)
+    assert len(svc.rolled_back) == 1 and svc.committed == [], "the prior watch is restored"

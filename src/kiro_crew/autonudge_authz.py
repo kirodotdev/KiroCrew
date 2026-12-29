@@ -21,6 +21,7 @@ Spec: the AutoNudge section of ``docs/system-specs/modules/learn-cron-dashboard.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from copy import deepcopy
@@ -1078,6 +1079,17 @@ async def authorize_and_update_nudge(
     return loop, None, 200
 
 
+# A monitor write whose caller was cancelled keeps running to its own end
+# (activation or rollback); the reference keeps the task alive until then.
+_DETACHED_ARMS: set[asyncio.Future[Any]] = set()
+
+
+def _settle_detached_arm(task: asyncio.Future[Any]) -> None:
+    _DETACHED_ARMS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("monitor arm failed after its caller was cancelled", exc_info=task.exception())
+
+
 async def authorize_and_add_nudge(
     *,
     svc: Any,
@@ -1612,128 +1624,148 @@ async def authorize_and_add_nudge(
         if owner_credentials_grant:
             autonudge_provider_trust.forget_monitor_owner_credentials(reserved_loop_id)
 
-    try:
-        if monitor is None:
-            add_kwargs: dict[str, Any] = {
-                "slot_key": slot_key,
-                "message": message,
-                "idle_secs": int(idle_secs),
-                "max_cycles": int(max_cycles),
-                "stop_sentinel_path": stop_sentinel_path,
-                "max_runtime_secs": int(max_runtime_secs),
-                "banner": banner,
-                "admission_check": admission_check,
-                "gate": gate,
-                "creation_surface": creation_surface,
-            }
-            if stale_default_sentinel is not None:
-                # Conditional, like ``judge`` below: an arm with no default
-                # sentinel produces the kwargs it produced before this field existed.
-                add_kwargs["retire_stale_stop_sentinel"] = stale_default_sentinel
-            if not replace_existing:
-                add_kwargs["replace_existing"] = False
-            if judge:
-                # Only when there IS one, so a caller that armed no judge produces the
-                # same call it produced before this field existed.
-                add_kwargs["judge"] = dict(judge)
-            if watch:
-                # Conditional for the reason ``judge`` is: the contract tests compare
-                # this dict by equality, so a caller that named no watch must produce
-                # the kwargs it produced before the field existed.
-                add_kwargs["watch"] = watch
-            if replace_stopped:
-                add_kwargs["replace_stopped"] = True
-            if self_armed:
-                # Conditional so the kwargs shape an external arm produces is
-                # unchanged (contract tests compare the dict by equality).
-                add_kwargs["self_armed"] = True
-            if reserved_loop_id is not None:
-                add_kwargs["loop_id"] = reserved_loop_id
-            if default_patrol:
-                # Conditional, like ``self_armed``: the contract tests compare this
-                # dict by equality, so every other caller's kwargs stay as they were.
-                add_kwargs["default_patrol"] = True
-            loop = await svc.add(
-                **add_kwargs,
-            )
-        else:
-            add_monitor_kwargs: dict[str, Any] = {
-                "slot_key": slot_key,
-                "kind": monitor.kind,
-                "target": monitor.target,
-                "objective": monitor.objective,
-                "cadence_secs": monitor.cadence_secs,
-                "budgets": monitor.budgets,
-                "wake_instructions": monitor_wake_instructions,
-                "wake_on_terminal": monitor.wake_on_terminal,
-                "admission_check": admission_check,
-                "creation_surface": creation_surface,
-            }
-            if monitor.also_wake_on:
-                add_monitor_kwargs["also_wake_on"] = list(monitor.also_wake_on)
-            if not replace_existing:
-                add_monitor_kwargs["replace_existing"] = False
-            if replace_stopped:
-                add_monitor_kwargs["replace_stopped"] = True
-            if self_armed:
-                add_monitor_kwargs["self_armed"] = True
-            if reserved_loop_id is not None:
-                add_monitor_kwargs["loop_id"] = reserved_loop_id
-            if owner_credentials_grant:
-                add_monitor_kwargs["defer_replaced_trust_revocation"] = True
-            if expected_existing_monitor_id is not None:
-                add_monitor_kwargs["expected_existing_monitor_id"] = expected_existing_monitor_id
-                add_monitor_kwargs["expected_existing_config_generation"] = (
-                    expected_existing_config_generation
-                )
-            loop = await svc.add_monitor(
-                **add_monitor_kwargs,
-            )
-    except NudgeAdmissionRefused as exc:
-        await asyncio.to_thread(_forget_orphaned_trust)
-        status = admission_refusal_status(exc)
-        error = (
-            "session changed before nudge arm committed"
-            if exc.reason is NudgeAdmissionReason.SESSION_CHANGED
-            else str(exc)
-        )
-        return _deny(error, status)
-    except MonitorUpdateConflict as exc:
-        await asyncio.to_thread(_forget_orphaned_trust)
-        return _deny(str(exc), 409)
-    except Exception as exc:  # noqa: BLE001 - audit the failure, then propagate
-        await asyncio.to_thread(_forget_orphaned_trust)
-        _audit("error", f"svc.add failed: {type(exc).__name__}")
-        raise
-    if owner_credentials_grant:
+    async def _write_and_activate() -> tuple[Any, str | None, int]:
+        # The write, its grant activation and their rollback run as one unit: a
+        # Stop that cancels the caller mid-write must not skip the activation
+        # or the rollback, which would leave a watch with a prepared grant that
+        # never activates, or a replaced watch that is never restored.
         try:
-            await asyncio.to_thread(
-                autonudge_provider_trust.activate_monitor_owner_credentials,
-                loop.id,
+            if monitor is None:
+                add_kwargs: dict[str, Any] = {
+                    "slot_key": slot_key,
+                    "message": message,
+                    "idle_secs": int(idle_secs),
+                    "max_cycles": int(max_cycles),
+                    "stop_sentinel_path": stop_sentinel_path,
+                    "max_runtime_secs": int(max_runtime_secs),
+                    "banner": banner,
+                    "admission_check": admission_check,
+                    "gate": gate,
+                    "creation_surface": creation_surface,
+                }
+                if stale_default_sentinel is not None:
+                    # Conditional, like ``judge`` below: an arm with no default
+                    # sentinel produces the kwargs it produced before this field existed.
+                    add_kwargs["retire_stale_stop_sentinel"] = stale_default_sentinel
+                if not replace_existing:
+                    add_kwargs["replace_existing"] = False
+                if judge:
+                    # Only when there IS one, so a caller that armed no judge produces the
+                    # same call it produced before this field existed.
+                    add_kwargs["judge"] = dict(judge)
+                if watch:
+                    # Conditional for the reason ``judge`` is: the contract tests compare
+                    # this dict by equality, so a caller that named no watch must produce
+                    # the kwargs it produced before the field existed.
+                    add_kwargs["watch"] = watch
+                if replace_stopped:
+                    add_kwargs["replace_stopped"] = True
+                if self_armed:
+                    # Conditional so the kwargs shape an external arm produces is
+                    # unchanged (contract tests compare the dict by equality).
+                    add_kwargs["self_armed"] = True
+                if reserved_loop_id is not None:
+                    add_kwargs["loop_id"] = reserved_loop_id
+                if default_patrol:
+                    # Conditional, like ``self_armed``: the contract tests compare this
+                    # dict by equality, so every other caller's kwargs stay as they were.
+                    add_kwargs["default_patrol"] = True
+                loop = await svc.add(
+                    **add_kwargs,
+                )
+            else:
+                add_monitor_kwargs: dict[str, Any] = {
+                    "slot_key": slot_key,
+                    "kind": monitor.kind,
+                    "target": monitor.target,
+                    "objective": monitor.objective,
+                    "cadence_secs": monitor.cadence_secs,
+                    "budgets": monitor.budgets,
+                    "wake_instructions": monitor_wake_instructions,
+                    "wake_on_terminal": monitor.wake_on_terminal,
+                    "admission_check": admission_check,
+                    "creation_surface": creation_surface,
+                }
+                if monitor.also_wake_on:
+                    add_monitor_kwargs["also_wake_on"] = list(monitor.also_wake_on)
+                if not replace_existing:
+                    add_monitor_kwargs["replace_existing"] = False
+                if replace_stopped:
+                    add_monitor_kwargs["replace_stopped"] = True
+                if self_armed:
+                    add_monitor_kwargs["self_armed"] = True
+                if reserved_loop_id is not None:
+                    add_monitor_kwargs["loop_id"] = reserved_loop_id
+                if owner_credentials_grant:
+                    add_monitor_kwargs["defer_replaced_trust_revocation"] = True
+                if expected_existing_monitor_id is not None:
+                    add_monitor_kwargs["expected_existing_monitor_id"] = (
+                        expected_existing_monitor_id
+                    )
+                    add_monitor_kwargs["expected_existing_config_generation"] = (
+                        expected_existing_config_generation
+                    )
+                loop = await svc.add_monitor(
+                    **add_monitor_kwargs,
+                )
+        except NudgeAdmissionRefused as exc:
+            await asyncio.to_thread(_forget_orphaned_trust)
+            status = admission_refusal_status(exc)
+            error = (
+                "session changed before nudge arm committed"
+                if exc.reason is NudgeAdmissionReason.SESSION_CHANGED
+                else str(exc)
             )
-        except OSError:
-            logger.error(
-                "monitor credential provenance unavailable after arm",
-                exc_info=True,
-            )
+            return _deny(error, status)
+        except MonitorUpdateConflict as exc:
+            await asyncio.to_thread(_forget_orphaned_trust)
+            return _deny(str(exc), 409)
+        except Exception as exc:  # noqa: BLE001 - audit the failure, then propagate
+            await asyncio.to_thread(_forget_orphaned_trust)
+            _audit("error", f"svc.add failed: {type(exc).__name__}")
+            raise
+        if owner_credentials_grant:
             try:
-                rolled_back = await svc.rollback_monitor_replacement(loop.id)
-            except Exception:  # noqa: BLE001 - report the committed state honestly
+                await asyncio.to_thread(
+                    autonudge_provider_trust.activate_monitor_owner_credentials,
+                    loop.id,
+                )
+            except OSError:
                 logger.error(
-                    "monitor rollback failed after credential activation failure",
+                    "monitor credential provenance unavailable after arm",
                     exc_info=True,
                 )
-                return loop, "monitor credential authorization and rollback unavailable", 503
-            await asyncio.to_thread(_forget_orphaned_trust)
-            if not rolled_back:
-                return None, "monitor changed while credential authorization failed", 409
-            restored = (
-                "prior monitor restored"
-                if expected_existing_monitor_id is not None
-                else "monitor not armed"
-            )
-            return None, f"monitor credential authorization unavailable — {restored}", 503
-        svc.commit_monitor_replacement(loop.id)
+                try:
+                    rolled_back = await svc.rollback_monitor_replacement(loop.id)
+                except Exception:  # noqa: BLE001 - report the committed state honestly
+                    logger.error(
+                        "monitor rollback failed after credential activation failure",
+                        exc_info=True,
+                    )
+                    return loop, "monitor credential authorization and rollback unavailable", 503
+                await asyncio.to_thread(_forget_orphaned_trust)
+                if not rolled_back:
+                    return None, "monitor changed while credential authorization failed", 409
+                restored = (
+                    "prior monitor restored"
+                    if expected_existing_monitor_id is not None
+                    else "monitor not armed"
+                )
+                return None, f"monitor credential authorization unavailable — {restored}", 503
+            svc.commit_monitor_replacement(loop.id)
+        return loop, None, 200
+
+    write = asyncio.ensure_future(_write_and_activate())
+    try:
+        loop, error, status = await asyncio.shield(write)
+    except asyncio.CancelledError:
+        _DETACHED_ARMS.add(write)
+        write.add_done_callback(_settle_detached_arm)
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({write})
+        raise
+    if status != 200 or error is not None:
+        return loop, error, status
     try:
         success_metadata = (
             {"loop_id": loop.id, **_audit_metadata()}
