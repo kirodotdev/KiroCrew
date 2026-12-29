@@ -333,6 +333,20 @@ def test_a_failed_stop_all_sends_one_note_for_every_job_that_still_runs(
     assert "they still run" in notes[1]
 
 
+@pytest.mark.parametrize("count", [1, 4, 40])
+def test_a_note_about_many_jobs_names_every_one(count: int):
+    """The descriptions share the note's length. A cut of the joined list lost the last jobs."""
+    from kiro_crew.dashboard import background_stop_notices as notices
+
+    jobs = [
+        bt.BackgroundTask(id=f"job-{n}", backend="kas", description="d" * 200) for n in range(count)
+    ]
+    named = notices._named(jobs)
+
+    assert all(f"({job.id})" in named for job in jobs)
+    assert named.count("d" * 20) >= count and len(named) < 700 + 40 * count
+
+
 def test_cancel_all_refuses_where_one_cancel_would(wired, monkeypatch, _fresh_store):
     """The preview off, a backend without cancel, no session and an engine error each
     answer as the one-task cancel does, and none of them reaches the engine."""

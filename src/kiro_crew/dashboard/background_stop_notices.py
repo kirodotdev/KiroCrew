@@ -46,6 +46,7 @@ _NOTE_TIMEOUT_SECS = 5.0
 _POSTS_SECS = 2.0
 
 #: Most characters of the person's notice in the note: a whole notice, job name included.
+#: Also what the job descriptions of one note share.
 _NOTICE_MAX = 600
 
 _STOP_NOTE = (
@@ -219,10 +220,14 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
 
 
 def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
-    """*tasks* as a note names them: what each one is, with its id."""
-    names = [f'"{bt.one_line(t.description or t.id, bt.DESCRIPTION_MAX)}" ({t.id})' for t in tasks]
-    jobs = "the background job" if len(names) == 1 else "the background jobs"
-    return f"{jobs} {bt.one_line(', '.join(names), _NOTICE_MAX)}"
+    """*tasks* as a note names them: what each one is, with its id.
+
+    Many jobs share the length by shorter descriptions. No id is ever cut: a job the note
+    leaves out is one the model does not know of.
+    """
+    share = min(bt.DESCRIPTION_MAX, max(20, _NOTICE_MAX // max(1, len(tasks))))
+    names = ", ".join(f'"{bt.one_line(t.description or t.id, share)}" ({t.id})' for t in tasks)
+    return f"the background {'job' if len(tasks) == 1 else 'jobs'} {names}"
 
 
 async def tell_model_failed(provider: Any, session_id: str, *tasks: bt.BackgroundTask) -> None:
