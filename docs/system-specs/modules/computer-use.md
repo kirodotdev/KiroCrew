@@ -3828,6 +3828,12 @@ shown". Detected as `len(children) >= limit` rather than by re-reading the array
 a real count (that would reintroduce the cost the cap exists to avoid), so a node
 with exactly the cap many children is treated as truncated too — a false positive
 costs one suppressed screenshot, a false negative is the disclosure.
+On Windows the children past the cap that the parent shows now take the place of hidden
+ones from the end of the first 512 (`windows_ffi_uia._with_children_in_view`, by the
+cached rectangles), so the rows a long list was scrolled to can be read and clicked. The
+read stays capped and counts as truncated. Such a list puts another row at the same
+`walk_position` once it is scrolled, so a record also carries `walk_place`, which child it
+is at every level in the app's own order, and the lookup's drift check compares it.
 
 **The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
 Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by
