@@ -223,10 +223,15 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // alone, it still says the request was already settled.
   const teamAttribution = useTeamAttribution()
   const viewerIds = useViewerIds(teamAttribution)
-  // Not over a Crew Mode conductor's worker approval card: it sits above the
-  // composer, and the callout would cover its Approve / Reject.
-  const crewCardShown = useAppSelector(s => !!slotId && s.dashboard.slots.some(r => crewRootOf(r) === slotId && r.pending_approval))
-  const approvalNudgeActive = !!approvalNudgeSlot && approvalNudgeSlot === slotId && !crewCardShown
+  // Not while any approval card is open: this chat's own, a sub-agent start's or
+  // a Crew Mode conductor's worker's. Each sits above the composer, and on a
+  // phone the callout covers its buttons. It shows once they are answered, unless
+  // the person found the mode picker meanwhile.
+  const otherCardShown = useAppSelector(s => !!slotId && (
+    selectSlotPendingSpawnApprovals(s, slotId).length > 0
+    || s.dashboard.slots.some(r => crewRootOf(r) === slotId && r.pending_approval)))
+  const approvalNudgeActive = !!approvalNudgeSlot && approvalNudgeSlot === slotId
+    && !hasApproval && !otherCardShown && !safeGetItem(APPROVAL_MODE_ADJUSTED_LS_KEY)
   // Permanent dismissal (buttons / menu open): the callout has delivered its
   // lesson, so the A1 hint retires with it — otherwise a "Got it" user keeps
   // seeing "Tired of confirming every step?" on every later approval.
