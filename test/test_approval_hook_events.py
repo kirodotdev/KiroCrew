@@ -315,6 +315,91 @@ class TestTheDecision:
         assert want in APPROVAL_DECISIONS
 
 
+class _RaisingStore:
+    """A store whose fire fails, as a broken hooks file would."""
+
+    def __init__(self) -> None:
+        self.fired: list[str] = []
+
+    async def fire(self, event_name: str, **_kw) -> list:
+        self.fired.append(event_name)
+        raise RuntimeError("hooks file unreadable")
+
+
+class TestEdges:
+    def test_no_running_loop_fires_nothing(self) -> None:
+        store = _RaisingStore()
+        task = approval_hooks.schedule_approval_requested(
+            SimpleNamespace(_hook_store=store), _event(), session_key="s"
+        )
+        assert task is None and store.fired == []
+
+    @pytest.mark.asyncio
+    async def test_a_failing_store_is_logged_and_swallowed(self, caplog) -> None:
+        store = _RaisingStore()
+        state = SimpleNamespace(_hook_store=store)
+        with caplog.at_level("WARNING", logger=approval_hooks.logger.name):
+            first = approval_hooks.schedule_approval_requested(state, _event(), session_key="s")
+            second = approval_hooks.schedule_approval_decided(
+                state, _event(), first, session_key="s", decision="approved"
+            )
+            await asyncio.gather(first, second)
+        assert store.fired == [HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED]
+        assert [r.levelname for r in caplog.records if r.name == approval_hooks.logger.name] == [
+            "WARNING",
+            "WARNING",
+        ]
+
+    def test_match_names_fall_back_to_the_tool_name(self, monkeypatch) -> None:
+        def broken(*_a, **_k):
+            raise ValueError("bad title")
+
+        monkeypatch.setattr(hooks_mod, "pre_tool_match_names", broken)
+        assert approval_hooks._match_names(_event()) == ("write",)
+        assert approval_hooks._match_names(_event(tool_name="")) == ()
+
+    @pytest.mark.asyncio
+    async def test_decided_still_fires_after_a_first_fire_that_failed_or_was_cancelled(
+        self, tmp_path: Path, ran
+    ) -> None:
+        store = _store(tmp_path, {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED})
+        state = SimpleNamespace(_hook_store=store)
+
+        async def boom() -> None:
+            raise RuntimeError("first fire failed")
+
+        async def forever() -> None:
+            await asyncio.Event().wait()
+
+        failed = asyncio.ensure_future(boom())
+        cancelled = asyncio.ensure_future(forever())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        for first in (failed, cancelled):
+            second = approval_hooks.schedule_approval_decided(
+                state, _event(), first, session_key="s", decision="approved"
+            )
+            await second
+        assert [c["event"] for c in ran.calls] == [HOOK_EVENT_APPROVAL_DECIDED] * 2
+
+    @pytest.mark.asyncio
+    async def test_cancelling_decided_while_the_first_still_runs_cancels_it(
+        self, tmp_path: Path, ran
+    ) -> None:
+        store = _store(tmp_path, {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED})
+        state = SimpleNamespace(_hook_store=store)
+        first = asyncio.ensure_future(asyncio.Event().wait())
+        second = approval_hooks.schedule_approval_decided(
+            state, _event(), first, session_key="s", decision="approved"
+        )
+        await asyncio.sleep(0)
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert not first.done() and ran.calls == []
+        first.cancel()
+
+
 def _ask(request_id: str = "req-1") -> AcpEvent:
     return AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
