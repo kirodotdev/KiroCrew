@@ -615,6 +615,10 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.execution_context import revouch_at_verified_admission  # noqa: F401
     from kiro_crew.history import metadata_now_iso  # noqa: F401
     from kiro_crew.history import transcript_stem  # noqa: F401
+    from kiro_crew.history_schema import (  # noqa: F401
+        HUMAN_TURN_META_KEY,
+        is_retracted_steer_row,
+    )
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.llm_helpers import slot_switch_session_lock  # noqa: F401
     from kiro_crew.mate_worker_conducts import holds_conducting_kit  # noqa: F401
