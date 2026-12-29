@@ -2630,7 +2630,9 @@ gateway's exit path asks again before its hard exit:
 `hooks_integration.stop_spawned_backends_at_exit` runs the same sweep, which finds
 nothing to stop when the cleanup hook already ran. Without it, a timed-out
 shutdown left every spawned backend and its sandbox wrapper running under PID 1,
-still holding its port. Both sweeps first wait for a spawn whose child is not on record
+still holding its port. A second Ctrl+C's force exit runs the same sweep on its
+own thread (`stop_spawned_backends_blocking`, a force-exit stop the module
+registers with `pre_exec_stops.register_force_exit_stop`). Two sweeps can run at once that way, so a sweep reads the tracked backends before the stops still unfinished, and a stop for a backend another sweep is already stopping hands back that sweep's stop (`_submit_stop`), which both then wait for, once a worker has picked it up. Only an exit sweep, which stops each backend on a worker of its own, cancels and replaces a stop still queued on the shared subprocess pool, since a saturated pool may never start it; a stop on an exit sweep's own pool is never cancelled, so no sweep's wait ends on a cancellation while the live stop runs elsewhere. Both sweeps first wait for a spawn whose child is not on record
 yet (§7.5). A stop drops the backend's tracking and pidfile records before it signals, then waits up to 5 seconds before its SIGKILL escalation, so a
 stop the hard exit cuts short leaves a backend nothing records. Every stop either
 sweep hands to a worker is kept in `hooks_integration._unfinished_stops` until it
