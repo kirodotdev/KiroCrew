@@ -2377,7 +2377,8 @@ the account the newest caller read.
   never replaces the action an error row asks for.
   The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
   when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
-  reply worded like the card is an answer and ends the wait.
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
