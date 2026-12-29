@@ -14,7 +14,6 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.config.loader import _resolve_stub_overrides
-from kiro_crew.dashboard.handlers.mcp_config_files import _offload_config_write
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
@@ -33,11 +32,12 @@ async def drop_remote_opt_out(request: web.Request, name: str) -> web.Response:
         update_config_locked,
     )
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
-    from kiro_crew.dashboard.handlers.mcp_gateway_routes import (
-        _MCP_GATEWAY_APPLY_LOCK,
-        _local_overlay_section,
-        _overlay_shadowed_keys,
-    )
+    from kiro_crew.dashboard.handlers import mcp as facade
+
+    _MCP_GATEWAY_APPLY_LOCK = facade._MCP_GATEWAY_APPLY_LOCK
+    _local_overlay_section = facade._local_overlay_section
+    _overlay_shadowed_keys = facade._overlay_shadowed_keys
+    _offload_config_write = facade._offload_config_write
 
     on: dict[str, Any] = {}
     async with _MCP_GATEWAY_APPLY_LOCK:
