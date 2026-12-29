@@ -992,6 +992,13 @@ def test_a_quiet_end_the_owner_denied_stays_denied(grants, governance) -> None:
     assert verdict.tier != "quiet-end"
 
 
+def test_a_quiet_end_keeps_the_card_a_ceiling_with_a_say_wants() -> None:
+    """A ceiling that names ``kirocrew-core`` without refusing the tool keeps the card."""
+    ceiling = {**_CEILING, "mcp": {"mode": "allow", "allow": ["@kirocrew-core"]}}
+    verdict = judge_scenario(_quiet_end()._replace(governance=ceiling))
+    assert (verdict.action, verdict.tier) == (TOOL_ALLOW, "")
+
+
 _REAL_QUIET_END_IS_CREWS = getattr(hooks, "_quiet_end_is_crews", None)
 
 

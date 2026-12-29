@@ -1341,6 +1341,10 @@ def _tier_quiet_end(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     proven identity and on Crew's own ``kirocrew-core`` (:func:`_quiet_end_is_crews`).
     After every deny tier; a governing profile, a ``confirm_tools`` pattern in any spelling
     the dashboard matches and a surface that defers to an approver keep the card.
+    The spec judged is the agent that ran (``resolved_agent``, else ``served_agent``),
+    else the slot's ``agent``: an alias with no file of its own keeps the card. An
+    app-bound slot (``facts.app``) gains only its own turn's end, so the row serves it
+    too; a profile bound to the app that names the tool still keeps the card.
     """
     call = facts.call
     if facts.classifier_only or facts.config.defer_reads_to_approver or not call.identity_trusted:
