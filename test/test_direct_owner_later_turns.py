@@ -677,6 +677,7 @@ _OTHER_TEXT_CALLERS = {
 
 def test_every_retry_caller_says_whether_it_retries_the_same_request() -> None:
     import ast
+    from collections import Counter
     from pathlib import Path
 
     from kiro_crew.dashboard import chat_turn
@@ -696,4 +697,5 @@ def test_every_retry_caller_says_whether_it_retries_the_same_request() -> None:
             calls.append((path.name, content, flag.value))
 
     assert len(calls) >= 30, "the scan found the callers"
-    assert {(f, c) for f, c, same in calls if not same} == _OTHER_TEXT_CALLERS
+    other = Counter((f, c) for f, c, same in calls if not same)
+    assert other == Counter(_OTHER_TEXT_CALLERS), "each other-text caller is listed once"

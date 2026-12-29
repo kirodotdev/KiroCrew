@@ -269,3 +269,64 @@ async def test_a_stop_inside_the_write_still_rolls_back_a_failed_activation(
 
     assert isinstance(outcome, asyncio.CancelledError)
     assert len(svc.rolled_back) == 1 and svc.committed == [], "the prior watch is restored"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activates", [True, False], ids=["activates", "activation_fails"])
+async def test_a_stop_inside_a_replacing_write_keeps_one_granted_watch(
+    monkeypatch: pytest.MonkeyPatch, svc: AutoNudgeService, activates: bool
+) -> None:
+    import asyncio
+
+    from kiro_crew.testing.wait import await_until
+
+    prior = await svc.stop_monitor((await _granted_watch(svc)).id)  # the dashboard restart
+    assert prior is not None and prior.monitor is not None
+    entered, release = asyncio.Event(), asyncio.Event()
+    write = svc.add_monitor
+
+    async def _held_write(**kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await write(**kwargs)
+
+    monkeypatch.setattr(svc, "add_monitor", _held_write)
+    if not activates:
+        monkeypatch.setattr(trust, "activate_monitor_owner_credentials", _fail)
+    monitor = MonitorState(
+        kind=prior.monitor.kind,
+        target=prior.monitor.target,
+        objective="review_ready",
+        created_ts=1_000.0,
+        budgets=MonitorBudgets(max_runtime_secs=900),
+        cadence_secs=120,
+    )
+    arm = asyncio.ensure_future(
+        autonudge_authz.authorize_and_add_nudge(
+            svc=svc,
+            state=_state(),
+            slot_key=prior.slot_key,
+            message="watch",
+            monitor=monitor,
+            source="dashboard",
+            creation_surface=MonitorCreationSurface.DASHBOARD,
+            grant_owner_provider_credentials=True,
+            expected_existing_monitor_id=prior.id,
+            expected_existing_config_generation=prior.monitor.config_generation,
+        )
+    )
+    await await_until(entered, what="the replacing write to start")
+    arm.cancel()
+    release.set()
+    outcome = (await asyncio.gather(arm, return_exceptions=True))[0]
+
+    assert isinstance(outcome, asyncio.CancelledError)
+    live = svc.get_by_slot(prior.slot_key)
+    assert live is not None
+    assert (live.id == prior.id) is not activates, "activation fails = prior watch restored"
+    if activates:
+        assert trust.is_monitor_owner_credentials_recorded(
+            live.id, live.slot_key, monitor.kind, monitor.target
+        ), "the restarted watch holds the grant it carried over"
+    else:
+        assert live.monitor.cadence_secs == 60, "the stopped watch is back as it was"

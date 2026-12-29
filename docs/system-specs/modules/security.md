@@ -8777,7 +8777,8 @@ batch only when every entry has it, and a restored entry or hook-made text never
 reserves an exact loop id and prepares a pending grant in the sandbox-hidden
 encrypted-vault directory before persistence, then activates that grant only after
 the monitor commit; a Stop during the write lets the write, activation and rollback
-finish before the cancel reaches the turn. Non-owner dashboard users, a relayed pane, channel turns (the
+finish before the cancel reaches the turn (a second Stop returns at once while the
+write still finishes). Non-owner dashboard users, a relayed pane, channel turns (the
 owner's home-channel post included), a slot an app owns, and unattended turns
 cannot record a grant. Updates rebind the grant to the exact provider kind and target
 only on such an owner turn, only when the normalized kind or target changes, and only
