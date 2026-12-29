@@ -4939,7 +4939,10 @@ answers `tools/list` from):
   (`mcp_gateway/event_holder.py`), registered as the session's caller with the
   Register `describe-session` gave, as the resource holder is
   (`resource_holder.register_holder`), and kept in an owner-only
-  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. The row, the
+  `events/mcp-event-holders.json` so it registers again after a restart, only while a live row of that (session, server) may need it. Each start takes the launch
+  the agent overlay gives the server now (`mcp_gateway/holder_launch.py`), so the subscription
+  goes on after the server's env is edited. An entry with another command, args or folder is
+  another server and is not followed; the broker still refuses a launch nobody approved. The row, the
   server's cursor and the last 256 `eventId`s are the Event service's
   (`events/mcp_source.py`, `events.db`). A page is taken in ONE transaction: each new
   event goes into the row's outbox (table `outbox`, unique on row and event id), the

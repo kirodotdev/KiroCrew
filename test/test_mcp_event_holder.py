@@ -14,6 +14,7 @@ not list is refused.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import json
 import os
@@ -33,6 +34,7 @@ from kiro_crew.events.local import LocalEvents
 from kiro_crew.events.mcp_source import McpSource, occurrence_of
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token, send_claim
 from kiro_crew.mcp_gateway.event_holder import EventHolder, EventHolders, HolderSpecStore
+from kiro_crew.mcp_gateway.resource_holder import HolderSpec
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = [
@@ -94,7 +96,7 @@ def _daemon(monkeypatch: pytest.MonkeyPatch, p: dict[str, Path], **env: str) -> 
     )
 
 
-def _source(p: dict[str, Path], inbox: _Inbox) -> McpSource:
+def _source(p: dict[str, Path], inbox: _Inbox, **holding: Any) -> McpSource:
     source = McpSource(LocalEvents(p["db"], inbox))
     holders = EventHolders(
         lambda: p["sock"],
@@ -103,6 +105,7 @@ def _source(p: dict[str, Path], inbox: _Inbox) -> McpSource:
         holder_factory=functools.partial(
             EventHolder, poll_min_secs=0.05, reconnect_first_secs=0.05, ping_interval_secs=0.2
         ),
+        **holding,
     )
     source.bind(holders)
     return source
@@ -193,6 +196,37 @@ async def test_each_event_reaches_the_inbox_once_across_every_restart(
     assert event["data"]["source"] == "mcp:fake"
     assert "[MCP event, untrusted]" in event["data"]["text"]
     assert "Read it and report." in event["data"]["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_goes_on_with_the_launch_an_edit_gave_its_server(
+    monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]
+) -> None:
+    """The stub registered before the edit; the next start of the holder must not."""
+    now = {"command_args_hash": ""}
+
+    def current(spec: HolderSpec) -> HolderSpec:
+        if not now["command_args_hash"]:
+            return spec
+        return dataclasses.replace(spec, register={**spec.register, **now})
+
+    inbox = _Inbox()
+    source = _source(paths, inbox, current=current)
+    try:
+        async with _daemon(monkeypatch, paths), AsyncExitStack() as stack:
+            await _kiro_cli_stub(stack, paths)
+            row_id = await _subscribe(source)
+            _happen(paths, "e1")
+            await _arrives(inbox, row_id, "e1")
+
+        now["command_args_hash"] = "f" * 64
+        async with _daemon(monkeypatch, paths) as daemon:
+            _happen(paths, "e2")
+            await _arrives(inbox, row_id, "e2")
+            launches = {b.pool_key.command_args_hash for b in daemon.backends() if b.is_alive}
+            assert launches == {"f" * 64}
+    finally:
+        await _close(source)
 
 
 @pytest.mark.asyncio
