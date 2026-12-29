@@ -82,7 +82,9 @@ from kiro_crew.hooks import (
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform_compat import (
     IS_WINDOWS,
+    birth_time,
     is_link_or_junction,
+    lstat_is_name_surrogate,
     pin_directory,
     rmtree_force,
 )
@@ -189,6 +191,13 @@ def _list_themes_sync(show_locator: bool = False) -> list[dict[str, Any]]:
                     "created_at": data.get("created_at", ""),
                 }
             )
+        # What crashed promotions left, from one listing of `.sources/`. A slug
+        # whose directory is missing may have its old pack in the swap's backup:
+        # recovery renames it back before the directories are listed.
+        leftovers = theme_sources.promotion_leftovers()
+        for orphan in sorted(leftovers):
+            if not os.path.lexists(_installed_theme_dir(orphan)):
+                _read_record_recovering(orphan, leftovers)
         # Installed themes are directories (<slug>/) carrying a theme.json.
         # Dot-prefixed dirs are transient install staging/backup snapshots
         # (.install-staging-*, .<slug>.old-*) — never valid slugs, never listed.
@@ -205,7 +214,7 @@ def _list_themes_sync(show_locator: bool = False) -> list[dict[str, Any]]:
                 continue
             # Where it was installed from (None for a pack installed before
             # sources were recorded): drives the Refresh button.
-            record = _read_record_recovering(d.name)
+            record = _read_record_recovering(d.name, leftovers)
             result.append(
                 {
                     "slug": d.name,
@@ -587,74 +596,111 @@ def _theme_install_lock(slug: str) -> threading.Lock:
         return _THEME_INSTALL_LOCKS.setdefault(slug, threading.Lock())
 
 
-def _pack_digest_for_recovery(root: Path) -> str | None:
-    """:func:`theme_sources.snapshot_digest` of an installed pack, or ``None``.
+def _dir_identity(path: Path) -> tuple[str, list[int] | None]:
+    """What *path* itself holds, for the promotion journal and its recovery.
 
-    Only for crash recovery of a set-aside source record. ``None`` when there is
-    no real directory, or any entry in it is a link, a junction or not a regular
-    file: an install never promotes one, so such a pack is not the one a record
-    describes. That screen refuses every link it sees and continues only when
-    there is none; it does not vet a link target. A link planted after it is
-    still never read through: each file is read with
-    ``safe_read_file_bytes_nolink``, which refuses a link at the leaf and checks
-    that the opened descriptor lies inside the pack, and a refusal reads as
-    ``None`` (the set-aside record is then discarded, never restored).
+    ``("dir", [st_dev, st_ino, birth])`` for a directory of its own: on Windows
+    the volume serial and the NTFS file id ``os.stat`` reports, and ``birth`` its
+    creation time in microseconds (:func:`platform_compat.birth_time`, ``statx``
+    on Linux), which a rename keeps and a new directory that reuses a freed inode
+    number does not share; ``[st_dev, st_ino]`` alone where the filesystem keeps
+    no birth time. ``("dir", None)`` for a directory the filesystem gives no
+    identity (``st_ino == 0``: FAT, some network shares); ``("other", None)`` for
+    a link, a Windows junction or anything not a directory; ``("missing",
+    None)``; ``("error", None)`` when it could not be read, which proves nothing.
+    No link is followed.
     """
-    real_root = os.path.realpath(root)
-
-    def _read(full: str) -> bytes:
-        data = safe_read_file_bytes_nolink(full, within_root=real_root)
-        if data is None:
-            raise OSError(f"refused to read {full!r} for a record recovery")
-        return data
-
     try:
-        if is_link_or_junction(root) or not root.is_dir():
-            return None
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            for name in (*dirnames, *filenames):
-                entry = Path(dirpath) / name
-                st = entry.lstat()
-                if is_link_or_junction(entry) or not (
-                    stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)
-                ):
-                    return None
-        return theme_sources.snapshot_digest(root, read=_read)
-    except (OSError, FileTooLargeError, ValueError):
-        return None
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "error", None
+    if not stat.S_ISDIR(info.st_mode) or lstat_is_name_surrogate(info):
+        return "other", None
+    if info.st_ino == 0:
+        return "dir", None
+    born = birth_time(info, path=str(path))
+    if born is None:
+        return "dir", [info.st_dev, info.st_ino]
+    return "dir", [info.st_dev, info.st_ino, round(born * 1_000_000)]
 
 
 def _recover_stashed_record_locked(slug: str) -> str:
-    """Resolve a set-aside source record a crash left for *slug* (lock held).
+    """Resolve what a promotion of *slug* left behind (the caller holds its lock).
 
-    Renamed back only when the pack at the slug is the one it describes (same
-    snapshot digest), so a crash before the swap keeps Refresh; one left after the
-    new pack landed is removed. The digest runs only when such a file exists.
+    ``"restored"``, ``"discarded"``, ``"none"`` or ``"inconclusive"``. The
+    promotion journal names the backup the old pack was renamed to and the old
+    pack directory's identity, and that identity alone decides:
+
+    - the directory at the slug has it: the swap never landed (or was rolled
+      back), so the set-aside record is renamed back;
+    - nothing is at the slug and the named backup has it: the swap stopped
+      between its two renames, so the backup is renamed back first, then the
+      record;
+    - anything else is at the slug: a new pack landed, so the set-aside record is
+      removed, and so is the named backup when it has the identity (the displaced
+      old pack, which the swap would have deleted).
+
+    A journal with no identity (the filesystem gives none), an unproven journal,
+    or none at all, proves no directory, so the set-aside record is removed and
+    the pack stays unrecorded, never mis-recorded; a backup the journal names is
+    still renamed back onto an empty slug, so the theme stays listed.
+    ``"inconclusive"``: something could not be read or moved just now; every file
+    stays for a later attempt.
     """
-    return theme_sources.recover_stashed_record(
-        slug, lambda: _pack_digest_for_recovery(_installed_theme_dir(slug))
-    )
+    journal_state, journal = theme_sources.read_swap_journal(slug)
+    if journal_state == "unreadable":
+        return "inconclusive"
+    dest = _installed_theme_dir(slug)
+    dest_state, dest_id = _dir_identity(dest)
+    if dest_state == "error":
+        return "inconclusive"
+    original = False
+    if journal is not None:
+        want = journal["identity"]
+        backup = _themes_dir() / journal["backup"]
+        backup_state, backup_id = _dir_identity(backup)
+        if backup_state == "error":
+            return "inconclusive"
+        if dest_state == "missing":
+            if backup_state == "dir" and (want is None or backup_id == want):
+                try:
+                    backup.rename(dest)
+                except OSError as exc:
+                    logger.warning("could not put back theme %r from %s: %s", slug, backup, exc)
+                    return "inconclusive"
+                dest_state, dest_id = "dir", backup_id
+        elif backup_state == "dir" and want is not None and backup_id == want != dest_id:
+            # The displaced old pack of a promotion that landed: the swap deletes
+            # it, so recovery does too, bound to that identity.
+            rmtree_force(backup, expect=(want[0], want[1]))
+        original = dest_state == "dir" and want is not None and dest_id == want
+    outcome = theme_sources.settle_stashed_record(slug, restore=original)
+    if outcome == "inconclusive":
+        return outcome
+    if journal_state != "none" and not theme_sources.remove_swap_journal(slug):
+        return "inconclusive"
+    return outcome
 
 
-def _read_record_recovering(slug: str) -> dict[str, Any] | None:
-    """:func:`theme_sources.read_record`, first resolving a crash's set-aside record.
+def _read_record_recovering(slug: str, leftovers: set[str] | None = None) -> dict[str, Any] | None:
+    """:func:`theme_sources.read_record`, first resolving what a crash left for *slug*.
 
-    For the list and refresh, which do not hold the per-slug lock. Recovery takes
-    that lock without waiting: if a promotion holds it, its set-aside record is
-    its own (not a crash's), so this reads "not recorded" and leaves the file to
-    that promotion. Recovery is attempted only when no live record reads and a
-    set-aside one exists, so an ordinary list pays one extra stat per unrecorded
-    pack and nothing per recorded one.
+    For the list and refresh, which do not hold the per-slug lock. Recovery runs
+    only when a set-aside record or a promotion journal exists (*leftovers*, one
+    listing of ``.sources/`` the list takes once, or a check of this slug), and
+    takes the lock without waiting: if a promotion holds it, those files are its
+    own, not a crash's, so this reads the record as it stands and leaves them.
     """
-    record = theme_sources.read_record(slug)
-    if record is not None or not theme_sources.has_stashed_record(slug):
-        return record
+    has = slug in leftovers if leftovers is not None else theme_sources.has_promotion_leftovers(slug)
+    if not has:
+        return theme_sources.read_record(slug)
     lock = _theme_install_lock(slug)
     if not lock.acquire(blocking=False):
-        return None
+        return theme_sources.read_record(slug)
     try:
-        if _recover_stashed_record_locked(slug) != "restored":
-            return None
+        _recover_stashed_record_locked(slug)
     finally:
         lock.release()
     return theme_sources.read_record(slug)
@@ -929,7 +975,8 @@ def _do_install(
             from "the new pack is here and only the clean-up failed".
             """
             dest = _installed_theme_dir(target_slug)
-            old = dest.with_name(f".{target_slug}.old-{token}")
+            # The name the promotion journal records, so recovery finds it.
+            old = dest.with_name(theme_sources.backup_name(target_slug, token))
             try:
                 if dest.exists():
                     dest.replace(old)
@@ -949,13 +996,12 @@ def _do_install(
                 shutil.rmtree(stage, ignore_errors=True)
                 raise
             # The new pack is at the slug, so the old record set aside before the
-            # swap names a source it did not come from: remove it now, with no
-            # step between the landing rename and this, rather than after the
-            # displaced pack is deleted and the new record written. A crash in
-            # the delete below then leaves nothing a recovery could put back onto
-            # a same-bytes pack from another source. Best effort (it logs and
-            # never raises OSError), and outside the rollback handler above;
-            # `_record_source` and `_put_back` remove it again if it survives.
+            # swap names a source it did not come from: remove it now rather than
+            # after the displaced pack is deleted and the new record written.
+            # Recovery would remove it too (the new directory has another identity
+            # than the journal's); this keeps it off the disk sooner. Best effort
+            # (it logs and never raises OSError), and outside the rollback handler
+            # above; `_record_source` and `_put_back` remove it again if it survives.
             theme_sources.discard_stashed_record(target_slug)
             shutil.rmtree(old, ignore_errors=True)
             return True
@@ -967,37 +1013,52 @@ def _do_install(
         def _promote(target_slug: str) -> tuple[str | None, int]:
             """Swap the stage onto *target_slug*, keeping the record true to the pack.
 
-            The caller MUST hold ``_theme_install_lock(target_slug)``. The old
-            record names the old source, so it is set aside on disk before the
-            swap (``<slug>.json.prior``; or the install is refused, 503): a record
-            write that fails after the swap then leaves no live record rather than
-            one naming a source this pack did not come from, and a crash in between
-            leaves the set-aside file for :func:`_recover_stashed_record_locked`.
-            When the swap fails and the old pack stays (a refused swap, or an
-            exception before the new pack lands, such as a Windows sharing
-            violation on the rename, which is re-raised), the record is renamed
-            back, so a failed install leaves the old pack with its record. Once the
-            new pack has landed the old record is never put back: ``_swap_onto``
-            removes it right after the landing rename, and ``_record_source`` and
-            an exception from the clean-up after landing remove it again if it
-            survived, leaving the new pack unrecorded, never recorded with the
-            source it replaced.
+            The caller MUST hold ``_theme_install_lock(target_slug)``. Before the
+            swap it writes the promotion journal (the backup name and the old pack
+            directory's identity) and then sets the old record aside on disk
+            (``<slug>.json.prior``); if either cannot be done the install is
+            refused, 503. A record write that fails after the swap then leaves no
+            live record rather than one naming a source this pack did not come
+            from, and a crash at any step leaves the journal and the set-aside
+            record for :func:`_recover_stashed_record_locked`. When the swap fails
+            (a refused swap, or an exception such as a Windows sharing violation
+            on a rename, which is re-raised), the same recovery decides by
+            identity: the old directory back at the slug gets its record back;
+            once the new pack has landed the old record is never put back
+            (``_swap_onto`` removes it right after the landing rename, and
+            ``_record_source`` removes it again if it survived), so the new pack is
+            unrecorded, never recorded with the source it replaced.
             ``(None, 200)`` once swapped.
             """
-            # A set-aside record an earlier crash left: resolve it against the pack
-            # that is at the slug now, before this promotion sets its own aside.
-            _recover_stashed_record_locked(target_slug)
+            # What an earlier crash left: resolve it against the directory at the
+            # slug now, before this promotion writes its own journal. When that
+            # cannot be settled yet, nothing here may overwrite it.
+            if _recover_stashed_record_locked(target_slug) == "inconclusive":
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_SOURCE_RECORD_STUCK, 503
+            dest_state, dest_id = _dir_identity(_installed_theme_dir(target_slug))
+            if dest_state == "error":
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_SOURCE_RECORD_STUCK, 503
+            journaled = dest_state != "missing"
+            if journaled and not theme_sources.write_swap_journal(
+                target_slug, theme_sources.backup_name(target_slug, token), dest_id
+            ):
+                shutil.rmtree(stage, ignore_errors=True)
+                return _THEME_SOURCE_RECORD_STUCK, 503
             if not theme_sources.stash_record_before_swap(target_slug):
+                if journaled:
+                    theme_sources.remove_swap_journal(target_slug)
                 shutil.rmtree(stage, ignore_errors=True)
                 return _THEME_SOURCE_RECORD_STUCK, 503
             landed = [False]
 
             def _put_back() -> None:
-                # The pack at the slug must be the OLD one for its record to be true.
-                if not landed[0] and _installed_theme_dir(target_slug).is_dir():
-                    theme_sources.restore_stashed_record(target_slug)
-                else:
-                    theme_sources.discard_stashed_record(target_slug)
+                # The journal's identity decides whether the directory at the slug
+                # is the old one (record renamed back), the old one is still in
+                # the backup (renamed back first), or a new pack landed (record
+                # removed). The same code resolves a crash's leftovers later.
+                _recover_stashed_record_locked(target_slug)
 
             try:
                 swapped = _swap_onto(target_slug, landed)
@@ -1046,6 +1107,9 @@ def _do_install(
             # after the landing rename. If that removal failed, it names the source
             # this pack replaced, whether or not the new record could be written.
             theme_sources.discard_stashed_record(target_slug)
+            # The promotion is complete. A journal left by a failed removal is
+            # resolved by the next recovery: the new pack has another identity.
+            theme_sources.remove_swap_journal(target_slug)
             return recorded
 
         # ── Legacy-pack continuity ──
@@ -1126,6 +1190,14 @@ def _do_install(
                     400,
                 )
             with _theme_install_lock(slug):
+                # A refresh asks first whether this is still the pack it started
+                # from: an upstream renamed onto an editor theme's slug is a
+                # rename, and removing that editor theme would not make Refresh
+                # follow it.
+                refusal = _refresh_refusal(slug)
+                if refusal is not None:
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, refusal, 409
                 # Collision check INSIDE the lock, immediately before promotion: an
                 # editor-created custom record with the same slug is a hard collision
                 # (don't clobber the user's editor theme). Doing it here (not before
@@ -1136,10 +1208,6 @@ def _do_install(
                 if (_themes_dir() / f"{slug}.json").exists():
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
-                refusal = _refresh_refusal(slug)
-                if refusal is not None:
-                    shutil.rmtree(stage, ignore_errors=True)
-                    return None, refusal, 409
                 err_promote, status_promote = _promote(slug)
                 if err_promote is not None:
                     return None, err_promote, status_promote
@@ -1373,9 +1441,11 @@ def _do_refresh(
     failure the URL) is replaced by :data:`_THEME_REFRESH_SOURCE_REFUSED`, with
     its status and code kept.
     """
+    # Recovery first: a promotion cut short between its two renames leaves the
+    # pack only in its backup, and recovery puts it back at the slug.
+    previous = _read_record_recovering(slug)
     if not _installed_theme_dir(slug).is_dir():
         return None, "no installed theme has this name", 404, "theme_not_found"
-    previous = _read_record_recovering(slug)
     if previous is None:
         return (
             None,
@@ -1430,7 +1500,11 @@ async def api_themes_refresh(request: web.Request) -> web.Response:
     denied = await _theme_write_refusal(request, "themes.refresh")
     if denied is not None:
         return denied
-    refused = _theme_install_admission(tool_name="api_themes_refresh")
+    # Admission reads the governance profile store, which can sit on a network
+    # data home: it runs in the executor and the refresh waits for its decision.
+    refused = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), _theme_install_admission, "api_themes_refresh"
+    )
     if refused is not None:
         return refused
     slug = request.match_info.get("slug", "")
@@ -1463,6 +1537,36 @@ async def api_themes_refresh(request: web.Request) -> web.Response:
             status=status,
         )
     return web.json_response(payload)
+
+
+def _remove_pack_and_record(slug: str, pack: Path) -> str | None:
+    """Delete an installed pack and its source record under the per-slug lock.
+
+    ``None`` once both are gone; otherwise which part stayed: ``"pack"`` (a file
+    another program holds open survives the delete) or ``"record"`` (the folder
+    is gone, but its record, set-aside record or promotion journal could not be
+    removed; the recorded URL or folder path would stay on disk). The pack may
+    already be gone, so a retried Delete clears a record an earlier one left.
+    """
+    with _theme_install_lock(slug):
+        if pack.is_dir() and not rmtree_force(pack):
+            return "pack"
+        if not theme_sources.remove_record(slug):
+            return "record"
+    return None
+
+
+def _theme_delete_incomplete(part: str) -> web.Response:
+    """The 500 a Delete answers when *part* (``"pack"`` or ``"record"``) stayed."""
+    error = (
+        "the theme folder could not be fully removed; "
+        "close any program using its files and try again"
+        if part == "pack"
+        else "the theme was removed, but its source record could not be deleted from "
+        "the theme records directory (themes/.sources); try Delete again, and if it "
+        "keeps failing, the gateway log names the cause"
+    )
+    return web.json_response({"error": error, "code": "theme_delete_incomplete"}, status=500)
 
 
 async def api_theme_detail(request: web.Request) -> web.Response:
@@ -1517,23 +1621,22 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             # later lists as an invalid installed theme.
             # The pack's source record goes in the same critical section, so a
             # refresh cannot read a record whose pack is already gone.
-            def _locked_remove() -> bool:
-                with _theme_install_lock(safe_slug):
-                    if dir_target.is_dir() and not rmtree_force(dir_target):
-                        return False
-                    theme_sources.remove_record(safe_slug)
-                    return True
-
-            removed = await loop.run_in_executor(discovery_executor(), _locked_remove)
-            if not removed:
-                return web.json_response(
-                    {
-                        "error": "the theme folder could not be fully removed; "
-                        "close any program using its files and try again",
-                        "code": "theme_delete_incomplete",
-                    },
-                    status=500,
-                )
+            removed = await loop.run_in_executor(
+                discovery_executor(), _remove_pack_and_record, safe_slug, dir_target
+            )
+            if removed is not None:
+                return _theme_delete_incomplete(removed)
+            return web.json_response({"ok": True})
+        # The pack is gone but its source record stayed: a Delete whose record
+        # removal failed earlier. A retried Delete clears it under the same lock.
+        if await loop.run_in_executor(
+            discovery_executor(), theme_sources.has_record_files, safe_slug
+        ):
+            removed = await loop.run_in_executor(
+                discovery_executor(), _remove_pack_and_record, safe_slug, dir_target
+            )
+            if removed is not None:
+                return _theme_delete_incomplete(removed)
             return web.json_response({"ok": True})
         if safe_slug in _OFFICIAL_THEME_SLUGS:
             return web.json_response(
