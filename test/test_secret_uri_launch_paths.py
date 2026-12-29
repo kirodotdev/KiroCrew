@@ -998,22 +998,12 @@ def _spec_entry(agent_cfg: Path, name: str) -> dict:
     return json.loads(agent_cfg.read_text(encoding="utf-8"))["mcpServers"][name]
 
 
-def test_enable_all_keeps_the_rebuilds_withheld_mute(dashboard_spec: Path) -> None:
+def test_a_switch_on_keeps_the_rebuilds_withheld_mute(dashboard_spec: Path) -> None:
     """Popping ``disabled`` and leaving the record would let kiro-cli start the
-    unrouted server with the literal reference, and the "Enable all" switch runs
-    no rebuild that would put the mute back."""
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch_unlocked
+    unrouted server with the literal reference; only the rebuild lifts it."""
+    from kiro_crew.dashboard.handlers.mcp import _lift_page_mutes_in_spec
 
-    _sync_mcp_to_agent_batch_unlocked(["atl"], True)
-    entry = _spec_entry(dashboard_spec, "atl")
-    assert entry["disabled"] is True
-    assert entry[mcp_sources.WITHHELD_KEY] is True
-
-
-def test_the_single_enable_keeps_the_rebuilds_withheld_mute(dashboard_spec: Path) -> None:
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_unlocked
-
-    _sync_mcp_to_agent_unlocked("atl", True)
+    _lift_page_mutes_in_spec(["atl"])
     entry = _spec_entry(dashboard_spec, "atl")
     assert entry["disabled"] is True
     assert entry[mcp_sources.WITHHELD_KEY] is True
@@ -1023,7 +1013,7 @@ def test_a_dashboard_disable_makes_the_mute_the_users(dashboard_spec: Path) -> N
     """Otherwise the rebuild would lift the user's switch-off once it is routed."""
     from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_unlocked
 
-    _sync_mcp_to_agent_unlocked("atl", False)
+    _sync_mcp_to_agent_unlocked("atl")
     entry = _spec_entry(dashboard_spec, "atl")
     assert entry["disabled"] is True
     assert mcp_sources.WITHHELD_KEY not in entry

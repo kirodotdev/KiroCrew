@@ -58,9 +58,9 @@ def test_the_sync_raises_a_failed_write(
     raised = None
     try:
         if batch:
-            mcp_agent_sync._sync_mcp_to_agent_batch_unlocked(["srv"], False)
+            mcp_agent_sync._sync_mcp_to_agent_batch_unlocked(["srv"])
         else:
-            mcp_agent_sync._sync_mcp_to_agent_unlocked("srv", False)
+            mcp_agent_sync._sync_mcp_to_agent_unlocked("srv")
     except OSError as exc:
         raised = exc
 

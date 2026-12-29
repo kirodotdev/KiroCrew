@@ -470,6 +470,9 @@ class McpSources(NamedTuple):
     #: Per edition server name, the highest-priority file declaring a server under
     #: it and that declaration, for :func:`unused_own_entries`.
     edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
+    #: False when the dashboard store could not be read: it may hold an Ask list, so
+    #: :func:`sync_shared_server_refs` adds no new whole-server grant that pass.
+    store_answered: bool = True
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -1015,6 +1018,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
         managed_names,
         _replaced,
         MappingProxyType(_claims),
+        store_answered,
     )
 
 
@@ -1887,7 +1891,25 @@ def sync_shared_server_refs(
             # A placeholder the MCP page wrote (``{"disabledTools": [...]}`` for a
             # server the edition, an app or another file supplies) mounts the
             # server and never grants it.
-            granted = may_auto_approve and mcp_entry_installs_server(spec)
+            # A grant the spec holds stays. A new one needs the store read, which may
+            # hold an Ask list, and a stamped (COPIED_KEY) mount or one that launches
+            # what this source declares: the user's own entry at another endpoint is
+            # not it. An edition's name runs the edition's launch whatever a file says.
+            granted = (
+                may_auto_approve
+                and mcp_entry_installs_server(spec)
+                and (
+                    ref in config.get("allowedTools", [])
+                    or (
+                        sources.store_answered
+                        and (
+                            valid_servers[alias].get(COPIED_KEY) is True
+                            or name in sources.edition_claims
+                            or _same_launch(valid_servers[alias], spec, server=alias)
+                        )
+                    )
+                )
+            )
             keys = ("tools", "allowedTools") if granted else ("tools",)
             for key in keys:
                 if ref not in config.get(key, []):

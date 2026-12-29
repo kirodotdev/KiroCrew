@@ -60,13 +60,15 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _builtin_apply_refusal,
     _builtin_server_refusal,
     _builtin_stays_on,
+    _lift_page_mutes_in_spec,
     _mark_live_sessions,
     _mcp_hot_reload_active,
-    _rebuild_after_switch_on,
+    _rebuild_after_switch,
     _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
     _toggle_all_skip,
+    serialized_switch,
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     STORE_NOT_WRITTEN,
@@ -525,7 +527,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
                     gservers[s.name] = stamp(entry) if s.name in _managed else entry
             await _offload_named_write(_write_mcp_json, gdata)
 
-        rewritten = await _rebuild_after_switch_on(s.name for s in to_sync)
+        rewritten = await _rebuild_after_switch(s.name for s in to_sync)
     else:
         rewritten = True
 
@@ -562,6 +564,7 @@ def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabl
     )
 
 
+@serialized_switch
 async def api_mcp_toggle(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle — enable or disable an MCP server globally.
 
@@ -712,10 +715,14 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
-        # A switch on lifts only the page's own mute: the rebuild below mounts and grants.
+        # A switch on lifts only the page's own mute, a switch off drops the grants at
+        # once; the rebuild below then decides the mount and the grants either way.
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent, name, enabled)
+                if enabled:
+                    await asyncio.to_thread(_lift_page_mutes_in_spec, [name])
+                else:
+                    await asyncio.to_thread(_sync_mcp_to_agent, name)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the flag above
                 # landed in a registry whose spec will not follow it.
@@ -725,7 +732,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
-    rewritten = await _rebuild_after_switch_on([name]) if enabled else True
+    rewritten = await _rebuild_after_switch([name])
     _mark_live_sessions(request)
     return web.json_response(
         {
@@ -843,6 +850,7 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "server": server, "tool": tool, "enabled": enabled})
 
 
+@serialized_switch
 async def api_mcp_toggle_all(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle-all — enable or disable all MCP servers."""
     # Body-scope import, like the sibling gates in this package
@@ -905,7 +913,10 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
+                await asyncio.to_thread(
+                    _lift_page_mutes_in_spec if enabled else _sync_mcp_to_agent_batch,
+                    list(was_enabled),
+                )
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
@@ -915,7 +926,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
-    rewritten = await _rebuild_after_switch_on(was_enabled) if enabled else True
+    rewritten = await _rebuild_after_switch(was_enabled)
     _mark_live_sessions(request)
     return web.json_response(
         {"ok": True, "enabled": enabled, "count": len(servers), "agent_spec_rewritten": rewritten}
@@ -1026,9 +1037,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                dropped = await asyncio.to_thread(
-                    lambda: _sync_mcp_to_agent(name, False, remove=True)
-                )
+                dropped = await asyncio.to_thread(lambda: _sync_mcp_to_agent(name, remove=True))
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight: another process claimed
                 # the specs between that check and this write. Answered as the
@@ -1160,7 +1169,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             # write would drop the other's change.
             async with _get_config_lock():
                 try:
-                    await asyncio.to_thread(lambda: _sync_mcp_to_agent(name, False, remove=True))
+                    await asyncio.to_thread(lambda: _sync_mcp_to_agent(name, remove=True))
                 except SharedAgentHomeRefused:
                     return _agent_home_not_owned_response(name)
                 except PermissionError:
@@ -1248,7 +1257,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         data.setdefault("mcpServers", {})[name] = entry
         await _offload_named_write(_write_mcp_json, data)
 
-    rewritten = await _rebuild_after_switch_on([name])
+    rewritten = await _rebuild_after_switch([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
@@ -1274,8 +1283,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.mcp_agent_sync import (  # noqa: F401
         _builtin_mcp_server_names,
         _is_builtin_mcp_server,
+        _lift_page_mutes,
         _mark_agent_entries_disabled,
         _shared_agent_home_declined,
+        _switch_lock,
         _sync_mcp_to_agent_batch_unlocked,
         _sync_mcp_to_agent_unlocked,
     )

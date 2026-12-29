@@ -113,10 +113,10 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
             _mark_live_sessions,
-            _rebuild_after_switch_on,
+            _rebuild_after_switch,
         )
 
-        rewritten = await _rebuild_after_switch_on([server_id])
+        rewritten = await _rebuild_after_switch([server_id])
         _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
         from kiro_crew.dashboard import agent_folders
@@ -185,7 +185,7 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
             # Off the loop for the same reason as install: the synchronous
             # _mcp_lock RMW must not block the gateway if app registration holds it.
             try:
-                await asyncio.to_thread(lambda: _sync_mcp_to_agent(server_id, False, remove=True))
+                await asyncio.to_thread(lambda: _sync_mcp_to_agent(server_id, remove=True))
             except SharedAgentHomeRefused:
                 # Reached only when ownership flipped DURING the package call
                 # above: the preflight ran before it. Answered as the refusal it

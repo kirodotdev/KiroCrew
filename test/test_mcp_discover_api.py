@@ -1121,7 +1121,7 @@ class TestDiscoverInstall:
         monkeypatch.setattr(
             sandbox.mcp_mod,
             "_sync_mcp_to_agent",
-            lambda name, enabled, **kw: synced.append((name, enabled)),
+            lambda name, **kw: synced.append(name),
         )
 
         provider = FakeOfficialProvider()

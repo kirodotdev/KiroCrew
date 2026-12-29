@@ -13,6 +13,7 @@ module too (:mod:`kiro_crew._facade_mirror`). This module never imports the faca
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     _extra_mcp_scopes,
     _global_mcp_json,
 )
+from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
@@ -44,7 +46,7 @@ from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_mcp_config
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from contextlib import AbstractAsyncContextManager
     from pathlib import Path
 
@@ -360,7 +362,7 @@ async def _builtin_stays_on(name: str) -> bool:
     )
 
 
-def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> bool:
+def _sync_mcp_to_agent(name: str, *, remove: bool = False) -> bool:
     """Serialize the kirocrew.json read-modify-write with bridges' app-MCP
     registration. Both do a FULL RMW of the same file; bridges holds `_mcp_lock`
     while this dashboard path held only the in-process `_get_config_lock` — a
@@ -373,35 +375,53 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
     from kiro_crew.dashboard.handlers.agents import _installed_agent_config
 
     with _mcp_lock(target=_installed_agent_config()):
-        return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
+        return _sync_mcp_to_agent_unlocked(name, remove=remove)
 
 
-async def _rebuild_after_switch_on(names: Iterable[str]) -> bool:
-    """Rebuild the agent specs after *names* switched on: only the rebuild mounts and grants.
+#: Serializes the MCP page's switches: each holds it from saving its flag to the
+#: rebuild's commit, so a later switch never lands between them. The rebuild takes
+#: no lock of this name, so holding it across the rebuild cannot deadlock.
+_switch_lock = LoopBoundLock()
 
-    The switch writes the on flag; the rebuild then mounts the server, lifts its mute and
+
+def serialized_switch(
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    """Run *handler* under :data:`_switch_lock`, from its flag write to its rebuild."""
+
+    @functools.wraps(handler)
+    async def _serialized(request: web.Request) -> web.StreamResponse:
+        async with _switch_lock:
+            return await handler(request)
+
+    return _serialized
+
+
+async def _rebuild_after_switch(names: Iterable[str]) -> bool:
+    """Rebuild the agent specs after *names* switched: only the rebuild mounts and grants.
+
+    The switch writes the flag; the rebuild then mounts the server, lifts its mute and
     decides its grants (``mcp_sources.sync_shared_server_refs``), exactly as at the next
-    session start. Run it with no config lock held. A failed or declined one is logged,
-    and the server stays as it was until the next rebuild. Returns whether the rebuild
-    confirmed a rewrite (True when nothing switched on).
+    session start. A switch off has already dropped the grants; the rebuild then follows
+    every mount the switch could not name. A failed or declined one is logged, and the
+    server stays as the switch left it until the next rebuild. Returns whether the rebuild
+    confirmed a rewrite (True when nothing switched).
     """
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 
     names = list(names)
-    if not names or await asyncio.to_thread(rebuild_agent_spec, "MCP server switched on"):
+    if not names or await asyncio.to_thread(rebuild_agent_spec, "MCP server switched"):
         return True
-    logger.warning(
-        "MCP servers %s switched on; the agent spec takes them at the next rebuild", names
-    )
+    logger.warning("MCP servers %s switched; the agent spec takes them at the next rebuild", names)
     return False
 
 
-def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
-    """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools).
+def _sync_mcp_to_agent_unlocked(name: str, *, remove: bool = False) -> bool:
+    """Drop *name*'s grants from kirocrew.json and mute or remove its entry.
 
-    Returns whether a remove dropped an entry from the spec. A switch on only lifts
-    the mute its own switch off wrote: the rebuild mounts and grants
-    (:func:`_rebuild_after_switch_on`).
+    Returns whether a remove dropped an entry from the spec. A switch on never comes
+    here: it lifts only the page's own mute (:func:`_lift_page_mutes_in_spec`), and the
+    rebuild mounts and grants (:func:`_rebuild_after_switch`).
     """
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
@@ -416,10 +436,6 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         return False
 
     alias = mcp_server_alias(name)
-    if enabled and not remove:
-        if _lift_page_mutes(cfg, (alias, name)):
-            _atomic_json_write(path, cfg)
-        return False
     # On disable/remove, clean up any @server-name refs the user may have added
     stale_servers = (alias, name)
     tool_ref = f"@{alias}"
@@ -519,17 +535,38 @@ def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
     return changed
 
 
-def _sync_mcp_to_agent_batch(names: list[str], enabled: bool) -> None:
+def _lift_page_mutes_in_spec(names: list[str]) -> None:
+    """Lift the page's own mute on *names* in kirocrew.json, under the spec's file lock.
+
+    A spec that cannot be read is left alone: the rebuild that follows rewrites it.
+    """
+    from kiro_crew.apps.bridges import _mcp_lock
+    from kiro_crew.atomic_write import read_bytes_with_retry
+    from kiro_crew.dashboard.handlers.agents import _installed_agent_config
+
+    path = _installed_agent_config()
+    with _mcp_lock(target=path):
+        try:
+            cfg = loads_mcp_config(read_bytes_with_retry(path).decode("utf-8"))
+        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.warning("Cannot read agent config %s, skipping the mute lift: %s", path, exc)
+            return
+        keys = tuple(names) + tuple(mcp_server_alias(name) for name in names)
+        if _lift_page_mutes(cfg, keys):
+            _atomic_json_write(path, cfg)
+
+
+def _sync_mcp_to_agent_batch(names: list[str]) -> None:
     """See :func:`_sync_mcp_to_agent` — the same file lock around the batch RMW."""
     from kiro_crew.apps.bridges import _mcp_lock
     from kiro_crew.dashboard.handlers.agents import _installed_agent_config
 
     with _mcp_lock(target=_installed_agent_config()):
-        _sync_mcp_to_agent_batch_unlocked(names, enabled)
+        _sync_mcp_to_agent_batch_unlocked(names)
 
 
-def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
-    """Batch sync multiple MCP servers to kirocrew.json in a single read-modify-write."""
+def _sync_mcp_to_agent_batch_unlocked(names: list[str]) -> None:
+    """Drop the grants of *names* and mute their entries in one read-modify-write."""
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
@@ -540,11 +577,6 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         cfg = loads_mcp_config(read_bytes_with_retry(path).decode("utf-8"))
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("Cannot read agent config %s, skipping batch sync: %s", path, exc)
-        return
-    if enabled:  # only the page's own mute; the rebuild mounts and grants
-        keys = tuple(names) + tuple(mcp_server_alias(name) for name in names)
-        if _lift_page_mutes(cfg, keys):
-            _atomic_json_write(path, cfg)
         return
 
     # Remove both the alias ref and any legacy slash ref the user may have.

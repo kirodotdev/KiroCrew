@@ -627,7 +627,7 @@ class TestSyncMcpToAgent:
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False)
+        _sync_mcp_to_agent("builder-mcp")
         cfg = _load(agent_cfg)
         assert "@builder-mcp" not in cfg["tools"]
         assert "@builder-mcp" not in cfg["allowedTools"]
@@ -639,7 +639,7 @@ class TestSyncMcpToAgent:
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False)
+        _sync_mcp_to_agent("builder-mcp")
         cfg = _load(agent_cfg)
         assert cfg["mcpServers"]["builder-mcp"]["disabled"] is True
         assert cfg["mcpServers"]["builder-mcp"]["command"] == "builder-mcp"
@@ -652,7 +652,7 @@ class TestSyncMcpToAgent:
         agent_cfg.write_text(json.dumps(cfg))
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("ns/tool-mcp", enabled=False)
+        _sync_mcp_to_agent("ns/tool-mcp")
         cfg = _load(agent_cfg)
         assert cfg["mcpServers"]["ns/tool-mcp"]["disabled"] is True
         assert cfg["mcpServers"]["ns-tool-mcp"]["disabled"] is True
@@ -664,21 +664,21 @@ class TestSyncMcpToAgent:
         agent_cfg.write_text(json.dumps(cfg))
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False)
+        _sync_mcp_to_agent("builder-mcp")
         assert _load(agent_cfg)["mcpServers"]["builder-mcp"] == "builder-mcp"
 
     def test_remove_does_not_leave_a_disabled_ghost(self, mcp_env):
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False, remove=True)
+        _sync_mcp_to_agent("builder-mcp", remove=True)
         assert "builder-mcp" not in _load(agent_cfg)["mcpServers"]
 
     def test_remove_deletes_server_entry(self, mcp_env):
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False, remove=True)
+        _sync_mcp_to_agent("builder-mcp", remove=True)
         cfg = _load(agent_cfg)
         assert "builder-mcp" not in cfg["mcpServers"]
 
@@ -689,35 +689,24 @@ class TestSyncMcpToAgentBatch:
         agent_cfg, _ = mcp_env
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
 
-        _sync_mcp_to_agent_batch(["builder-mcp"], enabled=False)
+        _sync_mcp_to_agent_batch(["builder-mcp"])
         cfg = _load(agent_cfg)
         assert "@builder-mcp" not in cfg["tools"]
 
     @pytest.mark.parametrize("name", ["builder-mcp", "slack-mcp", "missing"])
-    @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
-    def test_enable_never_writes_the_spec(self, mcp_env, batch, name):
+    def test_a_switch_on_never_writes_an_unmuted_spec(self, mcp_env, name):
         """Only the rebuild mounts and grants a switched-on server."""
         agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import (
-            _sync_mcp_to_agent,
-            _sync_mcp_to_agent_batch,
-        )
+        from kiro_crew.dashboard.handlers.mcp import _lift_page_mutes_in_spec
 
         before = agent_cfg.read_bytes()
-        if batch:
-            _sync_mcp_to_agent_batch([name], enabled=True)
-        else:
-            _sync_mcp_to_agent(name, enabled=True)
+        _lift_page_mutes_in_spec([name])
         assert agent_cfg.read_bytes() == before
 
-    @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
-    def test_enable_lifts_only_the_page_mute(self, mcp_env, batch):
+    def test_a_switch_on_lifts_only_the_page_mute(self, mcp_env):
         """An app entry the page switched off comes back on; a rebuild mute and grants stay."""
         agent_cfg, _ = mcp_env
-        from kiro_crew.dashboard.handlers.mcp import (
-            _sync_mcp_to_agent,
-            _sync_mcp_to_agent_batch,
-        )
+        from kiro_crew.dashboard.handlers.mcp import _lift_page_mutes_in_spec
         from kiro_crew.mcp_provenance import WITHHELD_BY_POLICY, WITHHELD_KEY
 
         cfg = _load(agent_cfg)
@@ -726,11 +715,7 @@ class TestSyncMcpToAgentBatch:
         cfg["mcpServers"]["held"] = policy_mute
         agent_cfg.write_text(json.dumps(cfg), encoding="utf-8")
         grants = (cfg.get("tools"), cfg.get("allowedTools"))
-        for name in ("notes:srv", "held"):
-            if batch:
-                _sync_mcp_to_agent_batch([name], enabled=True)
-            else:
-                _sync_mcp_to_agent(name, enabled=True)
+        _lift_page_mutes_in_spec(["notes:srv", "held"])
         after = _load(agent_cfg)
         assert "disabled" not in after["mcpServers"]["notes:srv"]
         assert after["mcpServers"]["held"] == policy_mute
@@ -764,7 +749,7 @@ class TestAimMcpInstallSync:
                 return_value=self._mgr(ok=True),
             ),
             patch(
-                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on",
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch",
                 new_callable=AsyncMock,
                 return_value=True,
             ) as mock_rebuild,
@@ -806,7 +791,7 @@ class TestAimMcpInstallSync:
             resp = await api_capability_mcp_uninstall(req)
 
         assert resp.status == 200
-        mock_sync.assert_called_once_with("meetings-mcp", False, remove=True)
+        mock_sync.assert_called_once_with("meetings-mcp", remove=True)
 
     @pytest.mark.asyncio
     async def test_uninstall_no_sync_on_aim_failure(self):
@@ -858,7 +843,7 @@ class TestApiMcpSyncToolsUpdate:
             patch("kiro_crew.dashboard.handlers.mcp._get_mcp_lock") as mock_lock,
             patch("kiro_crew.dashboard.handlers.mcp._write_mcp_json"),
             patch(
-                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on",
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch",
                 new_callable=AsyncMock,
                 return_value=True,
             ) as mock_rebuild,
@@ -1342,7 +1327,7 @@ class TestOffloadedSyncHoldsTheConfigLock:
         offenders: list[str] = []
         for i, ln in enumerate(lines):
             if "asyncio.to_thread(" in ln and "_sync_mcp_to_agent" in ln:
-                window = "\n".join(lines[max(0, i - 4) : i + 1])
+                window = "\n".join(lines[max(0, i - 6) : i + 1])
                 if "_get_config_lock()" not in window:
                     offenders.append(f"line {i + 1}: {ln.strip()[:70]}")
         assert offenders == [], "offloaded sync without config lock: " + "; ".join(offenders)
@@ -1535,7 +1520,7 @@ class TestRemovalDropsPerToolGrants:
         _seed_per_tool_grants(agent_cfg)
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
 
-        _sync_mcp_to_agent("builder-mcp", enabled=False, remove=remove)
+        _sync_mcp_to_agent("builder-mcp", remove=remove)
         cfg = _load(agent_cfg)
         assert cfg["allowedTools"] == ["@builder-mcp-extra", "@builder-mcp-extra/run", "fs_read"]
         assert "@builder-mcp" not in cfg["tools"]
@@ -1546,6 +1531,6 @@ class TestRemovalDropsPerToolGrants:
         _seed_per_tool_grants(agent_cfg)
         from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent_batch
 
-        _sync_mcp_to_agent_batch(["builder-mcp"], enabled=False)
+        _sync_mcp_to_agent_batch(["builder-mcp"])
         cfg = _load(agent_cfg)
         assert cfg["allowedTools"] == ["@builder-mcp-extra", "@builder-mcp-extra/run", "fs_read"]

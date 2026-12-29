@@ -463,7 +463,7 @@ class TestSyncMcpToAgentSlashName:
         monkeypatch.setattr(agents_mod, "_installed_agent_config", lambda: agent_path)
         monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", global_path)
 
-        mcp_mod._sync_mcp_to_agent("npm:@playwright/mcp", enabled=False, remove=True)
+        mcp_mod._sync_mcp_to_agent("npm:@playwright/mcp", remove=True)
 
         cfg = json.loads(agent_path.read_text(encoding="utf-8"))
         assert "@playwright-mcp" not in cfg["tools"]

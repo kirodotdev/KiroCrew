@@ -58,7 +58,7 @@ async def test_toggle_all_off_leaves_builtin_servers_on(sandbox: SimpleNamespace
     servers = _read_global(sandbox)
     assert servers["srv"].get("disabled") is True
     assert "disabled" not in servers[_BUILTIN]
-    assert sandbox.batched == [(["srv"], False)]
+    assert sandbox.batched == [["srv"]]
 
 
 async def test_remove_refuses_a_builtin_server(sandbox: SimpleNamespace) -> None:

@@ -244,6 +244,7 @@ async def test_a_route_whose_agent_sync_meets_a_held_agent_config_answers_a_code
     _write_global(sandbox, {"srv": {"command": "x"}})
     monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent", _held_sync)
     monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent_batch", _held_sync)
+    monkeypatch.setattr(mcp_mod, "_lift_page_mutes_in_spec", _held_sync)
     no_manager = MagicMock()
     no_manager.available.return_value = False
     monkeypatch.setattr(_shared, "_capability_manager", lambda: no_manager)
@@ -270,9 +271,9 @@ def test_a_held_agent_config_raises_out_of_the_sync_and_is_left_as_it_was(
     # Skipping would answer "applied" while kiro-cli still loads the old spec.
     with pytest.raises(PermissionError):
         if batch:
-            mcp_agent_sync._sync_mcp_to_agent_batch_unlocked(["srv"], False)
+            mcp_agent_sync._sync_mcp_to_agent_batch_unlocked(["srv"])
         else:
-            mcp_agent_sync._sync_mcp_to_agent_unlocked("srv", False)
+            mcp_agent_sync._sync_mcp_to_agent_unlocked("srv")
 
     assert reader_threads, "the agent config was not read through the retrying read"
     assert agent_cfg.read_bytes() == before

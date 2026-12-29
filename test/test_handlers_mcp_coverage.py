@@ -94,7 +94,7 @@ class TestToggleServer:
             "agent_spec_rewritten": True,
         }
         assert _read_global(sandbox)["srv"]["disabled"] is True
-        assert sandbox.synced == [("srv", False, False)]
+        assert sandbox.synced == [("srv", False)]
 
     @pytest.mark.asyncio
     async def test_enable_clears_flag(self, sandbox: SimpleNamespace) -> None:
@@ -102,7 +102,8 @@ class TestToggleServer:
         resp = await mcp_mod.api_mcp_toggle(_request({"name": "srv", "enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
-        assert sandbox.synced == [("srv", True, False)]
+        assert sandbox.synced == []
+        assert sandbox.lifted == [["srv"]]
 
     @pytest.mark.asyncio
     async def test_toggle_mutes_the_raw_slash_named_entry_the_row_stands_for(
@@ -185,7 +186,8 @@ class TestToggleServer:
         stored = json.loads(store.read_text(encoding="utf-8"))["mcpServers"]["custom"]
         assert stored == {"command": "run-me"}
         assert sandbox.global_json.exists() is global_exists
-        assert sandbox.synced == [("custom", False, False), ("custom", True, False)]
+        assert sandbox.synced == [("custom", False)]
+        assert sandbox.lifted == [["custom"]]
 
     @pytest.mark.asyncio
     async def test_store_only_toggle_lands_on_the_raw_alias_key(
@@ -321,7 +323,8 @@ class TestToggleServer:
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
         assert store.read_bytes() == store_before
-        assert sandbox.synced == [("srv", True, False)]
+        assert sandbox.synced == []
+        assert sandbox.lifted == [["srv"]]
 
     @pytest.mark.asyncio
     async def test_failed_global_write_leaves_the_store_mute_in_place(
@@ -604,7 +607,7 @@ class TestToggleAll:
         assert servers["b"]["disabled"] is True
         assert servers["junk"] == "str-spec"  # non-mapping specs are left alone
         # Only the two toggleable names reach the batch sync.
-        assert sandbox.batched == [(["a", "b"], False)]
+        assert sandbox.batched == [["a", "b"]]
 
     @pytest.mark.asyncio
     async def test_enable_all_clears_flags(self, sandbox: SimpleNamespace) -> None:
@@ -612,7 +615,8 @@ class TestToggleAll:
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["a"]
-        assert sandbox.batched == [(["a"], True)]
+        assert sandbox.batched == []
+        assert sandbox.lifted == [["a"]]
 
     @pytest.mark.asyncio
     async def test_missing_global_file_reports_zero_servers(
@@ -674,7 +678,7 @@ class TestRemove:
         assert _payload(resp) == {"ok": True, "name": "srv", "removed": True}
         assert "srv" not in _read_global(sandbox)
         assert "keep" in _read_global(sandbox)
-        assert sandbox.synced == [("srv", False, True)]
+        assert sandbox.synced == [("srv", True)]
 
     @pytest.mark.asyncio
     async def test_absent_entry_reports_removed_false(
@@ -685,7 +689,7 @@ class TestRemove:
         assert resp.status == 200
         assert _payload(resp)["removed"] is False
         # The agent-config sync still runs so stale refs cannot survive.
-        assert sandbox.synced == [("ghost", False, True)]
+        assert sandbox.synced == [("ghost", True)]
 
     @pytest.mark.asyncio
     async def test_a_ghost_only_the_agent_spec_holds_is_removed(
@@ -706,7 +710,7 @@ class TestRemove:
         # The sandbox records the sync; this test needs the real one.
         unlocked = mcp_agent_sync._sync_mcp_to_agent_unlocked
         monkeypatch.setattr(
-            mcp_mod, "_sync_mcp_to_agent", lambda n, e, remove=False: unlocked(n, e, remove=remove)
+            mcp_mod, "_sync_mcp_to_agent", lambda n, remove=False: unlocked(n, remove=remove)
         )
         _write_global(sandbox, {})
         resp = await mcp_mod.api_mcp_remove(_request({"name": "ghost"}))
@@ -737,7 +741,7 @@ class TestRemove:
         assert _payload(resp) == {"ok": True, "name": "weather", "removed": True}
         after = json.loads(store.read_text(encoding="utf-8")).get("mcpServers", {})
         assert "weather" not in after
-        assert sandbox.synced == [("weather", False, True)]
+        assert sandbox.synced == [("weather", True)]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("writer", ["_write_mcp_json", "_remove_kirocrew_entry"])
@@ -779,7 +783,7 @@ class TestRemove:
         assert _payload(resp) == {"ok": True, "name": "srv", "removed": True}
         assert "srv" not in _read_global(sandbox)
         assert "keep" in _read_global(sandbox)
-        assert sandbox.synced == [("srv", False, True)]
+        assert sandbox.synced == [("srv", True)]
 
     @pytest.mark.asyncio
     async def test_capability_manager_failure_is_best_effort(

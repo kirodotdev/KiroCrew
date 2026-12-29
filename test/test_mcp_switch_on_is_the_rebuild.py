@@ -112,7 +112,7 @@ async def test_first_switch_on(tmp_path, monkeypatch, every):
 async def test_off_then_on(tmp_path, monkeypatch, every):
     with _page(tmp_path, monkeypatch, {"srv": {"command": "srv"}}) as spec:
         await _switch("srv", False, every=every)
-        assert "@srv" not in _read(spec)["allowedTools"]
+        assert "@srv" not in _assert_settled(spec)["allowedTools"]
         await _switch("srv", True, every=every)
         cfg = _assert_settled(spec)
     assert "@srv" in cfg["allowedTools"]
@@ -177,6 +177,10 @@ async def test_two_rows_for_one_alias(tmp_path, monkeypatch, every):
     with _page(tmp_path, monkeypatch, kiro) as spec:
         await _switch("team-foo", True, every=every)
         _assert_settled(spec)
+        await _switch("team-foo", False, every=every)
+        cfg = _assert_settled(spec)
+    if every:
+        assert not [g for g in cfg["allowedTools"] if g.startswith("@team-foo")]
 
 
 @pytest.mark.asyncio
@@ -209,7 +213,7 @@ async def test_a_failed_rebuild_leaves_no_grant(tmp_path, monkeypatch, caplog, e
         before["mcpServers"]["srv"].pop("disabled")
         assert _read(spec) == before
         assert "@srv" not in before["allowedTools"]
-        assert "switched on" in caplog.text
+        assert "MCP servers ['srv'] switched" in caplog.text
         # The tools ask until the next rebuild, which grants the server.
         monkeypatch.setattr(agent_mod, "rebuild_agent_config_reporting", real)
         install_agent()
@@ -286,3 +290,66 @@ async def test_an_add_leaves_the_spec_the_next_rebuild_writes(tmp_path, monkeypa
         cfg = _assert_settled(spec)
     assert "srv" in cfg["mcpServers"]
     assert "@srv" in cfg["tools"]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_during_a_switch_on_ends_off(tmp_path, monkeypatch):
+    """The second switch waits for the first one's rebuild, so the off is the last word."""
+    import asyncio
+    import threading
+
+    real = agent_mod.rebuild_agent_config_reporting
+    in_rebuild, go = threading.Event(), threading.Event()
+
+    def _held(**kw: object) -> tuple[Path, bool]:
+        if not in_rebuild.is_set():
+            in_rebuild.set()
+            assert go.wait(10)
+        return real(**kw)
+
+    kiro = {"srv": {"command": "srv", "disabled": True}}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        monkeypatch.setattr(agent_mod, "rebuild_agent_config_reporting", _held)
+        on = asyncio.ensure_future(_switch("srv", True, every=False))
+        assert await asyncio.wait_for(asyncio.to_thread(in_rebuild.wait, 10), 15)
+        off = asyncio.ensure_future(_switch("srv", False, every=False))
+        # flake-ok: a bounded negative wait; the off must not finish while the on holds
+        done, _ = await asyncio.wait({off}, timeout=0.3)
+        assert not done
+        go.set()
+        await asyncio.wait_for(asyncio.gather(on, off), 30)
+        cfg = _assert_settled(spec)
+    assert cfg["mcpServers"]["srv"].get("disabled") is True
+    assert "@srv" not in cfg["allowedTools"]
+
+
+def test_an_unreadable_store_adds_no_new_grant_and_keeps_an_old_one(tmp_path, monkeypatch):
+    with _page(tmp_path, monkeypatch, {"old": {"command": "old"}}) as spec:
+        assert "@old" in _read(spec)["allowedTools"]
+        kiro_mcp = mcp_mod._GLOBAL_MCP_JSON
+        data = json.loads(kiro_mcp.read_text(encoding="utf-8"))
+        data["mcpServers"]["new"] = {"command": "new"}
+        kiro_mcp.write_text(json.dumps(data), encoding="utf-8")
+        store = mcp_mod._KIROCREW_MCP_JSON
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text("{not json", encoding="utf-8")
+        install_agent()
+        cfg = _read(spec)
+    assert "@new" in cfg["tools"]
+    assert "@new" not in cfg["allowedTools"]
+    assert "@old" in cfg["allowedTools"]
+
+
+def test_an_own_entry_at_another_endpoint_takes_no_new_grant(tmp_path, monkeypatch):
+    kiro = {"notes": {"url": "https://a.example/mcp", "disabled": True}}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        cfg = json.loads(spec.read_text(encoding="utf-8"))
+        cfg["mcpServers"]["notes"] = {"url": "https://b.example/mcp", "disabled": True}
+        spec.write_text(json.dumps(cfg), encoding="utf-8")
+        data = json.loads(mcp_mod._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data["mcpServers"]["notes"].pop("disabled")
+        mcp_mod._GLOBAL_MCP_JSON.write_text(json.dumps(data), encoding="utf-8")
+        install_agent()
+        cfg = _read(spec)
+    assert cfg["mcpServers"]["notes"]["url"] == "https://b.example/mcp"
+    assert "@notes" not in cfg["allowedTools"]

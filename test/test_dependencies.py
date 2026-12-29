@@ -1052,7 +1052,7 @@ async def _dashboard_uninstall(monkeypatch, kind: str, dep_id: str) -> None:
     """The person removes *dep_id* through the real handler, after ``_dashboard_install``."""
     from kiro_crew.dashboard.handlers import agents, mcp
 
-    monkeypatch.setattr(mcp, "_sync_mcp_to_agent", lambda name, enabled, remove=False: None)
+    monkeypatch.setattr(mcp, "_sync_mcp_to_agent", lambda name, remove=False: None)
     request = MagicMock(app={"state": MagicMock()})
     request.json = AsyncMock(return_value={"server_id": dep_id, "package": dep_id})
     response = await getattr(agents, f"api_capability_{kind}_uninstall")(request)
@@ -1071,7 +1071,7 @@ async def _dashboard_install(
     monkeypatch.setattr(agents, "_require_owner", AsyncMock(return_value=None))
     monkeypatch.setattr(agents, "rebuild_agent_spec", lambda reason: True)
     monkeypatch.setattr(mcp, "_agent_home_not_owned", lambda name: None)
-    monkeypatch.setattr(mcp, "_sync_mcp_to_agent", lambda name, enabled: None)
+    monkeypatch.setattr(mcp, "_sync_mcp_to_agent", lambda name: None)
     monkeypatch.setattr(mcp, "_mark_live_sessions", lambda request: None)
     monkeypatch.setattr(agent_folders, "announce_written", AsyncMock())
     monkeypatch.setattr(mcp_discover, "_get_registry", MagicMock)

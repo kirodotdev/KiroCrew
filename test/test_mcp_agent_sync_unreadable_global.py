@@ -86,11 +86,10 @@ def _sync_must_not_raise(fn, *args, **kwargs) -> None:
 
 
 def test_single_sync_skips_the_copy(env):
-    from kiro_crew.dashboard.handlers.mcp import _sync_mcp_to_agent
+    from kiro_crew.dashboard.handlers.mcp import _lift_page_mutes_in_spec
 
     before = _load(env)
-    # slack-mcp needs the global spec, so the copy is skipped.
-    _sync_must_not_raise(_sync_mcp_to_agent, "slack-mcp", enabled=True)
+    _sync_must_not_raise(_lift_page_mutes_in_spec, ["slack-mcp"])
     assert _load(env) == before
 
 

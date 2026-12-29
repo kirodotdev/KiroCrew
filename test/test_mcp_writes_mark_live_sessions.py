@@ -170,4 +170,4 @@ async def test_a_mark_that_fails_still_answers_the_write(sandbox: SimpleNamespac
     state = SimpleNamespace(owner_id="", _background_tasks=set(), sessions=SimpleNamespace())
     resp = await mcp_mod.api_mcp_toggle(_request({"name": "srv", "enabled": False}, state=state))
     assert resp.status == 200
-    assert sandbox.synced == [("srv", False, False)]
+    assert sandbox.synced == [("srv", False)]

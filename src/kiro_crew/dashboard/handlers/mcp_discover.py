@@ -894,7 +894,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
     from kiro_crew.dashboard.handlers.mcp import (
         _agent_home_not_owned,
         _mark_live_sessions,
-        _rebuild_after_switch_on,
+        _rebuild_after_switch,
     )
 
     # Ownership BEFORE the first mutation: the package manager runs ahead of
@@ -916,7 +916,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         message = _redact_external(res.message or "install failed")[:500]
         return web.json_response({"error": message}, status=500)
 
-    rewritten = await _rebuild_after_switch_on([server_id])
+    rewritten = await _rebuild_after_switch([server_id])
     _mark_live_sessions(request)
     state = request.app["state"]
     await agent_folders.announce_written(state)

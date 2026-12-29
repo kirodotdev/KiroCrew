@@ -5370,19 +5370,26 @@ change card, and the server is written to the template's additions record
   crewmate file's transport (`mate_capability_catalog.transport_for_file`)
   leave it out. When a stamped and an unstamped entry with one launch collapse
   onto one alias, the alias stays stamped and mount-only: withholding wins.
-- **Switching a server on is the rebuild's decision.** A switch on (one row with
-  `POST /api/mcp/toggle`, every row with `/api/mcp/toggle-all`, a register with
-  `PUT /api/mcp/servers/{name}`, a sync, and a capability install) writes the on
-  flag, then runs the agent-spec rebuild
-  (`mcp_agent_sync._rebuild_after_switch_on`) with no config lock held, before it
-  answers. The page copies no entry into the spec and writes no grant: only the
-  rebuild mounts the server and decides its grants
+- **Switching a server is the rebuild's decision.** A switch (one row with
+  `POST /api/mcp/toggle`, every row with `/api/mcp/toggle-all`, on or off), a
+  register with `PUT /api/mcp/servers/{name}`, a sync, and a capability install
+  write the flag, then run the agent-spec rebuild
+  (`mcp_agent_sync._rebuild_after_switch`) before they answer. The two switches
+  hold one lock of their own (`mcp_agent_sync.serialized_switch`) from the flag
+  write to the rebuild's commit, so a switch off that starts during a switch on
+  ends off. The page copies no entry into the spec and writes no grant: on a
+  switch on it lifts only the `disabled` its own switch off wrote (an app's entry
+  is kept as it is on disk), and on a switch off it drops the server's grants at
+  once. Only the rebuild then mounts the server and decides its grants
   (`mcp_sources.sync_shared_server_refs`), so the spec after a switch is the spec
   the next session start would write. Your own server switched off and on gets its
   whole-server grant back; a stamped, an app's, the edition's or a muted mount does
-  not. A rebuild that fails or declines leaves no grant: it is logged, the switch
-  answers as before, and the server's tools ask until the next rebuild. Switching
-  a server off is unchanged: it drops the server's grants from the spec at once.
+  not. Every rebuild, the session start's too, adds no new whole-server grant while
+  the dashboard store cannot be read (it may hold an Ask list), nor for your own
+  unstamped entry whose launch differs from the source that declares the server
+  (`mcp_sources._same_launch`); a grant the spec already holds stays. A rebuild that
+  fails or declines leaves no new grant: it is logged, the reply says
+  `agent_spec_rewritten: false`, and the server's tools ask until the next rebuild.
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The tool lists show the grant a page add writes, and Ask takes it away.**

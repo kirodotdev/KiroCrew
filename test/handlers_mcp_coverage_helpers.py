@@ -142,22 +142,25 @@ def sandbox_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNa
     sel = MagicMock()
     monkeypatch.setattr(mcp_mod, "sel", lambda: sel)
 
-    synced: list[tuple[str, bool, bool]] = []
-    batched: list[tuple[list[str], bool]] = []
+    synced: list[tuple[str, bool]] = []
+    batched: list[list[str]] = []
+    lifted: list[list[str]] = []
     monkeypatch.setattr(
         mcp_mod,
         "_sync_mcp_to_agent",
-        lambda name, enabled, remove=False: synced.append((name, enabled, remove)),
+        lambda name, remove=False: synced.append((name, remove)),
     )
     monkeypatch.setattr(
-        mcp_mod,
-        "_sync_mcp_to_agent_batch",
-        lambda names, enabled: batched.append((list(names), enabled)),
+        mcp_mod, "_sync_mcp_to_agent_batch", lambda names: batched.append(list(names))
+    )
+    monkeypatch.setattr(
+        mcp_mod, "_lift_page_mutes_in_spec", lambda names: lifted.append(list(names))
     )
     return SimpleNamespace(
         global_json=global_json,
         synced=synced,
         batched=batched,
+        lifted=lifted,
         sel=sel,
     )
 

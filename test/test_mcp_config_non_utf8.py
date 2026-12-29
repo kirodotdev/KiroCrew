@@ -73,9 +73,9 @@ def test_agent_config_that_is_not_utf8_skips_the_sync(tmp_path: Path, batch: boo
         patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", global_json),
     ):
         if batch:
-            _no_raise(mcp_agent_sync._sync_mcp_to_agent_batch_unlocked, ["slack-mcp"], True)
+            _no_raise(mcp_agent_sync._sync_mcp_to_agent_batch_unlocked, ["slack-mcp"])
         else:
-            _no_raise(mcp_agent_sync._sync_mcp_to_agent_unlocked, "slack-mcp", True)
+            _no_raise(mcp_agent_sync._sync_mcp_to_agent_unlocked, "slack-mcp")
     assert agent_cfg.read_bytes() == _LATIN1
 
 
