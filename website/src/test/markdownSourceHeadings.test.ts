@@ -39,6 +39,14 @@ describe('parseSourceHeadings', () => {
     expect(parseSourceHeadings(DOC)).toEqual(DOC_HEADINGS)
   })
 
+  it('names an image-only heading by its alt text', () => {
+    expect(parseSourceHeadings('# ![Acme](https://example.org/logo.png)\n\n## Install\n\n[logo]: https://example.org/l.png\n### ![Logo][logo]')).toEqual([
+      { level: 1, text: 'Acme', line: 1 },
+      { level: 2, text: 'Install', line: 3 },
+      { level: 3, text: 'Logo', line: 6 },
+    ])
+  })
+
   it('skips an empty heading and maps CRLF or lone-CR source lines', () => {
     expect(parseSourceHeadings('#\r\n## A\r\n')).toEqual([{ level: 2, text: 'A', line: 2 }])
     expect(parseSourceHeadings('# A\r## B')).toEqual([

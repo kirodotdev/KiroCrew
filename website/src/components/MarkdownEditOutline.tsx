@@ -1,7 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, MoreHorizontal } from 'lucide-react'
 
+import { guideUntrusted } from '../guide/guideMarkers'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import type { PierreEditorHandle } from '../pierre'
@@ -242,6 +243,17 @@ const MarkdownEditOutline = memo(function MarkdownEditOutline({ hostRef, content
     const h = headings[i]
     if (h) editor?.jumpToLine(h.line, undefined, 'top')
   }, [parsed.source, content, headings, editor])
+  // An ancestor picked from the menu jumps once the menu has closed: Radix puts
+  // focus back on the trigger after `onSelect`, which would take it from the
+  // editor the jump just focused. Escape keeps the normal return to the trigger.
+  const pendingAncestor = useRef<number | null>(null)
+  const onMenuCloseAutoFocus = useCallback((event: Event) => {
+    const i = pendingAncestor.current
+    pendingAncestor.current = null
+    if (i === null) return
+    event.preventDefault()
+    jump(i)
+  }, [jump])
 
   // No Pierre surface (still loading, or the plain-textarea fallback): nothing
   // to track or jump in, so show no outline rather than a dead one.
@@ -251,6 +263,8 @@ const MarkdownEditOutline = memo(function MarkdownEditOutline({ hostRef, content
         ref={setBarElement}
         aria-label={i18nT('components.markdownToc.current_section')}
         data-testid="markdown-edit-section"
+        // Heading text comes from the file, so no guide may match a control here.
+        {...guideUntrusted}
         className="flex items-center gap-0.5 h-[28px] px-3 shrink-0 min-w-0 overflow-hidden border-b border-border text-[11.5px] text-muted"
       >
         {ancestors.length > 0 && (
@@ -273,9 +287,11 @@ const MarkdownEditOutline = memo(function MarkdownEditOutline({ hostRef, content
                 // not prevent default; stop the same key before the panel's
                 // document-level bubble listener can close the file too.
                 onEscapeKeyDown={event => event.stopPropagation()}
+                onCloseAutoFocus={onMenuCloseAutoFocus}
+                {...guideUntrusted}
               >
                 {ancestors.map(h => (
-                  <DropdownMenuItem key={h.line} onSelect={() => jump(headings.indexOf(h))} title={h.text}>
+                  <DropdownMenuItem key={h.line} onSelect={() => { pendingAncestor.current = headings.indexOf(h) }} title={h.text}>
                     <span className="truncate">{h.text}</span>
                   </DropdownMenuItem>
                 ))}
@@ -309,7 +325,7 @@ const MarkdownEditOutline = memo(function MarkdownEditOutline({ hostRef, content
           tick lands on the bar or a banner above it, and the rail's height is
           the editor's. */}
       {entries.length <= RAIL_MAX_HEADINGS && (
-        <div data-testid="markdown-edit-rail-box" className="absolute inset-x-0 bottom-0 pointer-events-none" style={{ top: boxTop }}>
+        <div data-testid="markdown-edit-rail-box" className="absolute inset-x-0 bottom-0 pointer-events-none" style={{ top: boxTop }} {...guideUntrusted}>
           <OutlineRail containerRef={surfaceRef} entries={entries} active={active} onJump={jump} />
         </div>
       )}

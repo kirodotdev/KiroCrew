@@ -229,7 +229,44 @@ describe('MarkdownEditOutline', () => {
     fireEvent.keyDown(within(bar).getByRole('button', { name: 'Contents: Guide > Setup' }), { key: 'Enter' })
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Guide', 'Setup'])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Setup' }))
+    act(() => vi.runOnlyPendingTimers())
     expect(jumpToLine).toHaveBeenLastCalledWith(3, undefined, 'top')
+  })
+
+  it('leaves focus in the editor after an ancestor is picked from the menu', () => {
+    stubFrames()
+    const editorInput = document.createElement('textarea')
+    document.body.appendChild(editorInput)
+    try {
+      const jumpToLine = vi.fn(() => editorInput.focus())
+      const { h } = renderParsed(DEEP_SOURCE, { jumpToLine, focus: vi.fn() })
+      const bar = screen.getByTestId('markdown-edit-section')
+      act(() => h.scrollTo(85))
+      fireEvent.keyDown(within(bar).getByRole('button', { name: 'Contents: Guide > Setup' }), { key: 'Enter' })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Guide' }))
+      act(() => vi.runOnlyPendingTimers())
+      expect(screen.queryByRole('menuitem', { name: 'Guide' })).toBeNull()
+      expect(jumpToLine).toHaveBeenLastCalledWith(1, undefined, 'top')
+      expect(document.activeElement).toBe(editorInput)
+    } finally {
+      editorInput.remove()
+    }
+  })
+
+  it('keeps file-authored heading controls out of guide targets', () => {
+    stubFrames()
+    const { h } = renderParsed(DEEP_SOURCE)
+    const bar = screen.getByTestId('markdown-edit-section')
+    expect(bar.hasAttribute('data-guide-untrusted')).toBe(true)
+    expect(screen.getByTestId('markdown-edit-rail-box').hasAttribute('data-guide-untrusted')).toBe(true)
+    act(() => h.scrollTo(85))
+    fireEvent.keyDown(within(bar).getByRole('button', { name: 'Contents: Guide > Setup' }), { key: 'Enter' })
+    const item = screen.getByRole('menuitem', { name: 'Guide' })
+    expect(item.closest('[data-guide-untrusted]')).not.toBeNull()
+    item.focus()
+    fireEvent.keyDown(item, { key: 'Escape' })
+    act(() => vi.runOnlyPendingTimers())
+    expect(screen.queryByRole('menuitem', { name: 'Guide' })).toBeNull()
   })
 
   it('lets Escape dismiss the ancestor menu without reaching the panel key handler', () => {

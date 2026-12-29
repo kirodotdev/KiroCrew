@@ -428,6 +428,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const ext = extOf(filePath)
   const fileType = detectFileType(filePath)
   const isMarkdown = MD_EXTS.has(ext)
+  // Preview draws a `.txt` file as written, so it has no sections: no outline
+  // in either view, and no gutter kept for an Edit rail that never shows.
+  const plainText = isPlainText(filePath)
   const isRichType = RICH_FILE_TYPES.includes(fileType)
   const canEditRich = TEXT_EDITABLE_RICH_TYPES.has(fileType) && !readOnly
   // The editor is on screen: a code or markdown buffer in source mode, or a
@@ -1613,7 +1616,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               clear of the ticks. A Tab stop of its own: a click in the text focuses it, so the scroll keys move it. */}
           <div ref={setSideBarSlot} className="contents" />
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop is how the scroll keys reach the file under a focusable ancestor. */}
-          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !(editing && diffMode) ? 'pr-6' : ''}`}>
+          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !(editing && (diffMode || plainText)) ? 'pr-6' : ''}`}>
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1630,7 +1633,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {viewBuilt && <MarkdownPanelOutline isMarkdown={isMarkdown && !isPlainText(filePath)} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} barSlot={sideBarSlot} />}
+          {viewBuilt && <MarkdownPanelOutline isMarkdown={isMarkdown && !plainText} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} barSlot={sideBarSlot} />}
         </div>}
         {/* The rail is a flex SIBLING only while the panel is wide enough to
             seat both. Below `RAIL_SPLIT_MIN_W` a 240-300px rail would leave the
@@ -1731,7 +1734,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          <MarkdownPanelOutline isMarkdown={isMarkdown && !isPlainText(filePath)} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} barSlot={fullscreenBarSlot} />
+          <MarkdownPanelOutline isMarkdown={isMarkdown && !plainText} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} barSlot={fullscreenBarSlot} />
         </div>
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}

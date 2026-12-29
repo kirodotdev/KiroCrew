@@ -18,6 +18,7 @@ const SOURCE_HEADING_PARSER = unified()
 
 type TextNode = MdastNode & {
   value?: string
+  alt?: string | null
   children?: MdastNode[]
 }
 
@@ -33,6 +34,11 @@ function mdastVisibleText(nodes: readonly MdastNode[]): string {
     const node = stack.pop() as TextNode
     if (node.type === 'text' || node.type === 'inlineCode' || node.type === 'inlineMath' || node.type === 'math') {
       values.push(node.value ?? '')
+      continue
+    }
+    // Preview names an image by its alt text, so a logo-only title keeps a label.
+    if (node.type === 'image' || node.type === 'imageReference') {
+      values.push(node.alt ?? '')
       continue
     }
     if (Array.isArray(node.children)) {
