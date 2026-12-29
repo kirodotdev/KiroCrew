@@ -9,6 +9,7 @@ const { LOCAL_ONLY_ITEM_IDS } = require("../windows-menu-model");
 /** A webContents with a main frame, and the registry `webContents.fromId` reads. */
 function rig() {
   const ipc = new EventEmitter();
+  const app = new EventEmitter();
   const all = new Map();
   let nextId = 1;
   function contents() {
@@ -17,15 +18,16 @@ function rig() {
     wc.destroyed = false;
     wc.isDestroyed = () => wc.destroyed;
     wc.mainFrame = { processId: 10 + wc.id, routingId: 1 };
-    wc.title = `page ${wc.id}`;
     wc.url = `http://localhost:5476/popout/${wc.id}`;
-    wc.getTitle = () => wc.title;
+    wc.getTitle = () => { throw new Error("the list never reads getTitle()"); };
     wc.getURL = () => wc.url;
+    wc.pageTitle = (title, explicitSet = true) => wc.emit("page-title-updated", {}, title, explicitSet);
     wc.destroy = () => { wc.destroyed = true; wc.emit("destroyed"); all.delete(wc.id); };
     all.set(wc.id, wc);
+    app.emit("web-contents-created", {}, wc);
     return wc;
   }
-  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null } });
+  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: (id) => all.get(id) || null }, app });
   const send = (wc, value, frame = wc.mainFrame) => ipc.emit(CHANNEL, { sender: wc, senderFrame: frame }, value);
   return { edits, contents, send, ipc };
 }
@@ -93,33 +95,61 @@ test("clears when another document commits, a gone renderer and destroyed; keeps
   assert.equal(edits.count(), 0);
 });
 
-test("titles lists the flagged live windows' titles", () => {
+test("titles lists the title each flagged live page set itself", () => {
   const { edits, contents, send } = rig();
   const a = contents();
   const b = contents();
-  contents();
+  contents().pageTitle("not flagged");
+  a.pageTitle("notes.md");
+  b.pageTitle("todo.md");
   send(a, true);
   send(b, true);
   b.destroyed = true;
-  assert.deepEqual(edits.titles(), ["page 1"]);
+  assert.deepEqual(edits.titles(), ["notes.md"]);
 });
 
-test("an untitled window, whose title reads back as its own address, gives no title", () => {
+test("only a title the page set itself is listed; a new document drops it", () => {
   const { edits, contents, send } = rig();
   const a = contents();
   send(a, true);
-  for (const t of ["", "localhost:5476/popout/1", "http://localhost:5476/popout/1", "localhost:5476/popout/1/"]) {
-    a.title = t;
+  assert.deepEqual(edits.titles(), [""], "no page-set title: nothing to list");
+  a.pageTitle("notitle.html", false);
+  assert.deepEqual(edits.titles(), [""], "a title the browser made (explicitSet false) is not listed");
+  a.pageTitle("notes.md");
+  assert.deepEqual(edits.titles(), ["notes.md"]);
+  a.pageTitle("");
+  assert.deepEqual(edits.titles(), [""], "a title set then cleared");
+  a.pageTitle("notes.md");
+  a.emit("did-navigate-in-page", {}, "http://localhost:5476/popout/1?x", true);
+  assert.deepEqual(edits.titles(), ["notes.md"], "pushState keeps the document and its title");
+  a.emit("did-navigate", {}, "http://localhost:5476/u/other", 200, "OK");
+  send(a, true);
+  assert.deepEqual(edits.titles(), [""], "the next document set no title");
+});
+
+test("a page-set title holding the window's own host or a token= is not listed", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  send(a, true);
+  for (const t of ["http://localhost:5476/u/p", "localhost:5476", "notes token=made-up", "x?TOKEN=1"]) {
+    a.pageTitle(t);
     assert.deepEqual(edits.titles(), [""], `title ${JSON.stringify(t)}`);
   }
+  a.url = "about:blank";
+  a.pageTitle("localhost:5476 notes");
+  assert.deepEqual(edits.titles(), ["localhost:5476 notes"], "no host to compare on a non-http page");
   a.url = "http://localhost:5476/";
-  a.title = "localhost:5476";
+  a.pageTitle("Bots — Kiro Crew");
+  assert.deepEqual(edits.titles(), ["Bots — Kiro Crew"]);
+});
+
+test("no app: nothing is named", () => {
+  const ipc = new EventEmitter();
+  const wc = new EventEmitter();
+  Object.assign(wc, { id: 1, isDestroyed: () => false, mainFrame: { processId: 1, routingId: 1 }, getURL: () => "http://localhost:5476/" });
+  const edits = createUnsavedEdits({ ipcMain: ipc, webContents: { fromId: () => wc }, app: null });
+  ipc.emit(CHANNEL, { sender: wc, senderFrame: wc.mainFrame }, true);
   assert.deepEqual(edits.titles(), [""]);
-  a.url = "http://localhost:5476/x?token=abc";
-  a.title = "localhost:5476/x?token=abc";
-  assert.deepEqual(edits.titles(), [""]);
-  a.title = "notes.md";
-  assert.deepEqual(edits.titles(), ["notes.md"]);
 });
 
 test("the detail names up to three windows, then how many more; anything odd gives the plain sentence", () => {
