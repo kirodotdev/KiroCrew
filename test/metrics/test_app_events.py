@@ -193,8 +193,7 @@ def test_a_name_past_the_recorder_length_cap_is_refused_as_too_long():
     parsed, errors = mt.parse({"events": {name: {}}})
     assert parsed is None
     assert errors == [
-        f"telemetry.events: {name!r} is longer than the recorder's "
-        f"{MAX_ATTR_VALUE_LEN}-character cap"
+        f"telemetry.events[0]: is longer than the recorder's " f"{MAX_ATTR_VALUE_LEN}-character cap"
     ]
 
 
@@ -217,7 +216,7 @@ def test_manifest_validate_reports_a_refused_block():
     bad = AppManifest.from_dict(
         dict(base, telemetry={"events": {"e": {"attributes": {"k": ["A B"]}}}})
     )
-    assert any(e.startswith("telemetry.events.e.attributes.k") for e in bad.validate())
+    assert any(e.startswith("telemetry.events[0].attributes[0]") for e in bad.validate())
 
 
 def test_the_block_is_covered_by_the_signature_only_when_present():
@@ -793,6 +792,7 @@ def test_a_rebuild_for_a_harness_keeps_the_epoch_and_one_for_endpoints_moves_it(
         ({"telemetry.traces_enabled", "telemetry.traces_otlp_endpoint"}, False),
         ({"telemetry.traces_otlp_headers_env.X_TENANT", "telemetry.accept_traceparent"}, False),
         ({"telemetry.plan_alert_pcts", "telemetry.day_spike_factor"}, False),
+        ({"telemetry.beacon_endpoint"}, False),  # heartbeat only
         ({"telemetry.beacon_enabled"}, True),  # an unset ``enabled`` follows it
         ({"telemetry"}, True),  # the whole section replaced
         ({"telemetry.enabled"}, True),

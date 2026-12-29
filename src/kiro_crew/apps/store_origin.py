@@ -171,7 +171,7 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     materialised = reg_mod._pinned_registries(rows)
     served = {
         reg_mod._registry_identity_key(r.name or r.repo)
-        for r in reg_mod._effective_registries(materialised)
+        for r in reg_mod._effective_registries(materialised, strict_config=True)
     }
     pinned = {
         key: reg
@@ -235,7 +235,7 @@ def _namespaced_id(
     registry of the same name names another repository, and stays private.
     """
     from kiro_crew.apps import registry as reg_mod
-    from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
+    from kiro_crew.apps.registry_pipeline.git_targets import _same_git_url_text
     from kiro_crew.metrics.personal_app_ids import PERSONAL_NAMESPACE
 
     named = namespaces.get(reg_mod._registry_identity_key(registry_id))
@@ -245,7 +245,7 @@ def _namespaced_id(
     if named.namespace.split(".", 1)[0] == PERSONAL_NAMESPACE:
         return None
     if not any(
-        name == app and _same_git_target(target, url) for name, target in named.listed or ()
+        name == app and _same_git_url_text(target, url) for name, target in named.listed or ()
     ):
         return None
     public = f"{named.namespace}.{app}"
@@ -341,7 +341,8 @@ def _event_store_listing() -> tuple[list[dict[str, Any]], float | None]:
 def _listed_after(installed_at: object, stamp: float) -> bool:
     """Whether the catalog written at *stamp* was written after this install: only then
     can its silence about the app be read as not listed. A CLI or default install never
-    writes the cache, so an older cache is no answer; an unparsable time is none either."""
+    writes the cache, so an older cache is no answer; an unparsable time is none either.
+    Install times have whole-second precision: the same second is inconclusive."""
     if not isinstance(installed_at, str):
         return False
     try:
@@ -349,7 +350,7 @@ def _listed_after(installed_at: object, stamp: float) -> bool:
     except ValueError:
         return False
     when = when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
-    return stamp > when.timestamp()
+    return int(stamp) > int(when.timestamp())
 
 
 def _catalog_targets(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -390,7 +391,7 @@ def public_app_ids() -> PublicAppIds:
         _read_installed,
         apps_dir,
     )
-    from kiro_crew.apps.registry_pipeline.git_targets import _entry_git_url, _same_git_target
+    from kiro_crew.apps.registry_pipeline.git_targets import _entry_git_url, _same_git_url_text
     from kiro_crew.apps.update_status import _recorded_source
 
     ids = dict(_shipped_builtin_ids())
@@ -446,7 +447,8 @@ def public_app_ids() -> PublicAppIds:
                     event_listing = ([], None)
             rows, stamp = event_listing
             if any(
-                row.get("name") == entry.name and _same_git_target(_entry_git_url(row), recorded[0])
+                row.get("name") == entry.name
+                and _same_git_url_text(_entry_git_url(row), recorded[0])
                 for row in rows
             ):
                 event_private.discard(entry.name)  # listed: its own provenance names it

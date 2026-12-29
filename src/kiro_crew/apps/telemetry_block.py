@@ -33,7 +33,8 @@ The grammar is narrow on purpose, because declared values leave the machine:
 A block that breaks any rule is refused whole: :func:`parse` returns no spec and
 the errors, ``AppManifest.validate`` reports them, and the app counts nothing.
 Nothing imports this module when a manifest without the block loads, and the
-recorder's guard is imported only once a block has passed every other rule.
+recorder's guard is imported only when a name or value passes the identifier grammar.
+Diagnostics identify declaration positions, never echo rejected content.
 """
 
 from __future__ import annotations
@@ -101,15 +102,18 @@ def _values(
         errors.append(f"{where}: more than {MAX_VALUES} values")
         return ()
     out: list[str] = []
-    for value in raw:
+    for index, value in enumerate(raw):
         if not isinstance(value, str) or not VALUE_RE.fullmatch(value) or ID_LIKE_RE.search(value):
             errors.append(
-                f"{where}: value {value!r} is not a short lowercase identifier "
+                f"{where}[{index}]: is not a short lowercase identifier "
                 f"({VALUE_RE.pattern}, with no run of 12 hex digits)"
             )
             return ()
         if value in out:
-            errors.append(f"{where}: value {value!r} is listed twice")
+            errors.append(f"{where}[{index}]: is listed twice")
+            return ()
+        if reason := _rewritten(value):
+            errors.append(f"{where}[{index}]: {reason}")
             return ()
         out.append(value)
     return tuple(out)
@@ -127,7 +131,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         return None, ["telemetry: must be an object"]
     unknown = sorted(set(block) - {"lists", "events"})
     if unknown:
-        errors.append(f"telemetry: unknown keys {unknown}")
+        errors.append("telemetry: unknown keys")
     raw_lists = block.get("lists", {})  # only an absent field defaults; a falsy one is checked
     lists: dict[str, tuple[str, ...]] = {}
     if not isinstance(raw_lists, dict):
@@ -136,11 +140,11 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
     if len(raw_lists) > MAX_LISTS:
         errors.append(f"telemetry.lists: more than {MAX_LISTS} lists")
         raw_lists = {}
-    for name, raw in raw_lists.items():
+    for index, (name, raw) in enumerate(raw_lists.items()):
         if not isinstance(name, str) or not KEY_RE.fullmatch(name) or name == BOOL_LIST:
-            errors.append(f"telemetry.lists: {name!r} is not a list name")
+            errors.append(f"telemetry.lists[{index}]: is not a list name")
             continue
-        lists[name] = _values(f"telemetry.lists.{name}", raw, {}, errors)
+        lists[name] = _values(f"telemetry.lists[{index}]", raw, {}, errors)
     raw_events = block.get("events")
     if not isinstance(raw_events, dict) or not raw_events:
         errors.append("telemetry.events: must be a non-empty object")
@@ -150,19 +154,22 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         return None, errors
     events: dict[str, EventSpec] = {}
     total = 0
-    for name, raw in raw_events.items():
-        where = f"telemetry.events.{name}"
+    for index, (name, raw) in enumerate(raw_events.items()):
+        where = f"telemetry.events[{index}]"
         if not isinstance(name, str) or not EVENT_NAME_RE.fullmatch(name):
-            errors.append(f"telemetry.events: {name!r} is not an event name")
+            errors.append(f"{where}: is not an event name")
+            continue
+        if reason := _rewritten(name):
+            errors.append(f"{where}: {reason}")
             continue
         if not isinstance(raw, dict):
             errors.append(f"{where}: must be an object")
             continue
         extra = sorted(set(raw) - {"unit", "attributes"})
         if extra:
-            errors.append(f"{where}: unknown keys {extra}")
+            errors.append(f"{where}: unknown keys")
         unit = raw.get("unit", "")
-        if unit != "" and unit not in UNITS:
+        if "unit" in raw and unit not in UNITS:
             errors.append(f"{where}.unit: must be one of {list(UNITS)}")
             continue
         raw_attrs = raw.get("attributes", {})
@@ -173,14 +180,14 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
             errors.append(f"{where}.attributes: more than {MAX_ATTRIBUTES} attributes")
             continue
         attrs: dict[str, frozenset[str]] = {}
-        for key, spec in raw_attrs.items():
+        for attr_index, (key, spec) in enumerate(raw_attrs.items()):
             if not isinstance(key, str) or not KEY_RE.fullmatch(key):
-                errors.append(f"{where}.attributes: {key!r} is not an attribute name")
+                errors.append(f"{where}.attributes[{attr_index}]: is not an attribute name")
                 continue
             if key in RESERVED_KEYS:
-                errors.append(f"{where}.attributes: {key!r} is set by Kiro Crew")
+                errors.append(f"{where}.attributes[{attr_index}]: is set by Kiro Crew")
                 continue
-            values = _values(f"{where}.attributes.{key}", spec, lists, errors)
+            values = _values(f"{where}.attributes[{attr_index}]", spec, lists, errors)
             total += len(values)
             attrs[key] = frozenset(values) | {OTHER}
         events[name] = EventSpec(unit=str(unit), attributes=attrs)
@@ -188,48 +195,18 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         errors.append(f"telemetry: more than {MAX_TOTAL_VALUES} values in all")
     if errors:
         return None, errors
-    errors.extend(_rewritten(events))
-    if errors:
-        return None, errors
     return TelemetrySpec(events=events), []
 
 
-def _rewritten(events: dict[str, EventSpec]) -> list[str]:
-    """Why a declared event name or value would not reach a destination as declared.
-
-    The recorder passes every attribute through ``metrics.schema.validate_attrs``,
-    which turns a credential-shaped string into ``[REDACTED]`` and cuts a long one.
-    A name or value it would change is refused here, at validation, instead of being
-    recorded as a series nobody declared.
-    """
+def _rewritten(text: str) -> str | None:
+    """Why the recorder would change a declared name or value, without echoing it."""
     from kiro_crew.metrics.schema import MAX_ATTR_VALUE_LEN, validate_attrs
 
-    verdicts: dict[str, str | None] = {}  # shared lists and ``other`` repeat: judge each once
-
-    def why(text: str) -> str | None:
-        if text not in verdicts:
-            # The recorder's own guard (MetricsRecorder._guard), on one attribute.
-            if validate_attrs({"value": text})["value"] == text:
-                verdicts[text] = None
-            elif len(text) > MAX_ATTR_VALUE_LEN:
-                verdicts[text] = f"is longer than the recorder's {MAX_ATTR_VALUE_LEN}-character cap"
-            else:
-                verdicts[text] = (
-                    "looks like a credential to the recorder, which would export it as [REDACTED]"
-                )
-        return verdicts[text]
-
-    errors: list[str] = []
-    for name, declared in events.items():
-        reason = why(name)
-        if reason:
-            errors.append(f"telemetry.events: {name!r} {reason}")
-        for key, values in declared.attributes.items():
-            for value in sorted(values):
-                reason = why(value)
-                if reason:
-                    errors.append(f"telemetry.events.{name}.attributes.{key}: {value!r} {reason}")
-    return errors
+    if validate_attrs({"value": text})["value"] == text:
+        return None
+    if len(text) > MAX_ATTR_VALUE_LEN:
+        return f"is longer than the recorder's {MAX_ATTR_VALUE_LEN}-character cap"
+    return "looks like a credential to the recorder, which would export it as [REDACTED]"
 
 
 def errors(block: Any) -> list[str]:

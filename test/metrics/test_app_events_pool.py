@@ -271,7 +271,7 @@ def test_an_identity_that_turns_unknown_before_the_wipe_keeps_the_files(
     assert queued.exists()
 
 
-def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, monkeypatch):
+def test_a_build_that_failed_keeps_export_unknown(tmp_path, monkeypatch):
     from kiro_crew.metrics import personal_app_ids, provider
 
     from .test_provider import _patch_config
@@ -291,7 +291,7 @@ def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, mon
     finally:
         provider.reset_for_testing()
     assert built.recorder.enabled is False
-    assert built.exports is not None  # a recovery then compares the same snapshot
+    assert built.exports is None  # a failed build has no attached destination snapshot
     assert built.personal_ids is False  # names no personal app: nothing can be exported
 
 

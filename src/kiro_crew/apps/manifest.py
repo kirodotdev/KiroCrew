@@ -245,6 +245,9 @@ from kiro_crew.user_json import loads_user_json
 #   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
 
 
+#: First release whose app signatures include the telemetry block (pyproject.toml).
+TELEMETRY_SIGNING_VERSION = "0.19.0"
+
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
 # recorded parse-time violation into a message an app author can act on.
 _CRON_FIELD_JSON_TYPES = {
@@ -696,6 +699,20 @@ class AppManifest:
             from kiro_crew.apps import telemetry_block  # noqa: PLC0415
 
             errors.extend(telemetry_block.errors(self.extra["telemetry"]))
+            if self.signature and self.extra["telemetry"] is not None:
+                from kiro_crew.apps.version import parse_version
+
+                try:
+                    compatible = parse_version(self.minKiroCrewVersion) >= parse_version(
+                        TELEMETRY_SIGNING_VERSION
+                    )
+                except ValueError:
+                    compatible = False
+                if not compatible:
+                    errors.append(
+                        "signed telemetry requires minKiroCrewVersion >= "
+                        + TELEMETRY_SIGNING_VERSION
+                    )
 
         # Path containment check on all app-root-relative resource paths.
         # Canonical (screened canonicalisation + is_relative_to) when app_root is known; lexical

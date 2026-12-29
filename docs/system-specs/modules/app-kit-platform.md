@@ -20573,14 +20573,17 @@ recorder lives. So the seam is generic, declared and file-based.
 value. Values are short lowercase identifiers with bounded counts, and the keys Kiro Crew
 sets are reserved. An event name or value the recorder's attribute guard would rewrite
 (`metrics.schema.validate_attrs`) is refused, so two names cannot collapse into one `[REDACTED]`
-series. A block that breaks a rule is refused whole.
+series. A block that breaks a rule is refused whole. Diagnostics identify the path and
+zero-based declaration/list index, never the rejected value. An explicit `unit` must
+name a supported unit; an empty string is not an omitted unit.
 
 **Two generic names.** `metrics/app_events.py` records `kirocrew.app.event` (one per event)
 and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavioral
 (`Feature=app`, `Activity=<event>`, `Entity=<app id>`). A value outside the declared list is
 `other`, a declared key the app did not send is `other`, an undeclared key is dropped, an
 undeclared event is dropped. A private app records nothing, and v1 counts no personal
-(local-install) app: an app with no public id is private for its events. A destination that
+(local-install) app: an app with no public id, or an id the recorder would rewrite,
+is private for its events and receives no consent token. A destination that
 hides an app's name drops the point instead of sending it as `private`
 (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
 The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
@@ -20604,11 +20607,13 @@ too, so the counter is an upper bound) and an empty folder are removed at once; 
 removed when a second pass sees it (`_STRAYS`), so a temp file an app is still writing in the
 inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
 first. Nothing reads a file's time, so order is the sequence and the retry bound is a
-count. A file that still does not read after that is skipped for the life of the process,
-never deleted unread (a lock held for long is not a file with nothing in it). What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
+count. A file that still does not read enters a `SLOW_RETRY_PASSES` cooldown (10 passes),
+never deleted unread. At most one due retry follows the normal file budget, using only
+remaining line capacity; the longest-waiting due file goes first. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
 files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
 `drain_once`). Every read refuses a link at its name (`O_NOFOLLOW`, non-blocking,
-regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files and
+regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files
+plus one due slow retry, and
 `MAX_LINES_PER_PASS` lines (rejected lines included). The process counts at most
 `MAX_SERIES_PER_APP` distinct shapes per app over all passes (`_SHAPES`, kept while the app's
 folder still holds its manifest or install record, so a record that did not read for one
@@ -20622,8 +20627,10 @@ window shrinks each pass and keeps its oldest files
 in its data folder). A private app (no public name: dev mode or a local install) is told
 `recording: false` and its inbox is
 deleted unread, as is a disabled app's (`app_events.stop_app`) while recording is off, and
-one the fleet's app policy no longer admits (`app_events._admitted`, the boot check, made
-on the same manifest read the declaration is taken from). `drain_once` reads each listed
+one the fleet's app policy no longer admits while recording is off. While recording is
+on, disabled/refused apps retain their queues. `app_events._admitted` uses the strict
+boot verdict (`apps.verdict.app_refusal`), including the governance `apps` scope, on
+the same manifest read the declaration is taken from; an unread verdict holds files. `drain_once` reads each listed
 name once, from its own folder (its record, its enabled flag, its `app.json`), so a record
 elsewhere that names the app adds a listing but never its declaration or a skip. A
 `"telemetry": null` declares nothing. An app that declares nothing is not touched
@@ -20635,7 +20642,10 @@ whose owner cannot be read keeps a removed app's name for a later pass, and a ke
 uninstall writes `false` only into a consent file of the gateway's shape
 (`_gateway_told`); an app whose admission cannot be read keeps its files under the queue
 cap (`_hold`); a name that turns unknown just before a private wipe keeps its files.
+Namespace attribution reads operator config strictly: a failed read leaves registry
+apps unknown, never treating a contested registry name as edition-owned.
 For app events alone, a store install must also be listed at its recorded clone target
+using the installed-source resolver's exact URL-text comparison (credentials excluded),
 in the bundled seed or cached official catalog (no network; a cached document the store's
 own envelope rules refuse is no answer, `cached_entries(checked=True)`). Under a shipped
 built-in's name only a built-in-owned install keeps the shipped event identity; any other
@@ -20646,7 +20656,7 @@ the store (the first edition row of a name wins), and a failed read of them coun
 failed seed read. A failed seed read leaves apps absent from the
 usable cached catalog unknown. Only usable reads of both sources with no match make
 an app private, and only when the cache was written after the app's `installedAt` (a
-CLI or default install writes no cache); a missing or unreadable cache, one listing no
+CLI or default install writes no cache; the same whole second is inconclusive); a missing or unreadable cache, one listing no
 app (no row with a usable clone target), or one older than the install leaves a non-seed app unknown,
 with its rows and consent untouched. The scan carries these results in memory
 (`PublicAppIds.event_private`, `event_unknown`); the event move count treats them as
@@ -20704,7 +20714,8 @@ and the inbox of an enabled app with a valid block, relative to the held folder 
 gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
 `Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
 no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when
-present.
+present. A signed manifest with a non-null block must declare `minKiroCrewVersion`
+at least `TELEMETRY_SIGNING_VERSION` (0.19.0), the package release adding that signed block.
 
 **Consent: an epoch.** Every line carries the epoch its writer read from the app's
 `consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
@@ -20712,11 +20723,12 @@ snapshot: recording on, where export goes (`EXPORT_NONE`, `EXPORT_BUILTIN` for t
 built-in Kiro destination alone, `EXPORT_OPTED_IN`, with a fingerprint of the destinations
 that got a reader and what each may see, `recorder_build.export_key`). A config write the watcher
 applies that can move the snapshot (`note_config_write`, before it detaches; a write to
-only where and how often metrics are kept, traces, spend alerts or the harness, cannot), a withdrawal or opt-in the consent worker
+only where and how often metrics are kept, the heartbeat endpoint, traces, spend alerts
+or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
-make it stale; a build that failed carries the snapshot a good one would, so a recovery
-keeps the epoch, and one that returned before reading its destinations (no metrics SDK)
-is unknown: nothing counts and the epoch is kept. A detach's cleared endpoint key is no
+make it stale; a failed build, like one that returned before reading destinations
+(no metrics SDK), carries `exports=None`: its attached destinations are unknown.
+Nothing counts and the epoch is kept until a successful build establishes the snapshot. A detach's cleared endpoint key is no
 endpoint move; the rebuild's own export key says where points go. The next pass
 issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
 epoch unread. So an off or an export opt-in, however briefly and

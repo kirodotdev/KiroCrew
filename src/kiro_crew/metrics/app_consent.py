@@ -122,6 +122,7 @@ def note_detached() -> None:
 #: :func:`note_built`); any other ``telemetry`` path, or a change that names no paths, makes
 #: it stale.
 _KEEPS_CONSENT = (
+    "telemetry.beacon_endpoint",  # heartbeat destination, not product metrics
     "telemetry.local_dir",
     "telemetry.export_interval_seconds",
     "telemetry.retention_days",

@@ -2722,9 +2722,11 @@ wherever it sends its own usage data, under the same switch
   At most 24 attributes per event, 64 values per list, 4,000 values in all. `app`,
   `event`, `unit` and `entity_version` are Kiro Crew's own and cannot be declared.
 - An event with `unit` (`credit`, `minute`, `second` or `count`) is an amount: report
-  the number to add. One without is a count.
+  the number to add. One without is a count; an explicit empty `unit` is invalid.
 - A block that breaks a rule is refused whole and `kirocrew app validate` says why. A
-  signed app's signature covers the block.
+  signed app's signature covers the block. A signed manifest with this block must
+  declare `minKiroCrewVersion` of at least `0.19.0`, when signing it was introduced.
+  Validation errors give the path and zero-based indices without echoing rejected values.
 
 To report events, publish a file of JSON lines into `<data dir>/telemetry/inbox/`, from
 any process your app runs (its backend, its MCP server, a worker it spawned):
@@ -2762,7 +2764,7 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   usage data is off, or while your app has no id it may be counted under, the file reads
   `recording: false` and the gateway deletes the inbox unread. A dev install has no
   public id, so it records nothing.
-- Per app per pass the gateway reads at most 256 files and 5,000 lines: files past the
+- Per app per pass the gateway reads at most 256 files plus one due slow retry, and 5,000 lines: files past the
   file or line cap wait for the next pass (a file that would cross the line cap waits
   whole, unless it is the first file of the pass). It counts at most 500 distinct
   event-and-attribute shapes per app until the gateway restarts; lines that would add
@@ -2772,10 +2774,12 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   line over 4 KiB, a line that is not this shape and an undeclared event are dropped,
   and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
   for one app in one pass. A file the gateway cannot read or delete is kept and tried
-  again on later passes, up to 30. The gateway log names what each cap dropped once
+  again on later passes, up to 30, then no more than once every 10 passes. Slow retries
+  follow newer files and use only remaining line capacity. The gateway log names what each cap dropped once
   per app per pass. A value you did not declare is counted as `other`, an attribute you
   declared but did not send is `other` too, and one you did not declare is dropped.
-- Only an app with a public id (a store or registry install) is counted, and only a
+- Only an app with a public id (a store or registry install) that the recorder preserves
+  unchanged is counted, and only a
   destination that may see that id gets its counts: one that may not gets none, rather
   than counts labelled `private`. Never put content in a value:
   no prompt, code, path, file name, task name, model output or email. Map an error to a

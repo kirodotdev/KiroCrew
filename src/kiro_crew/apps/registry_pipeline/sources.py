@@ -366,11 +366,15 @@ def _configured_rows(config: Any) -> tuple[Any, ...]:
     return tuple(config.registries or ())
 
 
-def _effective_registries(pinned: list[Any] | None = None) -> list[Any]:
+def _effective_registries(
+    pinned: list[Any] | None = None, *, strict_config: bool = False
+) -> list[Any]:
     """The external registries in force: edition defaults + operator config.
 
     *pinned* is :func:`_pinned_registries` as the caller already built it (``None``
     builds it here), so a caller that read the edition rows once judges them once.
+    *strict_config* raises on an unread operator config for public-name attribution;
+    other callers retain the best-effort fallback.
 
     Every consumer of the registry list goes through here, so an edition-pinned
     registry is visible to index fetch/refresh, the trusted-host allowlist, row
@@ -410,9 +414,17 @@ def _effective_registries(pinned: list[Any] | None = None) -> list[Any]:
     try:
         # Asked once per clone-host check, so the config's rows are reused while its
         # files are unchanged (``config.load_memo``); each caller gets its own copies.
-        rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
+        if strict_config:
+            config = KiroCrewConfig.load()
+            if getattr(config, "_content_digest", "") is None:
+                raise OSError("operator registry config unreadable")
+            rows = _configured_rows(config)
+        else:
+            rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
         configured = [copy.copy(reg) for reg in rows]
     except Exception as exc:  # config load is best-effort for the security gates
+        if strict_config:
+            raise
         logger.debug("Could not load config for the registry list: %s", exc)
         configured = []
 

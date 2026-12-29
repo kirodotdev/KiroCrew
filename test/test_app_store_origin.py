@@ -872,3 +872,36 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
         labels()
         assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 1
     assert rec.counted[0]["app"] == "acme.weather-app"
+
+
+@pytest.mark.parametrize("failure", ["raises", "defaults"])
+def test_an_unread_operator_registry_config_leaves_namespace_unknown(
+    tmp_path, labels, monkeypatch, failure
+):
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+
+    def unread(*args, **kwargs):
+        if failure == "raises":
+            raise OSError("operator config unreadable")
+        config = KiroCrewConfig()
+        config._content_digest = None
+        return config
+
+    monkeypatch.setattr(KiroCrewConfig, "load", unread)
+    monkeypatch.setattr(load_memo, "memoized", lambda key, load, select: select(load()))
+    ids = labels()
+    assert "weather-app" in ids.unread
+    assert "weather-app" not in ids.names
+    # Other registry consumers retain their established best-effort fallback.
+    assert registry._effective_registries()
+
+
+def test_namespace_attribution_requires_the_recorded_url_text(tmp_path, labels):
+    _edition([_row()], url=STORE_URL.removesuffix(".git"))
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    labels()
+    assert fu.app_public_id("weather-app") == "private"

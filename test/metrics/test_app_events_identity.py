@@ -130,9 +130,9 @@ def test_only_a_listed_store_target_counts(
     fu.refresh_public_app_ids()
     assert ae._label("weather-app") is None
     if source == "seed":
-        seed.append({"name": "weather-app", "repo": url.removesuffix(".git")})
+        seed.append({"name": "weather-app", "repo": url})
     elif source == "edition":
-        edition[0].append({"name": "weather-app", "repo": url.removesuffix(".git")})
+        edition[0].append({"name": "weather-app", "repo": url})
     else:
         cached.append(
             {"name": "weather-app", "source": {"type": "git", "url": url, "ref": "a" * 40}}
@@ -419,3 +419,15 @@ def test_a_catalog_whose_rows_name_no_clone_target_is_no_answer(
     assert not fu.app_identity_known("weather-app")
     assert ae.drain_app("weather-app", data, spec) == 0
     assert queued.exists() and rec.counters == []
+
+
+def test_a_catalog_url_with_different_git_suffix_does_not_name_the_install(store_app):
+    _, url, _, cached = store_app
+    cached.append(
+        {
+            "name": "weather-app",
+            "source": {"type": "git", "url": url.removesuffix(".git"), "ref": "a" * 40},
+        }
+    )
+    fu.refresh_public_app_ids()
+    assert ae._label("weather-app") is None

@@ -75,7 +75,8 @@ warning naming each cap and how much it dropped.
 **Once only.** A file is renamed to a taken name (:data:`TAKEN_PREFIX`) before its lines
 are recorded, and deleted after: one that cannot be taken is kept and counted by a later
 pass, so no line is counted twice, and a taken file a pass left behind is never counted. Any read or take error keeps the file for the next
-pass, up to :data:`MAX_FILE_ATTEMPTS` passes, then it is skipped (kept) until a restart; a link, a FIFO or a device at a published
+pass, up to :data:`MAX_FILE_ATTEMPTS` passes, then at most once per
+:data:`SLOW_RETRY_PASSES` passes, after newer files get their budget; a link, a FIFO or a device at a published
 name is removed at once, and any other name once a second pass sees it. A file that would cross the pass's line cap waits for the next
 pass whole, unless it is the pass's first. Nothing here reads a file's time: order is
 the published sequence, and the retry bound is a count of passes. What the drain keeps
@@ -137,9 +138,10 @@ MAX_QUEUED_FILES = 2048
 #: Most inbox names one pass looks at for one app (to pick files, to wipe), so an inbox an
 #: app filled with names costs a bounded pass; the rest are seen by later passes.
 MAX_NAMES_SCANNED = 4096
-#: Passes a file may fail to read or take before it is skipped (kept, never deleted unread)
-#: until a restart.
+#: Passes a file may fail before retries slow down; it is never deleted unread.
 MAX_FILE_ATTEMPTS = 30
+#: Cooldown per unread file; at most one due retry follows the normal file budget.
+SLOW_RETRY_PASSES = 10
 #: Most lines one pass reads for one app; files past it wait for the next pass, and the
 #: lines of a file past it are dropped.
 MAX_LINES_PER_PASS = 5000
@@ -164,10 +166,10 @@ FIRST_DRAIN_DELAY_SECS = 30.0
 
 #: Strong reference to the running task (the loop holds tasks weakly).
 _TASK: "asyncio.Task[None] | None" = None  # process-cache-ok: only keeps the task alive, never read
-#: Failed reads or deletes per inbox file, by inbox; only files still there, and only
+#: Failed reads per file, or negative slow-retry cooldowns; only files still there, and only
 #: inboxes still drained (:func:`_prune`).
 _ATTEMPTS: dict[str, dict[str, int]] = {}  # process-cache-ok: pruned each pass and per app
-#: Files this process could neither read nor delete, by inbox; skipped. Pruned the same way.
+#: Repeatedly unread files, by inbox; retried slowly. Pruned the same way.
 _GAVE_UP: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
 #: Names no app publishes, by inbox, seen by the last pass; deleted when the next sees them.
 _STRAYS: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
@@ -291,8 +293,7 @@ def _record_present(app: str) -> bool:
 def _label(app: object) -> str | None:
     """*app*'s exported ``Entity``, or ``None`` for a private app (no point may carry it).
 
-    A label the recorder redacts is dropped at each destination that hides names
-    (``destination_filter.DROP_HIDDEN_ENTITY_METRICS``), since it has no namespace.
+    A label the recorder would rewrite is private, so two apps never share a redacted id.
     """
     if not isinstance(app, str):
         return None
@@ -302,7 +303,10 @@ def _label(app: object) -> str | None:
     # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
     # metrics that is no clash: a private app or a non-string one records no point, so an
     # ``Entity`` of ``private`` or ``other`` there is always the store app so named.
-    return feature_usage.app_public_id(app, ids)
+    from kiro_crew.metrics.schema import validate_attrs
+
+    label = feature_usage.app_public_id(app, ids)
+    return label if validate_attrs({"app": label})["app"] == label else None
 
 
 def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, str]:
@@ -548,7 +552,7 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
     """The published files to try this pass, lowest sequence first: at most
     :data:`MAX_FILES_PER_PASS`, among the first :data:`MAX_NAMES_SCANNED` names listed (an
     inbox an app filled with names is never scanned or sorted whole). A file this process
-    gave up on is never picked, though it still holds its place under the cap, and what is
+    gave up on is retried slowly after the normal budget (one extra file), and what is
     kept for a file is dropped once the file is gone. Past :data:`MAX_QUEUED_FILES` the newest are deleted
     unread (``inbox_full``); when the window alone holds that many, each published file
     listed in the next :data:`MAX_NAMES_SCANNED` names that is newer than every file kept
@@ -588,8 +592,9 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
                     still_strays.add(name)
                 continue
             if name in gave_up:
-                still_gave_up.add(name)  # kept, never tried again: it still holds a place
-            elif name in tries:
+                still_gave_up.add(name)
+                tries[name] = tries.get(name, -SLOW_RETRY_PASSES) + 1
+            if name in tries:
                 still_tried.add(name)
             yield int(match.group(1)), name
 
@@ -611,6 +616,13 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
                     run.dropped["inbox_full"] += 1
     out = [name for _, name in queued[:MAX_QUEUED_FILES] if name not in gave_up]
     out = out[:MAX_FILES_PER_PASS]
+    # New files get their entire budget first. One due slow retry can use only
+    # leftover line capacity, and never displaces a new file from this selection.
+    due = [name for _, name in queued[:MAX_QUEUED_FILES] if name in gave_up and tries[name] >= 0]
+    if due:
+        name = max(due, key=lambda candidate: tries[candidate])  # longest waiting first
+        out.append(name)
+        tries[name] = -SLOW_RETRY_PASSES
     if strays or still_strays:
         _STRAYS[key] = still_strays
     if gave_up:
@@ -663,16 +675,18 @@ def _line_count(raw: bytes) -> int:
 
 
 def _failed(app_key: str, name: str, run: _Pass) -> None:
-    """Count one failed read or take of *name*; past :data:`MAX_FILE_ATTEMPTS` the file is
-    skipped for the life of the process, never deleted unread: a read that keeps failing (a
-    lock held for long) is not a file with nothing in it. It is never picked meanwhile but
-    still holds its place under the queue cap (:func:`_published`), and it is tried again
-    after a gateway restart."""
+    """Count a failed read or take; repeatedly unread files retry at a lower rate.
+
+    Negative attempt counts are cooldowns in passes, never deletion deadlines.
+    """
     tries = _ATTEMPTS.setdefault(app_key, {})
+    if name in _GAVE_UP.get(app_key, ()):
+        tries[name] = -SLOW_RETRY_PASSES
+        return
     tries[name] = tries.get(name, 0) + 1
     if tries[name] < MAX_FILE_ATTEMPTS:
         return
-    del tries[name]
+    tries[name] = -SLOW_RETRY_PASSES
     run.dropped["files_unreadable"] += 1
     _GAVE_UP.setdefault(app_key, set()).add(name)
 
@@ -756,7 +770,7 @@ def _drain_file(
             if removed:
                 run.dropped["not_a_file"] += 1
             elif removed is False:
-                _GAVE_UP.setdefault(inbox.key, set()).add(name)  # never picked; holds its place
+                _GAVE_UP.setdefault(inbox.key, set()).add(name)  # slow retry; holds its place
         else:
             _failed(inbox.key, name, run)  # kept: a read error that may pass
         return 0
@@ -773,6 +787,7 @@ def _drain_file(
         _failed(inbox.key, name, run)
         return 0
     _ATTEMPTS.get(inbox.key, {}).pop(name, None)
+    _GAVE_UP.get(inbox.key, set()).discard(name)
     # The install record is read again once each file is taken, outside the epoch lock: an
     # update or reinstall since the token was told voids the rows (old_epoch); a record that
     # does not read now, or an owner's disable, puts the file back and ends the pass (it waits).
@@ -1251,14 +1266,13 @@ def _admitted(name: str, manifest: Any) -> bool | None:
     required signature the gateway skipped the app's start for), checked on *manifest*, the
     read the drain takes the declaration from; ``None`` when that cannot be told."""
     try:
-        from kiro_crew.apps.admission import app_admission_denied
-        from kiro_crew.apps.execution import UnreadDenial
+        from kiro_crew.apps.verdict import app_refusal
 
-        denied = app_admission_denied(name, manifest=manifest, action="boot")
+        denied = app_refusal(name, manifest=manifest, action="boot", origin="", strict=True)
     except Exception:
         logger.debug("app telemetry: %s waits, its admission did not read", name, exc_info=True)
         return None
-    if isinstance(denied, UnreadDenial):  # the policy did not read: no refusal yet
+    if denied is not None and denied.unread:  # no explicit refusal yet
         logger.debug("app telemetry: %s waits, its admission did not read", name)
         return None
     return denied is None
