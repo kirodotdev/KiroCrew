@@ -26,22 +26,26 @@ describe('settings whole-message joins', () => {
   it('keeps the English update errors byte-identical', () => {
     expect(t('en', A + 'couldn_t_check_for_updates_reason', { reason: 'Offline.' }))
       .toBe("Couldn't check for updates: Offline.")
-    expect(t('en', A + 'download_failed_reason', { reason: 'Offline.' })).toBe('Download failed: Offline.')
+    expect(t('en', A + 'download_failed_reason', { reason: 'Offline.' })).toBe("Couldn't download the update. Offline.")
     expect(t('en', A + 'install_failed_reason', { reason: 'Offline.' })).toBe('Couldn’t install the update: Offline.')
   })
 
-  it('uses a full-width colon with no space in Japanese and Simplified Chinese', () => {
+  it('uses a full-width colon or stop with no space in Japanese and Simplified Chinese', () => {
     for (const lng of ['ja', 'zh-CN']) {
-      for (const key of ['couldn_t_check_for_updates_reason', 'download_failed_reason', 'install_failed_reason']) {
+      for (const key of ['couldn_t_check_for_updates_reason', 'install_failed_reason']) {
         const v = t(lng, A + key, { reason: 'R' })
         expect(v.endsWith('：R')).toBe(true)
         expect(v).not.toContain(': ')
       }
+      // The download error is two sentences now: a full-width stop, then the reason.
+      const v = t(lng, A + 'download_failed_reason', { reason: 'R' })
+      expect(v.endsWith('。R')).toBe(true)
+      expect(v).not.toContain('。 ')
     }
   })
 
   it('puts a narrow no-break space before the French colon', () => {
-    expect(t('fr', A + 'download_failed_reason', { reason: 'R' }).endsWith('\u202f: R')).toBe(true)
+    expect(t('fr', A + 'install_failed_reason', { reason: 'R' }).endsWith('\u202f: R')).toBe(true)
   })
 
   it('carries the reason in every shipped language', () => {

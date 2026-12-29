@@ -83,7 +83,8 @@ INTERRUPTED_WAKES_RECORD = "interrupted_wakes.json"
 #: What agents are still to hear about the approval cards a stop closed
 #: (``dashboard.approval_news``).
 CLOSED_CARDS_RECORD = "closed_cards.json"
-#: The same for the cards open now, for a start after a crash (``dashboard.approval_news``).
+#: The same for the cards open and the background jobs running now, for a start after a crash
+#: (``dashboard.approval_news``, ``dashboard.crash_jobs``).
 OPEN_CARDS_RECORD = "open_cards.json"
 
 #: Boot verdicts.

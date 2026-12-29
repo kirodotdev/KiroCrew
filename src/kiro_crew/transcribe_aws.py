@@ -275,15 +275,17 @@ async def _use_configured_proxy(client: Any, region: str) -> None:
     proxy is the one :func:`kiro_crew.http_proxy.resolve_proxy` picks for the
     endpoint, so a host in ``NO_PROXY`` and an unset proxy still dial directly.
     """
+    await use_proxy(getattr(client, "_session_manager", None), _streaming_endpoint(region))
+
+
+async def use_proxy(session_manager: Any, endpoint: str) -> None:
+    """Have *session_manager*, the SDK's, dial *endpoint* through its forward proxy, if any."""
     # Local import: a module-level name would be served by this module's facade.
     from kiro_crew.http_proxy import resolve_proxy
 
-    target = _proxy_target(
-        await asyncio.to_thread(resolve_proxy, _streaming_endpoint(region), for_aiohttp=False)
-    )
+    target = _proxy_target(await asyncio.to_thread(resolve_proxy, endpoint, for_aiohttp=False))
     if target is None:
         return
-    session_manager = getattr(client, "_session_manager", None)
     if session_manager is None:
         logger.warning("This amazon-transcribe client cannot use the configured proxy")
         return

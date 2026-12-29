@@ -10,7 +10,7 @@ import { SIGN_IN_TEXT_BUTTON } from '../../components/KasLoginGate'
 import KasProfileChoice from '../../components/KasProfileChoice'
 import { Btn } from '../../components/ui'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog'
-import { KAS_LOGIN_STATUS_KEY, useSignInCacheReset } from '../../hooks/useKasLogin'
+import { KAS_LOGIN_STATUS_KEY, signInErrorText, useSignInCacheReset } from '../../hooks/useKasLogin'
 import { closeRelayCrews } from '../../hooks/useRelayViewerCrews'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
@@ -84,7 +84,7 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
   const noProfile = beginCode === 'no_kiro_profile'
   const failureText = noProfile
     ? i18nT('components.kasLogin.no_kiro_profile_body')
-    : failure?.message ?? ''
+    : failure ? signInErrorText(failure) : ''
   const cannotChatOnKas = noProfile || beginCode === 'sign_in_expired'
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })

@@ -497,7 +497,15 @@ async def gate_turn(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
         queue_ids=queue_ids,
+        row_mid=_row_mid(kwargs.get("_current_message")),
     )
+
+
+def _row_mid(row: object) -> str:
+    """*row*'s ``meta.mid``, or ``""``: the drain hands the turn its row as ``_current_message``."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    return mid if isinstance(mid, str) else ""
 
 
 async def _start_parked(
@@ -658,8 +666,15 @@ async def run_channel_turn(
     cannot name its sender passes ``""``, which no Stop reaches. A monitor
     wake is never stopped this way.
     """
+    # Imported here: a gateway with no scheduler loads this module too.
+    from kiro_crew.cron_service import run_mode
+
+    # A conversation that resumed a dashboard chat runs its turns under that chat's key and
+    # passes no turn of the chat. Its words end what a routine lent there as they arrive.
+    run_mode.take_back(session_key)
 
     async def _inside() -> T:
+        run_mode.taken_over(session_key)
         token = _IN_CHANNEL_TURN.set(True)
         # Admission let the message start a turn. Counted here, once admission
         # has decided and before the turn runs, so a turn that later fails is

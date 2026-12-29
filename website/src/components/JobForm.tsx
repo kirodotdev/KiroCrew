@@ -1111,7 +1111,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           />
           <Input aria-label={i18nT('components.jobForm.channel_id')} placeholder={i18nT('components.jobForm.channel_id_optional')} style={{ flex: '0 0 170px' }} value={channel} onChange={e => pickChannel(e.target.value)} />
           <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} />
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
           </>)}
           <label htmlFor="jobform-silent" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-silent" aria-label={i18nT('components.jobForm.silent')} type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} /> {i18nT('components.jobForm.silent')}</label>
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
@@ -1278,7 +1278,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
         </div>
         )}
         <SettingsToggle
