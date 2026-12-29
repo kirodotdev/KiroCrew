@@ -209,8 +209,11 @@ class TestScenarioReviewRetryNoSecondReview:
             patch("kiro_crew.task_executor.self_review", side_effect=_review_once),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
+            mock_git.snapshot = AsyncMock(return_value="tip")
+            mock_git.re_run_needs_review = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, step, "hk")
 
         # Review called once (failed), then retry succeeded — no second review
@@ -347,6 +350,7 @@ class TestScenarioReplanNewStepsFailThenSecondReplan:
             patch.object(runner, "_execute_single_task", side_effect=_mock_exec),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.get_state_summary = AsyncMock(return_value="")
             result = await runner._try_replan(run, step1)
 
@@ -389,6 +393,7 @@ class TestScenarioTokenBudgetDuringReplan:
             patch.object(runner, "_execute_single_task", side_effect=_mock_exec),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.get_state_summary = AsyncMock(return_value="")
             result = await runner._try_replan(run, failed)
 
@@ -649,13 +654,17 @@ class TestScenarioGitCommitNoChanges:
             patch("kiro_crew.task_executor.self_review", return_value=False),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.commit_step = AsyncMock(return_value="")  # no changes
             mock_git.revert_step = AsyncMock()
+            mock_git.snapshot = AsyncMock(return_value="tip")
+            mock_git.re_run_needs_review = AsyncMock(return_value=True)
 
             passed = await runner._execute_single_task(run, step, "hk")
 
-        # The failed review re-ran the step once, and the re-run passed it.
-        assert passed is True
+        # The failed review re-ran the step once. The re-run left nothing on the branch
+        # either, so it is reviewed again, and this reviewer rejects it again.
+        assert passed is False
         assert exec_count == 2
         # revert should NOT have been called (nothing was committed)
         mock_git.revert_step.assert_not_called()
@@ -689,7 +698,7 @@ class TestScenarioBuildStepPromptGitContext:
         step = Step(index=1, title="Code", description="write code")
         run.tasks = [step]
 
-        with patch("kiro_crew.task_executor.git_coord") as mock_git:
+        with patch("kiro_crew.task_prompt.git_coord") as mock_git:
             mock_git.get_state_summary = AsyncMock(return_value="## Git Log\nstep 1: setup")
             prompt = await runner._build_task_prompt(run, step, attempt=1)
 
@@ -812,6 +821,7 @@ class TestScenarioReplanSuccessCompletesTask:
             patch.object(runner, "_execute_single_task", side_effect=_exec_single),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.init_workspace = AsyncMock()
             mock_git.finalize = AsyncMock()
             run = await runner.run(spec)
@@ -855,8 +865,10 @@ class TestScenarioReviewRetryAlsoFails:
             patch("kiro_crew.task_executor.self_review", return_value=False),
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.commit_step = AsyncMock(return_value="abc123")
             mock_git.revert_step = AsyncMock()
+            mock_git.snapshot = AsyncMock(return_value="tip")
             result = await runner._execute_single_task(run, step, "hk")
 
         assert not result
@@ -1046,6 +1058,7 @@ class TestScenarioGitCommitFailureNonFatal:
             patch("kiro_crew.task_executor.self_review", return_value=True) as review,
             patch("kiro_crew.task_executor.git_coord") as mock_git,
         ):
+            mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.commit_step = AsyncMock(side_effect=RuntimeError("git broken"))
             result = await runner._execute_single_task(run, step, "hk")
 
