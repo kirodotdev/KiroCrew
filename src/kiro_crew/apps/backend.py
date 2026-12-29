@@ -114,6 +114,8 @@ from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
 )
 from kiro_crew.apps.backend_runtime.provisioning import (  # noqa: E402
     _deps_tree_stamp_current,
+    _is_asgi_entry,
+    _is_shell_entry,
     provision_app_deps,
 )
 from kiro_crew.apps.backend_runtime.registration import _set_backend_health  # noqa: E402
@@ -271,39 +273,6 @@ def _npm_child_path(node: str, path: str) -> str:
     """
     path = env_wsl.path_without_windows_drives(path)
     return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
-
-
-def _is_asgi_entry(entry: Any) -> bool:
-    """Heuristic: check if a Python entry point looks like an ASGI app."""
-    try:
-        content = entry.read_text(encoding="utf-8", errors="replace")
-        return "FastAPI(" in content and "uvicorn" in content.lower()
-    except OSError:
-        return False
-
-
-def _is_shell_entry(entry: Path) -> bool:
-    """Heuristic: is this entry point a shell launcher script?
-
-    True for a ``.sh`` file, or an extensionless file whose first line
-    is a non-Python shebang (e.g. ``bin/<name>`` with
-    ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
-    ``.js``, ...) and python-shebang launchers are NOT shell entries — they
-    keep their existing interpreter branches. The execute bit does not count:
-    a launcher without it (lost in transit, or a noexec mount) is still a shell
-    script, and the exec branch runs it through its shebang interpreter.
-    """
-    name = entry.name
-    if name.endswith(".sh"):
-        return True
-    if "." in name:
-        return False  # some other extension — not a bare launcher
-    try:
-        with open(entry, "rb") as fh:
-            first_line = fh.readline(256)
-    except OSError:
-        return False
-    return first_line.startswith(b"#!") and b"python" not in first_line
 
 
 def _exec_backend_windows_refusal_text(app_name: str, entry_str: str) -> str:

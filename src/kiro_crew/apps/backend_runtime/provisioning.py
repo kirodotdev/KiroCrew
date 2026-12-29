@@ -26,6 +26,7 @@ import sysconfig
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.apps.backend_runtime import _FACADE
@@ -1116,3 +1117,36 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 # header line in the backend's own log points the import
                 # errors missing deps produce back at provisioning.
     return provision_error
+
+
+def _is_asgi_entry(entry: Any) -> bool:
+    """Heuristic: check if a Python entry point looks like an ASGI app."""
+    try:
+        content = entry.read_text(encoding="utf-8", errors="replace")
+        return "FastAPI(" in content and "uvicorn" in content.lower()
+    except OSError:
+        return False
+
+
+def _is_shell_entry(entry: Path) -> bool:
+    """Heuristic: is this entry point a shell launcher script?
+
+    True for a ``.sh`` file, or an extensionless file whose first line
+    is a non-Python shebang (e.g. ``bin/<name>`` with
+    ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
+    ``.js``, ...) and python-shebang launchers are NOT shell entries — they
+    keep their existing interpreter branches. The execute bit does not count:
+    a launcher without it (lost in transit, or a noexec mount) is still a shell
+    script, and the exec branch runs it through its shebang interpreter.
+    """
+    name = entry.name
+    if name.endswith(".sh"):
+        return True
+    if "." in name:
+        return False  # some other extension — not a bare launcher
+    try:
+        with open(entry, "rb") as fh:
+            first_line = fh.readline(256)
+    except OSError:
+        return False
+    return first_line.startswith(b"#!") and b"python" not in first_line

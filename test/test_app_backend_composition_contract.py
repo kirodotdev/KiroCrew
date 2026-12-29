@@ -360,8 +360,6 @@ FACADE_RESIDENTS: frozenset[str] = frozenset(
         "_find_node_binary",
         "_find_npm_binary",
         "_npm_child_path",
-        "_is_asgi_entry",
-        "_is_shell_entry",
         "_exec_backend_windows_refusal_text",
         "exec_backend_platform_refusal",
         "_shebang_argv",
