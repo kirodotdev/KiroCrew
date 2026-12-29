@@ -207,7 +207,6 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
         runtime_ports.derive_port(cfg, name),
         checkout,
         skip_model_download=runtime.embeddings_disabled(env_data),
-        for_exec=True,
     )
     # Only the pod's gateway (the unit's main process) is lent the host's sign-in;
     # a `pod exec` command is another process the host refuses, so it keeps the
@@ -328,6 +327,12 @@ def require_pod_safe_verb(argv: list[str], name: str) -> None:
     raise PodError(f"refusing `{verb or '(nothing)'}` inside `pod exec`:{hint}")
 
 
+#: The eval arms' sign-in keys (``eval.arms`` ``env_keys``) that the pod env scrub
+#: drops by suffix: ``ClaudeCodeArm``'s ``ANTHROPIC_API_KEY``. :func:`exec_in_pod`
+#: restores them for the ``eval`` verb only.
+_POD_EXEC_EVAL_KEYS: frozenset[str] = frozenset({"ANTHROPIC_API_KEY"})
+
+
 def exec_in_pod(cfg: PodConfig, name: str, argv: list[str]) -> int:
     """``exec`` *argv* as the pod's own kirocrew, in the pod's isolated env.
 
@@ -339,6 +344,11 @@ def exec_in_pod(cfg: PodConfig, name: str, argv: list[str]) -> int:
     """
     require_pod_safe_verb(argv, name)
     bin_path, env = pod_context(cfg, name)
+    if argv[0] == "eval":
+        # `build_pod_env` scrubs these by suffix; an eval arm reads its own sign-in
+        # from the shell the operator ran `pod exec NAME eval` in. Any other verb,
+        # and the gateway, never get them.
+        env.update({k: os.environ[k] for k in _POD_EXEC_EVAL_KEYS if os.environ.get(k)})
     # Run INSIDE the pod's workspace, not the caller's cwd. Agent verbs resolve
     # relative paths against the working directory, so inheriting the invoking
     # shell's cwd (often the live checkout) would let `-- run ./TASK.md` or a file

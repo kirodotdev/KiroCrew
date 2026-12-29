@@ -1469,12 +1469,6 @@ _POD_ENV_SCRUB_SUFFIXES: tuple[str, ...] = ("_TOKEN", "_API_KEY", "_SECRET", "_P
 #: roster scrub below keeps it for the same reason).
 _POD_ENV_SCRUB_PASS_THROUGH: frozenset[str] = frozenset({"KIRO_API_KEY"})
 
-#: Keys :func:`build_pod_env` also keeps for a ``pod exec`` command (never the pod's
-#: gateway): the eval arms' own sign-in keys (``eval.arms`` ``env_keys``, here
-#: ``ClaudeCodeArm``'s ``ANTHROPIC_API_KEY``), which ``kirocrew pod exec NAME eval``
-#: reads from the shell the operator ran it in.
-_POD_EXEC_SCRUB_PASS_THROUGH: frozenset[str] = frozenset({"ANTHROPIC_API_KEY"})
-
 
 def build_pod_env(
     cfg: PodConfig,
@@ -1484,7 +1478,6 @@ def build_pod_env(
     *,
     skip_model_download: bool = False,
     host_home: str = "",
-    for_exec: bool = False,
 ) -> dict[str, str]:
     """Construct the isolated gateway environment for a pod.
 
@@ -1494,10 +1487,10 @@ def build_pod_env(
     ``MICROSOFT_APP_*``, ``FEISHU_*`` and every non-AWS name ending in
     ``_TOKEN``, ``_API_KEY``, ``_SECRET``, ``_PASSWORD`` or ``_PAT`` (covers
     ``TELEGRAM_BOT_TOKEN``, ``OPENAI_API_KEY``, ``AZURE_DEVOPS_EXT_PAT``), except
-    the keys in ``_POD_ENV_SCRUB_PASS_THROUGH`` that a pod needs (and, with
-    *for_exec*, the eval keys in ``_POD_EXEC_SCRUB_PASS_THROUGH``). Teams and Feishu
+    the keys in ``_POD_ENV_SCRUB_PASS_THROUGH`` that a pod needs. Teams and Feishu
     each keep their own prefix because ``MICROSOFT_APP_ID`` /
-    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` match no suffix. The loader's complete credential roster is then scrubbed except for
+    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` match no suffix. The loader's
+    complete credential roster is then scrubbed except for
     ``KIRO_API_KEY`` (the pod agent's model credential) and ``KIROCREW_OWNER_ID``
     (dashboard ownership, not a channel or source-provider identity). Provider CLI
     config roots are redirected beneath the pod home so ``gh``, ``glab`` and ``az``
@@ -1617,8 +1610,7 @@ def build_pod_env(
             and k not in _POD_ENV_SCRUB_PASS_THROUGH
         )
     ]:
-        if not (for_exec and key in _POD_EXEC_SCRUB_PASS_THROUGH):
-            env.pop(key, None)
+        env.pop(key, None)
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, CRED_OWNER_ID, CREDENTIAL_KEYS
 
     for key in set(CREDENTIAL_KEYS) - {CRED_KIRO_API_KEY, CRED_OWNER_ID}:
