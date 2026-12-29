@@ -132,9 +132,11 @@ class LateAnswer:
     #: still hears that the person said yes; the call it then makes draws a card.
     dropped: bool = False
     #: What the agent is still to hear before it uses the yes: that a file was made where the
-    #: call makes one. Until a turn opens with it (:func:`note_heard`) the call counts as
-    #: waiting, whatever runs or is queued before that turn.
+    #: call makes one. Only a turn that opens with it, and those after it, may use the yes
+    #: (:func:`note_heard`). To any other the call counts as waiting while this is on its way.
     unheard: str = ""
+    #: ``approval_defer._pass_on_answer`` has yet to hand :attr:`unheard` to a turn.
+    passing: bool = False
 
     #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
     holds: YesHolds | None = None
@@ -548,13 +550,18 @@ def is_waiting(slot: Any, key: str) -> bool:
     agent may not use yet (:attr:`LateAnswer.unheard`).
     """
     kept = getattr(slot, "_late_answers", {}).get(key) if key else None
-    if kept is not None and kept.unheard and platform_compat.deadline_now() < kept.expires_at:
+    if kept is not None and kept.unheard and _is_on_its_way(slot, kept):
         return True
     return bool(key) and any(
         (entry.key == key or any(key == had for had, _ in entry.earlier))
         and (not entry.future.done() or _yes_on_its_way(slot, entry))
         for entry in getattr(slot, "_deferred_approvals", {}).values()
     )
+
+
+def _is_on_its_way(slot: Any, kept: LateAnswer) -> bool:
+    """Whether the agent is still to be handed what *kept* has unheard."""
+    return kept.passing or any(kept.unheard in entry["content"] for entry in slot._queue)
 
 
 def _yes_on_its_way(slot: Any, entry: DeferredApproval) -> bool:
@@ -665,10 +672,10 @@ def keep_late_answer(slot: Any, key: str, answer: LateAnswer) -> None:
         )
 
 
-def note_heard(slot: Any, text: str) -> None:
-    """A turn of *slot* opens with *text*: the yes it tells of may be used from now on."""
+def note_heard(slot: Any, message: str) -> None:
+    """The agent of *slot* read *message*: a yes it tells of may be used from now on."""
     for answer in slot._late_answers.values():
-        if answer.unheard == text:
+        if answer.unheard and answer.unheard in message:
             answer.unheard = ""
 
 
@@ -679,12 +686,16 @@ def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
 
 def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
     """The approval kept for the call *key* names, removed; ``None`` when no person's is in
-    time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it."""
+    time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it.
+    One the agent was to hear something about and never did (its turn was cancelled in the
+    queue, or ended before the model read it) is gone too: the call draws a card."""
     answer = slot._late_answers.get(key) if key else None
     if answer is None or not answer.allowed:
         return None
     del slot._late_answers[key]
     in_time = platform_compat.deadline_now() < answer.expires_at
+    if answer.unheard:
+        return None
     return answer if in_time and not answer.by_mode and holds_now(answer.holds) else None
 
 

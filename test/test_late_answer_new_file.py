@@ -18,14 +18,15 @@ from chat_test_helpers import _make_state
 from test_deferred_approvals import _click, _click_later, _own_turn, _yes, prompts  # noqa: F401
 from turn_harness import Do, run_turn
 
-from kiro_crew import crew_pause, deny_notice, platform_compat
+from kiro_crew import deny_notice, platform_compat
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard import approval_news, approval_opener, chat_runner, deferred_approvals
+from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
@@ -66,7 +67,15 @@ async def test_a_chats_late_yes_says_that_the_file_is_there_now(
                 _DONE,
             ],
             # The person, once asked, may still want it: their yes is not taken back.
-            then=_own_turn(events=[_write(str(file), "req-2"), _DONE], user_row=False),
+            then=_own_turn(
+                events=[
+                    # As at the end of the turn that told: the reply is the next one.
+                    Do(lambda ctx: deferred_approvals.note_heard(ctx.slot, prompts[0][1])),
+                    _write(str(file), "req-2"),
+                    _DONE,
+                ],
+                user_row=False,
+            ),
         )
     )
     [(_kind, text)] = prompts
@@ -75,31 +84,52 @@ async def test_a_chats_late_yes_says_that_the_file_is_there_now(
     assert [call.args[0] for call in record.then.calls("approve_tool")] == ["req-2"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("paused", [False, True], ids=["another turn runs", "the crew is paused"])
-async def test_the_yes_is_not_used_before_the_agent_heard_of_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
-) -> None:
-    """A turn that is not told can make the same call: one that runs, and one queued first."""
-    state = _make_state(tmp_path)
-    slot = _ChatSlot("chat-1")
-    state._slots[slot.key] = slot
-    yes = dataclasses.replace(_yes(), unheard="news")
+def _held(slot: _ChatSlot, **state: Any) -> Any:
+    yes = dataclasses.replace(_yes(), unheard="news", **state)
     deferred_approvals.keep_late_answer(slot, "k", yes)
+    return yes
+
+
+def test_the_yes_is_used_only_by_an_agent_that_heard_of_the_file() -> None:
+    slot = _ChatSlot("chat-1")
+    yes = _held(slot, passing=True)
+    assert deferred_approvals.is_waiting(slot, "k"), "put off, with no new card"
+    yes.passing = False
+    # Behind what already waits: another turn, or all of it while the crew is paused.
     slot.queue_append("do it again")
-    if paused:
-        monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: True)
-    else:
-        slot.task = asyncio.ensure_future(asyncio.Event().wait())
-    approval_news.start_turn(state, slot, "news", OpenerMarks(), saves_nothing=False)
-    before, news = slot._queue
-    approval_opener.narrow_queued(slot, [before])
-    assert deferred_approvals.is_waiting(slot, "k"), "the same call is put off, with no new card"
-    approval_opener.narrow_queued(slot, [news])
+    slot.queue_append("news")
+    deferred_approvals.note_heard(slot, "do it again")
+    assert deferred_approvals.is_waiting(slot, "k")
+    slot._queue.clear()
+    deferred_approvals.note_heard(slot, "what else the prompt opens with\n\nnews")
     assert not deferred_approvals.is_waiting(slot, "k")
     assert deferred_approvals.take_late_answer(slot, "k") is yes
-    if slot.task is not None:
-        slot.task.cancel()
+
+
+def test_a_yes_whose_news_was_cancelled_is_gone() -> None:
+    """The person cancelled it in the queue, or its turn ended before the model read it."""
+    slot = _ChatSlot("chat-1")
+    _held(slot)
+    entry = slot.queue_append("news")
+    slot.queue_remove_by_id(entry)
+    assert not deferred_approvals.is_waiting(slot, "k"), "no card is open, so one is drawn"
+    assert deferred_approvals.take_late_answer(slot, "k") is None
+    assert not slot._late_answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [True, False])
+async def test_a_turn_that_only_asks_lets_the_next_one_use_the_yes(read: bool) -> None:
+    held: list[Any] = []
+    await run_turn(
+        _own_turn(
+            events=[AcpEvent(kind=EVENT_TEXT_CHUNK, text="Shall I go on?"), _DONE],
+            message="news",
+            setup=lambda ctx: held.append(_held(ctx.slot)),
+            allocation_error=None if read else RuntimeError("no session"),
+        )
+    )
+    assert (held[0].unheard == "") is read
 
 
 @pytest.mark.asyncio
@@ -110,8 +140,7 @@ async def test_the_yes_stays_held_as_it_is_passed_on(tmp_path: Path) -> None:
     running: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     queued = asyncio.ensure_future(asyncio.Event().wait())
     slot.task = running  # type: ignore[assignment]
-    yes = dataclasses.replace(_yes(), unheard="news")
-    deferred_approvals.keep_late_answer(slot, "k", yes)
+    yes = _held(slot, passing=True)
     entry = MagicMock(key="k", asked_by=OpenerMarks(), saves_nothing=False)
     passing = asyncio.ensure_future(
         chat_runner._pass_on_answer(MagicMock(_over=True), state, slot, entry, yes, "news")
@@ -123,12 +152,6 @@ async def test_the_yes_stays_held_as_it_is_passed_on(tmp_path: Path) -> None:
     assert [item["content"] for item in slot._queue] == ["news"]
     assert deferred_approvals.is_waiting(slot, "k"), "the queued turn was not told"
     queued.cancel()
-
-
-def test_a_yes_past_its_hour_holds_nothing() -> None:
-    slot = _ChatSlot("chat-1")
-    slot._late_answers["k"] = dataclasses.replace(_yes(), unheard="news", expires_at=0.0)
-    assert not deferred_approvals.is_waiting(slot, "k")
 
 
 async def _late_yes(

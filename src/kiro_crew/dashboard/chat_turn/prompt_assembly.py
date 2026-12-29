@@ -1683,6 +1683,10 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     if turn._admission_slot is not None and not turn._admission_slot.handed_off:
         turn._admission_slot.release()
         turn._admission_slot = None
+    if turn._consumed_reported:
+        from kiro_crew.dashboard.deferred_approvals import note_heard
+
+        note_heard(turn.slot, turn.message)
     # Settle only notices the model consumed; otherwise requeue them at the
     # front, still owed, so they are announced again rather than lost.
     if turn._drained_subagent_notices:

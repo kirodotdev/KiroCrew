@@ -166,11 +166,10 @@ def prompts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         extra_meta: dict[str, Any],
         author: dict[str, Any] | None,
         gateway_prompt_kind: str = "",
-    ) -> bool:
+    ) -> None:
         # No mark of whose turn it is: the chat's own has none.
         assert (extra_meta, author) == ({EXPANSIONS_OFF_META_KEY: True}, None)
         sent.append((gateway_prompt_kind, text))
-        return True
 
     monkeypatch.setattr(_ChatSlot, "enqueue_or_run_prompt", record)
     return sent

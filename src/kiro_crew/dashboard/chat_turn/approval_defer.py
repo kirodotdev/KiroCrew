@@ -414,7 +414,7 @@ async def _keep_deferred(
         by_person=not answer.by_mode,
         made=made,
     )
-    answer.unheard = text if made else ""
+    answer.unheard, answer.passing = (text, True) if made else ("", False)
     return answer, text
 
 
@@ -532,6 +532,7 @@ async def _pass_on_answer(
                     asks, answer.unheard = True, ""
             await asyncio.wait({task})
     finally:
+        answer.passing = False
         waits = deferred_approvals.late_answer_waits(slot, entry.key, answer)
         if waits and not answer.allowed:
             # Kept only to see here that no Stop, and no later answer, took its place.

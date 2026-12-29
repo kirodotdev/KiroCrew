@@ -274,18 +274,12 @@ def marks_to_reopen(slot: Any, marks: OpenerMarks) -> OpenerMarks:
 
 
 def narrow_queued(slot: Any, entries: list[dict[str, Any]]) -> None:
-    """A queued answer's turn starts now: its agent hears it (``deferred_approvals.note_heard``).
-
-    Ask :func:`marks_to_reopen` again too: a teammate's turn can have run while it waited."""
-    # circular: deferred_approvals imports this module
-    from kiro_crew.dashboard import deferred_approvals
+    """Ask :func:`marks_to_reopen` again for a queued answer whose turn starts now: a
+    teammate's turn can have run while it waited."""
     from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
 
     for entry in entries:
-        if entry.get("kind") != APPROVAL_ANSWERED_PROMPT_KIND:
-            continue
-        deferred_approvals.note_heard(slot, entry["content"])
-        if not others_may_steer(slot):
+        if entry.get("kind") != APPROVAL_ANSWERED_PROMPT_KIND or not others_may_steer(slot):
             continue
         if (
             entry.get("_directive_owner_origin") is True
