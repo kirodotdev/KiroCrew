@@ -12,9 +12,10 @@
  * switcher tab does, and then that bot's own page inside it (#41490): the pane
  * gets the bot's name once it is ready (lib/crewDeepLink.ts), and a crew on an
  * older build, which ignores that message, shows the page its tab would.
- * A crew that could not be read, or whose tunnel failed, gets one muted
- * "Couldn't reach this crew" line (#61357: the cause stays in its tab and its
- * Settings row), and one that is otherwise not connected its tab's state,
+ * A crew that could not be read, or whose tunnel failed, gets one short
+ * "Couldn't reach this crew" notice with no raw cause on screen (#61357); its
+ * ask-agent hand-off carries the crew and the cause. One that is otherwise not
+ * connected gets its tab's state,
  * instead of being left out; the local read failing is one notice for the
  * whole section.
  *
@@ -123,6 +124,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
         const open = t('pages.membersPage.other_crews_open', { crew: crew.name })
         const unreachable = t('pages.membersPage.other_crews_unreachable')
         const failed = !!read?.error || tunnelError
+        const why = read?.error || (tunnelError && crew.status?.error) || ''
         return (
           <Fragment key={crew.id}>
             <li className="mt-1 flex items-center gap-2 px-3.5 py-1.5 min-w-0" data-testid="other-crew-group" data-crew={crew.id}>
@@ -130,11 +132,31 @@ export default function OtherCrewsBots({ search }: { search: string }) {
               <span className="text-[11.5px] font-semibold text-muted truncate min-w-0">{crew.name}</span>
               <span className="flex-1 min-w-0 h-px bg-border" />
             </li>
-            {/* A failed read or tunnel is one quiet line: the raw ssh cause and
-                its fix belong to the crew's tab and Settings row, not here. */}
+            {/* A failed read or tunnel is one short line with no raw cause on
+                screen; the hand-off carries the crew and the cause, so the
+                agent can say why. A list read holds no draft, so it is on. */}
             {failed && (
-              <li className={cn('pl-8 pr-3 py-1 text-muted', ROW_STATUS_CLS)} data-testid="other-crew-error">
-                {unreachable}
+              <li className="pl-8 pr-3 py-1">
+                <ErrorNotice
+                  variant="inline"
+                  impact="partial"
+                  message={unreachable}
+                  report={{
+                    id: `other-crew-unreachable-${crew.id}`,
+                    at: 0,
+                    source: 'system',
+                    message: unreachable,
+                    code: read?.error || undefined,
+                    route: window.location.pathname,
+                    detail: why ? `${crew.name}: ${why}` : crew.name,
+                  }}
+                  askAgent
+                  askAgentTone="neutral"
+                  // The roster column is narrow: the hand-off wraps under
+                  // the words, and a long translation wraps too.
+                  className="flex-wrap"
+                  testId="other-crew-error"
+                />
               </li>
             )}
             {status && (
