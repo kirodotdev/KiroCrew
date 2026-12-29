@@ -6314,6 +6314,7 @@
       "confirm_failed": "Die Bestätigung wurde nicht gespeichert.",
       "withdraw_failed": "Die Bestätigung wurde nicht zurückgenommen.",
       "retry": "Erneut versuchen",
+      "sign_in_again": "Melde dich erneut bei AWS an und drücke dann „{{retry}}“.",
       "badge_confirmed": "Bestätigt",
       "badge_not_enabled": "Nicht aktiviert",
       "confirmed_on": "bestätigt am {{date}}",
@@ -23811,7 +23812,10 @@
       "context_selection": "Markierter Text",
       "context_selection_cut": "Anfang des markierten Texts",
       "context_selection_too_long": "Auswahl ausgelassen: zu viel Text",
-      "context_leave_out": "{{name}} weglassen"
+      "context_leave_out": "{{name}} weglassen",
+      "live_voice_not_ready": "Das Live-Gespräch ist nicht eingerichtet. Einstellungen → Computer Use zeigt, was fehlt.",
+      "live_voice_no_permission": "Dieses AWS-Profil ist nicht berechtigt, Amazon Nova Sonic zu verwenden. Füge ihm die Berechtigung bedrock:InvokeModel hinzu.",
+      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus."
     },
     "step": {
       "an_app": "einer App",
@@ -23871,7 +23875,13 @@
       "live_voice_turn_off": "{{provider}} ausschalten",
       "live_voice_unread": "Live-Gespräch konnte nicht geladen werden",
       "live_voice_use": "{{provider}} verwenden",
-      "state_failed": "Die Schalter unten konnten nicht geladen werden"
+      "state_failed": "Die Schalter unten konnten nicht geladen werden",
+      "nova_sonic_about": "Deine Stimme und die Antworten gehen an Amazon Bedrock in deinem AWS-Konto. Eine Minute mit viel Gespräch kostet dort etwa einen US-Cent. {{productName}} speichert keinen Ton.",
+      "nova_sonic_languages": "Amazon nennt Deutsch, Englisch, Französisch, Hindi, Italienisch, Portugiesisch und Spanisch. Chinesisch hat in unseren Tests funktioniert.",
+      "nova_sonic_profile_first": "Gib zuerst ein AWS-Profil ein",
+      "nova_sonic_profile_guide": "So bekommst du ein Profil",
+      "nova_sonic_profile_hint": "Der Name, den du mit aws --profile verwendest. Noch kein Profil? Führe aws configure in einem Terminal aus; das legt eines mit dem Namen default an.",
+      "nova_sonic_withdraw": "Es ist aus und kostet nichts. Beim Zurückziehen vergisst {{productName}} dieses AWS-Konto; um es wieder zu nutzen, bestätigst du es erneut."
     },
     "permissions": {
       "title": "Berechtigungen",

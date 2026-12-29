@@ -6424,6 +6424,7 @@
       "confirm_failed": "La confirmación no se registró.",
       "withdraw_failed": "La confirmación no se retiró.",
       "retry": "Reintentar",
+      "sign_in_again": "Vuelve a iniciar sesión en AWS y pulsa «{{retry}}».",
       "badge_confirmed": "Confirmado",
       "badge_not_enabled": "No activado",
       "confirmed_on": "confirmado el {{date}}",
@@ -24346,7 +24347,10 @@
       "context_selection": "Texto seleccionado",
       "context_selection_cut": "Inicio del texto seleccionado",
       "context_selection_too_long": "Selección omitida: demasiado texto",
-      "context_leave_out": "No incluir {{name}}"
+      "context_leave_out": "No incluir {{name}}",
+      "live_voice_not_ready": "La conversación en directo no está configurada. Ajustes → Computer Use muestra lo que falta.",
+      "live_voice_no_permission": "Este perfil de AWS no tiene permiso para usar Amazon Nova Sonic. Añádele el permiso bedrock:InvokeModel.",
+      "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use."
     },
     "step": {
       "an_app": "una app",
@@ -24406,7 +24410,13 @@
       "live_voice_turn_off": "Desactivar {{provider}}",
       "live_voice_unread": "No se pudo cargar la conversación en directo",
       "live_voice_use": "Usar {{provider}}",
-      "state_failed": "No se pudieron cargar los interruptores de abajo"
+      "state_failed": "No se pudieron cargar los interruptores de abajo",
+      "nova_sonic_about": "Tu voz y las respuestas van a Amazon Bedrock en tu cuenta de AWS, que cobra alrededor de un centavo de dólar por un minuto de mucha conversación. {{productName}} no guarda ningún sonido.",
+      "nova_sonic_languages": "Amazon indica alemán, español, francés, hindi, inglés, italiano y portugués. El chino funcionó en nuestras pruebas.",
+      "nova_sonic_profile_first": "Escribe primero un perfil de AWS",
+      "nova_sonic_profile_guide": "Cómo obtener un perfil",
+      "nova_sonic_profile_hint": "El nombre que usas con aws --profile. ¿Aún no tienes un perfil? Ejecuta aws configure en un terminal; crea uno llamado default.",
+      "nova_sonic_withdraw": "Está desactivado y no cuesta nada. Al retirarla, {{productName}} olvida esta cuenta de AWS; para usarla tendrías que confirmarla de nuevo."
     },
     "permissions": {
       "title": "Permisos",

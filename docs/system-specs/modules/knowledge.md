@@ -915,7 +915,7 @@ them:
   resolving to an account other than the confirmed one, or a grant confirmed
   for a different profile/region) writes the same `denied` event naming the
   target and which check refused, before any client is built. The grant is recorded from the **add-source form's own
-  consent card**: `bedrock-kb` is the one service whose target is taken from
+  consent card**: `bedrock-kb`, like `bedrock-voice` (computer-use.md, "A duplex voice provider"), is a service whose target is taken from
   the request (the source exists only in the form until saved), which is safe
   because the shown account is probed fresh from that exact target, the POST
   409s on any echo mismatch, and `is_granted` demands exact (profile, region)
