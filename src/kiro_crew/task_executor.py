@@ -107,10 +107,9 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import (
-    diff_review_prompt,
-    no_diff_review_prompt,
     read_review_verdict,
     rejected_step_hint,
+    step_review_prompt,
 )
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem
@@ -459,7 +458,7 @@ async def execute_single_task(
                     undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
-            task.resume_hint = rejected_step_hint(task.error, undone=undone)
+            hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -480,12 +479,14 @@ async def execute_single_task(
                     await git_coord.commit_step(run, task)
                 except Exception:
                     pass
-                if undone and await git_coord.step_changed_nothing(run, task):
-                    # The rejected commit was taken back and the re-run changed nothing,
-                    # so the step's work may be gone: it passes only when the reviewer
-                    # finds the task done in the files as they are.
+                if await git_coord.step_changed_nothing(run, task):
+                    # Rejected, and nothing on the branch to show for the re-run: it passes
+                    # only when the reviewer finds the task done in the files as they are.
                     task.status = TaskStatus.FAILED
                     success = await self_review(run, task, sessions, agent, session_key, ctx=ctx)
+                    if not success:
+                        task.resume_hint = hint
+                        review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
@@ -1762,10 +1763,8 @@ async def self_review(
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
-        if diff.strip():
-            prompt = diff_review_prompt(task, diff)
-        else:
-            prompt = no_diff_review_prompt(task)
+        ignored = [] if diff.strip() else await git_coord.ignored_paths(run)
+        prompt = step_review_prompt(task, diff, ignored)
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1831,6 +1830,8 @@ async def self_review(
         if unfinished is not None:
             raise unfinished
         verdict = result or {}
+        if unexplained and "ok" not in verdict:
+            raise ValueError("no verdict on a step that changed nothing")
         ok = verdict.get("ok", True)
         # The reviewer can quote a secret from the diff, and task.error is shown and saved.
         issue = redact_via_context(str(verdict.get("issue", "Review found issues")))

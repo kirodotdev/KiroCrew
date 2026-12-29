@@ -202,16 +202,21 @@ async def mark_step_start(run: Project, step: Task) -> None:
 async def step_changed_nothing(run: Project, step: Task) -> bool:
     """True when *step* provably left the run's branch and worktree as it found them.
 
-    False when that cannot be told: no recorded start, a lost worktree, a failing git.
+    False when that cannot be told (no recorded start, a lost worktree, a failing git),
+    and when the step left another branch or a detached ``HEAD`` checked out: the next
+    step's commit would miss the run's branch.
     """
     if not step.start_sha or step.commit_sha or not _git_runs_in_own_worktree(run):
         return False
     try:
         head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+        ref = (await _git(run.work_dir, "symbolic-ref", "HEAD")).strip()
     except Exception:
         logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
         return False
-    return head == step.start_sha and not await _worktree_has_changes(run)
+    if head != step.start_sha or ref != f"refs/heads/{run.branch_name}":
+        return False
+    return not await _worktree_has_changes(run)
 
 
 async def commit_step(run: Project, step: Task) -> str:
@@ -512,28 +517,41 @@ async def get_state_summary(run: Project) -> str:
 
 
 async def get_step_diff(run: Project, step: Task | None = None) -> str:
-    """The step's own commit for review, else what changed since the step began.
+    """What *step* changed since it began, for review; without a *step*, since ``HEAD~1``.
 
-    Empty when git-disabled. A step with no recorded start is measured from ``HEAD~1``.
-
-    For a *step* with a commit of its own the diff is that commit alone: steps of
-    one parallel group share the worktree, so a sibling may have committed on top
-    of it since.
+    Empty when git-disabled, and for a step with neither a recorded start nor a commit:
+    an earlier step's change is not shown as its own. The diff of a step with a commit
+    ends at that commit, and holds that commit alone when the start is not recorded.
     """
     if not _git_runs_in_own_worktree(run):
         return ""
-    sha = step.commit_sha if step is not None else ""
+    revs = ["HEAD~1"]
+    if step is not None:
+        since = step.start_sha or (f"{step.commit_sha}~1" if step.commit_sha else "")
+        if not since:
+            return ""
+        revs = [since, step.commit_sha] if step.commit_sha else [since]
     try:
-        if sha:
-            return await _git(
-                run.work_dir, "diff", f"{sha}~1", sha, "--", errors="replace", partial=True
-            )
-        # Not ``HEAD~1`` for a step that made no commit: that is an earlier step's
-        # change, or the user's own last commit.
-        since = (step.start_sha if step is not None else "") or "HEAD~1"
-        return await _git(run.work_dir, "diff", since, "--", errors="replace", partial=True)
+        return await _git(run.work_dir, "diff", *revs, "--", errors="replace", partial=True)
     except Exception:
         return ""
+
+
+async def ignored_paths(run: Project, limit: int = 20) -> list[str]:
+    """What git ignores in the run's own worktree, a folder as one path, at most *limit*.
+
+    All of it was made during the run: a new worktree holds tracked files only.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return []
+    try:
+        status = await _git(
+            run.work_dir, "status", "--porcelain", "--ignored", errors="replace", partial=True
+        )
+    except Exception:
+        logger.debug("could not list ignored files of %s", run.work_dir, exc_info=True)
+        return []
+    return [line[3:] for line in status.splitlines() if line.startswith("!! ")][:limit]
 
 
 async def _worktree_has_changes(run: Project) -> bool:

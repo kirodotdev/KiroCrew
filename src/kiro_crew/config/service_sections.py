@@ -50,7 +50,7 @@ class TaskRunnerConfig:
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
             "Max Parallel Steps",
-            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run in a git repository always runs its steps one at a time.",
+            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
         ),
     )
     workspace_dir: str = field(

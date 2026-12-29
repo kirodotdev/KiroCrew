@@ -8,15 +8,17 @@ returns the first object in such a reply, so a quote could decide the step.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from kiro_crew.llm_helpers import _extract_json_of_type, parse_llm_json, read_llm_flag
 from kiro_crew.task_models import Task
 
 
-def diff_review_prompt(task: Task, diff: str) -> str:
-    """The review of a step whose change *diff* shows."""
+def step_review_prompt(task: Task, diff: str, ignored: Sequence[str]) -> str:
+    """The review of *task*: on its *diff*, or without one (see no_diff_review_prompt)."""
+    if not diff.strip():
+        return no_diff_review_prompt(task, ignored)
     return (
         "You are an independent review agent. You did NOT write this code.\n"
         "A separate execution agent made these changes. Your job: verify the diff\n"
@@ -32,8 +34,19 @@ def diff_review_prompt(task: Task, diff: str) -> str:
     )
 
 
-def no_diff_review_prompt(task: Task) -> str:
-    """The review of a step with no diff: no git, a step that changed nothing, a failed commit."""
+def no_diff_review_prompt(task: Task, ignored: Sequence[str] = ()) -> str:
+    """The review of a step with no diff: no git, a step that changed nothing, a failed commit.
+
+    *ignored*: what git ignores in the run's worktree, which goes away with it.
+    """
+    lost = (
+        "Git ignores these paths, so they are deleted when the run ends:\n"
+        + "".join(f"- {path}\n" for path in ignored)
+        + "A file the task asks for that is only there is missing from the result: that is\n"
+        "an issue. Caches and build output the task does not ask for are not.\n\n"
+        if ignored
+        else ""
+    )
     return (
         "You are a review agent verifying the execution agent's work.\n"
         f"Task {task.index}: {task.title}\n\n"
@@ -41,6 +54,7 @@ def no_diff_review_prompt(task: Task) -> str:
         "There is no diff of this step. Look at the files yourself. Do not run the\n"
         "step's own commands again. A step that only runs a command, or that acts\n"
         "outside this folder, can leave no file here: that alone is not an issue.\n\n"
+        f"{lost}"
         "Check:\n"
         "1. Did it modify the correct files, if the task asks for a file change?\n"
         "2. Any obvious bugs or typos?\n"
@@ -57,10 +71,10 @@ def rejected_step_hint(issue: str, *, undone: bool = False) -> str:
     if undone:
         return (
             f"This step already ran once. A review of it said: {issue}\n"
-            "Every file change it made was then taken back: the work folder is as it was "
-            "before this step, whatever was said or done before in this chat. Do the whole "
-            "task again there, without that issue, not only the correction. An action "
-            "outside the work folder was not taken back: do not do it a second time."
+            "Its commit was then taken back, so the file changes in it are gone, whatever "
+            "was said or done before in this chat. Look at what the work folder holds now "
+            "and do the whole task there, without that issue, not only the correction. An "
+            "action outside the work folder was not taken back: do not do it a second time."
         )
     return (
         "This step already ran once, and nothing it did was undone. A review of it said: "

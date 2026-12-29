@@ -60,7 +60,12 @@ async def _git_run(tmp_path: Path, *steps: Step) -> TaskRun:
 
 
 async def _execute(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run: TaskRun, turn: Turn, judge: Judge
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    run: TaskRun,
+    turn: Turn,
+    judge: Judge,
+    lessons: AsyncMock | None = None,
 ) -> list[str]:
     """Run *run*'s steps with scripted *turn* and *judge*; the review prompts, in order."""
     prompts: list[str] = []
@@ -82,7 +87,7 @@ async def _execute(
     monkeypatch.setattr(context_mod, "inherit_session_memory", AsyncMock())
     monkeypatch.setattr("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", lambda _cfg: 8)
     runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path, max_parallel_steps=8)
-    monkeypatch.setattr(runner, "_extract_lesson", AsyncMock())
+    monkeypatch.setattr(runner, "_extract_lesson", lessons or AsyncMock())
     monkeypatch.setattr(runner, "_try_replan", AsyncMock(return_value=False))
     await runner._execute_tasks(run, "hist")
     return prompts
@@ -141,10 +146,59 @@ async def test_a_step_that_changed_nothing_is_reviewed_without_someone_elses_dif
 
     assert "There is no diff of this step" in prompts[0]
     assert "users_last_commit.txt" not in prompts[0]
-    # A rejected step with nothing to take back is re-run once, as for a run without git.
-    assert len(prompts) == 1
-    assert look.status is StepStatus.PASSED
+    # A rejected one runs once more and, with still nothing to show, is reviewed again.
+    assert len(prompts) == (1 if ok else 2)
+    assert look.status is (StepStatus.PASSED if ok else StepStatus.FAILED)
     assert bool(look.resume_hint) is not ok
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_step_that_leaves_a_tag_checked_out_is_not_taken_for_one_that_changed_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next step's commit would land on a detached HEAD, not on the run's branch."""
+    look = Step(index=1, title="look", description="check the release")
+    run = await _git_run(tmp_path, look)
+
+    async def turn(_step: Step) -> None:
+        await git_coord._git(run.work_dir, "checkout", "--detach")
+
+    prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+
+    assert prompts == [] and look.status is StepStatus.FAILED
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_the_reviewer_is_told_which_files_go_away_with_the_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await _git_run(tmp_path, Step(index=1, title="report", description="out/report.txt"))
+    exclude = Path(run.repo_root) / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("out/\n")
+
+    async def turn(_step: Step) -> None:
+        (Path(run.work_dir) / "out").mkdir(exist_ok=True)
+        (Path(run.work_dir) / "out" / "report.txt").write_text("made")
+
+    prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+
+    assert "deleted when the run ends:\n- out/\n" in prompts[0]
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_step_with_no_recorded_start_is_not_shown_an_earlier_commit(
+    tmp_path: Path,
+) -> None:
+    run = await _git_run(tmp_path, Step(index=1, title="look", description="d"))
+    assert await git_coord.get_step_diff(run, run.tasks[0]) == ""
+    assert await git_coord.get_step_diff(run) != ""
     await git_coord.finalize(run)
 
 
@@ -156,22 +210,24 @@ async def test_a_step_that_commits_by_itself_is_reviewed_on_that_commit(
     run = await _git_run(tmp_path, Step(index=1, title="commit a", description="d"))
 
     async def turn(_step: Step) -> None:
-        for name in ("a.txt", "b.txt"):
+        for name in ("a.txt", "b.txt", "left_to_the_runner.txt"):
             (Path(run.work_dir) / name).write_text("made")
-            await git_coord._git(run.work_dir, "add", "-A")
-            await git_coord._git(run.work_dir, "commit", "-m", name)
+            if name != "left_to_the_runner.txt":
+                await git_coord._git(run.work_dir, "add", "-A")
+                await git_coord._git(run.work_dir, "commit", "-m", name)
 
     prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
 
     assert "+++ b/a.txt" in prompts[0] and "+++ b/b.txt" in prompts[0]
+    assert "+++ b/left_to_the_runner.txt" in prompts[0]
     await git_coord.finalize(run)
 
 
 @requires_git
 @pytest.mark.asyncio
-@pytest.mark.parametrize("found_done", [True, False])
+@pytest.mark.parametrize("second", ["done", "missing", "no verdict", "review fails"])
 async def test_a_re_run_that_makes_nothing_passes_only_when_the_reviewer_agrees(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found_done: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str
 ) -> None:
     step = Step(index=1, title="write a", description="a.txt")
     run = await _git_run(tmp_path, step)
@@ -185,13 +241,21 @@ async def test_a_re_run_that_makes_nothing_passes_only_when_the_reviewer_agrees(
     def judge(prompt: str) -> dict:
         if "## Actual Diff" in prompt:
             return {"ok": False, "issue": "wrong text"}
-        return {"ok": found_done, "issue": "a.txt is missing"}
+        if second == "review fails":
+            raise RuntimeError("the review turn was cut")
+        if second == "no verdict":
+            return {}
+        return {"ok": second == "done", "issue": "a.txt is missing"}
 
-    prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
+    lessons = AsyncMock()
+    prompts = await _execute(monkeypatch, tmp_path, run, turn, judge, lessons)
+    found_done = second == "done"
 
     assert len(turns) == 2 and len(prompts) == 2
     if not found_done:  # a passed step clears it
-        assert "wrong text" in step.resume_hint and "whole task again" in step.resume_hint
+        assert "wrong text" in step.resume_hint and "do the whole task" in step.resume_hint
+    # Only a real rejection teaches something; a review that gave no verdict does not.
+    assert lessons.await_count == (1 if second == "missing" else 0)
     assert step.status is (StepStatus.PASSED if found_done else StepStatus.FAILED)
     assert run.status == ("running" if found_done else "failed")
     await git_coord.finalize(run)

@@ -226,7 +226,7 @@ async def test_a_rejected_step_is_told_what_it_already_did(tmp_path: Path, rever
     assert "already ran once" not in first
     assert "already ran once" in again and "widgets.py is never imported" in again
     assert ("nothing it did was undone" in again) is not reverted
-    assert ("Every file change it made was then taken back" in again) is reverted
+    assert ("Its commit was then taken back" in again) is reverted
     assert revert.await_count == int(reverted)
     assert step.resume_hint == ""
 
