@@ -113,7 +113,10 @@
 > the key seat's balance with the key (`handlers/kiro_usage_api_key.py`, sent only to the
 > control-plane hosts a sign-in token goes to) and keeps it under the same account key; when Kiro
 > gives no reading for the key it reports `reason: api_key` (no balance), and the chat's `/usage`
-> says the same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card has
+> says the same. When every host asked refuses the key it reports `api_key_no_credits`, kept
+> under that key's account key, and both name the key's account and say that credits aren't
+> available for this key. A host that could not answer may know the key, so
+> that one stays `api_key`. The key is never tried on a GovCloud host. The key is not a stored sign-in, so no Sign out turns it off: the Settings card has
 > its own Remove key (below), and `kirocrew kas logout` prints the line to set
 > `agent.kas_api_key_sign_in` to false and restart when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
@@ -563,7 +566,12 @@ instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 hosts are sent with no path. With no Region typed, the sign-in uses the one the host
 names: such a portal, or `start.<region>.us-gov-home.awsapps.com`.
 `start.us-gov-home.awsapps.com` names none and starts in `us-gov-west-1`, and any
-other host in `us-east-1`. A path the user typed is kept. A URL it cannot
+other host in `us-east-1`. The company SSO form's Region is a list that also takes a
+typed name. While no Region is chosen it shows the one the host names
+(`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
+against both), with a line saying it came from the URL, or, for
+`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
@@ -931,7 +939,9 @@ login was kept. Neither records a refusal marker; a kept 4xx clears any existing
 marker for that identity under its refresh lock. A 4xx that kept the login is
 answered from memory for 30s (`refresh.KEPT_FAILURE_HOLD_SECS`, keyed on the
 refresh token), so an engine re-asking about twice a second does not reach the
-issuer each time. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
+issuer each time. The callback keeps a 5xx or 429 the same way once its tries are
+spent, and does not retry an answer that came from memory. A network failure is
+not kept. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
 classed by its status the same way and is never a refusal, and an error page
 that does not decode keeps its status.
 
@@ -941,7 +951,19 @@ SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
 from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
 `invalid_scope` keeps the login. The social service names no OAuth error, so
-there a 400/401/403 is refused only if its body is readable and does not ask the client to wait.
+there a 400/401 is refused only if its body is readable and does not ask the client
+to wait. A 403 is kept: that service answers 401 for a refresh token it does not know.
+
+A renewal that failed without a refusal (`provider.renewal_may_work_later`) makes the
+callback raise `HostSignInNotRenewed`. The engine words every failed callback as
+signed out, so the runtime remembers which kind the last one was
+(`_kas_sign_in_not_renewed`) and `kas_machine.raise_turn_error` raises the turn's
+error as `host_auth.KAS_SIGN_IN_NOT_RENEWED`, tagged `sign_in_not_renewed` and with no
+sign-in tag. A start that fail-closed its governance read for the same reason
+(`KasGovernanceOffError`) carries that text and tag too, and so does the refusal of
+an edit or rewind (`kiro_readiness.kas_turn_verdict`). The chat row carries the
+`sign_in_not_renewed` notice and no sign-in button. Known limit: a pod on its host's
+lent sign-in still reads the host's failed renewal as signed out.
 
 The engine caches the token it was served until that token's expiry. After
 Kiro rejects it, the engine asks again with `{"forceRefresh": true}`; the
@@ -991,6 +1013,10 @@ account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`,
 failure count, the task queue) treat it as they treat a sign-in error.
 
 ### Proxy
+
+This section is about the gateway's own requests. What the engine itself sends with
+`fetch` goes through the same proxy by a preload of its own, `acp/kas_engine_proxy.py`
+([mcp](../../architecture/mcp.md), "Behind an HTTP proxy").
 
 Every request this module sends to the sign-in service (device authorization and
 its polls, the portal and external IdP code exchanges, SSO-OIDC registration,
@@ -1227,20 +1253,32 @@ processes without refusing the send.
   approved, `_persist_and_finish` moves the sign-in marker, saves the new token and
   deletes every other slot, all under the sign-out flock (above). A switch that
   fails or is abandoned keeps the previous account.
-- **Sign in again over a dead slot.** A sign-in that names no `replaces` (the
-  card at the sign-in banner) still lands under any slot that outranks it. After
-  the save, under the same flock, each such slot is deleted when it reads signed
-  out to every reader (`whoami.is_signed_in`: nothing to renew it, or a recorded
-  refusal), or when it is expired and cannot even attempt a refresh
-  (`KasToken.refresh_blocker`, or a client registration past its expiry). Each is judged and deleted under its refresh lock
-  (`TokenStore.delete_if`). Any outranking slot that stays (a live one, or one
-  whose state cannot be read) makes the poll answer `previous_identity_not_removed`.
+- **A sign-in that names no `replaces`.** It began while nobody was signed in, or over
+  a slot that no longer works. Another sign-in can still finish while it waits (a
+  `kirocrew kas login` in a shell, then a dashboard sign-in). The one approved last is
+  the one in use: after the save, under the same flock, every slot that outranks it is
+  deleted, a live one included. A slot below it hides nothing and stays. One that cannot
+  be deleted makes the poll answer `previous_identity_not_removed`. Approval is when
+  the token arrives, which can be long before the save (a profile lookup, a profile
+  pick, a hidden tab that does not poll). The sign-in marker is read then, and when it
+  has moved by the save, nothing is stored and the poll answers `signed_in_during_login`.
   A 400 whose OAuth `error` is `slow_down` or `temporarily_unavailable` is a
   transient refresh failure, not a refusal, so it records no marker.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
   marker the same way (§ Changing the profile after sign-in).
 - **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes
-  every slot. `kirocrew kas login` on a vault that already holds a usable sign-in
+  every slot. A Google or GitHub sign-in made in the browser is then revoked at the
+  sign-in service (`POST {host}/logout` `{refreshToken}`,
+  `portal.revoke_sign_in`), with the token the delete returned. One made with a
+  code never is: it can share its session with the browser page that approved it, so
+  revoking it would also end the person's Kiro website sign-in in that browser and every
+  other machine approved from it. A browser sign-in has its own session.
+  `portal.exchange_code` marks it (`BROWSER_SIGN_IN_EXTRA_KEY` in the token's `extra`,
+  kept by a renewal, never sent anywhere); a sign-in stored without the mark is only
+  deleted. The call runs after the local sign-out, in its own task,
+  for at most `REVOKE_TIMEOUT` (5s); any failure is only logged, without the token. The
+  shell command waits for it before it ends. A switch, a new sign-in over the same slot
+  and the crew container's seed remove a social token without revoking it. `kirocrew kas login` on a vault that already holds a usable sign-in
   prints `Already signed in to Kiro Crew` and tells you to log out first, so from
   a shell a switch is `logout` then `login`. A check that runs between the two
   (and between a dashboard Sign out and the next sign-in) sees a sign-out, not a

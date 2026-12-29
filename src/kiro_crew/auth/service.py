@@ -51,7 +51,7 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, is_signed_in, recorded_start_url
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
 from kiro_crew.connections.l0_probe import _https_url
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -489,7 +489,9 @@ class _PendingLoopbackLogin:
     later tab until the attempt's deadline or the next sign-in.
     """
 
-    task: asyncio.Task[KasToken]
+    # Answers the token and the store's sign-in generation read as it was approved: the
+    # poll that saves it can come much later (a hidden tab), after a newer sign-in.
+    task: asyncio.Task[tuple[KasToken, str]]
     # The social provider the user clicked, or None for the organization
     # (external IdP) sign-in, which has no device-flow fallback.
     provider: SocialProvider | None
@@ -639,6 +641,8 @@ class KasLoginService:
         # would put a credential back into a vault the user had just emptied.
         self._epoch = 0
         self._lock = asyncio.Lock()
+        # Revoke calls of finished sign-outs, held so they are not collected.
+        self._revokes: set[asyncio.Task[None]] = set()
 
     async def _http(self) -> aiohttp.ClientSession:
         # Lazy: constructing the session at gateway boot would bind it to a loop the
@@ -655,6 +659,8 @@ class KasLoginService:
             self._pending.clear()
         await _release_and_wait(entries)
         await portal.close_finished_listeners()
+        if self._revokes:
+            await asyncio.wait(set(self._revokes))
         if self._session is not None and not self._session.closed:
             await self._session.close()
         self._session = None
@@ -1074,12 +1080,9 @@ class KasLoginService:
         await self._clear_transport_failures(login_id)
         if token is None:
             return {"status": "pending"}
-        # Read at approval, before the profile lookup, for a wait for a pick.
-        signin_gen = (
-            await asyncio.to_thread(self._store.signin_generation)
-            if pending.resolve_profile
-            else ""
-        )
+        # Read as the token arrives: a sign-in that finishes during the profile lookup
+        # or the wait for a pick is newer, and the save below then gives way to it.
+        signin_gen = await asyncio.to_thread(self._store.signin_generation)
         if pending.start_url:
             token.extra[START_URL_EXTRA_KEY] = pending.start_url
         pinned = (
@@ -1141,7 +1144,7 @@ class KasLoginService:
             if len(profiles) > 1:
                 return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
-        return await self._persist_and_finish(login_id, token)
+        return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
 
     async def _wait_for_pick(
         self,
@@ -1388,10 +1391,9 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
-        Without *replaces*, only an outranking slot that does not count as signed
-        in (:func:`kiro_crew.auth.whoami.is_signed_in`), or is expired with a
-        ``refresh_blocker``, is removed, the same way, so a dead slot cannot shadow
-        the new sign-in for any caller; an outranking slot that stays is reported.
+        Without *replaces*, every slot that outranks the new one is removed the same
+        way: another sign-in can finish while this one waits for its approval, and
+        the older of the two must never be the one in use.
 
         *profile_only* (a profile choice of the stored sign-in,
         :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
@@ -1405,53 +1407,6 @@ class KasLoginService:
             refused = ""
             removed: list[str] = []
             failed = False
-
-            def _drop_dead_shadows() -> None:
-                # A sign-in that names no slot to replace (the dashboard
-                # card at the "sign in" banner) still lands under any slot that
-                # outranks it, so a lapsed or refresh-refused entry there would
-                # keep the user signed out. Such a slot is removed; a slot that
-                # still counts as signed in, or whose state cannot be read, stays.
-                # Judged under the slot's refresh lock (``delete_if``), so a refresh
-                # in another process cannot renew it between the check and the delete.
-                nonlocal failed
-
-                shadowing = False
-
-                def _dead(held: KasToken) -> bool:
-                    nonlocal shadowing
-                    # Dead is what every reader already calls signed out
-                    # (``is_signed_in``), plus an expired token that cannot even
-                    # attempt a refresh (``refresh_blocker``), which those readers
-                    # still count as usable. Any slot kept here outranks the new
-                    # sign-in, so the poll says the previous one may still win.
-                    # A lapsed client registration is already signed out
-                    # (``KasToken.is_usable``).
-                    unrenewable = bool(held.refresh_blocker())
-                    if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
-                        return True
-                    shadowing = True
-                    return False
-
-                for other in KNOWN_IDENTITIES:
-                    if other == token.identity:
-                        break  # only slots that outrank the new one shadow it
-                    try:
-                        shadowing = False
-                        if self._store.delete_if(other, _dead):
-                            removed.append(other)
-                        elif shadowing:
-                            failed = True
-                    except TokenStoreError as err:
-                        logger.warning("could not remove lapsed KAS identity %s: %s", other, err)
-                        failed = True
-                    except (OSError, ValueError) as err:
-                        # An unreadable refused-refresh marker: keep the slot, and say
-                        # the new sign-in may still be shadowed.
-                        logger.warning(
-                            "kept KAS identity %s, its state is unreadable: %s", other, err
-                        )
-                        failed = True
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
@@ -1477,11 +1432,10 @@ class KasLoginService:
                 # moved marker, which reads as an account change -- the safe side.
                 self._store.bump_signin_generation()
                 self._store.save(token)
-                if not replaces:
-                    _drop_dead_shadows()
-                    return
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:
+                        if not replaces:
+                            break  # a slot below the new one hides nothing
                         continue
                     try:
                         held = self._store.load(other) is not None
@@ -1583,7 +1537,7 @@ class KasLoginService:
             name=f"kas-loopback-{port}",
         )
 
-        def _close_socket(done: asyncio.Task[KasToken]) -> None:
+        def _close_socket(done: asyncio.Task[tuple[KasToken, str]]) -> None:
             # Also after a cancel before the first step; a second close is a no-op.
             # A signed-in listener keeps it until that listener closes.
             if done.cancelled() or done.exception() is not None:
@@ -1648,7 +1602,7 @@ class KasLoginService:
             name=f"kas-loopback-external-idp-{port}",
         )
 
-        def _close_socket(done: asyncio.Task[KasToken]) -> None:
+        def _close_socket(done: asyncio.Task[tuple[KasToken, str]]) -> None:
             # As in begin_loopback: a signed-in listener keeps it until it closes.
             if done.cancelled() or done.exception() is not None:
                 sock.close()
@@ -1670,7 +1624,7 @@ class KasLoginService:
 
     async def _run_external_idp_loopback(
         self, sock: Any, port: int, state: str, *, region: str, listed: _ProfileListed
-    ) -> KasToken:
+    ) -> tuple[KasToken, str]:
         """Serve both legs of the organization sign-in and return its token.
 
         Leg one is the portal naming the org's IdP client (issuer, client id,
@@ -1726,7 +1680,7 @@ class KasLoginService:
             )
             return url, idp_state
 
-        async def _finish(callback: dict) -> KasToken:
+        async def _finish(callback: dict) -> tuple[KasToken, str]:
             session = await self._http()
             token = await external_idp.exchange_code(
                 resolved["meta"],
@@ -1736,7 +1690,8 @@ class KasLoginService:
                 session=session,
             )
             token.region = region
-            # Both read at approval, before the lookup, for a wait for a pick.
+            # Both read at approval, before the lookup: a sign-in that finishes during it
+            # or during a wait for a pick is newer.
             listed.choice_deadline = _choice_deadline(token)
             signin_gen = await asyncio.to_thread(self._store.signin_generation)
             listing = await control_plane.list_available_profiles(
@@ -1750,14 +1705,14 @@ class KasLoginService:
             if not profiles:
                 # The token carries no profile, and the poll stores nothing.
                 listed.no_profile = True
-                return token
+                return token, signin_gen
             if len(profiles) > 1:
                 # The poll asks which one; the token carries none until then.
                 listed.profiles = profiles
                 listed.signin_gen = signin_gen
-                return token
+                return token, signin_gen
             token.profile_arn = profiles[0].arn
-            return token
+            return token, signin_gen
 
         # The tab's page waits for the exchange and the profile, as on the social path.
         return await portal.wait_for_callback(
@@ -1768,9 +1723,9 @@ class KasLoginService:
             timeout_secs=LOOPBACK_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
             # Several profiles: the dashboard still asks which one.
-            signed_in_page=lambda token: (
+            signed_in_page=lambda done: (
                 ""
-                if token.profile_arn
+                if done[0].profile_arn
                 else portal.NO_PROFILE_PAGE if listed.no_profile else portal.CHOOSE_PROFILE_PAGE
             ),
         )
@@ -1782,7 +1737,7 @@ class KasLoginService:
         provider: SocialProvider,
         state: str,
         verifier: str,
-    ) -> KasToken:
+    ) -> tuple[KasToken, str]:
         """Serve the callback and exchange the code.
 
         The socket is closed by the task's done callback when the task fails (see
@@ -1795,7 +1750,7 @@ class KasLoginService:
         never leave a credential behind that the user did not see land.
         """
 
-        async def _exchange(callback: dict) -> KasToken:
+        async def _exchange(callback: dict) -> tuple[KasToken, str]:
             redirect_uri = portal.rebuild_redirect_uri(
                 port, callback["path"], callback["login_option"]
             )
@@ -1805,12 +1760,13 @@ class KasLoginService:
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:
-                return await portal.exchange_code(
+                token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
+            return token, await asyncio.to_thread(self._store.signin_generation)
 
         # The tab's page waits for the exchange, so it never says "Login complete"
         # for a sign-in the exchange then fails.
@@ -1851,7 +1807,7 @@ class KasLoginService:
             if err is not None:
                 self._drop_records(login_id)
         if err is None:
-            token = pending.task.result()
+            token, signin_gen = pending.task.result()
             listed = pending.listed
             if listed is not None and listed.no_profile:
                 logger.warning("external IdP login has no available Kiro profiles")
@@ -1866,7 +1822,7 @@ class KasLoginService:
                     listed.signin_gen,
                     listed.choice_deadline,
                 )
-            return await self._persist_and_finish(login_id, token)
+            return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
@@ -1910,7 +1866,13 @@ class KasLoginService:
         written after a sign-out reports success. A begin still talking to the
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
+
+        A Google or GitHub sign-in made in the browser is then also revoked at the
+        sign-in service (:func:`portal.revoke_sign_in`), in a task this does not wait for;
+        :meth:`close` does. One made with a code, or stored before the mark existed, is
+        only deleted (:data:`portal.BROWSER_SIGN_IN_EXTRA_KEY`).
         """
+        social: KasToken | None = None
         async with self._lock:
             self._epoch += 1
             entries = list(self._pending.values())
@@ -1928,10 +1890,11 @@ class KasLoginService:
                 raise ValueError(f"unknown identity kind: {identity!r}")
 
             def _delete_all_and_bump() -> None:
-                self._store.delete(identity)
-                for other in KNOWN_IDENTITIES:
-                    if other != identity:
-                        self._store.delete(other)
+                nonlocal social
+                for slot in (identity, *(o for o in KNOWN_IDENTITIES if o != identity)):
+                    removed = self._store.delete(slot)
+                    if slot == "social":
+                        social = removed
                 # Then tell every OTHER process on this host: a login pending in
                 # the gateway while this runs in a shell (or the reverse) compares
                 # this before it persists, and refuses. Deletes and bump sit under
@@ -1939,7 +1902,20 @@ class KasLoginService:
                 # slip a write between them.
                 self._store.bump_signout_generation()
 
-            await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            try:
+                await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            finally:
+                # Also when a later step failed: this token is gone from here for good.
+                if (
+                    social is not None
+                    and social.refresh_token
+                    and isinstance(social.extra, dict)
+                    and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
+                ):
+                    session = await self._http()
+                    task = asyncio.create_task(portal.revoke_sign_in(session, social.refresh_token))
+                    self._revokes.add(task)
+                    task.add_done_callback(self._revokes.discard)
             # Nothing may resolve after a sign-out. A slot that survived is a
             # failure to sign out, not a detail.
             if await asyncio.to_thread(self._store.resolve) is not None:

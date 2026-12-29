@@ -60,12 +60,17 @@ The electron-builder configuration lives in
   ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
   the wizard's decision pages, shows the native extraction progress and closes by
   itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
-  again with `--force-run` (a restart was asked for), and when the switch of an update that
-  lay unpacked ended an app a person had just opened: it comes back as the new version.
+  again with `--force-run`, which every quit of the app asks for, and when the switch of an
+  update that lay unpacked ended an app a person had just opened: it comes back as the new
+  version. After a plain quit nobody waits for it, so the quit adds `--open-behind`, the
+  installer hands that on to the app, and its window opens behind the others without the
+  keyboard (`opened-behind.js`). With `--open-behind=without-update` the installer says that
+  the update could not go in; the next quit then leaves out `--force-run`, and the app comes
+  back only when the update goes in. When Windows ends the session no installer is started.
   An app that a person opens while the update unpacks is left alone, and the update goes
   in at the next quit. The runs that the app starts change nothing in an install with the
-  `EXTERNALLY-MANAGED` marker beside the app; a person's or a packager's own run installs
-  there.
+  `EXTERNALLY-MANAGED` marker beside the app and open no app there; a person's or a
+  packager's own run installs there.
 - linux targets: `AppImage`, `deb`, `rpm` (category `Development`). One backend
   tree is packaged three times, with `scripts/stamp-distribution.sh` re-run
   between electron-builder invocations so each artifact's beacon `dist` names
@@ -2041,6 +2046,12 @@ time when that limit is unbounded, as it is in many containers.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS and Windows a quit that puts in an update opens the app again, behind the other
+  windows when it was a plain quit ([release.md](release.md), "On macOS every quit that puts
+  in an update opens the app again" and "Two Windows details do not generalise"). To the
+  gateway that quit stays a user stop, so the YOLO and chat trust it keeps end with it, and
+  the connection windows are not reopened. The app that comes back starts its gateway as at
+  any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the

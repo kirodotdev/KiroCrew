@@ -32,6 +32,7 @@ from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 - autous
 from kiro_crew import edition_locks, member_records
 from kiro_crew.apps import crew_api_grant, protected_app_state
 from kiro_crew.apps.host_exec_grants import grant_host_exec
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import crew_api_grant_turn, crew_api_response_background
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
@@ -143,7 +144,7 @@ async def real(tmp_path, monkeypatch, store, enabled, rows):
     turn = _Turn()
     monkeypatch.setattr(responses, "_run_chat", turn)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
-    monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: object())
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: KiroCrewConfig())
     app = web.Application(middlewares=[token_auth_middleware()])
     app["state"] = state
     crew_api.register(app)

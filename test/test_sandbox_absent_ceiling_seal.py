@@ -48,7 +48,14 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
     crew_home_fixture,
     program,
 )
-from test_sandbox_launcher_program import CoveringLibc, RecordingLibc, identity, launch, payload
+from test_sandbox_launcher_program import (
+    CoveringLibc,
+    RecordingLibc,
+    _resolved,
+    identity,
+    launch,
+    payload,
+)
 
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, ConfinementPlan
@@ -1067,6 +1074,22 @@ class TestTheMaskOverACreatedPolicyFile:
     """An enforced harness's mask covers the host file and still says "no policy"."""
 
     LEAVES = ("security_policy.json", "app_admission.json")
+
+    @pytest.fixture(autouse=True)
+    def _descriptor_paths_open(self, _floor_monkeypatch):
+        """Where there is no procfs (macOS), open the file a descriptor path names.
+
+        The launcher runs on Linux only and reads the pinned file back through
+        ``/proc/self/fd``. The recorded mounts are translated by the same helper.
+        """
+        if os.path.isdir("/proc/self/fd"):
+            return
+        real_open = os.open
+
+        def _open(path, *args, **kwargs):
+            return real_open(_resolved(path), *args, **kwargs)
+
+        _floor_monkeypatch.setattr(os, "open", _open)
 
     @pytest.mark.parametrize("leaf", LEAVES)
     def test_the_file_is_masked_and_its_document_travels(self, crew_home, leaf):
