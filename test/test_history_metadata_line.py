@@ -126,9 +126,13 @@ def _windows_hold(monkeypatch: pytest.MonkeyPatch, lasts: float) -> ManualClock:
 
     monkeypatch.setattr(history_metadata_line, "open", _open, raising=False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    # Another reader keeps the file open the whole time and shares it, which this probe,
-    # unlike the read, counts as a hold.
-    monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _path: True)
+    monkeypatch.setattr(
+        platform_compat,
+        "file_held_open_elsewhere",
+        # Another reader shares the file the whole time: only a probe that asks for a
+        # hold that refuses reads tells the two apart.
+        lambda _path, *, refuses_reads=False: not refuses_reads or sum(clock.sleeps) < lasts,
+    )
     return clock
 
 
@@ -170,7 +174,9 @@ def test_no_other_failed_read_waits_for_a_hold(
     if case == "posix":
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     if case == "no_hold":
-        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _path: False)
+        monkeypatch.setattr(
+            platform_compat, "file_held_open_elsewhere", lambda _path, **_mode: False
+        )
     error = OSError("disk") if case == "another_error" else PermissionError("held")
 
     async def _on_the_loop() -> None:

@@ -147,8 +147,8 @@ use:
   session's stems (`history_files.transcript_stems`, canonical first, the file
   `ConversationLog._path` resolves). After each failed try, `wait_out_hold`
   lets a Windows program that opened the file without sharing it finish: off the event
-  loop only, while the hold is seen, for at most `METADATA_HELD_WAIT_SECS` a try. The
-  store's own retried reads wait the same way. The cached reader in
+  loop only, while `file_held_open_elsewhere(refuses_reads=True)` sees the hold, for at most
+  `METADATA_HELD_WAIT_SECS` a try. The store's own retried reads wait the same way. The cached reader in
   `history_projection_reads.py` parses with the same function. A process that
   has not loaded the store reads one session's record through it
   (`execution_context.read_session_execution`): a stdio tool server does, for a
