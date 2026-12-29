@@ -48,7 +48,7 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
     crew_home_fixture,
     program,
 )
-from test_sandbox_launcher_program import RecordingLibc, identity, launch, payload
+from test_sandbox_launcher_program import CoveringLibc, RecordingLibc, identity, launch, payload
 
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, ConfinementPlan
@@ -1080,6 +1080,66 @@ class TestTheMaskOverACreatedPolicyFile:
 
     def test_a_spawn_that_masks_no_policy_file_carries_none(self, crew_home):
         assert "created_documents" not in _written_plan(sandbox.namespace_argv(["/bin/true"]))
+
+    @pytest.mark.parametrize("held", (b"{}\n", b"", b"{}\n ", b'{"trust_keys": {}}\n'))
+    def test_the_copy_has_no_second_name_and_only_the_document_is_copied(self, tmp_path, held):
+        """Without the private stage the copy is made in a directory the sandbox may write."""
+
+        class SecondNameLibc(CoveringLibc):
+            """A bind leaves its source where it was, as the kernel's does."""
+
+            def bound(self, source, target, fstype, flags):  # noqa: ANN001, ANN201
+                made = super().bound(source, target, fstype, flags)
+                if not flags & _MS_REMOUNT:
+                    os.link(policy, os.fsdecode(source))
+                return made
+
+        policy = tmp_path / "app_admission.json"
+        policy.write_bytes(held)
+        host_file = policy.stat().st_ino
+        libc = SecondNameLibc()
+        documents = {str(policy): "{}\n"}
+        run = launch(
+            tmp_path,
+            payload(sensitive_files=[str(policy)], created_documents=documents),
+            libc=libc,
+        )
+        assert run.stand_in_stage is None
+        program.mask_sensitive_files(run)
+        created = held == b"{}\n"
+        assert policy.stat().st_ino != host_file
+        assert policy.read_bytes() == (b"{}\n" if created else b"")
+        assert any(call.flags & _MS_RDONLY for call in libc.calls) is created
+        assert policy.stat().st_nlink == (1 if created else 2)
+
+    @pytest.mark.parametrize("refused", ("open", "read", "write"))
+    def test_a_file_that_cannot_be_compared_or_copied_gets_the_empty_mask(
+        self, tmp_path, monkeypatch, refused
+    ):
+        """As before the copy: neither a file of another user nor a full disk ends the start."""
+        policy = tmp_path / "app_admission.json"
+        policy.write_bytes(b"{}\n")
+        host_file = policy.stat().st_ino
+        run = launch(
+            tmp_path,
+            payload(sensitive_files=[str(policy)], created_documents={str(policy): "{}\n"}),
+            libc=CoveringLibc(),
+        )
+        real = getattr(os, refused)
+        met = []
+
+        def refuse(first, *rest, **kwargs):
+            if refused != "open" or (rest and rest[0] == os.O_RDONLY and "/fd/" in str(first)):
+                met.append(first)
+                raise OSError(errno.EACCES, "refused")
+            return real(first, *rest, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, refused, refuse)
+            program.mask_sensitive_files(run)
+        assert met
+        assert policy.stat().st_ino != host_file
+        assert policy.read_bytes() == b""
 
 
 class TestMaskableDirsAreMaterializedBeforeTheSpawn:

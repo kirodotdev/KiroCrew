@@ -1408,15 +1408,19 @@ def _created_document(launch, f, pinned):
 
     Read from the pinned object, so the answer is about the file the mask covers. A copy
     of the document says that no policy is set, where an empty file reads as a broken one.
+    A file this user may not read is masked all the same, with an empty file.
     """
     document = launch.created_documents.get(f, "").encode()
     if not document:
         return b""
-    fd = os.open("/proc/self/fd/%d" % pinned, os.O_RDONLY)
     try:
-        return document if os.read(fd, len(document) + 1) == document else b""
-    finally:
-        os.close(fd)
+        fd = os.open("/proc/self/fd/%d" % pinned, os.O_RDONLY)
+        try:
+            return document if os.read(fd, len(document) + 1) == document else b""
+        finally:
+            os.close(fd)
+    except OSError:
+        return b""
 
 
 def mask_sensitive_files(launch):
@@ -1429,7 +1433,8 @@ def mask_sensitive_files(launch):
     read-only remount makes chmod through the masked name fail with EROFS, and the stage
     tmpfs is detached, or covered where the detach is refused, so the read-only bind is
     the only way left to the inode. A policy file that holds only the document Kiro Crew
-    created gets a read-only copy of it (:func:`_created_document`). Restores dumpability
+    created gets a read-only copy of it with no other name (:func:`_created_document`).
+    Restores dumpability
     once every file mask is in place.
     """
     for f in launch.sensitive_files:
@@ -1449,7 +1454,12 @@ def mask_sensitive_files(launch):
             else:
                 _document = _created_document(launch, f, _file_fd)
                 fd, empty_path = _stand_in_mkstemp(launch)
-                os.write(fd, _document)
+                if _document:
+                    try:
+                        os.write(fd, _document)
+                    except OSError:  # no space: the empty file needs none
+                        os.ftruncate(fd, 0)
+                        _document = b""
                 # ``mkstemp`` hands back the descriptor of the file it created, which is
                 # the stand-in's identity pinned already; no second resolution.
                 _empty_st = os.fstat(fd)
@@ -1471,6 +1481,13 @@ def mask_sensitive_files(launch):
                     _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(_path_bytes(f)),
                     "sealing the mask %s" % f,
                 )
+            if _document:
+                # The stand-in root can be a shared directory the sandbox writes to. With
+                # its name gone, the read-only bind is the only way to the copy.
+                try:
+                    os.unlink(empty_path)
+                except FileNotFoundError:
+                    pass  # the host emptied the directory first
         finally:
             os.close(_file_fd)
         _verify_masked_name(launch, _path_bytes(f), _empty_id, f)

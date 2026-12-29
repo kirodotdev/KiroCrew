@@ -89,7 +89,12 @@ def _sandboxed(home: Path, hidden: tuple[str, ...]) -> Iterator[Callable[[Path],
         try:
             yield look
         finally:
-            proc.kill()
+            # The child ends at the end of its input, and the launcher reaps it.
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 @pytest.mark.parametrize("leaf", LEAVES)

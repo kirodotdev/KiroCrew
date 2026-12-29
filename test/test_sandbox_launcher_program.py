@@ -1796,27 +1796,6 @@ def test_an_unreadable_leaf_without_a_non_dumpable_launcher_gets_the_plain_mask(
     assert all(call.fstype is None for call in libc.calls)
 
 
-@pytest.mark.parametrize("held", (b"{}\n", b"", b"{}\n ", b'{"trust_keys": {}}\n'))
-def test_a_masked_policy_file_shows_its_document_only_while_it_holds_nothing_else(
-    tmp_path: Path, held: bytes
-) -> None:
-    """The copy is a file of its own, read-only, so a later edit of the host file is hidden."""
-    policy = tmp_path / "app_admission.json"
-    policy.write_bytes(held)
-    host_file = policy.stat().st_ino
-    libc = CoveringLibc()
-    run = launch(
-        tmp_path,
-        payload(sensitive_files=[str(policy)], created_documents={str(policy): "{}\n"}),
-        libc=libc,
-    )
-    program.mask_sensitive_files(run)
-    created = held == b"{}\n"
-    assert policy.stat().st_ino != host_file
-    assert policy.read_bytes() == (b"{}\n" if created else b"")
-    assert any(call.flags & program._MS_RDONLY for call in libc.calls) is created
-
-
 # Confinement.
 
 
