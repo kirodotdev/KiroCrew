@@ -204,6 +204,10 @@ class _SessionMapPort(Protocol):
     #: resume a session whose engine record it deletes (``kas_record_retirement``).
     def mark_sid_unlanded(self, key: str, sid: str) -> bool: ...
 
+    #: Written only to clear ``CONTEXT_CAP_SEED_FLAG``: a reset that replays nothing
+    #: forgets an idle context-cap trim's owed seed.
+    def set_flag(self, key: str, flag: str, value: bool) -> None: ...
+
     async def aflush(self) -> None: ...
 
 

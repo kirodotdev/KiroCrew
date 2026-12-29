@@ -210,7 +210,7 @@ async def _session_replay_history(
                 reset_out.append(True)
             # The reset dropped what a context-cap trim or a background compaction's
             # switch before it would have kept.
-            _drop_context_cap_seed(session_key)
+            _drop_context_cap_seed(session_key, state)
             _drop_background_seed(state, session_key)
             logger.info(
                 "Session replay suppressed by an explicit conversation reset: %s",
@@ -307,7 +307,7 @@ async def _session_replay_history(
                 _rotation_replay_window = 0
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
-            _trim_seed = _take_context_cap_seed(session_key)
+            _trim_seed = _take_context_cap_seed(session_key, state)
             _budget = {"budget_chars": _context_cap_tail_chars(session_key)} if _trim_seed else {}
             # Merge the disk transcript and a frozen live-window tail
             # before one budget pass. Exclude this request by identity,
@@ -1863,7 +1863,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         except Exception:
             logger.debug("settling first-turn history debt failed", exc_info=True)
         # A conductor context-cap trim's seed rode in that history.
-        _spend_context_cap_seed(session_key)
+        _spend_context_cap_seed(session_key, state)
         # So did a background compaction's switch seed.
         _spend_background_seed(session_key)
     # The pinned-memory intro and reminder reached the agent only in a prompt the backend
