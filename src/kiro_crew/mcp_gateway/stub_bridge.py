@@ -227,6 +227,7 @@ class StubSession:
         self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
         #: Ids of the ``tools/list`` requests forwarded and not yet answered.
         self._tools_list_ids: set = set()
+        self._tools_paged: bool = False
         #: The tool list this session was last told, as JSON, or ``None`` when it
         #: was never told one whole (:meth:`note_tools_seen`).
         self.tools_seen: Optional[str] = None
@@ -235,6 +236,9 @@ class StubSession:
         self.late_fallback: bool = False
         #: The refused reconnect's socket, held while the late copy runs.
         self.late_writer: Any = None
+        #: The deadline of each call a disconnected drain handed back, by its line, so a
+        #: later drain keeps it (:func:`~kiro_crew.mcp_gateway.stub_link._drain_while_disconnected`).
+        self.held_deadlines: dict = {}
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
         #: Request IDs still unanswered when that bridge ended.
@@ -321,6 +325,9 @@ class StubSession:
             req_id = msg.get("id")
             if isinstance(req_id, (str, int)) and not isinstance(req_id, bool):
                 self._tools_list_ids.add(req_id)
+            # A later page answers a cursor: the session's list is then never whole.
+            params = msg.get("params")
+            self._tools_paged |= isinstance(params, dict) and params.get("cursor") is not None
 
     def granted_tools_list_line(self, line: bytes, msg: dict) -> bytes:
         """*line*, narrowed to :attr:`granted_tools` when it answers a ``tools/list``.
@@ -353,7 +360,7 @@ class StubSession:
     def note_tools_seen(self, result: dict) -> None:
         """Remember *result* as the tool list this session holds; a paged one is unknown."""
         tools = result.get("tools")
-        whole = isinstance(tools, list) and "nextCursor" not in result
+        whole = isinstance(tools, list) and "nextCursor" not in result and not self._tools_paged
         self.tools_seen = json.dumps(tools, sort_keys=True) if whole else None
 
     def narrow_tools(self, tools: list) -> list:

@@ -986,7 +986,8 @@ async def _drain_while_disconnected(
                     continue
                 held_bytes += len(line)
                 if failable:
-                    held.append((line, msg["id"], _reconnect_now() + grace_secs))
+                    due = session.held_deadlines.pop(line, _reconnect_now() + grace_secs)
+                    held.append((line, msg["id"], due))
                 else:
                     held.append((line, None, 0.0))
     finally:
@@ -998,6 +999,7 @@ async def _drain_while_disconnected(
                     held.append((pending.result(), None, 0.0))
             else:
                 pending.cancel()
+        session.held_deadlines.update((line, due) for line, rid, due in held if rid is not None)
         session.push_front([line for line, _rid, _d in held])
 
 
@@ -1276,6 +1278,7 @@ async def _reconnect_while_draining(
     stopped -- and AWAITED -- before returning, so the bridge that follows finds
     exactly one consumer and a stream still in kiro-cli's order.
     """
+    session.held_deadlines = {}
     stop_draining = asyncio.Event()
     drain = asyncio.ensure_future(
         _drain_while_disconnected(

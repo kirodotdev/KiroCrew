@@ -371,7 +371,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_unresolved_secret_references,
         _start_filtered_child,
         fallback_counts,
+        fallback_launch,
         log_fallback,
+    )
+    from kiro_crew.mcp_gateway.stub_late_fallback import (  # noqa: F401
+        _LATE_EXIT_GRACE_SECS,
+        _LATE_TOOLS_ID,
+        _close,
+        _end,
+        _handshake,
+        _model_tools,
+        _on_daemon_thread,
+        _pump_out,
+        _reply,
+        _send,
+        _watch_exit,
     )
     from kiro_crew.mcp_gateway.stub_link import (  # noqa: F401
         _ADMIT_READY,

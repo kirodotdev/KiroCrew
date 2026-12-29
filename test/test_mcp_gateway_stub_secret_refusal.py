@@ -61,7 +61,7 @@ async def _amain_with_init(monkeypatch, argv: list[str]) -> tuple[int, list[dict
 
     replies: list[dict[str, Any]] = []
     monkeypatch.setattr(StubSession, "next_line", _next_line)
-    monkeypatch.setattr(stub_link, "_write_stdout_line", lambda b: replies.append(json.loads(b)))
+    monkeypatch.setattr(stub_mod, "_write_stdout_line", lambda b: replies.append(json.loads(b)))
 
     def _no_exec(_args: Any) -> None:
         raise AssertionError("a server that holds secret:// values was started per chat")
