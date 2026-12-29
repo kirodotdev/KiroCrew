@@ -1,6 +1,7 @@
 """Time Kiro Crew agent tools with 1, 5 and 20 callers at once, the way workers call them.
 
-Opt-in, like the other scripts in ``test/perf``: nothing runs it in CI. It starts an
+Opt-in, like the other scripts in ``test/perf``; the ``tool-concurrency.yml`` workflow
+runs it nightly on a synthetic store built by ``make_store.py``. It starts an
 isolated gateway from this checkout (``kiro_crew.testing.harness.spawn_feature_gateway``)
 whose stand-in model is ``bench_agent.py``. Each caller is a real chat session; its
 stand-in launches the session's own projected MCP server and calls the tool through it,
@@ -259,7 +260,9 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
             ):
                 go = work / f"{tag}.go"
                 go.write_text(str(time.time()), encoding="utf-8")  # release, then fail
-                raise RuntimeError(f"round {tag} did not start together: {broken[:2]}")
+                # The failed caller's own error, so the row says why it broke.
+                detail = Path(broken[0]).read_text(encoding="utf-8")[:1000] if broken else ""
+                raise RuntimeError(f"round {tag} did not start together: {broken[:2]} {detail}")
             time.sleep(0.01)  # flake-ok: polling files the stand-ins write, bounded
         go_temp = work / f"{tag}.go.tmp"
         go_temp.write_text(str(time.time() + 0.2), encoding="utf-8")
@@ -322,6 +325,10 @@ def main() -> int:
     scratch = os.environ.get("KIROCREW_SCRATCH", "")
     if not scratch:
         raise SystemExit("set KIROCREW_SCRATCH: the bench keeps its files there")
+    # A bench started from inside a Kiro Crew chat inherits that chat's session key,
+    # and every MCP server the gateway launches would then claim to act for it.
+    for name in ("KIROCREW_SESSION_KEY", "KIROCREW_PORT"):
+        os.environ.pop(name, None)  # flake-ok: the bench's own process, before any child
 
     # Every program a run launches must come from this checkout or the scratch
     # directory: the gateway writes its own launcher into each MCP server's spec,
@@ -352,11 +359,19 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     stand_in = _launcher(work)
     check_command([str(stand_in)])
     levels = [int(level) for level in args.levels.split(",")]
-    report: dict[str, Any] = {"rows": _REPORT_ROWS, "index_mode": args.index_mode}
+    report: dict[str, Any] = {
+        "rows": _REPORT_ROWS,
+        "index_mode": args.index_mode,
+        "cpus": os.cpu_count(),
+        "load_at_start": [round(value, 1) for value in os.getloadavg()],
+    }
     with spawn_feature_gateway(
         "minimal",
         "yolo",
         kiro_bin=stand_in,
+        # Every chat runs on the KAS engine: the harness's fake engine
+        # starts the stand-in; kiro_bin alone is never launched.
+        kas_backend=stand_in,
         before_spawn=_seed(
             args.store_copy,
             args.models,

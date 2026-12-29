@@ -1943,6 +1943,26 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   with a `secret://` reference in any declaration, is shared as before (spec:
   `mcp-shareability.md`, "Auto-share at gateway start").
   Default empty set; no `CONTRACT_VERSION` bump.
+- `McpToolingProvider.mcp_share_now(server: str) -> str` — WIRED: `"share"` when
+  `server` may run in the gateway for a stub that attaches now, else `"per_chat"`.
+  `gatewayd._acquire_backend` calls it (`backend_wire._edition_shares_now`)
+  synchronously on gatewayd's loop, like `mcp_call_meta`, for a stub's first
+  `ensure_backend` (`new_attach`) and for a prewarm: never for a reconnect, a
+  resource-subscription holder or a respawn, so a running stub keeps its shared
+  backend. A new stub process in a running chat (kiro-cli restarted the server) is
+  a first attach and is asked. The hook answers at once from what the edition
+  already holds and never blocks; a probe, its age and its refresh are the
+  edition's own, off this call. On `"per_chat"` the attach is refused with
+  `_RunsPerChat` (a fall-back-eligible `_TargetUnknown` with its own reason text),
+  so the stub runs its own copy when the host budget allows one, unless an `env`
+  value of `server` in some declaration is a `secret://` reference, or the
+  declarations could not all be read (`backend_wire._declares_vault_reference`,
+  off the loop): only the gateway resolves one, so that server stays in the
+  gateway. A hook that raises or answers anything else means `"per_chat"`; a
+  provider without it shares. Unlike `per_chat_mcp_servers`, read when the agent
+  configs are rewritten, this answer may change while the gateway runs. A legacy
+  stub that opens with `initialize` instead of `ensure_backend` is not asked and
+  shares. Protocol and Default return `"share"`; no `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN

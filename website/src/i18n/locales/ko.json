@@ -20978,6 +20978,7 @@
       "bot_channels_status_credentials_rejected": "연결 안 됨: WeCom이 이 Bot ID 또는 Secret을 거부했습니다. 열어서 Bot ID와 Secret을 확인한 뒤 저장하세요.",
       "bot_channels_status_same_bot_twice": "연결 안 됨: {{name}}이(가) 이미 이 Bot ID를 사용합니다. 여기서 다른 Bot ID를 입력하세요.",
       "bot_channels_status_unreachable": "WeCom에 연결할 수 없습니다. 다시 시도하는 중입니다.",
+      "bot_channels_status_unreachable_slack": "Slack에 연결할 수 없습니다. 다시 시도하는 중입니다.",
       "bot_channels_wecom_hears_nobody": "연결됨. 아직 아무의 말도 듣지 않습니다. WeCom에서 이 Bot에게 메시지를 보내면 내 ID가 여기에 표시됩니다.",
       "bot_channels_wecom_refused": "목록에 없음: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "추가",
