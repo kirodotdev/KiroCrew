@@ -448,8 +448,8 @@ and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to differe
 the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
-released: Google and GitHub take the device code, with no "couldn't come back" line, and
-the organization sign-in says to open the dashboard on the machine that runs it.
+released: Google, GitHub and AWS Builder ID take the device code, with no "couldn't come
+back" line, and the organization sign-in says to open the dashboard on the machine that runs it.
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -559,7 +559,26 @@ port (or device code via `StartDeviceAuthorization`); `CreateToken`. Endpoints:
 `codewhisperer:completions|analysis|conversations`. Start URLs: Builder ID
 `https://view.awsapps.com/start`; internal `https://amzn.awsapps.com/start`.
 
-A sign-in reuses the registration its own slot's stored token carries, as kiro-cli
+On a local install the dashboard signs in to **AWS Builder ID in the browser**
+(`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback {provider: "builder_id"}`):
+
+```
+RegisterClient: grantTypes authorization_code, refresh_token, device_code;
+                redirectUris http://127.0.0.1/oauth/callback; issuerUrl <start URL>
+-> https://oidc.<region>.amazonaws.com/authorize?response_type=code&client_id
+        &redirect_uri=http://127.0.0.1:<port>/oauth/callback&scopes&state
+        &code_challenge&code_challenge_method=S256
+-> http://127.0.0.1:<port>/oauth/callback?code&state
+-> CreateToken: grantType authorization_code, code, codeVerifier, redirectUri
+```
+
+It goes straight to AWS, not through Kiro's page, and uses the same listener, ports and
+state rules as Google and GitHub. Each browser sign-in registers its own client, before a
+port is held; AWS not doing so answers 409 `loopback_unavailable`, and the device code
+takes over, as for any other failure. The stored token is the device flow's, so it renews
+the same way. No sign-in with a real account has been completed this way.
+
+A device sign-in reuses the registration its own slot's stored token carries, as kiro-cli
 does, instead of calling `RegisterClient` again (`builder_id.stored_client`): only
 one from the same region whose `client_secret_expires_at` is more than
 `REUSE_MARGIN_SECS` (a week) away, because the new sign-in keeps that lapse and every
@@ -1157,6 +1176,7 @@ auth/
     portal.py        # loopback callback flow (PKCE + allowlisted-port listener)
     device.py        # social device-code flow (no callback)
     builder_id.py    # AWS SSO-OIDC RegisterClient + device-code
+    oidc_browser.py  # AWS SSO-OIDC in the browser (authorization code + PKCE)
     external_idp.py  # customer IdP authorization-code
     control_plane.py # ListAvailableProfiles: resolves the profile ARN for IdC sign-in
 ```

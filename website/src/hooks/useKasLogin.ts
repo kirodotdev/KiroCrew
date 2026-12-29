@@ -551,15 +551,14 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // The portal-brokered providers have a loopback flow: Google and GitHub
-    // (with the device flow as fallback) and the organization sign-in (loopback
-    // only; the chooser offers it only when `loopbackOk`). Builder ID / IdC run
-    // the SSO-OIDC device flow on every shape (as in kiro-cli).
+    // Google, GitHub and Builder ID have a loopback flow with the device flow as
+    // fallback. The organization sign-in is loopback only; the chooser offers it
+    // only when `loopbackOk`. IdC runs the SSO-OIDC device flow on every shape.
     if (provider === 'external_idp') {
       beginLoopback.mutate({ provider, extra })
       return
     }
-    if (loopbackOk && (provider === 'google' || provider === 'github')) {
+    if (loopbackOk && (provider === 'google' || provider === 'github' || provider === 'builder_id')) {
       beginLoopback.mutate({ provider })
       return
     }
