@@ -87,6 +87,8 @@ const PANEL_PATH = "/desktop-agent";
 /** A press this soon, in ms, after the window got its keys is the one that gave
  *  it them. */
 const FIRST_CLICK_MS = 200;
+/** A load that the next one replaced (Chromium). */
+const ERR_ABORTED = -3;
 /** Electron `screen` events after which a shown panel is placed again. */
 const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
 
@@ -187,6 +189,8 @@ function createPanelWindow({
   const dashboardOrigin = originOf(backendUrl);
   let win = null;
   let loaded = false;
+  /** The last load of the page ended with no page. */
+  let failed = false;
   /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
   let size = PANEL_FIRST_SIZE;
   /** Where the panel was last placed: the display's id, its work area, the
@@ -426,8 +430,16 @@ function createPanelWindow({
       pending.clear();
       onGone();
     });
-    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
+    wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame === true && code !== ERR_ABORTED) failed = true;
+    });
+    start();
     return panel;
+  }
+
+  function start() {
+    failed = false;
+    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
   }
 
   /** Whether `webContents` is the panel's own document. */
@@ -523,8 +535,12 @@ function createPanelWindow({
     return true;
   }
 
+  /** The panel's window, with its page on the way or there. One that failed to load is tried
+   *  again: loaded for a routine, nobody saw it fail. */
   function ensure() {
-    return alive() ? win : create();
+    if (!alive()) return create();
+    if (failed) start();
+    return win;
   }
 
   return {
@@ -547,6 +563,10 @@ function createPanelWindow({
         panel.focus();
       }
       return panel;
+    },
+    /** Have the panel's page loaded, and show nothing. */
+    load() {
+      ensure();
     },
     hide() {
       if (!alive() || !win.isVisible()) return;
