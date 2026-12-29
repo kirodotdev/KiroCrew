@@ -156,6 +156,58 @@ def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
     assert hours in limits._TIME_LIMIT_NOTICE
 
 
+_NEVER_BY_NAME = "by name or command line to stop it (`pkill`, `killall`, `pgrep`): the person's"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE],
+    ids=["chat", "run"],
+)
+def test_an_agent_with_jobs_stops_what_it_started_and_nothing_else(rule):
+    """A kill by name also ends the person's process of the same command, in any folder."""
+    assert "Stop a job with `job_cancel`" in rule
+    assert "Have any other process you start print its PID" in rule
+    assert "stop it with `kill` on that PID" in rule
+    assert _NEVER_BY_NAME in rule
+
+
+@pytest.mark.parametrize(
+    ("agent", "key"),
+    [
+        ("kirocrew", "dashboard:chat-1"),
+        ("kirocrew", "discord:111"),
+        ("kirocrew", "cron:nightly"),
+        ("kirocrew", "subagent:abc"),
+        ("kirocrew-worker", "dashboard:chat-1"),
+        ("kirocrew-conductor", "dashboard:chat-1"),
+    ],
+)
+def test_an_agent_without_jobs_stops_a_process_by_its_pid(agent, key):
+    """No tool it does not have is named. A worker's and a conductor's own prompts hold
+    no process rule, so theirs is added at the end."""
+    raw = _PROMPT if agent == "kirocrew" else _own_prompts()[agent]
+    text = agent_spec._render_contract(
+        agent,
+        raw,
+        key,
+        cap_figure=lambda: "3",
+        computer_use=lambda: False,
+        browser=lambda: False,
+        substitute_bot_name=lambda s: s,
+    )
+    assert text.count(sections.STOP_OWN_PROCESS_RULE) == 1
+    assert _NEVER_BY_NAME in text and "`job_cancel`" not in text
+
+
+def test_native_windows_names_its_own_way_to_print_a_pid():
+    """Its shell is PowerShell, where ``$!`` is no variable."""
+    for rule in (sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUNTIME_PROCESS_RULE):
+        reworded = sections.windows_cron_section(rule)
+        assert f"print its PID ({sections.WINDOWS_PRINT_PID})" in reworded
+        assert "echo $!" not in reworded and _NEVER_BY_NAME in reworded
+
+
 def test_the_job_text_says_what_still_holds():
     rule = sections.JOBS_RUNTIME_PROCESS_RULE
     # The flag is named over the shell tool's own text, which keeps it for servers, and
@@ -201,7 +253,7 @@ def test_a_line_a_running_job_prints_is_watched_by_a_second_job(rule):
     assert "prints a line each minute" in watch and "at most 30 minutes" in watch
     assert "the second job's end brings you the line" in watch
     # The same text is read on native Windows, where the shell is PowerShell.
-    assert "grep" not in watch and "$(seq" not in watch
+    assert "grep " not in watch and "$(seq" not in watch
 
 
 def test_native_windows_puts_each_watch_loop_in_words():

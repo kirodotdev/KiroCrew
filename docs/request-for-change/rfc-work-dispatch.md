@@ -81,6 +81,8 @@ The runner calls the existing gateway routes in order, as the caller, and reads 
 | 3 bind | `POST /api/work-ledger/record` `action=bind` | close the step-2 session (`POST /api/session-control/close`), then the item |
 | 4 seed | `POST /api/session-control/send` | no cleanup: the item is bound and the session exists |
 
+Step 1 also refuses `acceptance_path_in_scratch`: a `file` bar whose path is in a scratch folder ([`work_bar_path.py`](../../src/kiro_crew/work_bar_path.py)). Each session's sandbox makes only its own scratch folder writable, so a worker sent there always reports `blocked`. The refusal names the project folder and the workspace root instead, and nothing is created.
+
 Inputs: `title`, `acceptance` (as `action=create` takes them), `agent`, optional `agent_kind`, `folder`, `session_title` (defaults to `title`), `seed`, and the optional `model` / `reasoning_effort` that `session_create` takes. No input names a session: the seed target and cleanup target are only ever the `target` key step 2's reply returned. Output: `item_id`, `worker_session_key`, and on failure `failed_step`, the refusal code, and one outcome per cleanup action, with the ids of anything that survived.
 
 Cleanup is best effort. A refused cleanup is reported, not retried. Folders the step-2 walk created are left in place, as `session_create` leaves them today when a later call fails.

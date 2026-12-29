@@ -246,6 +246,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         conductor_patrol,
         ledger_wake,
         session_ledger,
+        work_bar_path,
         work_ledger,
         work_preview,
     )

@@ -18,7 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew import mcp_work, validation
+from kiro_crew import agent_scratch, mcp_work, validation
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_conductor
@@ -96,6 +96,27 @@ async def test_a_dispatch_create_with_a_ledger_goes_through() -> None:
     assert status == 200, body
     (item,) = wl.list_work_items(CONDUCTOR)
     assert item.item_id == body["item"]["item_id"]
+
+
+@pytest.mark.parametrize("sub", ["ab12cd34/report.md", "made-up-name/deep/report.md"])
+async def test_a_report_file_in_a_scratch_folder_is_refused_before_anything_is_made(sub) -> None:
+    """No worker can write in its conductor's scratch folder, so that bar never passes."""
+    assert (await _record({"action": "goal", "goal": "drive the fleet"}))[0] == 200
+    path = str(agent_scratch.scratch_root() / sub)
+    bar = {"kind": "file", "path": path}
+    status, body = await _record({**_dispatch_create(), "acceptance": bar})
+    assert (status, body["code"]) == (400, "acceptance_path_in_scratch")
+    # The refusal names the path and a place that works.
+    assert path in body["error"] and "a path in the project folder, or under" in body["error"]
+    assert wl.list_work_items(CONDUCTOR) == []
+
+
+async def test_a_report_file_anywhere_else_is_dispatched(tmp_path) -> None:
+    assert (await _record({"action": "goal", "goal": "drive the fleet"}))[0] == 200
+    for path in (str(tmp_path / "repo" / "report.md"), "scratch/report.md"):
+        bar = {"kind": "file", "path": path}
+        status, body = await _record({**_dispatch_create(), "acceptance": bar})
+        assert status == 200, body
 
 
 async def test_a_ledger_purged_before_the_write_is_not_recreated(

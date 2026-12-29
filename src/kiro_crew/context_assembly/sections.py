@@ -1076,6 +1076,19 @@ def person_chat_section(prompt: str, session_key: str) -> str:
     return _resolve_line_span(_AGENT_READER_SPAN, prompt, unread)
 
 
+# How an agent stops what it started. Matched by name, a kill also ends the person's
+# server or test run of the same command, in any folder, and nobody is told. A session
+# with jobs names ``job_cancel``; one without stops by PID only.
+_PRINT_PID = "`echo $!`"
+WINDOWS_PRINT_PID = "`(Start-Process … -PassThru).Id`"
+_STOP_BY_PID = (
+    f"process you start print its PID ({_PRINT_PID}), stop it with `kill` on that PID, then "
+    "check that it is gone (a server: its port is free). Never look for one by name or command line to stop it "
+    "(`pkill`, `killall`, `pgrep`): the person's own processes match too."
+)
+STOP_OWN_PROCESS_RULE = f"Have each {_STOP_BY_PID}"
+JOBS_STOP_OWN_PROCESS_RULE = f"Stop a job with `job_cancel`. Have any other {_STOP_BY_PID}"
+
 # The places in ``config/prompt.md`` that are wrong for a KAS session whose start
 # stated background jobs on with long calls moving to jobs
 # (``background_job_contract.contract_jobs_mode``): there a long command belongs in a job,
@@ -1090,7 +1103,7 @@ RUNTIME_PROCESS_RULE = (
     'the user a job "runs by itself in the background". For work that must outlive the '
     "turn: if it fits a one-shot `cron_add` `command` job's `timeout` (at most 3600 s; set "
     "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
-    "user the command to start outside Kiro Crew."
+    f"user the command to start outside Kiro Crew. {STOP_OWN_PROCESS_RULE}"
 )
 # The job that watches something outside the session. Written out for a POSIX shell,
 # where a model starts the command it is given with its flag as a job more often than
@@ -1119,7 +1132,7 @@ _JOBS_FLAG = (
 )
 _JOBS_RULE_HEAD = (
     "- **Run long commands as background jobs and keep working.** Start a command likely "
-    f"to run over a minute (a build, a test suite, an install) with {_JOBS_FLAG}. A command "
+    f"to run over a minute (a build, a test suite, an install, a server) with {_JOBS_FLAG}. A command "
     "started without the flag moves to a job by itself once it runs that long, and its "
     "result says so. Start independent commands at once, each as its own job, and go on "
     "with work that does not need their results. A job's result reaches you by itself: "
@@ -1136,7 +1149,7 @@ _JOBS_RULE_HEAD = (
 # every stop a client asks for ``user``, and gives a kill signal no reason. The hours are
 # ``dashboard.background_job_limits.MAX_RUN_SECS``.
 _JOBS_STOP_RULE = (
-    "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
+    f"{JOBS_STOP_OWN_PROCESS_RULE} A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
     '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory or '
     "because a time-limited Trust ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
     "here sent was probably stopped to free memory: check free memory before you run it again."
@@ -1155,9 +1168,9 @@ JOBS_RUNTIME_PROCESS_RULE = (
 # twice.
 JOBS_RUN_RUNTIME_PROCESS_RULE = (
     f"{_JOBS_RULE_HEAD}. When nothing is left to do without a result, end your turn with "
-    "one line on what is done and what still runs. This run waits for every job (stop one "
-    "you no longer need, such as a server, with `job_cancel`), and each job's end starts a "
-    "new turn that tells you how it ended. A turn can also start while a job still runs, "
+    "one line on what is done and what still runs. This run waits for every job (so stop one "
+    "you no longer need, such as a server), and each job's end starts a new "
+    "turn that tells you how it ended. A turn can also start while a job still runs, "
     "when it printed nothing for minutes: end that one without text. The text of all your "
     "turns is joined into the run's one result, so write the full report once, when no "
     "job runs any more. A job still running when this run reaches its time, turn or "
@@ -1168,7 +1181,7 @@ JOBS_RUN_RUNTIME_PROCESS_RULE = (
 WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
     "a one-shot `cron_add` `command` job's `timeout`",
     "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
-)
+).replace(_PRINT_PID, WINDOWS_PRINT_PID)
 WAIT_UNTIL_PID_SENTENCE = (
     "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
     "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
@@ -1235,10 +1248,15 @@ JOBS_CONDUCTOR_RULE = (
 )
 
 
-def background_jobs_role_rule(kind: str) -> str:
-    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``."""
+def background_jobs_role_rule(kind: str, *, jobs: bool = True) -> str:
+    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``.
+
+    With *jobs* off a worker and a conductor get :data:`STOP_OWN_PROCESS_RULE` alone:
+    their prompts do not hold the process-lifetime rule that carries it."""
     from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
 
+    if not jobs:
+        return STOP_OWN_PROCESS_RULE if kind in (CHAT_WORKER, CHAT_CONDUCTOR) else ""
     return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
 
 
@@ -1246,9 +1264,11 @@ def windows_cron_section(prompt: str) -> str:
     """*prompt* with the rules that name what native Windows does not run, reworded.
 
     The process-lifetime rule names a ``script`` job, replaced once where it appears
-    word for word, and each background-jobs watch loop (:data:`JOBS_WATCH_LOOP`) is put
-    in words, since the shell there is PowerShell. A prompt without them (a custom
-    agent, an edited ``prompt.md``) is unchanged.
+    word for word. Since the shell there is PowerShell, each background-jobs watch loop
+    (:data:`JOBS_WATCH_LOOP`) is put in words, and the stop rule names how a start prints
+    its PID there. A prompt without them (a custom agent, an edited ``prompt.md``) is
+    unchanged.
     """
     prompt = prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)
+    prompt = prompt.replace(f"its PID ({_PRINT_PID})", f"its PID ({WINDOWS_PRINT_PID})")
     return prompt.replace(JOBS_WATCH_LOOP, WINDOWS_JOBS_WATCH_LOOP)

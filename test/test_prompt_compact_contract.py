@@ -40,11 +40,12 @@ CONFIG = ROOT / "src" / "kiro_crew" / "config"
 # agent-reader span gone, as every session a person reads gets them, marker lines
 # gone. The `{{MAX_SUBAGENTS}}`
 # and `{{WIDGET_BLOCK}}` slots are still counted as their raw tokens.
-# prompt.md measured 28,880 bytes so (31,123 before the duplicated and wordy text
+# prompt.md measured 29,004 bytes so, with the rule that an agent stops its own process
+# by PID and never by name (31,123 before the duplicated and wordy text
 # came out; the ceiling was 40,676). The margin is under 500 bytes on purpose: the
 # next rule that needs room gets it from a reviewed bump of this number.
 BABYSIT_SKILL_DIR = CONFIG.parent / "builtin_skills" / "kirocrew-dev" / "babysit"
-PROMPT_BYTE_CEILINGS = {"prompt.md": 28_880}
+PROMPT_BYTE_CEILINGS = {"prompt.md": 29_020}
 # The Browser section between its markers (4,583 bytes measured; 5,546 before the
 # per-op mechanics moved to the `browser` tool's own description). The same rule
 # holds: raise it in a reviewed change rather than cutting a rule to fit.
