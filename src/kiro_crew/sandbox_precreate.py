@@ -972,7 +972,7 @@ def _make_nested_ceiling_parent(target: str) -> None:
     folder is left as it is. A failure is the caller's to refuse, by its parent check.
     """
     for leaf in _CREW_PRECREATE_READONLY_FILE_LEAVES:
-        if "/" in leaf and target.endswith(os.sep + os.path.normpath(leaf)):
+        if "/" in leaf and os.path.normpath(target).endswith(os.sep + os.path.normpath(leaf)):
             with contextlib.suppress(OSError):
                 os.mkdir(os.path.dirname(target), 0o700)
 
