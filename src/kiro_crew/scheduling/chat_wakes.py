@@ -198,11 +198,18 @@ def occurrence(job: CronJob, now: float) -> int:
     return int(now // 60 * 60)
 
 
+# 9999-12-31 00:00 UTC: every time zone can still write a time before it as a date.
+_DUE_END = 253_402_214_400
+
+
 def due_of(event: dict[str, Any], now: float) -> float:
-    """When *event* was due, or *now* when it does not say."""
+    """When *event* was due in Unix seconds, or *now* when it does not say. An outside event
+    may carry any number, so one that is no date (milliseconds, NaN) counts as not said."""
     data = event.get("data")
     due = data.get("due") if isinstance(data, dict) else None
-    return float(due) if isinstance(due, (int, float)) and not isinstance(due, bool) else now
+    if not isinstance(due, (int, float)) or isinstance(due, bool) or not 0 <= due < _DUE_END:
+        return now
+    return float(due)
 
 
 def _holds(box: dict[str, Any]) -> bool:

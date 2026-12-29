@@ -103,6 +103,18 @@ async def test_a_chat_with_no_title_and_an_event_with_no_own_text(bell: _Bell) -
     assert note["i18n"] == {"id": "wake_waits_event", "params": {"due": DUE}}
 
 
+@pytest.mark.parametrize("due", [DUE * 1000, 1e300, float("nan"), -1, 10**400, True, "soon", None])
+def test_a_due_that_is_no_date_reads_as_now_so_the_event_still_comes(due: Any) -> None:
+    event = {"id": "evt_1", "data": {"due": due, "text": "hi"}}
+    assert chat_wakes.due_of(event, DUE) == DUE
+    line = wake_line(Message("d1", "s", event), crew=False, now=DUE)
+    assert "due 2026-12-28 20:00:00 UTC]" in line
+
+
+def test_a_due_in_seconds_is_kept() -> None:
+    assert chat_wakes.due_of({"data": {"due": DUE - 60}}, DUE) == DUE - 60
+
+
 @pytest.mark.asyncio
 async def test_a_long_reminder_is_cut(bell: _Bell) -> None:
     await wake_receiver.WakeNotes().tell(bell, CHAT, "sch_a_1", due=DUE, said="word " * 100)

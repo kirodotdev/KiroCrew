@@ -1377,7 +1377,7 @@ run: the death carries `ambiguous_delivery` (a stdin stall the live child may
 still read past), or the attempt had already produced output or a tool call. A
 mid-stream compaction after output sets it too, since it can end in a session
 reset that restates the step. A review rejection sets it for the step's re-run when no
-commit was there to revert, with the review's issue in it
+commit was undone (none was there, or the revert conflicted), with the review's issue in it
 (`task_review_verdict.rejected_step_hint`): what the step did, inside or outside the work
 folder, is still there and must not be done twice. A verbatim retry would run its tools again, and the death keeps the attempt
 number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
@@ -1401,7 +1401,7 @@ Review by the run's own agent in a separate session (`taskrunner:{task_id}:revie
 - Separate session = no bias from having written the code
 - The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or a git run whose commit failed. It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
 - **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, or a revert that did not undo it, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
