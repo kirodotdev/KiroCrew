@@ -40,6 +40,10 @@ from kiro_crew.platform.interfaces import McpToolingProvider
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
+#: Opts this module out of the conftest fixture that approves every gatewayd launch: the
+#: attaches here stop at the edition's answer or at a stubbed spawn.
+ENFORCE_LAUNCH_APPROVAL = True
+
 
 class _Edition:
     def __init__(self, *answers: Any) -> None:
