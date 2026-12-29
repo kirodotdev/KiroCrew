@@ -675,8 +675,8 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             {
                 "error": (
                     (
-                        f"{name} was uninstalled while its grant was being saved, and the grant "
-                        "was withdrawn. Install the app again to trust it."
+                        f"{name} was uninstalled while its grant was being saved. "
+                        "Install the app again to trust it."
                     )
                 ),
                 "code": "app_uninstalled_mid_grant",

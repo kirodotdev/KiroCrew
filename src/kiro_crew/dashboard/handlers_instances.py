@@ -505,7 +505,7 @@ async def api_instances_update(request: web.Request) -> web.Response:
             {
                 "error": (
                     (
-                        "The current tunnel could not be closed. Press Disconnect on this crew,"
+                        "The current tunnel could not be closed. Disconnect this crew,"
                         " then try again."
                     )
                 ),
@@ -609,8 +609,8 @@ async def api_instances_remove(request: web.Request) -> web.Response:
                         {
                             "error": (
                                 (
-                                    f"Crew {candidate} could not be disconnected. Press Disconnect on it, "
-                                    "then remove this crew again."
+                                    f"Crew {candidate} could not be disconnected. Remove this crew again "
+                                    "once that crew is disconnected."
                                 )
                             ),
                             "code": "remove_teardown_failed",
