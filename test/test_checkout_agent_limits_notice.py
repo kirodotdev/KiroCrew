@@ -21,6 +21,7 @@ from kiro_crew import subagent_backend_guards as guards
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config import paths
 from kiro_crew.subagent_backend_guards import GUARD_SHELL, GUARD_WEB
+from kiro_crew.testing.wait import async_wait_until
 
 _AGENT = "checkout-limited"
 _BACKENDS = (ACP_BACKEND_KAS, "claude", "goose", "opencode")
@@ -334,3 +335,11 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
         await _told()
     finally:
         release.set()
+        # The released probes go on to the real one and hold both slots meanwhile;
+        # a later test's line would find none free, so they end here.
+        await async_wait_until(
+            lambda: not any(
+                t.name == "checkout-line" and t.is_alive() for t in threading.enumerate()
+            ),
+            describe=lambda: [t.name for t in threading.enumerate()],
+        )
