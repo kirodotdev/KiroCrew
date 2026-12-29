@@ -5317,7 +5317,7 @@ change card, and the server is written to the template's additions record
   target copies it into kiro-cli's file, so an unstamped copy there does not
   hand the grant back. Switching the server off and on again on the MCP page
   mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
-  added on the MCP page itself carries no stamp and keeps its grant. The stamp
+  added on the MCP page itself carries no stamp and is granted by the rule below. The stamp
   is bookkeeping, never launch identity: alias dedup
   (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
   crewmate file's transport (`mate_capability_catalog.transport_for_file`)
@@ -5325,12 +5325,40 @@ change card, and the server is written to the template's additions record
   onto one alias, the alias stays stamped and mount-only: withholding wins.
   Switching either row off and on reads the stamp on that mount too, so it
   stays mount-only, and drops a whole-server grant an earlier enable wrote.
-  The switch grants a row only when it stands for exactly one server: no
-  second key of its config files shares the alias, the spec holds no
-  `<alias>-<n>` sibling, and a raw name (`ns/notes`) finds its alias free or
-  holding a copy of a config-file server. Otherwise the server is mounted and
-  granted nothing until the next rebuild
-  (`mcp_page_grant.row_maps_to_one_mount`).
+  The switch writes a whole-server grant only onto the row's own copy of its
+  server: every config file was read, exactly one key maps to the alias (a
+  per-tool or mute stub, as the page's switches write, counts: the rebuild
+  reconciles its values onto the same mount) and installs a server, every file
+  installing it declares the same server, no other key holding a `/` maps into
+  its `<base>-<n>` family (key normalization renames only such a key, so which
+  mount is whose is lost; slash-free `notes` beside `notes-2` are two rows, each
+  granted its own copy), no name Kiro Crew, the edition or a provider global
+  supplies maps there (`mcp_page_grant._names_supplied_elsewhere`: the rebuild
+  gives such a name its supplier's launch), and the mount is either absent (the
+  switch copies the entry in) or the row's own copy of that entry: no app or
+  provenance stamp, and the same server. A copy a build from before the
+  `COPIED_KEY` stamp wrote counts too. "The same server" is default-deny
+  (`mcp_page_grant._one_launch`): every key must match as written. Against a
+  mount in the spelling the rebuild writes, the entry's OAuth hints are compared
+  after that spelling change, and two config files are both put in it (the
+  store keeps the page's `scopes`, an Apply copies `oauthScopes` into the
+  global); an entry holding both spellings of one hint
+  matches nothing. The operator's OAuth client that the rebuild writes into a
+  Connections server's mount (`_apply_operator_oauth_client`) is left out when
+  the store owns the row and the entry names no client; any other client must
+  match. Only
+  `command`, `args` and `env` may match as the rebuild
+  renders them, by the rebuild's own test for keeping a rendering
+  (`mcp_sources._same_launch`). Kiro Crew's stamps and the settings that do not
+  change which server starts (`mcp_cleanup.NOT_LAUNCH_KEYS` but the app stamp:
+  a timeout, the mute, `disabledTools`, `autoApprove`) may differ. A new or
+  unknown key that differs gets no grant. So switching your own server off and
+  on grants it again, after a tool was switched off too. Any other mount (an
+  app's, the edition's, a hand-written or `null` entry, a copy whose launch
+  changed) is
+  turned on without a new grant, so its tools ask until the next rebuild decides
+  (`mcp_page_grant.row_maps_to_one_mount`). A whole-server grant the spec
+  already holds stays as it is; only a mount-only stamp removes it.
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The tool lists show the grant a page add writes, and Ask takes it away.**
