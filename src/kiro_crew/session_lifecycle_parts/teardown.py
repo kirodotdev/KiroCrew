@@ -1101,6 +1101,13 @@ async def discard_conversation(
     # same reason. Outside the lock rather than inside it because
     # ``clear_sid`` persists to disk, and the lock must not span blocking IO.
     owner._session_map.clear_sid(key)
+    if not replay:
+        # A reset that replays nothing also forgets an idle context-cap trim's owed
+        # seed, whose on-disk copy would otherwise outlive the in-memory
+        # suppression across a restart and replay the transcript tail.
+        from kiro_crew.session_map import CONTEXT_CAP_SEED_FLAG
+
+        owner._session_map.set_flag(key, CONTEXT_CAP_SEED_FLAG, False)
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)

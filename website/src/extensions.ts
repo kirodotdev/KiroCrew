@@ -22,6 +22,7 @@
  *   import { registerAutolinkRules }     from '@/utils/autolinkRules'
  *   import { registerSourceProvider }    from '@/utils/pullRequestLinks'
  *   import { registerMobileConnectRenderer } from '@/components/mobileConnectRenderers'
+ *   import { registerConnectRenderer }   from '@/components/connectRenderers'
  *   import { registerRemoteProvisionerRenderer } from '@/components/remoteProvisionerRenderers'
  *   import { registerCrewRowActions }    from '@/components/remoteCrewRowActions'
  *   import { registerArtifactActions }   from '@/components/library/artifactActions'

@@ -20,6 +20,7 @@ whoever seeded it decides whether to seed again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -160,21 +161,37 @@ def tighten_slot_approval(
 def sync_session_policy(state: Any, slot: Any) -> None:
     """Store *slot*'s session approval policy from what its sharing slots now hold.
 
-    The value a turn's admission writes for its own session
-    (``tool_approval._persistable_session_policy``): ``"auto"`` while a slot on the
-    session holds a trust or a YOLO grant reaches it (live, or a chat's own one a
-    ceiling install only masks), else ``""``. A no-op
-    until the session exists; the runner assigns the policy when it creates one.
+    :func:`_held_policy`'s value. A no-op until the session exists; the runner assigns
+    the policy when it creates one.
     """
     sessions = getattr(state, "sessions", None)
     if sessions is None:
         return
-    from kiro_crew.dashboard.chat_runner import _persistable_session_policy
     from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     key = effective_session_key(slot)
-    sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == key]
+    sessions.set_approval_policy(key, _held_policy(state, _slots_on(state, key)))
+
+
+def _slots_on(state: Any, session_key: str) -> list[Any]:
+    """The open slots whose turns run on *session_key*."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    slots = list((getattr(state, "_slots", None) or {}).values())
+    return [slot for slot in slots if effective_session_key(slot) == session_key]
+
+
+def _held_policy(state: Any, sharing: list[Any]) -> str:
+    """The approval policy the slots *sharing* one session give it.
+
+    The value a turn's admission writes for its own session
+    (``tool_approval._persistable_session_policy``): ``"auto"`` while a slot on the
+    session holds a trust or a YOLO grant reaches it (live, or a chat's own one a
+    ceiling install only masks), else ``""``.
+    """
+    from kiro_crew.dashboard.chat_runner import _persistable_session_policy
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
     yolo = state.is_yolo_active()
     # A chat's own YOLO a ceiling install only masks still counts: as in
     # ``sync_session_policies``, a "" here would stamp a revocation the unmask never
@@ -185,4 +202,34 @@ def sync_session_policy(state: Any, slot: Any) -> None:
         )
         for s in sharing
     )
-    sessions.set_approval_policy(key, "auto" if auto else "")
+    return "auto" if auto else ""
+
+
+async def open_chat_policy(state: Any, session_key: str) -> str | None:
+    """The approval policy of an open dashboard chat, whether or not its session is live.
+
+    A chat keeps its approval mode on its slot while its session is gone (after a
+    restart, or before its first turn), so this answers what the chat's next turn would
+    store: a Bot's session that has had no turn since the restart takes its Profile's
+    mode first, as that turn would give it. ``None`` when *session_key* names no dashboard
+    chat, or none that is open.
+    """
+    if not session_key.startswith("dashboard:"):
+        return None
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.crewmate_approval import seed_new_worker
+    from kiro_crew.dashboard.deny_override import live_dashboard_state
+    from kiro_crew.execution_context import read_session_execution
+
+    state = live_dashboard_state(state)
+    for slot in _slots_on(state, session_key):
+        if getattr(slot, "_member_approval_seeded", True):
+            continue
+        try:
+            execution = await asyncio.to_thread(read_session_execution, slot_history_key(slot))
+            await seed_new_worker(state, slot, execution)
+        except Exception:
+            # No Profile mode could be read: the chat stays on what it holds, and asks.
+            logger.warning("Could not read the Bot behind %s", slot.key, exc_info=True)
+    sharing = _slots_on(state, session_key)
+    return _held_policy(state, sharing) if sharing else None

@@ -64,7 +64,7 @@ async def test_a_refresh_job_s_launch_carries_its_run_s_claim_reader() -> None:
         script=f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh",
         managed_by=page_refresh.managed_key("ada", "ci"),
     )
-    claim = SimpleNamespace(cancelled=False, withdraw=None)
+    claim = SimpleNamespace(cancelled=False, stopped=False, withdraw=None)
     previous = RUN_CLAIM.get()
     RUN_CLAIM.set((job.id, claim))
     try:

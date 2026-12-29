@@ -18,11 +18,11 @@ import threading
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-#: Why a poll failed. ``auth`` needs the owner (a sign-in, a permission); ``unavailable``
-#: and ``rate_limited`` pass by themselves. ``webhooks_off`` answers only a check the owner
+#: Why a poll failed. ``auth`` needs the owner (a sign-in, a permission) and so does
+#: ``setup`` (a program the source runs is missing or cannot run); ``unavailable`` and ``rate_limited`` pass by themselves. ``webhooks_off`` answers only a check the owner
 #: asks for while the switch is off.
 ERROR_CODES = frozenset(
-    {"auth", "not_found", "rate_limited", "unavailable", "invalid", "webhooks_off"}
+    {"auth", "setup", "not_found", "rate_limited", "unavailable", "invalid", "webhooks_off"}
 )
 
 #: Governance reads the caller from this key: a poll is an unattended run, as a cron is.

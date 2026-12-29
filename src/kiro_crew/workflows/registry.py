@@ -24,6 +24,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from kiro_crew import shutdown_event
 from kiro_crew.strict_json import json_plain, json_portable
 
 from . import WorkflowEvent
@@ -174,6 +175,14 @@ class RunHandle:
         default=None, init=False, repr=False, compare=False
     )
     _persist_generation: int = field(default=0, init=False, repr=False, compare=False)
+    # When this process saw the run end, as the registry's ended counter; 0 for a
+    # run still going or one a load restored. Eviction drops the lowest first.
+    _ended_order: int = field(default=0, init=False, repr=False, compare=False)
+    # Someone asked for this run to be cancelled (:meth:`RunRegistry.cancel`), so a
+    # gateway stop in the same moment does not hand it to the next start.
+    _cancel_requested: bool = field(default=False, init=False, repr=False, compare=False)
+    # A record of this run reached the store, so the next start finds the run.
+    _stored: bool = field(default=False, init=False, repr=False, compare=False)
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
@@ -501,6 +510,10 @@ class RunRegistry:
         # before any terminal transition could notify their chats. Drained once by
         # :meth:`notify_runs_ended_by_restart`.
         self._ended_by_restart: list[RunHandle] = []
+        # Counts terminal transitions, so eviction follows end order, not admission.
+        self._ended_count = 0
+        # Set once by :meth:`begin_shutdown`.
+        self._shutdown_started = False
 
     # --- wiring (set by the gateway at startup) ---
     def set_on_done(self, cb: Optional[OnDoneFn]) -> None:
@@ -513,6 +526,7 @@ class RunRegistry:
         if self._store is None or not handle.allows_persistence:
             return
         handle._persistence_error = self._persist_snapshot(handle.run_id, handle.to_store_json())
+        handle._stored = handle._stored or handle._persistence_error is None
 
     def _persist_snapshot(self, run_id: str, payload: dict[str, Any]) -> Optional[str]:
         """Return sanitized durability health; the caller owns loop-affine state."""
@@ -551,12 +565,19 @@ class RunRegistry:
             await _await_owned(asyncio.create_task(self.delete_async(handle.run_id)))
             raise
 
+    def _eviction_candidate(self) -> Optional[str]:
+        """The terminal run that ended longest ago; never a running run.
+
+        Runs a load restored share order 0, so they go first, oldest admitted first.
+        """
+        terminal = [h for h in self._runs.values() if h.status not in ACTIVE_STATUSES]
+        if not terminal:
+            return None
+        return min(terminal, key=lambda h: h._ended_order).run_id
+
     async def _evict_async(self) -> None:
         while len(self._runs) > self._max_runs:
-            rid = next(
-                (rid for rid, h in self._runs.items() if h.status not in ACTIVE_STATUSES),
-                None,
-            )
+            rid = self._eviction_candidate()
             if rid is None:
                 break
             await self.delete_async(rid)
@@ -569,14 +590,11 @@ class RunRegistry:
             self._persist(handle)
 
     def _evict(self) -> None:
-        # Drop oldest TERMINAL runs first; never evict a still-running run.
         while len(self._runs) > self._max_runs:
-            for rid, h in list(self._runs.items()):
-                if h.status not in ACTIVE_STATUSES:
-                    self.delete(rid)
-                    break
-            else:
+            rid = self._eviction_candidate()
+            if rid is None:
                 break  # all running — keep them
+            self.delete(rid)
 
     def record_event(self, run_id: str, event: WorkflowEvent, *, persist: bool = True) -> None:
         h = self._runs.get(run_id)
@@ -656,6 +674,8 @@ class RunRegistry:
         h.status = status
         h.result = json_plain(result)
         h.error = error
+        self._ended_count += 1
+        h._ended_order = self._ended_count
         return h
 
     def _notify_done(self, run_id: str, handle: RunHandle) -> None:
@@ -677,6 +697,44 @@ class RunRegistry:
         for handle in handles:
             if handle.status not in ACTIVE_STATUSES:
                 self._notify_done(handle.run_id, handle)
+
+    def begin_shutdown(self) -> None:
+        """Leave every run the stop cuts from here on to the next start. One-way: only
+        for a stop past the point where it could be called off.
+
+        A stop closes the sessions a step runs in, so the step fails and its run with
+        it. That outcome would be told to a chat whose turn dies with this process,
+        and the next start would find nothing left to tell.
+        """
+        self._shutdown_started = True
+
+    async def settle_driven_run(
+        self, run_id: str, status: str, *, result: Any = None, error: Optional[str] = None
+    ) -> None:
+        """Store the outcome its driver gave a run, or leave the run to the next start.
+
+        A stored run that did not finish and that nobody cancelled stays ``running`` once
+        the gateway has begun to stop (:meth:`begin_shutdown`, or the stop signal): the
+        next start fails it and tells its chat (:meth:`notify_runs_ended_by_restart`),
+        as after a killed gateway. A run no store holds (kept in memory
+        only, or never written) has no next start.
+        """
+        handle = self._runs.get(run_id)
+        if (
+            (self._shutdown_started or shutdown_event.is_set())
+            and status != STATUS_FINISHED
+            and handle is not None
+            and handle.status == STATUS_RUNNING
+            and not handle._cancel_requested
+            and self._store is not None
+            and handle.allows_persistence
+        ):
+            await self.persist_async(run_id)
+            # An older record is enough: the next start tells the chat from it, and a
+            # notice from here as well would be the second one.
+            if handle._stored:
+                return
+        await self.mark_terminal_async(run_id, status, result=result, error=error)
 
     def mark_terminal(
         self, run_id: str, status: str, *, result: Any = None, error: Optional[str] = None
@@ -755,6 +813,7 @@ class RunRegistry:
                 handle._persistence_error = await asyncio.to_thread(
                     self._persist_snapshot, run_id, record
                 )
+                handle._stored = handle._stored or handle._persistence_error is None
                 if handle._persistence_error is None and name is not None:
                     handle.name = name
                 return handle._persistence_error is None
@@ -957,6 +1016,7 @@ class RunRegistry:
         # that could contradict the already-published terminal event.
         if h.events and h.events[-1].type in _TERMINAL_EVENT_TYPES:
             return False
+        h._cancel_requested = True
         h.task.cancel()
         return True
 
@@ -1037,7 +1097,7 @@ async def start_background_run(
             if agent_results:
                 handle.agent_results.update(json_portable(agent_results))
         except asyncio.CancelledError:
-            await registry.mark_terminal_async(run_id, STATUS_CANCELLED, error="cancelled")
+            await registry.settle_driven_run(run_id, STATUS_CANCELLED, error="cancelled")
             raise
         except BaseException as exc:  # noqa: BLE001 - capture, never crash the loop
             # Never leave the run "running" with a dead driver: Cancel would then
@@ -1045,13 +1105,13 @@ async def start_background_run(
             # must not await; an interrupt or exit is marked, then goes on up.
             if isinstance(exc, GeneratorExit):
                 raise
-            await registry.mark_terminal_async(run_id, STATUS_FAILED, error=repr(exc))
+            await registry.settle_driven_run(run_id, STATUS_FAILED, error=repr(exc))
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
         else:
             # The runner has already selected its outcome. Cancellation while
             # flushing must drain that outcome, not reinterpret success as cancel.
-            await registry.mark_terminal_async(run_id, status, result=result, error=error)
+            await registry.settle_driven_run(run_id, status, result=result, error=error)
 
     handle.task = asyncio.ensure_future(_drive())
     return run_id

@@ -50,6 +50,7 @@ import asyncio
 import functools
 import logging
 import weakref
+from collections.abc import Sequence
 from typing import Any
 
 from aiohttp import web
@@ -126,10 +127,7 @@ async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
     from kiro_crew.dashboard import goal_reminder
 
     crons = getattr(request.app.get("state"), "crons", None)
-    if crons is None:
-        return set()
-    jobs = await goal_reminder.reminder_jobs(crons, slug)
-    return {c for c in (goal_reminder.cadence_of(j) for j in jobs) if c}
+    return set() if crons is None else await goal_reminder.live_cadences(crons, slug)
 
 
 def _read_public_view(slug: str, member: str) -> dict[str, Any]:
@@ -653,6 +651,34 @@ async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig
     await goal_reminder.sync_schedule(crons, slug, _label(cfg, member), rec["schedules"])
 
 
+async def _turn_off_gone(
+    state: Any, slug: str, member: str, schedules: dict[str, Any], turned_on: Sequence[str]
+) -> dict[str, Any]:
+    """Turn off, in the record, each switch that is on with no job behind it.
+
+    A check-in removed outside the Schedules tab leaves its switch on, and the
+    next sync would create the job again unasked. A switch this save turned on
+    (*turned_on*) has no job yet and is left for the sync. Returns the switches
+    turned off, so the caller's rollback expects the record as it now is.
+    """
+    crons = getattr(state, "crons", None)
+    if crons is None:
+        return {}
+    from kiro_crew.dashboard import goal_reminder
+
+    live = await goal_reminder.live_cadences(crons, slug)
+    # An unreadable store loads as no jobs; refuse rather than clear every switch.
+    crons.raise_if_store_unreadable()
+    gone = {
+        c: False
+        for c in member_goals.CADENCES
+        if schedules.get(c) and c not in live and c not in turned_on
+    }
+    if gone:
+        await asyncio.to_thread(member_goals.set_schedules, slug, member, gone)
+    return gone
+
+
 async def _sync_or_turn_off(
     state: Any,
     slug: str,
@@ -668,6 +694,8 @@ async def _sync_or_turn_off(
     them on stored *rec*, so no switch shows a check-in nothing will send.
     """
     try:
+        gone = await _turn_off_gone(state, slug, member, rec["schedules"], turned_on)
+        rec = {**rec, "schedules": {**rec["schedules"], **gone}}
         await _sync_reminder(state, slug, member, cfg)
     except Exception:
         logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
@@ -717,7 +745,18 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
     # Armed only on a goal card's Undo steps: its Heartbeat-off step is done when
     # the user already turned the Heartbeat off, and the goal Undo goes on.
     held_is_done = isinstance(request.get(REQ_CARD_RAW_RESTORE), dict)
+    state = request.app.get("state")
     async with _schedule_lock(slug):
+        try:
+            # First the record matches the jobs: the tab and a card show a switch
+            # whose job was removed as off, so their ``expected`` reads it off.
+            stored = await asyncio.to_thread(member_goals.read_goals, slug, member)
+            await _turn_off_gone(state, slug, member, stored["schedules"], ())
+        except member_goals.GoalsUnreadable:
+            return _unreadable()
+        except (OSError, ValueError):
+            logger.warning("check-in jobs of %r could not be read", slug, exc_info=True)
+            return _deny(503, "schedule_failed", "the check-in could not be scheduled")
         try:
             rec = await asyncio.to_thread(
                 functools.partial(
@@ -734,7 +773,7 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
         except member_goals.GoalsUnreadable:
             return _unreadable()
         turned_on = [c for c in member_goals.CADENCES if changes.get(c) is True]
-        if await _sync_or_turn_off(request.app.get("state"), slug, member, cfg, rec, turned_on):
+        if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on):
             return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **(await _view(request, slug, rec))}
