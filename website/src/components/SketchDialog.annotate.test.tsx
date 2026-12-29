@@ -97,6 +97,9 @@ describe('SketchDialog annotating an image', () => {
     pad.scrollToContent.mockClear()
     localStorage.removeItem('mc-sketch-scene')
   })
+  // A test that stalls on an await under fake timers still hands the next
+  // test real ones.
+  afterEach(() => { vi.useRealTimers() })
 
   it('starts from the image as one locked element the size of the image, framed in view', async () => {
     open()
