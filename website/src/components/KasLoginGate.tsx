@@ -73,8 +73,12 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
  *  AWS refusal it ends with AWS's raw answer. */
-function ssoRefusalText(code: string, reason: string): string {
-  if (code === 'browser_not_local') return i18nT('components.relayCrews.refusal_browser_not_local')
+function ssoRefusalText(code: string, reason: string, keyOffered: boolean): string {
+  if (code === 'browser_not_local') {
+    return keyOffered
+      ? i18nT('components.kasLogin.work_account_other_computer_or_key')
+      : i18nT('components.kasLogin.work_account_other_computer')
+  }
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
   if (code === 'start_url_or_region_rejected') {
@@ -112,6 +116,9 @@ const ChromeContext = createContext<Chrome>('gate')
 const OrganisationOnlyContext = createContext(false)
 /** The full-screen chooser's way out without signing in, when its caller offers one. */
 const SkipContext = createContext<(() => void) | undefined>(undefined)
+
+/** True while the host shows "Use a Kiro API key" under the choices (Settings > Kiro account). */
+export const ApiKeyOfferedContext = createContext(false)
 
 /** Per-chrome class choices for the recurring text roles. Gate values are the
  *  strings the full-screen views always rendered; card values scale them down
@@ -551,6 +558,7 @@ function Chooser({
   const startUrlBad = eitherBad || beginErrorCode === 'invalid_start_url'
   const regionBad = eitherBad || beginErrorCode === 'invalid_region' || beginErrorCode === 'region_not_served'
   const chrome = useChrome()
+  const keyOffered = useContext(ApiKeyOfferedContext)
   return (
     <ViewShell
       aside={{
@@ -772,10 +780,10 @@ function Chooser({
                   : beginErrorCode === 'proxy_unsupported'
                     ? i18nT('components.kasLogin.proxy_unsupported_title')
                     : beginErrorCode === 'browser_not_local'
-                      ? i18nT('components.kasLogin.sign_in_failed')
+                      ? undefined
                       : i18nT('components.kasLogin.could_not_start_sign_in')
         }
-        message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
+        message={ssoRefusalText(beginErrorCode, beginErrorReason, keyOffered) || beginError || null}
         report={beginErrorReport}
         testId="kas-login-begin-error"
       />
