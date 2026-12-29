@@ -157,18 +157,10 @@ async def _post_retrying_429(
     slack: SlackClientOps, channel: str, text: str, thread_ts: str | None
 ) -> Exception | None:
     """Post *text*, once more after ``Retry-After`` on a 429; the last failure, or None."""
-    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+    from kiro_crew.slack.retry import post_after_rate_limit
 
     try:
-        await post_markdown(slack, channel, text, thread_ts)
-        return None
-    except Exception as exc:
-        failure = exc
-    if not _slack_rate_limited(failure):
-        return failure
-    await _wait_retry_after(failure)
-    try:
-        await post_markdown(slack, channel, text, thread_ts)
+        await post_after_rate_limit(lambda: post_markdown(slack, channel, text, thread_ts))
         return None
     except Exception as exc:
         return exc
