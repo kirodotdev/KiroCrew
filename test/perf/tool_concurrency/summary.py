@@ -69,7 +69,7 @@ def table(results: list[dict[str, Any]], floor_ms: float) -> tuple[str, int]:
     ranked.sort(key=lambda item: (not item[0], -item[1]))
     lines.extend(line for _, _, line in ranked)
     head = [
-        f"Runs: {len(results)}. Cores: {sorted({r.get('cpus') for r in results})}. "
+        f"Runs: {len(results)}. Cores: {sorted({str(r.get('cpus', '?')) for r in results})}. "
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
         f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above "
         f"{floor_ms:g} ms. Times in ms; each cell is the median of the runs.",

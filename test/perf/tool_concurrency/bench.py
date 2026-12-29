@@ -369,7 +369,7 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
         "minimal",
         "yolo",
         kiro_bin=stand_in,
-        # Every chat runs on the KAS engine (#55007): the harness's fake engine
+        # Every chat runs on the KAS engine: the harness's fake engine
         # starts the stand-in; kiro_bin alone is never launched.
         kas_backend=stand_in,
         before_spawn=_seed(

@@ -92,6 +92,7 @@ jobs:
           echo "digest=$(.venv/bin/python -c 'from kiro_crew import embeddings; print(embeddings._GGUF_SHA256)')" >> "$GITHUB_OUTPUT"
 
       - name: Cache the embedding model
+        id: gguf
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.BENCH_BASE }}/crew/models
@@ -103,6 +104,18 @@ jobs:
         with:
           path: ${{ env.BENCH_BASE }}/store
           key: tool-bench-store-${{ steps.model.outputs.digest }}-${{ hashFiles('test/perf/tool_concurrency/make_store.py', 'src/kiro_crew/memory_schema.py', 'src/kiro_crew/docs/**/*.md') }}
+
+      # The two caches can miss apart, so fetch the model on its own; the
+      # bench needs it even when the store comes from the cache.
+      - name: Fetch the embedding model
+        if: steps.gguf.outputs.cache-hit != 'true'
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KIROCREW_SKIP_MODEL_DOWNLOAD: ""
+        run: .venv/bin/python test/perf/tool_concurrency/make_store.py --model-only "$BENCH_BASE/store"
 
       - name: Build the synthetic store
         if: steps.store.outputs.cache-hit != 'true'
@@ -121,15 +134,21 @@ jobs:
           KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
         run: |
+          set -o pipefail
+          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
           echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
           .venv/bin/python test/perf/tool_concurrency/bench.py \
             --store-copy "$BENCH_BASE/store/memory.db" \
             --member slack-bench --store member-slack-bench \
             --models "$BENCH_BASE/crew/models" --index-mode on \
             --shapes per-session --levels 1,5,20 \
-            --out "$BENCH_BASE/out/result-${{ matrix.run }}.json" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
+            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
           echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
-          if grep -q '"harness_error"' "$BENCH_BASE/out/result-${{ matrix.run }}.json"; then
+          if [ ! -s "$result" ]; then
+            echo "::error::the bench wrote no result"
+            exit 1
+          fi
+          if grep -q '"harness_error"' "$result"; then
             echo "::error::the bench could not measure every tool; see the summary"
             exit 1
           fi

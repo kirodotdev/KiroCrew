@@ -51,6 +51,7 @@ def main() -> int:
     parser.add_argument("--episodes", type=int, default=18000)
     parser.add_argument("--facts", type=int, default=3000)
     parser.add_argument("--lessons", type=int, default=1200)
+    parser.add_argument("--model-only", action="store_true", help="fetch the model, build nothing")
     args = parser.parse_args()
 
     sys.path.insert(0, str(HERE.parents[1]))  # test/, for real_data_home
@@ -59,7 +60,7 @@ def main() -> int:
     db_path = args.out / "memory.db"
     refuse_real_home()
     refuse_real_home(args.out)
-    if db_path.exists():
+    if db_path.exists() and not args.model_only:
         raise SystemExit(f"{db_path} exists")
 
     from kiro_crew import embeddings
@@ -74,10 +75,16 @@ def main() -> int:
     manager = embeddings.ModelDownloadManager()
     if not asyncio.run(manager.ensure_model(attempts=3)):
         raise SystemExit(f"embedding model download failed: {manager.status}")
+    if args.model_only:
+        return 0
     embedder = embeddings.get_shared_embedder()
     # wait_ready is the llama.cpp backend's own seam, not on the backend ABC.
     wait_ready = getattr(embedder, "wait_ready", None)
-    if not (wait_ready(timeout=600) if callable(wait_ready) else embedder.is_ready()):
+    if callable(wait_ready):
+        ready = wait_ready(timeout=600)  # flake-ok: a real model load, not a test
+    else:
+        ready = embedder.is_ready()
+    if not ready:
         raise SystemExit("embedding model did not load")
 
     paras = _paragraphs()
@@ -131,7 +138,7 @@ def main() -> int:
             rule_emb_generation=generation,
             rule_emb_resolved=True,
         )
-    del store
+    store.close()
 
     # The bench copies memory.db alone, so fold the write-ahead log into it.
     with sqlite3.connect(db_path) as conn:
