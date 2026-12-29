@@ -46,7 +46,7 @@ if TYPE_CHECKING:
         title_then_refresh,
         turn_credit_cap,
     )
-    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR
+    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR, _waiting_job_wake
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
@@ -406,6 +406,9 @@ async def _finish_queue_cycle(
             and not crew_pause.holds_automatic(slot)
             # A closing chat starts nothing, as in the queue drain.
             and not slot.is_closing
+            # A background job's turn waits unread, and a prompt would cancel it: it runs
+            # once this turn lets go of the slot, and its end fires the synthesis.
+            and _waiting_job_wake(state, slot) is None
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)

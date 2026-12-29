@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _COMPACTION_CONTINUE_MSG,
+    _POSTTOKEN_RECOVER_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _SYNTHETIC_RECOVERY_MSGS,
     APP_AGENT_REFUSED_KIND,
@@ -25,6 +26,7 @@ from kiro_crew.dashboard.chat_utils import (
     SESSION_START_FAILED_KIND,
     TRANSIENT_RETRY_KIND,
     USAGE_LIMIT_KIND,
+    RecoveryPayload,
     RecoveryProvenance,
     ResetCause,
     _remove_queued_by_id,
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         SUBAGENT_COMPLETION_KIND,
         SYNTHETIC_RECOVERY_KIND,
+        AcpError,
         DashboardState,
         KiroCrewConfig,
         RefusalInfo,
@@ -53,6 +56,8 @@ if TYPE_CHECKING:
         model_is_unusable,
         runtime_death,
     )
+    from kiro_crew.dashboard.chat_turn.agent_started import _waiting_job_wake
+    from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
     from kiro_crew.dashboard.recovery_replays import ConsumePhase, LiveSlot, ReplayFamily
@@ -581,7 +586,7 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
     return max(0.0, delay)
 
 
-async def _discard_unanswered_attempt(turn: _ChatTurn) -> None:
+async def _discard_unanswered_attempt(turn: _ChatTurn) -> bool:
     """Drop a failed attempt's prompt from the backend's history before re-sending it.
 
     Without it KAS keeps the failed copy and the model reads every attempt as
@@ -591,19 +596,42 @@ async def _discard_unanswered_attempt(turn: _ChatTurn) -> None:
     the kept copy to its next prompt, the re-send, while it still runs this turn's
     provider (a successor under the key owes nothing for it). Any other answer
     leaves the session's marks as they are: a rewind the backend declines may be of
-    an attempt it never stored.
+    an attempt it never stored. True when the backend is known to keep the prompt.
     """
     slot_key = turn.slot.key
     try:
         discarded = await turn.client.discard_unanswered_prompt() is True
-    except Exception:
+    except Exception as exc:
         logger.info("Could not drop the failed prompt in slot %s", slot_key, exc_info=True)
-        return
+        return isinstance(exc, AcpError)
     if discarded:
         logger.info("Dropped the failed prompt from slot %s before re-sending it", slot_key)
         key = turn.session_key
         if turn._agent_spawn_context_sent and turn.state.sessions.get_provider(key) is turn.client:
             turn.state.sessions.mark_agent_spawn_context_owed(key)
+    return False
+
+
+def _queue_unanswered_attempt(turn: _ChatTurn, *, kept: bool) -> None:
+    """Queue the prompt a transient error left unanswered, at the head.
+
+    Verbatim, ORIGINAL only if the incoming text was the user's: on a recovery turn it
+    is the runner's continuation. With *kept* (:func:`_discard_unanswered_attempt`) and
+    a background job's turn waiting, the model answers that turn, which runs first,
+    with the prompt in its history: sent again it would be carried out twice, so the
+    continuation goes instead.
+    """
+    message, payload = turn._message_without_merge_cards, payload_for_replay(turn._is_synthetic)
+    if kept and _waiting_job_wake(turn.state, turn.slot) is not None:
+        message, payload = _POSTTOKEN_RECOVER_MSG, RecoveryPayload.CONTINUATION
+    _queue_recovery(
+        turn,
+        0,
+        message,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload,
+        provenance=turn._current_recovery_provenance,
+    )
 
 
 def _count_turn_retry(slot: _ChatSlot, exc: BaseException) -> None:

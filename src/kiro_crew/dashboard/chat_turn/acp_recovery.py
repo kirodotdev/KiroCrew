@@ -87,6 +87,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.recovery import (
         _count_turn_retry,
         _discard_unanswered_attempt,
+        _queue_unanswered_attempt,
         _recovery_delay,
         _shared_dependency_delay,
         _turn_retry_outcomes,
@@ -1076,8 +1077,6 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
 
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     """A transient error before the first token: retry the turn."""
-    _is_synthetic = turn._is_synthetic
-    _message_without_merge_cards = turn._message_without_merge_cards
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
     slot = turn.slot
@@ -1199,8 +1198,9 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
+        _kept = False
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-            await _discard_unanswered_attempt(turn)
+            _kept = await _discard_unanswered_attempt(turn)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
         # resolves while no prompt is active, so nothing downstream
@@ -1247,17 +1247,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             slot._fallback_walked = []
         else:
             _count_turn_retry(slot, exc)
-            _queue_recovery(
-                turn,
-                0,
-                _message_without_merge_cards,
-                kind=SYNTHETIC_RECOVERY_KIND,
-                # Verbatim replay: ORIGINAL only if the incoming text was
-                # the user's. On a recovery turn it is the runner's
-                # continuation.
-                payload=payload_for_replay(_is_synthetic),
-                provenance=turn._current_recovery_provenance,
-            )
+            _queue_unanswered_attempt(turn, kept=_kept)
     else:
         # depth>0 (nested turn): don't re-queue — surface a clean
         # transient status; the live session stays resumable.
@@ -1345,8 +1335,6 @@ def _announce_fallback_swap(turn: _ChatTurn, exc, _fb_candidate: str) -> None:
 
 async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> None:
     """A transient error before the first token, with the retries spent."""
-    _is_synthetic = turn._is_synthetic
-    _message_without_merge_cards = turn._message_without_merge_cards
     slot = turn.slot
     # ── Throttle-exhaustion model fallback (agent.fallback_model) ──
     # The same-model budget of `_on_acp_transient_retry` is spent and the error is still
@@ -1375,8 +1363,9 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
     slot._transient_5xx_retries = fallback_rewound_transient_budget()
     await asyncio.sleep(transient_retry_delay(1))
     # The rewind runs before the Stop guard below, as in _on_acp_transient_retry.
+    _kept = False
     if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
-        await _discard_unanswered_attempt(turn)
+        _kept = await _discard_unanswered_attempt(turn)
     # Stop guard AFTER the sleep: a Stop
     # pressed during this backoff resolves while no prompt is active,
     # so without this check the cancelled prompt would be requeued and
@@ -1409,15 +1398,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
         # every channel-linked or unattended session — exactly the
         # long-running jobs most likely to hit throttle fallback.
         _count_turn_retry(slot, exc)
-        _queue_recovery(
-            turn,
-            0,
-            _message_without_merge_cards,
-            kind=SYNTHETIC_RECOVERY_KIND,
-            # Verbatim replay, same rule as in _on_acp_transient_retry.
-            payload=payload_for_replay(_is_synthetic),
-            provenance=turn._current_recovery_provenance,
-        )
+        _queue_unanswered_attempt(turn, kept=_kept)
 
 
 async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:

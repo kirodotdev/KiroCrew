@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         logger,
         spawn_guarded_turn,
     )
+    from kiro_crew.dashboard.chat_turn.queue_drain import _mark_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: The crew-log actor of a turn the agent started (``crew_log.emit_turn.ACTORS``).
@@ -230,29 +231,77 @@ def _on_agent_turn(state: DashboardState, slot: _ChatSlot, provider: Any) -> Non
         if slot.running:
             # Admitted but not yet started: that turn reads the frames as its own.
             return
-        # Imported here, as the queue drain does.
-        from kiro_crew.shared_crew.turn_gate import independent_turn
-
-        # Called from the client's idle reader, whose context is the finished
-        # turn's: without ``independent_turn`` this turn would run as that
-        # turn's already-settled admitted work instead of being admitted itself.
-        # Protected, so a message sent meanwhile queues behind it rather than
-        # cancelling it (the client refuses a steer into this turn).
-        with independent_turn():
-            task = spawn_guarded_turn(
-                state,
-                slot,
-                _run_chat(
-                    state,
-                    slot,
-                    "",
-                    _agent_started=True,
-                    _turn_actor=AGENT_STARTED_ACTOR,
-                    _synthetic_payload=True,
-                    _responsive_protected=True,
-                ),
-            )
-        slot.task = task
-        state.push_slots_update()
+        _spawn_agent_turn(state, slot)
     except Exception:
         logger.warning("Could not start the agent-started turn on slot %s", slot.key, exc_info=True)
+
+
+def _spawn_agent_turn(state: DashboardState, slot: _ChatSlot) -> None:
+    """Give *slot* to a turn that reads the one its agent began. Synchronous."""
+    # Imported here, as the queue drain does.
+    from kiro_crew.shared_crew.turn_gate import independent_turn
+
+    # Called in the context of the turn that finished (the client's idle reader, the
+    # queue hand-off): without ``independent_turn`` this turn would run as that
+    # turn's already-settled admitted work instead of being admitted itself.
+    # Protected, so a message sent meanwhile queues behind it rather than
+    # cancelling it (the client refuses a steer into this turn).
+    with independent_turn():
+        task = spawn_guarded_turn(
+            state,
+            slot,
+            _run_chat(
+                state,
+                slot,
+                "",
+                _agent_started=True,
+                _turn_actor=AGENT_STARTED_ACTOR,
+                _synthetic_payload=True,
+                _responsive_protected=True,
+            ),
+        )
+    slot.task = task
+    state.push_slots_update()
+
+
+def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> tuple[str, int] | None:
+    """Which job's turn waits unread on *slot*'s live KAS session: its session id and number.
+
+    None with none, and when it cannot be told: the queue then goes on. Never raises.
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        if not _bg_dash.is_kas_wake_slot(state, slot):
+            return None
+        provider = state.sessions.get_provider(effective_session_key(slot))
+        if not _agent_turn_still_pending(provider):
+            return None
+        return _bg.provider_session(provider)[0], _bg.provider_job_wake_seq(provider)[0]
+    except Exception:  # noqa: BLE001
+        logger.debug("a waiting job's turn could not be read", exc_info=True)
+        return None
+
+
+def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: str) -> bool:
+    """Read the turn KAS began for a background job before *slot*'s queue starts a prompt.
+
+    True when that turn was started; its own end drains the queue. KAS runs the turn
+    already, with nobody reading it while another turn still held the slot (a retry
+    waiting out its delay): the next prompt would cancel it, and the step the agent
+    takes once the job ended would never happen. Once per wake: one whose turn ended
+    with its frames unread (its admission was refused) does not hold the queue again.
+    *ended* names the actor of the turn whose end drains the queue, "" with none: that
+    end is marked before the wake's rows.
+    """
+    if not slot._queue:
+        return False
+    wake = _waiting_job_wake(state, slot)
+    if wake is None or wake == slot._job_wake_read:
+        return False
+    slot._job_wake_read = wake
+    if ended:
+        _mark_turn_end(slot)
+    _spawn_agent_turn(state, slot)
+    return True

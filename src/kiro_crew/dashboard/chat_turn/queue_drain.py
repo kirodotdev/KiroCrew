@@ -98,6 +98,7 @@ if TYPE_CHECKING:
         signout_hold_active,
         spawn_guarded_turn,
     )
+    from kiro_crew.dashboard.chat_turn.agent_started import _start_waiting_job_wake
     from kiro_crew.dashboard.chat_turn.queue_hold import _user_hold
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
@@ -735,15 +736,15 @@ async def _start_next_queued_turn(
     if stop_report_hold.set_aside(state, slot):
         state.push_slots_update()
 
-    # A conductor mode "Pause all" holds the root and every member it stopped: the
-    # queue stays as it is until Resume all (or the member's own Continue) lets it go.
-    # Imported here: this module's functions run on the composing module's globals.
+    # A conductor mode "Pause all" holds the queue of the root and every member it stopped until
+    # Resume all (or the member's own Continue), and automatic entries while that still owes the
+    # stopped turn. A restart giving the chat a new engine holds it the same way until it ends.
     from kiro_crew.dashboard import bot_restart_hold
 
-    # While that Resume still owes the stopped turn, automatic entries wait behind it.
-    # A restart giving the chat a new engine holds its queue the same way until it ends.
     if slot._queue and bot_restart_hold.holds_queue(slot):
         return False
+    if not required_queue_id and _start_waiting_job_wake(state, slot, predecessor_actor):
+        return True
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below
