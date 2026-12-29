@@ -111,6 +111,8 @@ def test_windows_relays_a_crash_code_instead_of_overflowing(
     )
     with pytest.raises(_Exited) as exited:
         mint_and_attach.main(["mint_and_attach", "crew-sbx-abc123"], execvpe=_never_exec)
+    # Signed 32-bit, the value os._exit accepts; the raw DWORD would overflow.
+    assert exited.value.code == -0x3FFFFFFB
     assert exited.value.code & 0xFFFFFFFF == 0xC0000005
 
 
