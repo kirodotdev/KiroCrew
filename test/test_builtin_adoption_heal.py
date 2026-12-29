@@ -632,3 +632,49 @@ async def test_an_app_left_unhealed_is_still_allowed_from_its_own_page(world):
 
     assert execution.app_execution_denied(NAME, action="activate") is None
     assert _trusted(world.home) == [NAME] and _backups(world.home) == []
+
+
+@pytest.mark.parametrize("broken", [None, "removal", "write"])
+async def test_the_boot_app_pass_decides_whether_a_heal_may_claim(world, monkeypatch, broken):
+    """The real order: apply pass, then the pass that settles every app."""
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    boot_latch.reset()
+    await adoption.apply_builtin_adoptions()
+
+    def _fail(*_args, **_kwargs):
+        raise OSError("read-only")
+
+    if broken == "removal":
+        monkeypatch.setattr(bridges, "_deregister_mcp_servers", _fail)
+    elif broken == "write":
+        monkeypatch.setattr(bridges, "one_agent_config_write", _fail)
+    await asyncio.to_thread(startup._settle_app_resources, manager.list_apps())
+
+    assert await _stage() == {NAME: "skipped" if broken else "healed"}
+
+
+async def test_a_cancelled_heal_keeps_the_claim_until_the_swap_ends(world, monkeypatch):
+    await _lost(world)
+    swapping, release = threading.Event(), threading.Event()
+    real = manager.readopt_record
+
+    def held_swap(*args, **kwargs):
+        swapping.set()
+        release.wait(30)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "readopt_record", held_swap)
+    heal = asyncio.create_task(_stage())
+    assert await asyncio.to_thread(swapping.wait, 30)
+    _blanket(world.home, True)
+    for _ in range(2):
+        heal.cancel()
+        await asyncio.sleep(0)
+
+    assert not heal.done()
+    assert execution.app_execution_denied(NAME, action="activate") is not None
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await heal
+    assert execution.app_execution_denied(NAME, action="activate") is None

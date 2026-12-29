@@ -11931,7 +11931,8 @@ gate latches the app as possibly run, as do app MCP entries the boot could not r
 not read back; a backend of an earlier gateway still on the pidfile, or an unreadable pidfile,
 waits for a restart, logged once per start with the reason. While the heal swaps an app the gate
 refuses it, and the app is started right after. An app left this way can still be allowed by the
-owner from its own page (turn it off and on, then accept). A later boot looks again. Neither
+owner from its own page (turn it off and on, then accept). A later boot looks again, also for an app
+whose record a killed heal had removed: recovery brings it back after the list was taken. Neither
 ledger nor record decides what runs: the pinned tree is fetched and verified as on first
 adoption, every APPLY refusal applies (policy, permissions, a conflicting grant), the
 verified tree is swapped in with the old app files moved to `<home>/app-adoption/backup/`

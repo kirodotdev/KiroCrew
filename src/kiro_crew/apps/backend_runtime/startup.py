@@ -153,7 +153,6 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
         with one_agent_config_write():
             _scrub_disabled_app_servers(apps)
             keep_something = _reconcile_enabled_apps(apps, refused)
-        _mark_entries_left(apps, refused, keep_something)
     except Exception as exc:  # noqa: BLE001 - boot must never crash on reconcile
         logger.error(
             "Boot resource reconcile: the MCP servers of the apps could not be written to "
@@ -162,6 +161,11 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
             exc,
         )
         return refused
+    else:
+        try:
+            _mark_entries_left(apps, refused, keep_something)
+        except Exception:  # noqa: BLE001 - settled() is not reached: nothing is healed
+            logger.warning("Boot: could not check what is left of apps", exc_info=True)
     for name, refusal in refused.items():
         if name not in keep_something:
             logger.warning(

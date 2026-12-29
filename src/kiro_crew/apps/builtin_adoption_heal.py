@@ -20,6 +20,7 @@ before the config was lost cannot be seen, and is undone (owner's decision).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import shutil
 from datetime import datetime, timezone
@@ -191,16 +192,25 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
                 baseline = await asyncio.to_thread(no_copy_baseline, pin)
                 backup = _backup_path(name)
                 kept: list[str] = []
-                result = await asyncio.to_thread(
-                    readopt_record,
-                    name,
-                    tree,
-                    repository=pin.repository,
-                    commit=pin.commit,
-                    baseline=baseline,
-                    keep_old=backup,
-                    kept=kept,
+                swap = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        readopt_record,
+                        name,
+                        tree,
+                        repository=pin.repository,
+                        commit=pin.commit,
+                        baseline=baseline,
+                        keep_old=backup,
+                        kept=kept,
+                    )
                 )
+                try:
+                    result = await asyncio.shield(swap)
+                finally:
+                    # A cancel does not stop the thread: keep the claim until it ends.
+                    while not swap.done():
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await asyncio.wait([swap])
                 if kept:
                     logger.info("The old files of %s are in %s", name, kept[0])
                 if not result.ok:  # no grant for a tree that is not known to be the pin's
