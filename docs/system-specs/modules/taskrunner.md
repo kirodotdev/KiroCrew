@@ -946,8 +946,10 @@ name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridg
 stem (`<app>--<agent>`, the only name of a spec that declares none) passes too, when it starts
 with the app's own `<app>--` prefix and the resolver picks `<stem>.json` in the user agents folder
 (`_own_filed_stem`). That test reads no install record and no manifest, so it answers the same
-while an install is damaged or an update runs; a file the owner made by hand under that prefix
-runs by its stem, as it did before the check. Any other
+while an install is damaged or an update runs; a `.json` file the owner made by hand under that
+prefix runs by its stem, as it did before the check. A markdown spec under the prefix is refused by
+every name, and so is a spec file that has a second hard link, the app's own filed copy included:
+the resolver reads no such file. Any other
 name, a name pinned to another file, a name two specs declare with no pin, a non-string or a proof
 that cannot run answers `403 not_own_agent` before fair admission, the inline spec write and the
 runner. On execute, a run that has begun keeps its agent, so the name must also be the one the run

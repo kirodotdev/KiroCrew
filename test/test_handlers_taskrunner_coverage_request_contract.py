@@ -670,6 +670,31 @@ async def test_a_filed_stem_runs_whatever_the_state_of_the_apps_install(
 
 
 @pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("row", ["second-hard-link", "hand-made-markdown"])
+async def test_the_two_named_limits_stay_refused(
+    tmp_path, installed_apps, denials, handler, match_info, body, method, row
+):
+    """Pinned so neither flips unseen: the resolver reads no spec with two links, and both
+    rules pass a ``.json`` file only. Main starts the run in both rows."""
+    import os
+
+    if row == "second-hard-link":  # the app's own filed copy, linked a second time
+        os.link(installed_apps / "exampleapp--named.json", tmp_path / "second-link")
+        names = ("named", "exampleapp--named")
+    else:  # the owner's markdown spec under the app's prefix
+        text = "---\nname: mdx\n---\nbody\n"
+        (installed_apps / "exampleapp--mdx.md").write_text(text, encoding="utf-8")
+        names = ("mdx", "exampleapp--mdx")
+    for sent in names:
+        req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": sent})
+        resp = await handler(req)
+        assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
+        assert getattr(runner, method).await_args is None
+    assert denials.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
     """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
     req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY))
