@@ -235,6 +235,14 @@ html[data-browser-live-takeover] [data-pinned-prompt-band] {
   padding-right: 0;
 }
 
+/* A notice that is itself a row of a settings box: a row, not a box in a box. */
+[data-settings-box] > .settings-row-notice {
+  margin-bottom: 0;
+  border-width: 0;
+  border-radius: 0;
+}
+[data-settings-box] > .settings-row-notice:not(:first-child) { border-top-width: 1px; }
+
 /* A table in a Settings box starts and ends at the row inset, so its first
    column lines up with the group heading and the other rows' labels. */
 [data-settings-box] table :is(th, td):first-child { padding-left: 0; }

@@ -334,7 +334,7 @@ def test_confirm_tool_patterns_unreadable_bytes_are_unknown(tmp_path, monkeypatc
 
     _home(tmp_path, monkeypatch, base="{}")
 
-    def _unreadable(_path):
+    def _unreadable(_path, **_how):
         raise OSError("permission denied")
 
     monkeypatch.setattr(loader, "read_config_text", _unreadable)

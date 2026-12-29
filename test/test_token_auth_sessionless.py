@@ -251,11 +251,14 @@ async def test_enforce_mode_looks_up_every_call(
 async def test_enforce_mode_refuses_with_session_required(
     monkeypatch: pytest.MonkeyPatch, sel_rows: list, host: dict
 ) -> None:
+    seen: list = []
+    monkeypatch.setattr(token_auth, "_start_now_refused", lambda *a: seen.append(a))
     _mode(monkeypatch, "enforce")
     for _ in range(2):
         resp = await _call({})
         assert resp.status == 403
         assert "session_required" in resp.text
+    assert len(seen) == 2  # each refusal reaches the Start now record once
     assert host["asked"] == 2
     assert not token_auth._SESSIONLESS_COUNTS
     assert not token_auth._sessionless_log_last

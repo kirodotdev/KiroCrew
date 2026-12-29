@@ -320,11 +320,15 @@ async def test_another_chat_app_s_entry_gets_no_role_whatever_its_event_says(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    # The entry is another chat app's; its server calls every event Slack's.
+    # The entry is another chat app's; its server calls every event Slack's. The
+    # host goes by its own channel type: no role, and no Trust either.
     async with _host(monkeypatch, tmp_path, channel_type="chat") as (send, sent):
         for user in (ANA, OWNER):
             assert await send(_message(user, channel_type="slack")) is True
-    assert sent == [(f"{PROVEN}{HEAD}{ANA}{TAIL}", True), (f"{PROVEN}{HEAD}{OWNER}{TAIL}", True)]
+    assert sent == [
+        (f"{UNPROVEN}{HEAD}{ANA}{TAIL}", False),
+        (f"{UNPROVEN}{HEAD}{OWNER}{TAIL}", False),
+    ]
     # A caller that names no chat app reads no record either.
     assert deliver.event_text(SERVER, _message(ANA)) == f"{UNPROVEN}{HEAD}{ANA}{TAIL}"
     assert lookups == []

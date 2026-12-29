@@ -127,6 +127,8 @@ export interface KiroPrerequisiteStatus {
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
+  sandbox_fix_command?: string
   /**
    * Kiro Crew's own agent spec files missing from the kiro-cli agents directory.
    * Non-empty means kiro-cli will answer every session/set_mode with
@@ -610,7 +612,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       ) as Promise<KasLoginPollResult>,
     // Lists the stored company sign-in's Kiro profiles again, with no new approval.
     // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
-    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    // A coded 409 says why there is nothing to choose (`no_kiro_profile`, ...).
     kasLoginBeginProfileChoice: () =>
       post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape

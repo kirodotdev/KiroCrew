@@ -10,13 +10,14 @@ import { flushSync } from 'react-dom'
 import { answersOf, type DraftAnswers } from '../utils/questionAnswers'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../types/questionBrief'
 
-export interface QuestionOption {
+export interface QuestionOption extends QuestionOptionBrief {
   label: string
   description?: string
 }
 
-export interface Question {
+export interface Question extends QuestionRecommendation {
   question: string
   header?: string
   options: QuestionOption[]
@@ -41,6 +42,8 @@ export interface QuestionCardState {
   ownsEnter?: boolean
   /** The card opens at the first question its stored answers leave open. */
   resumes?: boolean
+  /** The page it opens at in place of that. */
+  at?: number
 }
 
 function seedDraft(questions: Question[], answers: DraftAnswers | undefined) {
@@ -68,7 +71,7 @@ export function openQuestion(questions: Question[], answers: DraftAnswers | unde
   return open === -1 ? questions.length - 1 : open
 }
 
-export function useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready, ownsEnter = false, resumes = false }: QuestionCardState) {
+export function useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready, ownsEnter = false, resumes = false, at }: QuestionCardState) {
   const ime = useImeGuard()
   const initialDraft = useRef<ReturnType<typeof seedDraft> | null>(null)
   if (initialDraft.current === null) initialDraft.current = seedDraft(questions, draftAnswers)
@@ -83,7 +86,7 @@ export function useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDra
      tallest question. The footer names how many questions are still unanswered
      and jumps to the first of them, which is how the whole card is reviewed. */
   /* A card that `resumes` starts where the person left it (`openQuestion`). */
-  const [requestedPage, setPage] = useState(() => (resumes ? openQuestion(questions, draftAnswers) : 0))
+  const [requestedPage, setPage] = useState(() => at ?? (resumes ? openQuestion(questions, draftAnswers) : 0))
   /* Which way the last move went, so the leaving and entering questions slide
      the same way. Kept in state: the leaving page is gone from state by the
      time it animates out. */

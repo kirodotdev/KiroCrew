@@ -1,51 +1,41 @@
-/**
- * A Dashboard click that drafts into a Bot's own chat shows that chat on the
- * Bot page; the text stays in that chat and never reaches the shared channel.
- */
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-
-vi.mock('../chat/composerFocus', () => ({ revealComposer: vi.fn() }))
-
+import { afterEach, expect, it, vi } from 'vitest'
+import { setViewedThreadSlot, _resetViewedThreadForTests } from '../../lib/viewedThread'
 import { __resetPaneDraftsForTests, readPaneDraft } from '../../utils/chatPaneDrafts'
-import { botMessagingView, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './botMessaging/useBotMessaging'
 import { stageDashboardDraft } from './crewDashboardStage'
-import { act, renderHook } from '@testing-library/react'
 
-const ownChat = () => renderHook(() => useBotMessagingView()).result.current.ownChat
+function showChat(slot: string) {
+  setViewedThreadSlot(slot)
+  const pane = document.createElement('div')
+  pane.dataset.chatPane = 'focused'
+  pane.dataset.paneSlot = slot
+  const input = pane.appendChild(document.createElement('textarea'))
+  input.dataset.composerInput = ''
+  document.body.replaceChildren(pane)
+  return input
+}
 
 afterEach(() => {
-  botMessagingView.endVisit()
-  setBotMessagingDraft('home-momo', '')
+  document.body.replaceChildren()
+  _resetViewedThreadForTests()
   __resetPaneDraftsForTests()
+  vi.useRealTimers()
 })
 
-describe('stageDashboardDraft', () => {
-  // momo's page is the one on screen.
-  beforeEach(() => { renderHook(() => useOwnChatEndsOnBotSwitch('momo')) })
+it('reveals the Bot composer that received the Dashboard draft', () => {
+  vi.useFakeTimers()
+  const input = showChat('member-momo')
+  stageDashboardDraft('member-momo', 'Refresh the board', false)
+  vi.advanceTimersToNextFrame()
+  expect(readPaneDraft('member-momo').text).toBe('Refresh the board')
+  expect(input).toHaveFocus()
+})
 
-  it('a Dashboard prompt (and Refresh, which sends the same way) drafts in the Bot\'s own chat and shows it', () => {
-    setBotMessagingDraft('home-momo', 'channel draft')
-    stageDashboardDraft('member-momo', 'momo', 'Refresh the board', false)
-    expect(readPaneDraft('member-momo').text).toBe('Refresh the board')
-    expect(ownChat()).toBe('momo')
-    // Private: the channel's own draft is untouched and holds nothing of it.
-    expect(getBotMessagingDraft('home-momo')).toBe('channel draft')
-  })
-
-  it('a card reply adds after what is there, and shows the chat', () => {
-    stageDashboardDraft('member-momo', 'momo', 'First', true)
-    stageDashboardDraft('member-momo', 'momo', 'Second', true)
-    expect(readPaneDraft('member-momo').text).toContain('First')
-    expect(readPaneDraft('member-momo').text).toContain('Second')
-    expect(ownChat()).toBe('momo')
-  })
-
-  it('a late refusal for a Bot the reader has left restores its draft and moves no view', () => {
-    renderHook(() => useOwnChatEndsOnBotSwitch('other'))
-    act(() => { botMessagingView.showOwnChat('other') })
-    stageDashboardDraft('member-momo', 'momo', 'Refresh the board', false)
-    expect(readPaneDraft('member-momo').text).toBe('Refresh the board')
-    // The Bot on screen keeps its own view.
-    expect(ownChat()).toBe('other')
-  })
+it.each([false, true])('restores a late refusal to the original chat without focusing another (keep=%s)', keep => {
+  vi.useFakeTimers()
+  const other = showChat('member-other')
+  stageDashboardDraft('member-momo', 'Refresh the board', keep)
+  vi.advanceTimersToNextFrame()
+  expect(readPaneDraft('member-momo').text).toBe('Refresh the board')
+  expect(readPaneDraft('member-other').text).toBe('')
+  expect(other).not.toHaveFocus()
 })

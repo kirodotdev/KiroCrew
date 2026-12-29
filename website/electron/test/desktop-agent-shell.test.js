@@ -120,6 +120,11 @@ test("the desktop agent's tray items: none while off, Ask with its chord, Stop d
   assert.deepEqual(running.map((item) => item.label), ["Ask Kiro Crew", "Stop"]);
   assert.equal(running[0].accelerator, "Cmd+Shift+Space");
   assert.equal(running[0].registerAccelerator, false);
+  // On screen with nothing live the item hides, with no chord: the shortcut listens.
+  const onHide = () => {};
+  const shown = desktopAgentTrayItems({ shown: true, accelerator: "Cmd+Shift+Space", live: false, onScreen: true, onAsk, onHide, onStop });
+  assert.deepEqual(shown.map((item) => [item.label, "accelerator" in item]), [["Hide Ask Kiro Crew", false]]);
+  assert.deepEqual(desktopAgentTrayItems({ shown: false, accelerator: "", live: false, onScreen: true, onAsk, onHide, onStop }), []);
 });
 
 // --- the menu bar face and the tray's Ask ------------------------------------
@@ -276,8 +281,8 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 // --- the preload bridge -------------------------------------------------------
 
 const API_METHODS = [
-  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onStopOtherVoice", "claimMic",
+  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "onOpenField", "reportState", "hidePanel", "passClicks",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
 
@@ -288,6 +293,17 @@ test("the preload exposes desktopAgentAPI with exactly the contract's methods, o
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
   assert.equal(loadPreload({ platform: "win32" }).api, undefined);
+});
+
+test("the preload tells where the activating click went down and came up, and unsubscribes", () => {
+  const { api, emit, listening } = loadPreload();
+  const heard = [];
+  const off = api.onFirstClick((at) => heard.push(at));
+  emit("desktop-agent:first-click", { down: true, x: 52.5, y: 18, extra: "x" });
+  emit("desktop-agent:first-click", undefined);
+  assert.deepEqual(heard, [{ down: true, x: 52.5, y: 18 }, { down: false, x: NaN, y: NaN }]);
+  off();
+  assert.equal(listening("desktop-agent:first-click"), 0);
 });
 
 test("the preload declares the pinned origin this shell keeps, as a literal true", () => {
@@ -324,6 +340,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   await api.reportState({ live: true, listening: false, tray: "done" });
   await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
+  api.passClicks(true);
+  api.passClicks("yes");
   await api.getMicStatus("extra");
   await api.askMic("extra");
   assert.equal(await api.openAskApp("/Applications/Other.app"), "answer:desktop-agent:open-ask-app");
@@ -344,6 +362,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
     ["invoke", "desktop-agent:state", { live: true, listening: false }],
     ["send", "desktop-agent:hide"],
+    ["send", "desktop-agent:pass-clicks", true],
+    ["send", "desktop-agent:pass-clicks", false],
     ["invoke", "desktop-agent:mic-status"],
     ["invoke", "desktop-agent:ask-mic"],
     ["invoke", "desktop-agent:open-ask-app"],

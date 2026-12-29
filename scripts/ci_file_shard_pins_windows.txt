@@ -94,7 +94,6 @@
 5 test/test_autonudge_refactor_contract.py
 3 test/test_autonudge_short_reading_hold.py
 2 test/test_autonudge_unchanged_reading.py
-1 test/test_aws_control_backup_composition_contract_patch_guards.py
 6 test/test_backend_bindings.py
 4 test/test_backends_vocabulary_family.py
 6 test/test_background_task_routes.py

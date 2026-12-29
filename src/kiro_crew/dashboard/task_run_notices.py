@@ -12,6 +12,8 @@ is appended and the bell keeps the notice.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from kiro_crew.dashboard.system_notices import TASKRUNNER_NOTICE_KIND
@@ -24,6 +26,67 @@ _ORIGIN_TITLE_ENDINGS = (
     "not auto-resumed",
     "resumed after a gateway restart",
 )
+
+#: How the titles (lower case) of the notices about a run that stays paused until the
+#: person acts end: a step that asked them something, a step they were asked to approve
+#: and that was refused, and a run a gateway restart left paused. A step waiting for its
+#: approval is not one: that approval is listed on its own.
+_PAUSED_TITLE_ENDINGS = (
+    "needs input",
+    "denied",
+    "not auto-resumed",
+)
+
+
+#: The step a paused run's notice is about, as the executor writes the heading.
+_PAUSED_STEP = re.compile(r"\bTask (\d{1,6}) (?:needs input|denied)$")
+
+
+def pause_fields(title: str, runner: Any, task_id: str) -> dict[str, Any]:
+    """The note fields of a notice titled *title* that says run *task_id* is paused until
+    the person acts: ``run_paused``, and ``task_index`` when it names the step to edit.
+    Empty for every other notice, and for a step that asks after its run ended (another
+    step running beside it failed the run): nothing waits for that answer.
+
+    Matched on how the title ends, for the reason :func:`reaches_origin` gives, and only
+    here: the stored title is cut to a length, so a reader of the note reads the field.
+    """
+    if not title.rstrip().lower().endswith(_PAUSED_TITLE_ENDINGS):
+        return {}
+    run = runner._runs.get(task_id) if runner is not None else None
+    if run is None or run.status not in ("paused", "pausing"):
+        return {}
+    match = _PAUSED_STEP.search(title.rstrip())
+    return {"run_paused": True, **({"task_index": int(match[1])} if match else {})}
+
+
+def tell_bell(state: Any, runner: Any, title: str, body: str, task_id: str) -> None:
+    """Send a run notice to the bell, which opens a step that waits on the person at its
+    editor."""
+    pause = pause_fields(title, runner, task_id)
+    meta = {"task_id": task_id, **pause} if task_id else None
+    state.notify("taskrunner", title, body, meta=meta, waits_on_person=bool(pause))
+
+
+def runs_the_bell_leads_to(state: Any, listed: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The runs of *listed* that a stored note says were paused until the person acts, while
+    Smart notification is on. The Task Runner page lists them whatever started them: a
+    scheduled job's run is left out there, and the note's button opens it to be answered.
+    One listed so stays listed when its note is cleared, until the gateway restarts: the
+    answer may be half typed in it, or saved and the run still to be resumed. A run the
+    runner has dropped is forgotten, so no more ids are kept than it has runs."""
+    from kiro_crew.notifications import inbox
+
+    if not inbox.enabled():
+        return set()
+    led: set[str] = state._notification_coordinator.led_runs
+    led.update(
+        str(note.get("task_id") or "")
+        for note in list(state._notification_log)
+        if note.get("kind") == "taskrunner" and note.get("run_paused") is True
+    )
+    led.intersection_update([str(run.get("task_id") or "") for run in listed])
+    return led
 
 
 def reaches_origin(title: str) -> bool:

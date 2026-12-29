@@ -7,10 +7,6 @@
  * `MembersPageProfileCard` renders the card as a docked column or a floating
  * card over the thread.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -504,7 +500,7 @@ function CrewPatrolRow({ loop, slotKey, nowTs, onBusyChange }: {
   const boardInterval = usePollRule(`crew-board:${slotKey}`, CREW_BOARD_POLL_MS, true, crewBoardQueryKey(slotKey))
   const boardQuery = useQuery({
     queryKey: crewBoardQueryKey(slotKey),
-    queryFn: () => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey)),
+    queryFn: ({ signal }) => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey, signal)),
     enabled: !!slotKey,
     // Items close while the tab is open; the count follows at the board's cadence.
     refetchInterval: boardInterval,

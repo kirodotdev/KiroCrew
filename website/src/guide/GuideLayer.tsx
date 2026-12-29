@@ -31,6 +31,7 @@ import { openModalDialog } from './openModalDialog'
 import { Btn, IconButton } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
+import { useNoticeHidden } from '../hooks/useOutageStand'
 import { memberSlugOfSlot } from '../hooks/unreadOnAttention'
 import { membersRosterQuery } from '../api/membersQuery'
 import { queryReadFailed } from '../utils/queryReadFailed'
@@ -1249,6 +1250,7 @@ export default function GuideLayer() {
   const { pathname, search } = useLocation()
   useEffect(() => { if (seenTarget) notePageSeen?.() }, [seenTarget, stepId, pathname, notePageSeen])
   const [hiddenPendingError, setHiddenPendingError] = useState<string | null>(null)
+  const pendingHidden = useNoticeHidden(ctx?.pendingError, true)
   // The guide this tab drove has ended. Its result line is in the chat it was
   // offered in, so the chip speaks only while the user is somewhere else, and
   // offers the way back there.
@@ -1380,12 +1382,12 @@ export default function GuideLayer() {
   )
 
   let body: React.ReactNode = null
-  if (!view && ctx.pendingError && ctx.pendingError !== hiddenPendingError) {
+  if (!view && ctx.pendingError && ctx.pendingError !== hiddenPendingError && !pendingHidden) {
     body = (
       <>
         <PillHead title={t('components.guideLayer.title_generic')} onClose={() => setHiddenPendingError(ctx.pendingError)} closeLabel={closeLabel} />
         {/* No hand-off: the pill floats over whatever page is open, whose unsaved draft the hand-off navigation would discard. */}
-        <ErrorNotice variant="inline" className="text-[12px]" message={ctx.pendingError} testId="guide-pending-error" />
+        <ErrorNotice variant="inline" className="text-[12px]" message={ctx.pendingError} read testId="guide-pending-error" />
       </>
     )
   } else if (view) {

@@ -148,7 +148,7 @@ export const LOCATIONS = {
     label: { from: 'attr', attr: 'label' },
     terms: {
       en: [
-        'pair my phone', 'mobile app', 'use on my phone', 'phone access', 'qr code',
+        'pair my phone', 'mobile app', 'use on my phone', 'qr code',
         'connect a device', 'connect another device', 'scan a qr code to connect', 'qr code to connect',
         'pair a device', 'open the dashboard on my phone', 'connect my tablet',
         'connect a new device', 'connect a new device with a qr code', 'connect a device to the gateway',
@@ -231,7 +231,8 @@ export const LOCATIONS = {
     },
     placements: [{ surface: 'shell', entry: 'header' }],
   },
-  // The bell popover's footer link to the Notifications page. (The popover's
+  // The bell popover's link to the Notifications page: the feed's footer, or the
+  // inbox list's header while Smart notification is on. (The popover's
   // crash fallback has a second link, "Open the full inbox", which is a
   // different site and not registered.)
   'shell.notifications.open-inbox': {

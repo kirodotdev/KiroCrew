@@ -114,6 +114,13 @@ def revoke(login: str) -> None:
         _REVOKED.add(key)
 
 
+def revoked(login: str) -> bool:
+    """Whether a revoke in Crew withdrew *login* and no invite accept granted it since."""
+    key = _norm(login)
+    with _LOCK:
+        return bool(key) and key in _REVOKED
+
+
 def granted(login: str) -> bool:
     """Whether the live overlay granted *login* (an invite accept), and nothing revoked it."""
     key = _norm(login)

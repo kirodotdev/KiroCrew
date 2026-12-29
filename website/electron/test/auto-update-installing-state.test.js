@@ -14,6 +14,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 
 const { initAutoUpdate } = require("../auto-update");
+const { noteInstall, forgetSettled, failedTarget, waitsForQuit } = require("../runtime/update/install-retry");
 
 function installHarness(opts = {}) {
   // One interleaved timeline of renderer emits and gateway calls, in the
@@ -215,7 +216,7 @@ test("macOS records the install before Squirrel gets it, and opens the install w
   const { h, records, windowsShown } = stagedQuitHarness();
   h.quit();
   await untilQuitAndInstall(h);
-  assert.deepStrictEqual(records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip" }]);
+  assert.deepStrictEqual(records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip", asked: true }]);
   assert.ok(h.timeline.indexOf("record") < h.timeline.indexOf("quitAndInstall"), "the record must exist before the app can quit");
   assert.deepStrictEqual(windowsShown, ["1.1.0"]);
 });
@@ -259,7 +260,7 @@ test("the overnight restart (unattended) installs with no install window; Restar
   click.h.updater.relaunch();
   await untilQuitAndInstall(click.h);
   assert.deepStrictEqual(click.windowsShown, ["1.1.0"]);
-  assert.deepStrictEqual(click.records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip" }], "a person's Restart now is recorded for the start-time retry");
+  assert.deepStrictEqual(click.records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip", asked: true }], "a person's Restart now is recorded for the start-time retry");
 });
 
 test("an overnight restart that installs nothing still drops an older start-time record", async (t) => {
@@ -301,13 +302,72 @@ test("a quit-time install whose stage never hands off ends as a failed install a
   assert.strictEqual(h.timeline.filter((e) => e === "quitAndInstall").length, 1, "the failed install is not dispatched again");
 });
 
-test("off macOS a plain quit's install neither records nor says the app reopens", async () => {
+test("on Windows a plain quit's install is recorded, opens no window of ours and says the app stays closed", async () => {
   const { h, records, windowsShown } = stagedQuitHarness({ osPlatform: "win32" });
   h.quit();
   await untilQuitAndInstall(h);
-  assert.deepStrictEqual(records, []);
+  // About reads the record on the next start (install-retry.js failedTarget).
+  assert.deepStrictEqual(records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip", asked: true }]);
   assert.deepStrictEqual(windowsShown, []);
   const installing = h.payloads.filter((p) => p.state === "installing");
   assert.ok(installing.length > 0);
   for (const p of installing) assert.strictEqual(p.reopens, false, "a Windows install on a plain quit does not relaunch");
+});
+
+test("on Windows an update the person chose goes in at their next quit after they opened the app too early", async () => {
+  // docs/decisions/2026-12-23-a-windows-update-is-prepared-beside-the-running-app-and-switched-at-the-quit.md:
+  // the installer leaves alone an app that is opened while it unpacks. The overnight update
+  // is off, so nothing but the person's earlier choice stages the update again.
+  const data = {};
+  const store = { get: (key, fallback) => data[key] ?? fallback, set: (key, value) => { data[key] = value; } };
+  const session = (overnightOn = false) => installHarness({
+    osPlatform: "win32",
+    onInstallStarting: (install) => noteInstall(store, install),
+    getAutoDownloadPreference: (version) => overnightOn || waitsForQuit(store, "1.0.0", version),
+  });
+  const quits = async (h) => { h.quit(); await untilQuitAndInstall(h); return h.timeline.includes("quitAndInstall"); };
+  const openedTooEarly = () => forgetSettled(store, "1.0.0", { osPlatform: "win32", argv: ["KiroCrew.exe"] });
+
+  const first = session();
+  first.fire("update-available", { version: "1.1.0" });
+  assert.ok(!first.payloads.some((p) => p.state === "downloading"), "it waits for the person's yes");
+  await first.updater.download();
+  first.fire("update-downloaded", { version: "1.1.0" });
+  assert.ok(await quits(first));
+
+  // Twice, because the second quit's installer can meet the same.
+  for (const again of ["again", "once more"]) {
+    openedTooEarly();
+    assert.equal(failedTarget(store, "1.0.0", "win32"), "", "nothing failed");
+    const h = session();
+    h.fire("update-available", { version: "1.1.0" });
+    assert.ok(h.payloads.some((p) => p.state === "downloading"), `it is staged ${again} without a click`);
+    h.fire("update-downloaded", { version: "1.1.0" });
+    assert.ok(await quits(h), again);
+  }
+
+  // A newer version is another question.
+  openedTooEarly();
+  const newer = session();
+  newer.fire("update-available", { version: "1.2.0" });
+  assert.ok(!newer.payloads.some((p) => p.state === "downloading"));
+});
+
+test("on Windows an update that only the overnight switch fetched does not outlive that switch", async () => {
+  const data = {};
+  const store = { get: (key, fallback) => data[key] ?? fallback, set: (key, value) => { data[key] = value; } };
+  const h = installHarness({ osPlatform: "win32", onInstallStarting: (install) => noteInstall(store, install), getAutoDownloadPreference: () => true });
+  h.fire("update-available", { version: "1.1.0" });
+  h.fire("update-downloaded", { version: "1.1.0" });
+  h.quit();
+  await untilQuitAndInstall(h);
+  forgetSettled(store, "1.0.0", { osPlatform: "win32", argv: ["KiroCrew.exe"] });
+  assert.equal(waitsForQuit(store, "1.0.0", "1.1.0"), false);
+});
+
+test("on Linux a quit-time install records nothing", async () => {
+  const { h, records } = stagedQuitHarness({ osPlatform: "linux" });
+  h.quit();
+  await untilQuitAndInstall(h);
+  assert.deepStrictEqual(records, []);
 });

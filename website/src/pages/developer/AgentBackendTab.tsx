@@ -5,6 +5,7 @@ import { Trans } from 'react-i18next'
 import { Check, CircleHelp, TriangleAlert, X } from 'lucide-react'
 
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, agentChoiceSaved, configuredAcpBackend, DEFAULT_ACP_BACKEND, mcpWholeServerDeny, setupMarkerErrorBody, setupMarkerErrorMessage } from '../../api/acpBackend'
+import { apiErrorCode } from '../../api/apiError'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -27,11 +28,12 @@ import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
-import { harnessList, stable } from '../../components/agentHarness/harnessList'
+import { agentInstalledLine, harnessList, stable } from '../../components/agentHarness/harnessList'
 import { HarnessPickerList } from '../../components/agentHarness/HarnessPickerList'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { KIRO_PREREQUISITE_KEY } from '../../hooks/useKiroPrerequisite'
 import type { CrewmateHarnessReadout } from '../../api/client'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 /** The config field the switch owns. Also the schema path the options are gated on. */
 const CONFIG_KEY = 'agent.acp_backend'
@@ -344,7 +346,7 @@ export function AgentBackendTab() {
    * render a match rather than a race, and it also keeps the message: re-highlight A
    * and the error it earned is still there.
    */
-  const [stripError, setStripError] = useState<{ backend: string; message: string } | null>(null)
+  const [stripError, setStripError] = useState<{ backend: string; message: string; report?: ErrorReport } | null>(null)
   const schema = useConfigSchema()
   // Platform facts for the Kiro CLI install commands; the same entry the setup gate reads.
   const prereqQ = useQuery({ queryKey: KIRO_PREREQUISITE_KEY, queryFn: () => api.kiroPrerequisite(), staleTime: 60_000 })
@@ -517,7 +519,12 @@ export function AgentBackendTab() {
       }
       setStripError({
         backend,
-        message: i18nT('pages.developer.agentBackendTab.install_check_failed'),
+        // The in-app restart keeps the old PATH, so this message must not name it.
+        message: apiErrorCode(error) === 'saved_path_read_failed'
+          ? i18nT('pages.developer.agentBackendTab.saved_path_unread')
+          : i18nT('pages.developer.agentBackendTab.install_check_failed'),
+        // Translated text matches no journal entry, so the hand-off needs the report itself.
+        report: reportForError(error),
       })
     },
   })
@@ -1077,7 +1084,7 @@ export function AgentBackendTab() {
         // One line, with Recommended or Experimental as a tag on the sentence it
         // qualifies: as a paragraph of its own it read as an orphaned second status.
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-relaxed text-text">
-          <span>{i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}</span>
+          <span>{agentInstalledLine(name, row)}</span>
           {value === DEFAULT_ACP_BACKEND ? (
             <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.recommended')}</Badge>
           ) : (
@@ -1517,6 +1524,7 @@ export function AgentBackendTab() {
                     {stripError?.backend === value && (
                       <ErrorNotice
                         message={stripError.message}
+                        report={stripError.report}
                         variant="inline"
                         askAgent
                         onDismiss={() => setStripError(null)}

@@ -3,17 +3,18 @@
  *  Continue / Resume predicates that mirror the backend's `_is_interrupted` /
  *  `is_turn_interrupted`. */
 import type { RootState } from '../index'
-import type { ChatMessage, ToolActivity } from '../../types'
+import type { ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
 import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
 import { rowSendIds } from '../../utils/rowSendIds'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
-import { isPendingCoordinatorApproval } from './coordinatorApprovals'
+import { cardOutlivesTurn } from './coordinatorApprovals'
 import { unconfirmedSendOf } from './transcript'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
@@ -88,8 +89,8 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 /** Per-slot pending tool-approval (unresolved permission after the slot's last
  *  user message) — slot-aware version of ChatInput's old selectPendingApproval,
  *  so each grid pane's approval bar reflects ITS slot, not the global active one.
- *  A coordinator-registry card counts wherever it sits: it waits on the
- *  registry, not on the chat's turn, so a later send does not end it. */
+ *  A card that outlives its turn (`cardOutlivesTurn`) counts wherever it sits,
+ *  also when it is older than the loaded page: the chat's row then names it. */
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null => {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
@@ -101,9 +102,25 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
     const m = msgs[i]
     if (i > lastUserIdx
       ? m.role === 'permission' && !m.meta?.resolved && m.meta?.approval_id
-      : isPendingCoordinatorApproval(m)) return m
+      : cardOutlivesTurn(m)) return m
   }
-  return null
+  return slot ? cardAbovePage(slotRowByKey(state.dashboard?.slots ?? NO_ROWS, slot)?.pending_approval_info, msgs) : null
+}
+
+const NO_ROWS: ChatSlot[] = []
+const cardsAbovePage = new WeakMap<PendingApproval, ChatMessage>()
+/** The open card the chat's row names, when no loaded row is that card. One object
+ *  per row snapshot, so a selector that returns it stays stable. */
+function cardAbovePage(info: PendingApproval | null | undefined, msgs: readonly ChatMessage[]): ChatMessage | null {
+  if (!info || info.outlives_turn !== '1' || !info.request_mid) return null
+  if (msgs.some(m => m.meta?.mid === info.request_mid)) return null
+  let card = cardsAbovePage.get(info)
+  if (!card) {
+    const { tool, request_id, request_mid } = info
+    card = { role: 'permission', content: tool, cls: '', meta: { ...info.card, approval_id: request_id, mid: request_mid } }
+    cardsAbovePage.set(info, card)
+  }
+  return card
 }
 
 /** Whether `slot`'s own turn is running, sub-agents aside. A composer send
@@ -166,6 +183,8 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   subagent_health: true,
   terminal_run: true,
+  approval_answered: true,
+  webhook: true,
 }
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
@@ -262,7 +281,7 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       // here, matching the backend's case 1b refusal in continue_slot_turn.
       // selectTurnInterrupted guards the non-interrupted case: a restored entry
       // on a settled (user→assistant) slot must not expose Resume either.
-      if ((m.meta?.restored === true || putBackHead) && selectTurnInterrupted(state, key)) continue
+      if ((m.meta?.restored === true || putBackHead) && turnAwaitsResume(state, key)) continue
       return false
     }
     // A heartbeat prompt delivered to an unused chat is the only request there,
@@ -362,7 +381,10 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   // `slot` is the session to ask about, the active one when omitted (see
   // `selectContinuable`); `selectSlotMessages` reads the active mirror for it.
   const key = slot ?? state.chat.activeSlot
-  const msgs = key ? selectSlotMessages(state, key) : state.chat.messages
+  return lastTurnInterrupted(key ? selectSlotMessages(state, key) : state.chat.messages)
+}
+
+const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
   let sawTrailingError = false
   let sawCompactionResult = false
   let sawLaterTool = false
@@ -425,6 +447,7 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
         if (meta?.kind === 'compaction' && !meta?.notice) sawCompactionResult = true
         continue
       }
+      if (isGatewaySubagentCard(m)) continue
       if (m.role !== 'user') return sawTrailingError
       // A user row still carrying `meta.optimistic` is the composer's own
       // bubble, minted at send time and cleared only by the send's receipt
@@ -458,11 +481,57 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
   return sawTrailingError
 }
 
+/** `meta.kind` of the row a restart or a close leaves under the turn it cut. */
+const CUT_KINDS: ReadonlySet<unknown> = new Set(['gateway_restart_interruption', 'chat_close_interruption'])
+/** Inject kinds a schedule or a program outside the chat sends. */
+const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'webhook', 'resource'])
+
+/** Inject kinds that go on with the turn above them. */
+const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
+
+/** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
+ *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+const isWakeRow = (m: ChatMessage): boolean => {
+  const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
+  if (!m.content) return false
+  if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
+  const ids = [meta?.inboxDeliveryId].flat()
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+}
+
+/** Whether only wake-ups followed a turn that a restart cut: that turn still waits for
+ *  Resume, although the newest turn is finished. Mirrors `cut_turn_end` in
+ *  `src/kiro_crew/dashboard/cut_turn.py`, which says what is passed and what ends the walk. */
+export const cutTurnBelowWakes = (msgs: readonly ChatMessage[]): boolean => {
+  let woken = false, cut = false, settled = false, upto = msgs.length
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
+    const meta = m.meta as Record<string, unknown> | undefined
+    if (m.role === 'error') cut ||= woken && !settled && CUT_KINDS.has(meta?.kind)
+    else if (isWakeRow(m)) { woken = true; cut = settled = false; upto = i }
+    else if (m.role === 'user' || m.role === 'nudge' || m.role === 'subagent' || isStopEvent(m)) return cut
+    else if (m.role === 'inject' && RESUME_INJECT_KINDS.has(meta?.injectKind)) {
+      if (cut || lastTurnInterrupted(msgs.slice(i, upto))) continue
+      // Without a mark it went on with the turn right above it, which can be a wake-up.
+      if (meta?.cutTurn) return false
+      settled = true
+    }
+    else if (m.role === 'inject' && TURN_INJECT_KINDS.has(meta?.injectKind)) return cut
+  }
+  return cut
+}
+
+const turnAwaitsResume = (state: RootState, slot?: string | null): boolean => {
+  if (selectTurnInterrupted(state, slot)) return true
+  const key = slot ?? state.chat.activeSlot
+  return cutTurnBelowWakes(key ? selectSlotMessages(state, key) : state.chat.messages)
+}
+
 /**
  * Whether the composer may offer Resume for `slot`: the transcript shows an
- * interruption (`selectTurnInterrupted`) AND the gateway does not say
- * otherwise. The `slots` row carries the gateway's own reading, `interrupted`,
- * worked out by `is_turn_interrupted` over the server transcript. An idle row
+ * interruption (`selectTurnInterrupted`, or `cutTurnBelowWakes`) AND the gateway
+ * does not say otherwise. The `slots` row carries the gateway's own reading, `interrupted`,
+ * worked out by the same two readings over the server transcript. An idle row
  * that says `interrupted: false` means the turn handed the floor back, so a tab
  * whose transcript still ends on the user's row has missed the rows that
  * answered it. Offering Resume there would rerun a turn that finished. A row
@@ -470,7 +539,7 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
  * the list leaves the transcript's reading as it was.
  */
 export const selectResumeInterrupted = (state: RootState, slot?: string | null): boolean => {
-  if (!selectTurnInterrupted(state, slot)) return false
+  if (!turnAwaitsResume(state, slot)) return false
   const row = slotRowByKey(state.dashboard.slots, slot ?? state.chat.activeSlot)
   return !(row && row.running === false && row.interrupted === false)
 }
@@ -517,6 +586,7 @@ export const selectTrailingSendUnconfirmed = (state: RootState): boolean => {
     if (CONTINUE_SCAN_SKIP.has(m.role)) continue
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       if (m.role === 'assistant' && isSystemNoticeKind((m.meta as { kind?: string } | undefined)?.kind)) continue
+      if (isGatewaySubagentCard(m)) continue
       return m.role === 'user' && !!m.meta?.deliveryUnconfirmed
     }
   }

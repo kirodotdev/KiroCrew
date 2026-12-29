@@ -124,6 +124,17 @@ def _prefers_structured_arming() -> bool:
         return False
 
 
+def smart_notification_on() -> bool:
+    """Whether Smart notification is on, read per descriptor build like the setting above
+    and off on any error. Read here and not through ``notifications.inbox``: every chat's
+    server would then keep the notification modules loaded for one setting."""
+    try:
+        return KiroCrewConfig.load().dashboard.smart_notification is True
+    except Exception:
+        logger.debug("dashboard.smart_notification unreadable; using off", exc_info=True)
+        return False
+
+
 def _ending_clause() -> str:
     """The one thing that ENDS a watch, capitalised to open a sentence."""
     return ending_phrase()
@@ -145,6 +156,55 @@ def _also_wake_on_property(lead: str) -> dict[str, Any]:
     }
 
 
+#: The ``ask_question`` text and fields that ask for a card the person can decide
+#: from alone, away from the chat. Advertised only while Smart notification is on
+#: (``schemas``); the handler accepts the fields either way (``validate_ask_brief``).
+_ASK_BRIEF_SENTENCE = (
+    "The person may read the card later in the notification center, "
+    "away from this chat and with no context, and must be able to "
+    "decide from the card alone: say what led here (background), why "
+    "only they can decide (why_you), what each option leads to later "
+    "(each option's consequence), and which option you recommend and "
+    "why (recommended, recommended_reason). Leave out any you cannot "
+    "say truthfully. "
+)
+_ASK_BRIEF_PROPERTIES: dict[str, Any] = {
+    "background": {
+        "type": "string",
+        "description": (
+            "Optional: what you were doing and what led to the "
+            "question, for a reader with no context (max 1500 chars)"
+        ),
+    },
+    "why_you": {
+        "type": "string",
+        "description": "Optional: why only the person can decide this (max 500 chars)",
+    },
+}
+_ASK_BRIEF_QUESTION_PROPERTIES: dict[str, Any] = {
+    "recommended": {
+        "type": "string",
+        "description": (
+            "Optional: the exact label of the option you "
+            "recommend; one that names no option is dropped"
+        ),
+    },
+    "recommended_reason": {
+        "type": "string",
+        "description": "Optional: why you recommend it (max 500 chars)",
+    },
+}
+_ASK_BRIEF_OPTION_PROPERTIES: dict[str, Any] = {
+    "consequence": {
+        "type": "string",
+        "description": (
+            "Optional: what choosing it leads to, including what it "
+            "commits the person to later (max 500)"
+        ),
+    },
+}
+
+
 def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     """Descriptors for the control tools.
 
@@ -159,6 +219,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
     stdio server serving a model) always wants the live values.
     """
     prefer_structured = False if names_only else _prefers_structured_arming()
+    # The question card's brief is asked for only while Smart notification is on
+    # (``notifications.inbox``), so with it off the tool reads as it always did.
+    smart_brief = False if names_only else smart_notification_on()
     # A failed descriptive read must not withdraw every control tool, and the
     # actual invocation still validates the current policy at the mutation
     # boundary -- so a default here is safe. The names-only path skips the read
@@ -199,15 +262,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         },
         {
             "name": "wait",
+            # No ``cmd &`` example: a session whose long commands move to background
+            # jobs must not hold its turn on its own command. A session without jobs
+            # is shown the ``until_pid`` recipe by ``config/prompt.md``.
             "description": (
-                "Pause 60-1800s keeping full session context, e.g. for CI, a code review "
-                "or a deployment; check the results yourself afterwards. It can end early "
-                "(the user's End-wait button, a mid-turn steer or a message queued for "
-                "this session): read the returned end reason instead of assuming the full "
-                "duration elapsed, and do not re-issue a wait that was ended deliberately. "
-                "until_pid ends it within 5s of that process exiting "
-                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
-                "read its log."
+                "Pause 60-1800s in this turn for an outside system (CI, a review, a deployment), "
+                "then check it yourself. Not for a check the user wants at a time or after a "
+                "delay ('in 3 minutes'): any message of theirs ends the wait; use `schedule` if "
+                "you have it. Not for a background job of your own or a sub-agent: its result "
+                "reaches you by itself. It can end early (End-wait button, steer, queued message, "
+                "a job ending): read the end reason; never re-issue a wait ended deliberately. "
+                "until_pid ends it when that process exits; read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -222,7 +287,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "until_pid": {
                         "type": "integer",
-                        "minimum": 2,
+                        "minimum": 0,
                         "description": "A pid from your own shell, not a connected computer",
                     },
                 },
@@ -307,7 +372,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "description": (
                 "Register a webhook listener so an external system can inject a message "
                 "into a dedicated agent session later. Returns the webhook URL and session "
-                "key. Use this when you need to hand off to an external process (e.g. "
+                "key. To wake THIS chat instead, use webhook_connection. Use this when you need to hand off to an external process (e.g. "
                 "submit a code review, then wait for the review bot to call back with results). "
                 "The external system POSTs to the returned URL with the results. "
                 "Call it before ending a session whose ongoing workflow another "
@@ -330,6 +395,52 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["hook_id", "context_summary"],
+            },
+        },
+        {
+            "name": "webhook_connection",
+            "description": (
+                "Let a script, a long job or another program on this computer wake THIS chat: "
+                "create returns a url and token, and text POSTed there arrives here as a "
+                "message. Prefer it to register_hook, which starts a separate session. A "
+                "session keeps at most 5 and sees only its own."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "list", "rotate", "remove"],
+                        "description": "rotate replaces the token; remove ends the connection.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "create: who will call, e.g. 'nightly build'.",
+                    },
+                    "instruction": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "create: what to do when a message arrives.",
+                    },
+                    "expires_in_hours": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 720,
+                        "description": "create: lifetime, 168 by default.",
+                    },
+                    "id": {
+                        "type": "string",
+                        "description": "rotate, remove: the connection's id.",
+                    },
+                    "overlap_seconds": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3600,
+                        "description": "rotate: how long the old token still works, 0 by default.",
+                    },
+                },
+                "required": ["action"],
             },
         },
         {
@@ -369,7 +480,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "decide everything you can read, run or infer yourself and say in "
                 "one line what you picked; never ask just because a choice exists "
                 "or to confirm a step you already recommend. "
-                "When you are ending "
+                + (_ASK_BRIEF_SENTENCE if smart_brief else "")
+                + "When you are ending "
                 "your turn anyway a final [OPTIONS: a | b | c] tag is cheaper and "
                 "renders on every channel — the card's advantage is several "
                 "questions at once, multi-select and the free-text field. "
@@ -379,6 +491,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    **(_ASK_BRIEF_PROPERTIES if smart_brief else {}),
                     "questions": {
                         "type": "array",
                         "description": ("1-4 questions to show in one card, each with 1-6 options"),
@@ -413,6 +526,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                                     "the label (max 500)"
                                                 ),
                                             },
+                                            **(_ASK_BRIEF_OPTION_PROPERTIES if smart_brief else {}),
                                         },
                                         "required": ["label"],
                                     },
@@ -423,6 +537,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                         "Allow selecting several options (default false)"
                                     ),
                                 },
+                                **(_ASK_BRIEF_QUESTION_PROPERTIES if smart_brief else {}),
                             },
                             "required": ["question", "options"],
                         },
@@ -530,6 +645,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "Other pull requests (github_pull_request only) this watch also "
                         "waits on. "
                     ),
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            '"events": no monitor loop; each change of a GitHub pull '
+                            "request wakes this chat once, with wake_instructions as the "
+                            "text, when MCP event subscriptions are on. objective is not "
+                            "used; budgets, wake_on_terminal and also_wake_on are refused."
+                        ),
+                    },
                 },
                 "required": ["kind", "target", "objective"],
             },

@@ -13,6 +13,7 @@ import type { AgentSwitchNotice } from '../../utils/agentSwitchFeedback'
 import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import type { ParkedThinking } from './thinking'
 import type { PasteBlock } from '../../utils/pasteTokens'
+import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** What the transcript's card of a run that drove a window needs once the run has left the
  *  sub-agents list (`drivenRuns`). */
@@ -455,8 +456,10 @@ export interface ChatState {
    *  `origin` is where the user stood at the last click that asked for this
    *  resume, re-taken when a repeat is dropped; the fulfilled reducer asks
    *  `forkMayOpen` against it. `opensTab` is that same click's tab ask, read
-   *  by the fulfilled reducer in place of the first request's arg. */
-  pendingResumes?: Record<string, { key: string; startedAt: number; opensTab?: boolean; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
+   *  by the fulfilled reducer in place of the first request's arg. `title` is
+   *  what the clicked row called the chat: the pane is headed with it while the
+   *  answer is out (`selectOpeningSession`). */
+  pendingResumes?: Record<string, { key: string; title: string; startedAt: number; opensTab?: boolean; origin: { activeSlot: string | null; moves: number; autoMoves: number; requestMoves: number; seq: number; burst: number } }>
   /** A history delete the gateway REFUSED (409 with a `code`), sibling of
    *  `unresumableResume` above and rendered at the same site. The row is still
    *  in `history` -- nothing was deleted -- so without this the click looked
@@ -780,7 +783,7 @@ export interface ChatState {
   /** Pending ask_question cards keyed by slot. Keyed (rather than a single
    *  card) so concurrent ask_question calls from two slots cannot evict each
    *  other — the losing agent would block until its timeout. */
-  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean; choicesOnly?: boolean }>; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: DraftAnswers }>
+  pendingQuestions: Record<string, { slot: string; ask_id?: string; questions: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string } & QuestionOptionBrief>; multiSelect?: boolean; choicesOnly?: boolean } & QuestionRecommendation>; brief?: QuestionCardBrief; serverCardId?: string; native?: boolean; draftActive?: boolean; draftAnswers?: DraftAnswers }>
   /** Per slot, by identity, the cards a newer card keeps off screen, with each one's
    *  draft (written by `setQuestionCard` and `noteDisplacedQuestion`). */
   displacedQuestions?: Record<string, Record<string, { draftAnswers?: DraftAnswers; ask?: true }>>

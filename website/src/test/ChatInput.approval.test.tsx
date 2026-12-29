@@ -402,10 +402,16 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
   })
 
-  it('opens with a status pill where the lock was', () => {
+  it('opens with a status pill where the lock was', async () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still. A motion element carries an inline style, but only from
+    // its first frame on.
+    const dot = pill.querySelector('.bg-current')!
+    await act(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame) })
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {
@@ -438,7 +444,7 @@ describe('ChatInput approval flow', () => {
 
   it('keeps the card open and says why when chats are still loading', async () => {
     vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
-      new ApiError(409, 'refused', JSON.stringify({ code: 'chats_loading' })),
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
     )
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -450,6 +456,20 @@ describe('ChatInput approval flow', () => {
     await waitFor(() => {
       expect(screen.getByText(i18nT('components.approvalModePicker.chats_loading'))).toBeInTheDocument()
     })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
+  it.each([
+    ['Allow once', () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))],
+    ['Reject', () => rejectVia('Reject once')],
+  ])('tells %s on a loading chat to try again, not to pick a mode', async (_name, press) => {
+    vi.mocked(api.decideApproval).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    press()
+    expect(await screen.findByText('Chats are still loading. Try again in a moment.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
   })
 

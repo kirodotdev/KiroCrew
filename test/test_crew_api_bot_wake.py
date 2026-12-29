@@ -95,6 +95,9 @@ class _Grants:
         row = self.rows.get(grant_id)
         return row is not None and row["status"] in (la.ACTIVE, la.PAUSED)
 
+    def revoke_asked(self, grant_id: str) -> bool:
+        return False
+
     def bots_in_range(self, grant_id: str, now_is: Any) -> list[str]:
         assert now_is == ROSTER
         return [BOT, OTHER_BOT] if grant_id in self.rows else []

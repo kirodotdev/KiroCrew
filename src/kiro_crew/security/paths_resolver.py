@@ -36,9 +36,11 @@ from typing import TYPE_CHECKING, TypeVar
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
     OP_LONG_NAME_SPELLINGS,
+    OP_NON_FOLDERS,
     OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
+    OP_SAME_FOLDER,
     SubprocessPoolTimeout,
     SubprocessPoolUnavailable,
     pack_strings,
@@ -598,6 +600,8 @@ class PathResolutionStalled(RuntimeError):
     ``cause`` names the branch that raised it (:class:`StallCause`) and ``stage`` what
     was being resolved (:class:`StallStage`). An anchor stall is raised again by the
     anchor set's own resolver, which keeps the inner ``cause`` and names its ``stage``.
+    ``sampled_in_filesystem`` is True only when this timeout read the child waiting in a
+    filesystem syscall; a ``FILESYSTEM_STALL`` charged with no such sample leaves it False.
     """
 
     def __init__(
@@ -607,6 +611,7 @@ class PathResolutionStalled(RuntimeError):
         *,
         cause: str = StallCause.UNCLASSIFIED,
         stage: str = StallStage.CANDIDATE,
+        sampled_in_filesystem: bool = False,
     ) -> None:
         super().__init__(
             f"symlink resolution of {path!r} is unavailable (stalled mount under {prefix!r})"
@@ -615,6 +620,7 @@ class PathResolutionStalled(RuntimeError):
         self.prefix = prefix
         self.cause = cause
         self.stage = stage
+        self.sampled_in_filesystem = sampled_in_filesystem
 
 
 # Tracebacks and logs name the class at the import path callers use.
@@ -688,6 +694,20 @@ def _stall_prefix(expanded: str) -> str:
     if len(parts) > keep and parts[keep - 1] == "home":
         keep += 1  # the container holds every user: key on the home beneath it
     return (drive + os.sep.join(parts[:keep])) or normalized
+
+
+def _sample_shows_filesystem_wait(sampled: bytes | None) -> bool:
+    """Whether *sampled* (the child's syscall at the deadline) is a mapped filesystem wait.
+
+    Unlike :func:`_child_blocked_in_filesystem`, no sample and an unmapped architecture
+    answer False: they are the absence of evidence, not evidence of a hung mount.
+    """
+    if sampled is None or sampled == b"running" or not _FS_BLOCKING_SYSCALLS:
+        return False
+    try:
+        return int(sampled) in _FS_BLOCKING_SYSCALLS
+    except ValueError:
+        return False
 
 
 def _child_blocked_in_filesystem(sampled: bytes | None) -> bool:
@@ -781,12 +801,15 @@ def _extend_cooldown(prefix: str) -> None:
     :func:`_run_resolution_bounded` declines to probe a stalled prefix while the pool
     is down to its last child -- so the stall count, the backoff it drives and the
     warning :func:`_mark_stalled` emits all stay as the last real observation left
-    them.  The window re-armed is the one that count already earned.
+    them.  The window re-armed is the one that count already earned. If an answer
+    cleared the history meanwhile, the refusal does not recreate it.
     """
     now = _path_resolve_clock()
     with _path_resolve_lock:
-        _, stalls = _path_resolve_degraded.get(prefix, (0.0, 1))
-        stalls = max(stalls, 1)
+        history = _path_resolve_degraded.get(prefix)
+        if history is None:
+            return
+        _, stalls = history
         cooldown = min(
             _PATH_RESOLVE_COOLDOWN_SECS * (2 ** (stalls - 1)),
             _PATH_RESOLVE_COOLDOWN_MAX_SECS,
@@ -794,7 +817,13 @@ def _extend_cooldown(prefix: str) -> None:
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
 
 
-def _mark_stalled(prefix: str, budget: float, *, cause: str = StallCause.FILESYSTEM_STALL) -> None:
+def _mark_stalled(
+    prefix: str,
+    budget: float,
+    *,
+    cause: str = StallCause.FILESYSTEM_STALL,
+    also: str | None = None,
+) -> None:
     """Record a charged miss under *prefix*: back off exponentially on repeats.
 
     Two misses are recorded, and *cause* names which one this is.  One is a
@@ -811,30 +840,37 @@ def _mark_stalled(prefix: str, budget: float, *, cause: str = StallCause.FILESYS
     paths for the accrued window after the mounts recover.  The log line
     deliberately omits the path: the token is agent-supplied and is what the
     gates exist to keep out of clear-text logs.
+
+    *also* is a second prefix the same miss charges, recorded in the same update so the
+    map's size cap cannot drop the first charge while it makes room for the second.
     """
     now = _path_resolve_clock()
+    charges: list[tuple[float, int]] = []
     with _path_resolve_lock:
         if len(_path_resolve_degraded) > 64:
             _path_resolve_degraded.clear()
-        _, stalls = _path_resolve_degraded.get(prefix, (0.0, 0))
-        stalls += 1
-        cooldown = min(
-            _PATH_RESOLVE_COOLDOWN_SECS * (2 ** (stalls - 1)),
-            _PATH_RESOLVE_COOLDOWN_MAX_SECS,
+        for key in dict.fromkeys(p for p in (prefix, also) if p):
+            _, stalls = _path_resolve_degraded.get(key, (0.0, 0))
+            stalls += 1
+            cooldown = min(
+                _PATH_RESOLVE_COOLDOWN_SECS * (2 ** (stalls - 1)),
+                _PATH_RESOLVE_COOLDOWN_MAX_SECS,
+            )
+            _path_resolve_degraded[key] = (now + cooldown, stalls)
+            charges.append((cooldown, stalls))
+    for cooldown, stalls in charges:
+        logger.warning(
+            "sensitive-path symlink resolution did not complete in %.1fs (%s); refusing "
+            "paths under the stalled prefix for the next %.0fs (stall #%d)",
+            budget,
+            (
+                "under load, uncharged probes used up"
+                if cause == StallCause.LOAD_BUDGET_SPENT
+                else "stalled mount?"
+            ),
+            cooldown,
+            stalls,
         )
-        _path_resolve_degraded[prefix] = (now + cooldown, stalls)
-    logger.warning(
-        "sensitive-path symlink resolution did not complete in %.1fs (%s); refusing "
-        "paths under the stalled prefix for the next %.0fs (stall #%d)",
-        budget,
-        (
-            "under load, uncharged probes used up"
-            if cause == StallCause.LOAD_BUDGET_SPENT
-            else "stalled mount?"
-        ),
-        cooldown,
-        stalls,
-    )
 
 
 _UNC_PREFIX_RE = re.compile(r"^[\\/]{2,}[^\\/]")
@@ -1264,6 +1300,7 @@ def _run_resolution_bounded(
     *,
     budget: float | None = None,
     candidate: bool = False,
+    also: str | None = None,
 ) -> _ResolvedT | None:
     """Run *worker(expanded)*, its ``realpath`` work in the resolver child, within the budget.
 
@@ -1323,11 +1360,17 @@ def _run_resolution_bounded(
     one request carrying a few hundred paths and passes
     ``_PATH_RESOLVE_REBUILD_TIMEOUT_SECS``, while a candidate resolution keeps the
     default.
+
+    *also* is a second path the same request looks up (a folder comparison's other
+    spelling). A child killed at the deadline cannot say which of the two it was on, so
+    *also*'s prefix is admitted like *expanded*'s, charged with it when the child was
+    blocked in the filesystem, and cleared with it when the request answers.
     """
     if budget is None:
         budget = _PATH_RESOLVE_TIMEOUT_SECS
     now = _path_resolve_clock()
     prefix = _stall_prefix(expanded)
+    also_prefix = prefix if also is None else _stall_prefix(also)
     on_loop = _running_event_loop()
     judgment_left = getattr(_judgment_budget, "left", None) if not on_loop else None
     if judgment_left is not None and judgment_left <= 0:
@@ -1337,10 +1380,15 @@ def _run_resolution_bounded(
         )
         raise PathResolutionStalled(expanded, prefix, cause=StallCause.JUDGMENT_BUDGET_SPENT)
     with _path_resolve_lock:
-        history = _path_resolve_degraded.get(prefix)
-    if history is not None and now < history[0]:
-        raise PathResolutionStalled(expanded, prefix, cause=StallCause.COOLDOWN_OPEN)
-    if history is not None and _pool_down_to_last_child():
+        histories = {
+            key: _path_resolve_degraded.get(key) for key in dict.fromkeys((prefix, also_prefix))
+        }
+    spelled = {also_prefix: also or expanded, prefix: expanded}
+    for key, history in histories.items():
+        if history is not None and now < history[0]:
+            raise PathResolutionStalled(spelled[key], key, cause=StallCause.COOLDOWN_OPEN)
+    stalled_before = [key for key, history in histories.items() if history is not None]
+    if stalled_before and _pool_down_to_last_child():
         # A re-probe of a prefix that has already stalled, with one live child left:
         # the probe is expected to wedge, and a wedged child is killed and replaced
         # only while the pool's list of killed-but-unexited children has room, so
@@ -1352,8 +1400,10 @@ def _run_resolution_bounded(
             "sensitive-path re-probe of a stalled prefix refused: the resolver pool is "
             "down to its last child; prefix cooldown extended"
         )
-        _extend_cooldown(prefix)
-        raise PathResolutionStalled(expanded, prefix, cause=StallCause.REPROBE_DEFERRED)
+        for key in stalled_before:
+            _extend_cooldown(key)
+        key = stalled_before[0]
+        raise PathResolutionStalled(spelled[key], key, cause=StallCause.REPROBE_DEFERRED)
     caller_tid = threading.get_ident()
     seconds_spent = 0.0
     if on_loop:
@@ -1435,9 +1485,15 @@ def _run_resolution_bounded(
                 "sensitive-path resolution timed out under load with the prefix's uncharged "
                 "probes used up; prefix charged"
             )
-        _mark_stalled(prefix, budget, cause=cause)
+        # A miss under load says nothing about either mount, so only the first is charged.
+        _mark_stalled(prefix, budget, cause=cause, also=also_prefix if blocked else None)
         getattr(path_resolve_executor(), "note_filesystem_stall", lambda: None)()  # hold evidence
-        raise PathResolutionStalled(expanded, prefix, cause=cause) from None
+        raise PathResolutionStalled(
+            expanded,
+            prefix,
+            cause=cause,
+            sampled_in_filesystem=_sample_shows_filesystem_wait(sampled),
+        ) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,
         # exactly like a stall, and never the lexical forms.
@@ -1461,11 +1517,17 @@ def _run_resolution_bounded(
             # From the value read at the start, so a resolution nested in this
             # one's worker is not counted twice.
             _judgment_budget.left = judgment_left - elapsed
-    if history is not None:
+    if stalled_before:
         # The mount answered again: forget the stall history so the next stall
-        # starts from the base cooldown rather than an inherited backoff.
+        # starts from the base cooldown rather than an inherited backoff. A deadline
+        # extension is not a new observation, but a new charge increments the stall
+        # count and is newer evidence, so only that charge stays.
         with _path_resolve_lock:
-            _path_resolve_degraded.pop(prefix, None)
+            for key in stalled_before:
+                history = _path_resolve_degraded.get(key)
+                expected = histories[key]
+                if history is not None and expected is not None and history[1] == expected[1]:
+                    del _path_resolve_degraded[key]
     return value
 
 
@@ -1518,6 +1580,56 @@ def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
 
     absolute = [_absolutized(path) for path in paths]
     return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _non_folders(paths: list[str]) -> list[str | None]:
+    """Each path whose name exists and leads to no folder, ``None`` otherwise, in one
+    child round trip (``_child_realpath.non_folders``)."""
+    from ._child_realpath import non_folders
+
+    return _child_batch(OP_NON_FOLDERS, paths, non_folders)
+
+
+def _same_folder_on_disk(first: str, second: str, *, candidate: bool) -> bool:
+    """Whether the volume reads *first* and *second* as one folder
+    (``_child_realpath.same_folder``), asked of the resolver child within the gate's budget,
+    so a share that does not answer costs a killed child instead of a stalled check.
+
+    No answer has a safe boolean: one caller refuses on "one folder", another drops the
+    hooks fence on it. So a stall, a child fault, a pool failure or a child that cannot
+    start raises :class:`PathResolutionStalled`, which every gate refuses.
+
+    *candidate* is the caller's role: true when *first* comes from the agent's path, whose
+    wait is clamped to the judgment's remaining budget, and false for a comparison of
+    configured folders, which keeps an anchor's full bound and is recorded as the targets'
+    stall. Both spellings' prefixes are admitted and charged (``also``)."""
+    pair = [_absolutized(first), _absolutized(second)]
+    stage = StallStage.CANDIDATE if candidate else StallStage.TARGETS
+
+    def _ask(_expanded: str) -> bool:
+        try:
+            payload = _child_request(OP_SAME_FOLDER, pack_strings(os.fsencode(p) for p in pair))
+        except SubprocessPoolUnavailable as exc:
+            logger.debug("resolver child faulted on a folder comparison: %s", exc)
+            raise PathResolutionStalled(
+                pair[0], _stall_prefix(pair[0]), cause=StallCause.CHILD_FAULT
+            ) from None
+        if payload is None:
+            # No thread fallback: a lookup stranded on a hung share could not be reclaimed.
+            raise PathResolutionStalled(
+                pair[0], _stall_prefix(pair[0]), cause=StallCause.CHILD_FAULT
+            )
+        return payload != b"0"
+
+    try:
+        same = _run_resolution_bounded(pair[0], _ask, candidate=candidate, also=pair[1])
+    except PathResolutionStalled as exc:
+        raise PathResolutionStalled(exc.path, exc.prefix, cause=exc.cause, stage=stage) from None
+    if same is None:
+        raise PathResolutionStalled(
+            pair[0], _stall_prefix(pair[0]), cause=StallCause.RESOLUTION_FAILED, stage=stage
+        )
+    return same
 
 
 def _child_batch(

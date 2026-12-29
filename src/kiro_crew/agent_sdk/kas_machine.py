@@ -26,6 +26,7 @@ is judged by the token file its process reads, not by the current configuration.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -282,10 +283,28 @@ def check_spawnable(machine: MachineAuth) -> None:
     """Raise the refusal a machine-mode spawn meets, if any. Blocking (stats a file)."""
     check_cell(machine)
     if not token_file_present(machine.token_path):
+        # The refusal text reaches HTTP callers (a 503 body), so it names the
+        # setting; the host's own log names the path, once per path.
+        key = hashlib.sha256(machine.token_path.encode("utf-8", "surrogatepass")).digest()[:16]
+        if key not in _MISSING_TOKEN_LOGGED:
+            # Only the last path is remembered: a changed setting is a new warning,
+            # and nothing grows with the paths the setting has named.
+            _MISSING_TOKEN_LOGGED.clear()
+            _MISSING_TOKEN_LOGGED.add(key)
+            logger.warning(
+                "machine mode: no readable, non-empty machine token file at %r",
+                machine.token_path or "<unset>",
+            )
         raise MachineAuthRefused(
             MACHINE_TOKEN_MISSING,
-            f"no readable, non-empty machine token file at {machine.token_path or '<unset>'}",
+            "no readable, non-empty machine token file at the path agent.kas_token_path "
+            + ("names" if machine.token_path else "should name (it is unset)"),
         )
+
+
+#: A digest of the last token path whose missing file was logged (one at most): a
+#: readiness poll checks every turn, and one warning per path says all there is.
+_MISSING_TOKEN_LOGGED: set[bytes] = set()
 
 
 def spawn_refusal(machine: MachineAuth) -> str:

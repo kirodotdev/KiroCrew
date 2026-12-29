@@ -88,8 +88,8 @@ function CrewReplyStatusLine({ root, work, rootOwes, askAgent, onOpenWorkers }: 
   // A failed read says so, as the sidebar row does: the reader may not see that row.
   if (a.failed) {
     return (
-      <div className="self-start mt-0.5 px-1 max-w-full min-w-0 text-[12px]" data-testid="crew-reply-status-error">
-        <ErrorNotice variant="inline" askAgent={askAgent} className="min-w-0" messageClassName="truncate" messageTooltip={i18nT('commandCenter.workers_error')} message={i18nT('commandCenter.workers_error')} />
+      <div className="self-start mt-0.5 px-1 max-w-full min-w-0 text-[12px] empty:hidden" data-testid="crew-reply-status-error">
+        <ErrorNotice variant="inline" askAgent={askAgent} className="min-w-0" messageClassName="truncate" messageTooltip={i18nT('commandCenter.workers_error')} message={i18nT('commandCenter.workers_error')} read />
       </div>
     )
   }

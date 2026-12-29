@@ -231,10 +231,10 @@ Commands:
                    Use this on Windows (PowerShell, cmd.exe); the single-quoted
                    --calls form is for POSIX shells (bash, zsh)
   call ... --json  Emit the replies as a JSON array instead of prose
-  setup            Show Computer Use's setup state (driver, install, session,
-                   last check) as JSON. Read-only: installing the driver and
-                   running the check are done in Settings. The session is this
-                   shell's own, which can differ from the gateway's
+  setup            Show Computer Use's setup state (driver, session, last
+                   check) as JSON. Read-only: the check runs in Settings.
+                   The session is this shell's own, which can differ from
+                   the gateway's
 
 A key=value argument is parsed as JSON when it can be (element_index=3,
 screenshot=false, x=120.5) and kept as a plain string otherwise (app=Finder).
@@ -293,8 +293,8 @@ def _cmd_doctor(*, as_json: bool) -> None:
 
     print(f"Platform:      {report['platform']}")
     if report["supported"] and report["reason"]:
-        # Supported with a reason is a setup state (a session with no desktop, a
-        # driver not installed yet): every call refuses with that reason, so a bare
+        # Supported with a reason is a setup state (a session with no desktop, or
+        # one the driver cannot use): every call refuses with that reason, so a bare
         # "yes" would say the opposite of what the next call does.
         print(f"Supported:     yes, but no call runs until this is fixed: {report['reason']}")
     elif report["supported"]:
@@ -425,9 +425,8 @@ def build_doctor_report() -> dict:
 def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
     """The private desktop's part of the report, or ``None`` where it does not apply.
 
-    Only on Linux, only where Settings would show it (never while the key is off under
-    the open-source driver), and only while the key is on or no desktop session the
-    native driver can use is found here: a real desktop always wins. Read from
+    Only on Linux, and only while the key is on or no desktop session the built-in
+    driver can use is found here: a real desktop always wins. Read from
     the host through this process's owner, which is never armed here, so nothing
     starts. ``None`` on any failure: this part is advice, and the probe it rides in must
     still answer.
@@ -437,8 +436,6 @@ def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
     try:
         from kiro_crew.computer_use import private_desktop, private_desktop_setup
 
-        if private_desktop_setup.offer_withheld(state):
-            return None
         on = enable_state.virtual_desktop(state)
         checked = private_desktop_setup.host_check(private_desktop.get_shared(), on, fresh=False)
     except Exception:

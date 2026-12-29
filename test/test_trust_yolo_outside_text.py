@@ -29,6 +29,7 @@ from test_trust_yolo_rule_table import (
     Kind,
     _confirm_ask,
     _elicitations,
+    answered,
     both_modes,
     chat_of,
     shell,
@@ -48,6 +49,7 @@ from kiro_crew.dashboard.deny_override import (
     turn_follows_chat_mode,
 )
 from kiro_crew.dashboard.session_approvals import CARD_META_KEY
+from kiro_crew.dashboard.slot_queue_repository import APPROVAL_OPENER_KEY
 from kiro_crew.messaging import owner_grants
 from kiro_crew.shared_crew.attribution import author_stamp
 from kiro_crew.shared_crew.contracts import Principal, PrincipalKind
@@ -60,7 +62,21 @@ _APP_MESSAGE = {"_turn_actor": "app"}
 _OTHER_USER = {"_directive_user_origin": True}
 
 outside_openers = pytest.mark.parametrize(
-    "opener", [_APP_MESSAGE, _OTHER_USER], ids=["app_message", "other_dashboard_user"]
+    "opener",
+    [
+        _APP_MESSAGE,
+        _OTHER_USER,
+        answered(actor="app", outside=True),
+        answered(user=True, outside=True),
+        answered(card=True, outside=True),
+    ],
+    ids=[
+        "app_message",
+        "other_dashboard_user",
+        "approval_answered_of_an_app",
+        "approval_answered_of_another_user",
+        "approval_answered_of_a_card",
+    ],
 )
 _PLAIN = Kind("chat", {})
 
@@ -225,6 +241,39 @@ def test_a_persons_queued_text_is_outside_unless_the_owner_typed_it(owner, marke
     assert opener_is_outside(SimpleNamespace(_queued_entries=tuple(slot._queue))) is marked
 
 
+def _queued_retries(chat: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The entries the chat's turns put at the queue's head, as they are put there."""
+    queued: list[dict[str, Any]] = []
+    real = type(chat.slot).queue_insert
+
+    def _insert(slot: Any, *args: Any, **kwargs: Any) -> Any:
+        qid = real(slot, *args, **kwargs)
+        queued.append(next(item for item in slot._queue if item["id"] == qid))
+        return qid
+
+    monkeypatch.setattr(type(chat.slot), "queue_insert", _insert)
+    return queued
+
+
+@pytest.mark.parametrize("someone_else_steers", [False, True])
+@pytest.mark.asyncio
+async def test_a_retry_may_use_the_yes_its_first_attempt_was_told_of(
+    chat_of, monkeypatch, someone_else_steers
+):
+    """And not once another's text reached that attempt: the retry repeats it."""
+    chat = chat_of(_PLAIN, "yolo")
+    queued = _queued_retries(chat, monkeypatch)
+
+    def _steer() -> None:
+        note_steer(chat.slot, loop_wake=False, outside_text=True)
+
+    script = [_steer, shell(1, MKFS)] if someone_else_steers else [shell(1, MKFS)]
+    opener = {**answered(card=True, outside=True), "_synthetic_payload": False}
+    await chat.turn(*script, answers={"req-1": "rejected"}, **opener)
+    assert queued, "the refusal queued no recovery"
+    assert (queued[0].get(APPROVAL_OPENER_KEY) == "made-up") is not someone_else_steers
+
+
 @pytest.mark.parametrize(
     ("opener", "crew_steers", "outside"),
     [
@@ -243,20 +292,13 @@ async def test_a_retry_takes_the_chats_mode_only_when_the_first_attempt_did(
     """A refused call queues one recovery turn, whose entry the drain hands to its turn. A
     peer's steer takes the owner mark off the retry, and the retry is the crew's all the
     same."""
-    queued: list[dict[str, Any]] = []
     chat = chat_of(_PLAIN, "yolo")
-    real = type(chat.slot).queue_insert
-
-    def _insert(slot: Any, *args: Any, **kwargs: Any) -> Any:
-        qid = real(slot, *args, **kwargs)
-        queued.append(next(item for item in slot._queue if item["id"] == qid))
-        return qid
+    queued = _queued_retries(chat, monkeypatch)
 
     def _a_peer_steers() -> None:
         chat.slot._turn_owner_sent = False
         note_steer(chat.slot, loop_wake=False)
 
-    monkeypatch.setattr(type(chat.slot), "queue_insert", _insert)
     script = [_a_peer_steers, shell(1, MKFS)] if crew_steers else [shell(1, MKFS)]
     await chat.turn(*script, answers={"req-1": "rejected"}, **opener)
     assert queued, "the refusal queued no recovery"

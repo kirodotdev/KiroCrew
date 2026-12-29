@@ -241,6 +241,8 @@ def publication_hold(
     :class:`TranscriptBusy`. Callers must enter this off the event loop and
     must never keep the hold across a model call or an ``await``.
     """
+    # A chain a derivation rests on is read from the transcripts alone.
+    self._read_projection.forget_saved_tab_ids()
     keys = list(expected_keys) if expected_keys is not None else self.chained_keys(key)
     keys = keys or [key]
     stems = {stem for chained in keys for stem in transcript_lock_stems(chained)}
@@ -352,6 +354,8 @@ def _settled_chain_hold(self: ConversationLog, key: str) -> Iterator[list[str] |
     *key*. Every member's line has been validated before the body runs, and the
     body runs while every member is still locked.
     """
+    # A chain a derivation rests on is read from the transcripts alone.
+    self._read_projection.forget_saved_tab_ids()
     keys = self.chained_keys(key) or [key]
     stems = {stem for chained in keys for stem in transcript_lock_stems(chained)}
     with self.derivation_hold(stems):

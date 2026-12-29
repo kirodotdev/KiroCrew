@@ -2,6 +2,19 @@ import { useCallback, useContext } from 'react'
 import { UNSAFE_NavigationContext, useLocation } from 'react-router-dom'
 
 /**
+ * Returns a read of the history's current entry key, which moves as soon as a
+ * navigation is issued. A navigator without a readable `location` (a hand-built
+ * one) answers undefined.
+ */
+export function useLiveLocationKey(): () => string | undefined {
+  const { navigator } = useContext(UNSAFE_NavigationContext)
+  return useCallback(() => {
+    const live = (navigator as { location?: { key?: unknown } }).location
+    return typeof live?.key === 'string' ? live.key : undefined
+  }, [navigator])
+}
+
+/**
  * Returns a check that the location this component rendered with is still the
  * history's current entry.
  *
@@ -19,10 +32,10 @@ import { UNSAFE_NavigationContext, useLocation } from 'react-router-dom'
  * current, which keeps the write.
  */
 export function useRenderedLocationIsCurrent(): () => boolean {
-  const { navigator } = useContext(UNSAFE_NavigationContext)
+  const liveKey = useLiveLocationKey()
   const { key } = useLocation()
   return useCallback(() => {
-    const live = (navigator as { location?: { key?: unknown } }).location
-    return typeof live?.key !== 'string' || live.key === key
-  }, [navigator, key])
+    const live = liveKey()
+    return live === undefined || live === key
+  }, [liveKey, key])
 }

@@ -270,6 +270,20 @@ def _kiro_operation_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("kiroOperations",), _kiro_operation_grant_entries, explicit_only=True)
 
 
+def _connection_call_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like the Kiro operations above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+        connection_call_grant_entries,
+    )
+
+    return connection_call_grant_entries(permissions)
+
+
+#: ``connection_call_grants.GRANT_FAMILY`` (``permissions.connectionCalls``), named here
+#: so registering it imports nothing. One entry is ``<slug>/<tool>``.
+register_permission_grants(("connectionCalls",), _connection_call_grant_entries, explicit_only=True)
+
+
 def _aws_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.aws_cli_operations import aws_cli_grant_entries  # noqa: PLC0415
@@ -354,6 +368,23 @@ def _hosts_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``hosts_grant.GRANT_FAMILY`` (``permissions.hosts``), explicit-only like ``pods``
 #: above: an install approves it, an update that adds it waits for the owner.
 register_permission_grants(("hosts",), _hosts_grant_entries, explicit_only=True)
+
+
+def _webhook_connections_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``pods`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.webhook_connections_grant import (  # noqa: PLC0415
+        webhook_connections_grant_entries,
+    )
+
+    return webhook_connections_grant_entries(permissions)
+
+
+#: ``webhook_connections_grant.GRANT_FAMILY`` (``permissions.webhookConnections``),
+#: explicit-only like ``pods`` above: an install approves it, an update that adds it waits
+#: for the owner.
+register_permission_grants(
+    ("webhookConnections",), _webhook_connections_grant_entries, explicit_only=True
+)
 
 
 def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
@@ -460,6 +491,18 @@ def _agent_tool_grant_entries(manifest: Any) -> dict[str, list[str]]:
 #: ``agent_tool_grants.GRANT_FAMILY`` (the top-level ``agentTools`` block), named here
 #: so registering it imports nothing.
 register_manifest_grants(("agentTools",), _agent_tool_grant_entries, explicit_only=True)
+
+
+def _owner_action_grant_entries(manifest: Any) -> dict[str, list[str]]:
+    # Deferred, like ``agentTools`` above.
+    from kiro_crew.apps.owner_actions_manifest import grant_entries  # noqa: PLC0415
+
+    return grant_entries(manifest)
+
+
+#: ``owner_actions_manifest.GRANT_FAMILY`` (the top-level ``ownerActions`` block). Explicit
+#: only: a set stored before this family approves no owner action.
+register_manifest_grants(("ownerActions",), _owner_action_grant_entries, explicit_only=True)
 
 
 __all__ = [

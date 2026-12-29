@@ -632,6 +632,11 @@ def _split_key(key: str) -> tuple[str, str] | None:
         return None
     if rel.startswith("/") or rel.startswith("~") or ".." in rel.split("/"):
         return None
+    # A Windows name cannot hold ':', so a segment with one is a drive
+    # ("C:" makes ``root / rel`` leave the root) or a stream name. POSIX
+    # file names may hold ':' and keep working.
+    if _IS_WINDOWS and ":" in rel:
+        return None
     if not rel.endswith(".md"):
         return None
     return source, rel

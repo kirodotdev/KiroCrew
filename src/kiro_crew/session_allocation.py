@@ -1594,6 +1594,14 @@ class SessionAllocationService:
         session = self._sessions.get(self._owner._fold_key(key))
         return bool(session and session.queue)
 
+    def turn_awaited(self, key: str) -> bool:
+        """Whether a message or another turn waits for the turn that holds *key* to end."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        if session is None:
+            return False
+        # asyncio has no public way to ask a semaphore whether somebody waits on it.
+        return bool(session.queue or getattr(session.semaphore, "_waiters", None))
+
     def dequeue(self, key: str) -> tuple[str, str, dict[str, Any]] | None:
         key = self._owner._fold_key(key)
         session = self._sessions.get(key)

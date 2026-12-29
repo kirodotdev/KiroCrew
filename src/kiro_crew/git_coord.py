@@ -35,6 +35,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def operator_spawn_tier() -> str | None:
+    """The ``mode`` a spawn over the run's folder asks for: the operator's tier above ``standard``.
+
+    The agent writes the run's folder: git config and hooks, and the files a test
+    command loads. So these spawns run at ``agent.sandbox`` with the governance floor,
+    never looser than ``standard``, as a channel server does: ``strict`` and ``cc`` hide
+    from them what they hide from the agent. ``standard`` is the chokepoint's own
+    default, so it reads ``None`` here and the spawn names no ``mode``, which keeps the
+    narrow ``(argv, *, env)`` prepare seam working. Reads the config: call it off the
+    event loop.
+    """
+    # Imported here: the channel host loads its HTTP client, which git needs nowhere else.
+    from kiro_crew.channel_host.mcp_stdio import _spawn_tier
+
+    tier = _spawn_tier()
+    return None if tier == "standard" else tier
+
+
 def _safe_task_name(task_id: str) -> str:
     """``task_id`` as one ref- and path-safe component; a rewritten id gets a hash so two never share one."""
     safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
@@ -1145,8 +1163,9 @@ async def _is_git_repo(path: str) -> bool:
     # execute code, so route through the sandbox chokepoint (OS isolation +
     # credential-scrubbed env).
     probe = ("rev-parse", "--is-inside-work-tree")
+    tier = await asyncio.to_thread(operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *probe], _prepare=sandboxed_spawn_argv
+        ["git", *probe], mode=tier, _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(
@@ -1193,8 +1212,9 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
     # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
     # run's worktree holding a deep tracked path could be neither added nor removed.
     long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
+    tier = await asyncio.to_thread(operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], mode=tier, _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(

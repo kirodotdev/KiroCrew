@@ -4,8 +4,7 @@
 hands it to every ``policy.check_app`` it makes: the resolved target, the launch probe,
 the resolved launch identity, the launched window and the ``computer_list_apps`` filter.
 These tests drive the real dispatcher over the shipped fake with the built-in Windows
-driver's check, and over the downloaded driver on Windows and Linux and the macOS
-driver, whose answers differ on purpose.
+driver's check, and over the macOS driver, whose answers differ on purpose.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Mapping
 
 import pytest
@@ -34,10 +32,7 @@ from kiro_crew.computer_use import tools
 from kiro_crew.computer_use import windows_ffi as ffi
 from kiro_crew.computer_use.app_identity import (
     ANCHOR_IMAGE_PATH,
-    REASON_DOWNLOADED_DRIVER,
 )
-from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
-from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_WINDOWS
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
@@ -277,48 +272,6 @@ class TestTheBuiltInWindowsDriver:
         assert len(fake.asked) == 4
 
 
-class _Supervisor:
-    """The downloaded driver's process, answering ``list_windows`` from a script."""
-
-    generation = 1
-
-    def __init__(self, windows: "list[dict[str, Any]]") -> None:
-        self.windows = windows
-        self.calls: list[str] = []
-
-    def ensure(self) -> None:
-        return None
-
-    def available_tools(self) -> frozenset[str]:
-        return frozenset()
-
-    def call(self, tool: str, args: Mapping[str, Any], *, timeout: float, idempotent: bool = False):
-        self.calls.append(tool)
-        if tool == "list_windows":
-            return {"structuredContent": {"windows": self.windows}}
-        return {"content": [{"type": "text", "text": "ok"}]}
-
-
-def _downloaded_driver(
-    os_id: str, app_name: str, launched: "list[str] | None" = None
-) -> CuaBackend:
-    record = launched if launched is not None else []
-    supervisor = _Supervisor(
-        [{"pid": 77, "window_id": 5, "app_name": app_name, "title": "Window", "bounds": None}]
-    )
-    return CuaBackend(
-        supervisor=supervisor,  # type: ignore[arg-type]
-        home="/nonexistent-home",
-        os_id=os_id,
-        session=lambda: SimpleNamespace(supported=True, limitations=(), detail=""),  # type: ignore[arg-type,return-value]
-        launcher={
-            "resolve": lambda query: record.append(f"resolve:{query}") or query,
-            "identity": lambda target: record.append(f"identity:{target}") or None,
-            "spawn": lambda target: record.append(f"spawn:{target}"),
-        },
-    )
-
-
 def test_a_program_in_a_macos_bundle_is_audited_and_listed_by_its_name(
     monkeypatch, keystone, register
 ) -> None:
@@ -348,24 +301,6 @@ def _listed_and_checked(backend: cu_backend.ComputerUseBackend, cfg: PolicyConfi
 
 
 class TestOtherDrivers:
-    def test_downloaded_driver_on_windows_cannot_satisfy_allowed_apps(self) -> None:
-        backend = _downloaded_driver(OS_WINDOWS, "msedge")
-        (refusal,) = _listed_and_checked(backend, PolicyConfig(allowed_apps=("msedge",)))
-        assert refusal is not None
-        assert REASON_DOWNLOADED_DRIVER in refusal
-        # With an empty list nothing changes.
-        assert _listed_and_checked(backend, PolicyConfig()) == [None]
-
-    def test_downloaded_driver_on_windows_starts_nothing_under_allowed_apps(
-        self, keystone, register
-    ) -> None:
-        launched: list[str] = []
-        register(_downloaded_driver(OS_WINDOWS, "explorer", launched))
-        keystone(allowed=("msedge",))
-        reply = _call(TOOL_LAUNCH_APP, {"app": "msedge"})
-        assert REASON_DOWNLOADED_DRIVER in reply
-        assert launched == []
-
     def test_a_windows_driver_that_did_not_load_names_its_own_reason_under_allowed_apps(
         self, keystone, register
     ) -> None:
@@ -373,7 +308,7 @@ class TestOtherDrivers:
 
         When the built-in Windows driver fails to import, the backend is an
         ``UnsupportedBackend`` for Windows. Its launch answer under a non-empty list must
-        name the same cause as every other verb, never the downloaded driver.
+        name the same cause as every other verb, never another driver.
         """
         register(cu_backend.UnsupportedBackend(PLATFORM_WINDOWS, cu_backend.WINDOWS_REASON))
         keystone(allowed=("notepad",))
@@ -382,12 +317,6 @@ class TestOtherDrivers:
         assert "downloaded driver" not in reply
         keystone()
         assert cu_backend.WINDOWS_REASON in _call(TOOL_LAUNCH_APP, {"app": "notepad"})
-
-    def test_downloaded_driver_on_linux_still_matches_names(self) -> None:
-        """Pinned until the native Linux driver reads a program's identity."""
-        backend = _downloaded_driver(OS_LINUX, "gnome-calculator")
-        allow = PolicyConfig(allowed_apps=("gnome-calculator",))
-        assert _listed_and_checked(backend, allow) == [None]
 
     def test_macos_allowed_apps_still_match_bundle_id_and_name(self) -> None:
         """Pinned until the macOS driver anchors a ref on its code signature."""

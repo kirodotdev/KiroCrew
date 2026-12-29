@@ -18,6 +18,7 @@ import logging
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+from kiro_crew.acp.mcp_relay_launch import relayed_headers
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
@@ -221,9 +222,9 @@ def _remote_entries(spec: Any, wire_servers: Any, *, backend: str) -> list[tuple
 
     kiro-cli reads the spec's own servers from ``--agent``, headers included, so
     it is judged on the spec's definitions; every other host only sees what the
-    array carries. KAS also mounts spec servers off the wire, but its projection
-    drops every declared header, so a reference there is never sent and is not
-    reported.
+    array carries, where a server behind Crew's relay keeps its headers in the relay's
+    options. KAS also mounts spec servers off the wire, but its projection drops every
+    declared header, so a reference there is never sent and is not reported.
     """
     out: list[tuple[str, Any]] = []
     if backend == ACP_BACKEND_KIRO:
@@ -233,8 +234,11 @@ def _remote_entries(spec: Any, wire_servers: Any, *, backend: str) -> list[tuple
                 if isinstance(entry, Mapping) and entry.get("url"):
                     out.append((str(name), entry.get("headers")))
     for entry in wire_servers if isinstance(wire_servers, (list, tuple)) else ():
-        if isinstance(entry, Mapping) and entry.get("url") and isinstance(entry.get("name"), str):
-            out.append((entry["name"], entry.get("headers")))
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("name"), str):
+            continue
+        headers = entry.get("headers") if entry.get("url") else relayed_headers(entry)
+        if headers is not None:
+            out.append((entry["name"], headers))
     return out
 
 

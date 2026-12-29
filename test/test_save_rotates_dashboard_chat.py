@@ -14,6 +14,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -1363,32 +1364,56 @@ def test_a_rotation_during_the_document_scan_hides_no_document(tmp_path, monkeyp
     assert sorted(e["path"] for e in h._collect_session_docs(log, {})) == ["/0.md", "/1.md"]
 
 
-def test_the_archive_file_change_cache_charges_what_it_keeps():
+# A fresh ``-I -S`` interpreter with one thread and no tracer of its own: the traced
+# delta holds only what the parse keeps, never another thread's allocations or the
+# frame depth an outer tracer set.
+_FILE_CHANGE_WEIGHT_PROBE = (
+    "import json, sys, threading, tracemalloc\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes\n"
+    "raws = [\n"
+    "    json.dumps(\n"
+    "        {\n"
+    "            'ts': f'2026-12-22T00:00:{n % 60:02d}',\n"
+    "            'role': 'assistant',\n"
+    "            'meta': {'file_changes': [{'path': f'a{i}'} for i in range(40)]},\n"
+    "        }\n"
+    "    ).encode()\n"
+    "    for n in range(50)\n"
+    "]\n"
+    "assert threading.active_count() == 1, threading.enumerate()\n"
+    "tracemalloc.start()\n"
+    "before = tracemalloc.get_traced_memory()[0]\n"
+    "rows = [_file_change_row(raw) for raw in raws]\n"
+    "kept = tracemalloc.get_traced_memory()[0] - before\n"
+    "tracemalloc.stop()\n"
+    "assert all(rows)\n"
+    "print(json.dumps([_segment_file_changes._weigh(((1, 1), rows)), kept]))\n"
+)
+
+
+def test_the_archive_file_change_cache_charges_what_it_keeps(tmp_path):
     """An entry's weight covers the memory its rows hold, short paths included."""
-    import json
-    import tracemalloc
+    import subprocess
+    import sys
 
-    from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes
+    from kiro_crew import history_projection_reads
+    from kiro_crew.subprocess_utf8 import UTF8_TEXT
+    from kiro_crew.testing.wait import default_timeout
 
-    raws = [
-        json.dumps(
-            {
-                "ts": f"2026-12-22T00:00:{n % 60:02d}",
-                "role": "assistant",
-                "meta": {"file_changes": [{"path": f"a{i}"} for i in range(40)]},
-            }
-        ).encode()
-        for n in range(50)
-    ]
-    tracemalloc.start()
-    try:
-        before = tracemalloc.get_traced_memory()[0]
-        rows = [_file_change_row(raw) for raw in raws]
-        kept = tracemalloc.get_traced_memory()[0] - before
-    finally:
-        tracemalloc.stop()
-    assert all(rows)
-    assert _segment_file_changes._weigh(((1, 1), rows)) >= kept
+    import_root = Path(history_projection_reads.__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", _FILE_CHANGE_WEIGHT_PROBE, str(import_root)],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=default_timeout(),
+        check=False,
+        **UTF8_TEXT,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    weight, kept = json.loads(done.stdout)
+    assert kept > 0
+    assert weight >= kept
 
 
 def test_an_apps_saved_transcript_after_a_rotation_returns_every_row(tmp_path, monkeypatch):
@@ -1702,6 +1727,56 @@ async def test_a_segment_that_does_not_index_takes_the_full_reader(
     data = await _get(state, "?limit=20&before=50")
     assert full_reads
     assert [m["content"][:8] for m in data["messages"]] == [f"row {i:04d}" for i in range(30, 50)]
+
+
+@pytest.mark.asyncio
+async def test_the_newest_page_indexes_the_archive_for_load_earlier(
+    rotating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _make_state(rotating)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 600)
+    _resident_slot(state)
+    # As after a restart: the index is memory only.
+    _rows_module()._offsets_memo.clear()
+    full_reads = _full_reads(state, monkeypatch)
+    await _get(state, "?limit=5")
+    assert not full_reads
+    for worker in threading.enumerate():
+        if worker.name == "archive-offsets":
+            worker.join(10)
+    newest = history_archive_text.rotated_segment_paths(rotating, "dashboard_bot")[-1]
+    assert _rows_module()._offsets_memo.get(history_archive_text._segment_key(newest))
+
+
+@pytest.mark.asyncio
+async def test_a_later_segment_of_another_reason_does_not_repeat_the_indexing(
+    rotating: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import history_files
+
+    state = _make_state(rotating)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 600)
+    _resident_slot(state)
+    newest = history_archive_text.rotated_segment_paths(rotating, "dashboard_bot")[-1]
+    compacted = await asyncio.to_thread(
+        history_files._archive_lines,
+        "dashboard_bot",
+        ['{"role": "user", "content": "rewound"}\n'],
+        "compact",
+        base=rotating,
+    )
+    assert history_archive_text.rotated_segment_paths(rotating, "dashboard_bot")[-1] == compacted
+    _rows_module().warm_row_offsets(newest)
+    threads = Mock()
+    monkeypatch.setattr(_rows_module(), "threading", threads)
+    full_reads = _full_reads(state, monkeypatch)
+    await _get(state, "?limit=5")
+    threads.Timer.assert_not_called()
+    # The same open does start it when the rotated rows are not indexed.
+    _rows_module()._offsets_memo.clear()
+    await _get(state, "?limit=5")
+    threads.Timer.assert_called_once()
+    assert not full_reads
 
 
 def test_a_large_segment_is_digested_off_the_rotation(

@@ -74,6 +74,7 @@ Instructions, examples, and reference material that the agent reads when this sk
 | `inclusion` | No | Not read on a skill: it is the [steering](steering-and-hooks.md) key. A skill that sets `inclusion: always` without `always: true` stays on demand, and the log names its file once. Add `always: true`; the two keys can sit side by side. |
 | `triggers` | No | Comma-separated phrases. A positive phrase matches when at least 70% of its words appear in the user text. A word in Chinese, Japanese, Thai, Lao, Khmer or Burmese, which are written without spaces, matches anywhere inside the text. Case is ignored. Prefix a phrase with `=` to match it exactly as written, for a name that is also an ordinary word: `=Word` fires on "Word" but not on "word". Prefix with `!` for a negative trigger; every negative-trigger word must appear to exclude the skill. |
 | `inject_on_trigger` | No | Defaults to `true`. For non-project skills, `false` contributes a one-line pointer instead of the full body. Trusted project skills always inject their body. |
+| `disable-model-invocation` | No | `true` reserves the skill for you: at the start of a chat Kiro Crew gives the agent only its name, as a skill that you start, and neither triggers nor a search by topic find it. Start it with `$name`, or ask for it by name. Claude Code and Cursor read the same field. For a skill in `~/.kiro/skills`, which Kiro Agent loads by itself, it works once that folder is an extra skill path, and for your own agent once the agent lists the skill and has the `skill_search` tool. Kiro Agent does not read the field, so it still offers a skill file too large for Kiro Crew to load whole (99,000 bytes, or 24,750 in a project), one with a single line over about 27,000 bytes, or one whose folder and name both hold a space or an accent, which `$name` cannot spell. It also still offers the skill in a chat whose agent can hand work to other agents of yours through Kiro Agent, so that they can use it. `always: true` wins over it. |
 | `repo_scope` | No | Restricts injection to a session whose active project or an ancestor contains the specified relative path. |
 | `app` | No | The name of the app this skill belongs to, as its `app.json` spells it (`ops-mission-control`, not the display name). While that app is disabled the skill is withheld everywhere, as the app's own bundled skills are. Needed only by an app skill shipped outside its app's folder; ignored on a trusted project skill. |
 
@@ -157,13 +158,15 @@ Kiro Crew rewrites it from the links on disk whenever it links or unlinks an app
 
 1. `~/.kiro/crew/skills/` — global skills.
 2. `skills.extra_paths` — read-only extra directories; a global skill wins on a duplicate name. Edit them in Settings → Skills → Extra skill paths: one path per line, and spaces around a path and blank lines are ignored (order and duplicates are kept). The list is saved when you leave the field and applies without a restart; a path that does not exist or is not allowed is skipped, not rejected. From a terminal, `kirocrew config set skills.extra_paths '["/opt/skills"]'` works too; if your shell mangles the quotes (Windows PowerShell does), pass the JSON as Base64 in one attached argument: `kirocrew config set skills.extra_paths --value-base64=WyIvb3B0L3NraWxscyJd`.
-3. `<active-project>/.kiro/skills/` — loaded last, only when project skills are enabled and the user has granted that exact project directory trust.
+3. `<active-project>/.kiro/skills/` — loaded last, only when project skills are enabled and the user has granted that exact project directory trust. Not on Windows, see [Project-skill trust](#project-skill-trust).
 
 The startup sync also copies `$KIROCREW_PROJECT_DIR/skills/` and packaged built-in skills into the global directory, preserving newer user files unless the source is newer.
 
 ### Project-skill trust
 
 The dashboard can grant trust only to the requesting chat's active project. Before recording a grant, Kiro Crew canonicalizes the path, requires an existing readable directory, and verifies that the reviewed canonical key still matches; trusted project skills are then read from `<project>/.kiro/skills/`. Revoking the grant stops those project skills from loading.
+
+A gateway that runs on Windows does not load project skills yet. Put the skill in the global skills folder instead (`~/.kiro/crew/skills/`, or `skills/` under your `KIROCREW_HOME`), or run Kiro Crew in WSL.
 
 ## Where Skills, Steering and Agents Live
 

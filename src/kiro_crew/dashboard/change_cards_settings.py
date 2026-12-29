@@ -252,6 +252,18 @@ _FIND_STOPWORDS = frozenset(
     " up us was we what when where which who why will with would you your".split()
 )
 
+#: Former names people still ask for a setting by, keyed by the id the setting
+#: has. Each name is its words as :func:`find_settings` stems a query's words.
+#: A name counts only when the query holds every word of it; its words that the
+#: row holds nowhere are then words of the row's name. No answer carries them.
+_FORMER_NAMES: dict[str, tuple[frozenset[str], ...]] = {
+    # "KAS sub-agents", "KAS subagents": KAS is the engine's former name.
+    "developer.kiro-agent-sub-agents": (
+        frozenset({"kas", "sub", "agent"}),
+        frozenset({"kas", "subagent"}),
+    ),
+}
+
 
 # shortcut: two texts per registry row keeps 2,048 rows cached; raise the size
 # when the packaged registry outgrows that (test_find_setting_stem_cache.py's
@@ -306,6 +318,10 @@ def find_settings(query: str) -> list[dict[str, Any]]:
         w: math.log((n + 1) / (sum(1 for _t, h in hays if _reaches(w, h)) or 1)) for w in words
     }
     for entry, (title, hay) in zip(entries, hays):
+        for name in _FORMER_NAMES.get(entry["id"], ()):
+            if name.issubset(words):
+                lost = frozenset(w for w in name if not _reaches(w, hay))
+                title, hay = title | lost, hay | lost
         hit = [w for w in words if _reaches(w, hay)]
         score = sum(weight[w] * max(3 * _fit(w, title), _fit(w, hay)) for w in hit)
         if entry["id"] == query.strip():
@@ -701,8 +717,12 @@ def check_setting_value(spec: dict[str, Any], value: Any) -> None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise err("invalid_value", "value must be a number")
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
+        # ``off_value`` turns the setting off and lies outside the range, as the route reads it.
+        if "off_value" in spec and value == spec["off_value"]:
+            return
         if value < lo or value > hi:
-            raise err("invalid_value", f"value must be between {lo} and {hi}")
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            raise err("invalid_value", f"value must be between {lo} and {hi}{off}")
     elif kind == "str":
         if not isinstance(value, str) or len(value) > spec.get("max_len", 256):
             raise err("invalid_value", "value must be a short string")

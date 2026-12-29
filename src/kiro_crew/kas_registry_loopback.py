@@ -560,6 +560,18 @@ def sandbox_rule_refused(session_id: str, elements: Any, report_of: Callable[[],
     return bool(crew & failed) and crew <= failed | set(report.still_starting(sorted(crew)))
 
 
+class WebEntry(dict[str, Any]):
+    """A web entry of :func:`web_entries`, with the server element it stands for.
+
+    ``mcp_server_policy`` judges *launch*, so Crew's own server is known by what it runs
+    and not by an address on this computer.
+    """
+
+    def __init__(self, entry: dict[str, Any], launch: dict[str, Any]) -> None:
+        super().__init__(entry)
+        self.launch = launch
+
+
 def web_entries(
     pid: int | None,
     elements: list[dict[str, Any]],
@@ -597,12 +609,15 @@ def web_entries(
     sent = {id(e) for e in crew}
     return [
         (
-            {
-                "type": "http",
-                "name": e["name"],
-                "url": f"http://{LOOPBACK_HOST}:{port}{PATH_PREFIX}{e['name']}",
-                "headers": [{"name": TOKEN_HEADER, "value": _token_of(e)}],
-            }
+            WebEntry(
+                {
+                    "type": "http",
+                    "name": e["name"],
+                    "url": f"http://{LOOPBACK_HOST}:{port}{PATH_PREFIX}{e['name']}",
+                    "headers": [{"name": TOKEN_HEADER, "value": _token_of(e)}],
+                },
+                e,
+            )
             if id(e) in sent
             else e
         )

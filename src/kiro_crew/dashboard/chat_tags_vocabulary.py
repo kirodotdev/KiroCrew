@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -36,6 +37,7 @@ from kiro_crew.dashboard.chat_tags_store import (
     _commit_tags_snapshot,
     _order_key,
     _tag_by_id,
+    _tag_by_name,
     _tags_write_lock,
     _valid_color,
     create_tag_definition_off_loop,
@@ -48,6 +50,7 @@ from kiro_crew.dashboard.handlers._shared import (
     string_field_error,
 )
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
     slots_with_a_close_in_flight,
@@ -524,8 +527,9 @@ async def api_chat_tag_update(request: web.Request) -> web.Response:
         pre_snapshot = [dict(t) for t in state._tags]
 
         if body.get("name") is not None:
-            # Redact BEFORE truncation (same reasoning as tag create).
-            safe_name = str(body["name"]).strip()
+            # Redact BEFORE truncation (same reasoning as tag create), and
+            # compose before that, so the redactors read what is stored.
+            safe_name = unicodedata.normalize("NFC", str(body["name"])).strip()
             safe_name, _ = redact_exfiltration_urls(safe_name)
             safe_name, _ = redact_credentials(safe_name)
             # Strip again after the cut: a cut can end on a space, and the
@@ -541,15 +545,7 @@ async def api_chat_tag_update(request: web.Request) -> web.Response:
             # (case-insensitive): two tags with one name leave a name that
             # cannot say which tag it means, so a rename onto a taken name is
             # refused. Stored names compare stripped, as the readers do.
-            lower = safe_name.lower()
-            taken = next(
-                (
-                    t
-                    for t in state._tags
-                    if t.get("id") != tid and str(t.get("name") or "").strip().lower() == lower
-                ),
-                None,
-            )
+            taken = _tag_by_name(state, safe_name, other_than=tid)
             if taken is not None:
                 return web.json_response(
                     {
@@ -730,6 +726,9 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     tid = request.match_info["id"]
     if not _tag_by_id(state, tid):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+    # A chat brought back after the strip would keep the id.
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
 
     async with _tags_write_lock(state):
         # Re-check under lock — another concurrent delete may have won.

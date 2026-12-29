@@ -184,7 +184,7 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     symmetric. Refusing an unrelated window is visible and recoverable (the
     refusal names the target); failing to refuse our own dashboard silently hands the
     agent its own security settings. A title is also the only signal available — the
-    driver has no page URL, and ``AXURL`` is not read anywhere in this package.
+    driver has no page URL: ``AXURL`` is read only for what a desktop agent's request names.
 
     *bot_name* is the operator's ``dashboard.bot_name`` (:func:`_shows_bot_name`).
 
@@ -265,6 +265,17 @@ def title_is_denied(title: str, bot_name: str = "") -> bool:
     return any(
         sub.lower() in subject for rule in _DENIED_BUNDLE_PREFIXES for sub in rule.title_substrings
     ) or _shows_bot_name(subject, bot_name)
+
+
+def title_is_refused(title: str, cfg: PolicyConfig) -> bool:
+    """Does *title* alone refuse a window: by the built-in rule, or by the operator's blocks?
+
+    For telling one window of an app from its others. The allow-list never reads a title, so
+    it is left out, and with it the identity check its entries need.
+    """
+    window = AppRef(name="", pid=0, window_title=title)
+    blocks = replace(cfg, allowed_apps=())
+    return check_app(window, blocks, verify_anchor=None) is not None
 
 
 def check_app(
@@ -678,7 +689,7 @@ SESSION_CHORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "ctrl+esc",
             "ctrl+shift+esc",
-            *(f"win+{key}" for key in "ersxianvghkpuc"),
+            *(f"win+{key}" for key in "ersqxianvghkpuc"),
             "win+shift+s",
             "win+space",
             "win+period",

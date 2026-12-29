@@ -497,7 +497,7 @@ def _blocks(payload: str) -> dict[str, str]:
 #: then edit different lines (testing-conventions.md § Merge-safe ratchets and
 #: counts), and each block's extent stays exact.
 EXPECTED_EXTENTS = {
-    "[CRITICAL RULES": 4492,
+    "[CRITICAL RULES": 4394,
     "[CURRENT DATE]": 48,
     "[CURRENT AGENT]": 196,
     "[WORKSPACE IDENTITY]": 376,
@@ -789,6 +789,8 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
     * ``config-provenance/published``: ``config.write_provenance``, POSIX only.
     * ``config-provenance/endorsed/config.json``: the same save's endorsed copy
       (``config.loosening_provenance``), every platform.
+    * ``config-history/<time>-<digest>.json``: the versions those writes replaced and
+      wrote (``config.config_history``).
     * ``superseded_acked.json`` and its ``.lock``: ``config.windows_exec_adoption``
       records an absent ``agent.sandbox_allow_unsandboxed_exec`` once, Windows only.
     """
@@ -799,7 +801,10 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
         if config_loader.unsandboxed_exec_platform_default()
         else set()
     )
-    assert _home_files(seeded.home) == provenance | exec_close | {
+    files = _home_files(seeded.home)
+    versions = {name for name in files if name.startswith("config-history/")}
+    assert len(versions) == 2
+    assert files - versions == provenance | exec_close | {
         "agent-prompt.md",
         "config-provenance/endorsed/config.json",
         "config.json",

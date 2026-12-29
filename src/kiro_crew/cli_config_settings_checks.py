@@ -37,7 +37,8 @@ def settings_value_error(key: str, value: object) -> str | None:
     so does the loader. The two ``memory.history_*`` numbers have no PATCH rule and are
     held to the lowest value the loader keeps. An object value is checked leaf by leaf, and a refusal names the leaf.
     ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
-    chat picker's Auto (decision model) entry, which no backend serves as a model id.
+    chat picker's Auto (decision model) entry, which no backend serves as a model id,
+    and a value that is neither text nor null, which is no model id either.
     """
     return _value_error(key.split("."), value)
 
@@ -80,6 +81,21 @@ def _value_error(parts: list[str], value: object) -> str | None:
         if coerce_effort(value):
             return None
         return "must be one of: " + ", ".join(("(empty)", *EFFORT_LEVELS))
+    if _is_model_pin(parts):
+        # The loader reads a role or Bot pin that is not text as unset, so the role or
+        # the Bot runs on the model it inherits. Checked before the object walk, so an
+        # object written at this key is refused too. Any text stays writable except the
+        # picker's entry, and so does null (unset).
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return "must be a model id (text), or null for unset"
+        if value.strip().lower() == _JEV_ROUTE_MODEL:
+            return (
+                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
+                "model id. Pick Auto (decision model) in a chat's model picker instead."
+            )
+        return None
     if parts == ["decisions", "nudge_wake", "provider"]:
         # The reader takes a name it does not know as ``auto``, so the wake judge
         # runs on the lane ``auto`` picks, whatever name the command printed. A name
@@ -121,13 +137,6 @@ def _value_error(parts: list[str], value: object) -> str | None:
             if error:
                 return error if error.startswith(f"{path}.") else f"{path}: {error}"
         return None
-    if isinstance(value, str) and _is_model_pin(parts):
-        if value.strip().lower() == _JEV_ROUTE_MODEL:
-            return (
-                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
-                "model id. Pick Auto (decision model) in a chat's model picker instead."
-            )
-        return None
     if any("." in part for part in parts):
         return None
     if key == "timezone":
@@ -147,8 +156,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
 
         floor = 0 if key == "memory.history_max_days" else HISTORY_IDLE_HOURS_MIN
         return f"must be {floor} or more" if value < floor else None
-    # Deferred: it loads the whole dashboard handlers package, which only a number pays for.
-    from kiro_crew.dashboard.handlers.core import _editable_config_spec
+    # Deferred: the Settings rule table loads more than a text write needs. It sits
+    # outside the dashboard handlers package, so this does not load that package.
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     spec = _editable_config_spec(key)
     if spec is None or spec["type"] not in ("int", "float") or spec.get("clamp_fn"):

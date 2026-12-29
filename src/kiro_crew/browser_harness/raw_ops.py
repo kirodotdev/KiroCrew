@@ -37,6 +37,7 @@ import logging
 import re
 from typing import Any
 
+from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import url_gate
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -79,6 +80,7 @@ _CDP_LOCAL_PATH_METHODS = frozenset(
 )
 
 _NOT_AGENT_TAB = "only a tab you opened can be named; leave it out to run on the current tab"
+_NOT_AGENT_CONTEXT = "that browser context is another chat's; a chat drives only its own window"
 #: Longest ``iframe_target`` substring accepted.
 URL_SUBSTR_MAX = 2048
 
@@ -154,7 +156,7 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     )
 
 
-def _audit(op: str, resource: str) -> None:
+def _audit(op: str, resource: str, outcome: str = "invoked") -> None:
     """SEL row: the op and its method or URL. Never the expression, params, headers or body."""
     try:
         from kiro_crew.sel import sel
@@ -162,7 +164,7 @@ def _audit(op: str, resource: str) -> None:
         sel().log_api_access(
             caller="browser",
             operation=f"browser.{op}",
-            outcome="invoked",
+            outcome=outcome,
             source="browser",
             resources=resource,
         )
@@ -188,6 +190,40 @@ def _answer(value: Any) -> dict[str, Any]:
     return out
 
 
+#: What :func:`_js_on_host` answers, and what its check throws, on another host.
+_MOVED = object()
+_MOVED_THROW = "kc-page-moved"
+
+
+async def _js_on_host(ctx: _ops.OpContext, expression: str, host: str) -> Any:
+    """Run *expression* on the current tab only if the page is on *host*, else ``_MOVED``.
+
+    The check is the first statement of the script itself, so the page cannot move
+    between the two. ``location`` is the one name a page cannot replace; a host may be
+    written with a trailing dot, which :func:`browser_host_trust.page_host` drops.
+    """
+    from kiro_crew.browser_harness.supervisor import HelperError
+
+    name, colon, port = host.partition(":") if not host.startswith("[") else (host, "", "")
+    spelled = json.dumps(host), json.dumps(f"{name}.{colon}{port}")
+    check = "if({})throw{};".format(
+        "&&".join(f"location.host!=={s}" for s in spelled), json.dumps(_MOVED_THROW)
+    )
+    if re.match(r"""\s*(["'])use strict\1""", expression):
+        # The script's own directive counts only as its first statement.
+        check = '"use strict";' + check
+    try:
+        return await ctx.helper("js", expression=check + expression, target_id=None)
+    except HelperError as exc:
+        # The helper's text is what was thrown, then the script: the check is in both.
+        thrown, sep, script = str(exc).partition("; expression: ")
+        if thrown.endswith(": " + _MOVED_THROW):
+            return _MOVED
+        if check not in script:
+            raise
+        raise HelperError(thrown + sep + script.replace(check, "", 1)) from exc
+
+
 async def js(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     """``js {expression, target_id?}``: Harness ``js`` on the current tab or one of the caller's."""
     expression = args.get("expression")
@@ -202,7 +238,12 @@ async def js(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             return refused
     await _ops._step(ctx, "Run a script on the page")
     _audit("js", "")
-    value = await ctx.helper("js", expression=expression, target_id=target)
+    if target is None and ctx.approved_host:
+        value = await _js_on_host(ctx, expression, ctx.approved_host)
+        if value is _MOVED:
+            return browser_host_trust.scope_changed(ctx.approved_host)
+    else:
+        value = await ctx.helper("js", expression=expression, target_id=target)
     if target is not None:
         # The target may have moved while the script ran; a target the script closed
         # is nobody's page now, so only a refused URL withholds the value.
@@ -236,6 +277,11 @@ async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     target = params.get("targetId")
     if target is not None and (not isinstance(target, str) or target not in ctx.agent_targets()):
         return _ops.refusal("not_agent_tab", f"cdp targetId: {_NOT_AGENT_TAB}")
+    context = params.get("browserContextId")
+    if isinstance(context, str) and context in ctx.other_contexts():
+        # No chat drives another chat's window: its context is named like its tabs.
+        _audit("cdp", f"method={method} code=not_agent_tab", "denied")
+        return _ops.refusal("not_agent_tab", f"cdp browserContextId: {_NOT_AGENT_CONTEXT}")
     await _ops._step(ctx, f"Send {method} to the browser")
     _audit("cdp", f"method={method}")
     return _answer(await ctx.helper("cdp", method=method, params=params))

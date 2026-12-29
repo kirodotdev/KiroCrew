@@ -307,6 +307,19 @@ class TestAFailClosedStart:
         assert acp_error_is_transient(raised.value) is True
         assert TokenStore(data_home).resolve().access_token == _NEW
 
+    @pytest.mark.parametrize("other_session", [False, True])
+    @pytest.mark.asyncio
+    async def test_a_new_start_reads_again_only_when_the_process_ends_with_this_one(
+        self, runtime, data_home, other_session
+    ):
+        runtime._kas_host_auth = False
+        runtime._session_queues[_SID] = asyncio.Queue()
+        if other_session:
+            runtime._session_queues["sess-other"] = asyncio.Queue()
+        with pytest.raises(KasGovernanceOffError) as raised:
+            await runtime._wait_managed_mcp(_governance_off_handle(), _PARAMS, _AGENT, 30.0, 0)
+        assert raised.value.new_start_reads_again is not other_session
+
     @pytest.mark.asyncio
     async def test_a_cli_owned_runtime_is_not_checked(self, runtime, data_home):
         runtime._kas_host_auth = False

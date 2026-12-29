@@ -60,9 +60,6 @@ def test_no_core_string_names_the_app(core_trees):
 
 def test_the_wheel_ships_no_copy_of_the_app():
     """The app runs from its own repository; no copy may come back into the package."""
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
-
-    assert "auto_improvement" not in BUILTIN_NAMES
     package = Path(kiro_crew.__file__).resolve().parent
     assert not (package / "apps" / "builtins" / "auto_improvement").exists()
 
@@ -106,7 +103,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew.apps import seams",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.auto_improvement_other",
     ],
 )

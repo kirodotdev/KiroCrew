@@ -136,9 +136,9 @@ async def _effective_target(
         return _vc.aws_profile, _vc.region
 
     if service in (aws_consent.SERVICE_S3, aws_consent.SERVICE_COST_EXPLORER):
-        # AWS Control's paid services run against a HEALTHY key of the account
-        # the deploy profile registry's default entry names, chosen by
-        # ``accounts._pick_profile`` — the same resolution the engine uses for
+        # An app's paid services run against a HEALTHY key of the account the
+        # deploy profile registry's default entry names, chosen by the app's
+        # account policy — the same resolution the app uses for
         # the call itself, so the confirmation names the key that would really
         # bill. That resolver also owns the degraded answer (name the registry
         # default so the card can say why nothing is authorizable) and the
@@ -160,7 +160,7 @@ async def _effective_target(
         # two cards loads it first anyway -- and paying it is the point, since
         # health is exactly what a registry-only read cannot see.
         #
-        # That policy is the aws-control app's, asked through the
+        # That policy is an app's, asked through the
         # ``aws_account_policy`` seam so core never imports the app. With no app
         # providing it the answer is the empty profile below, the same one a
         # failed resolution degrades to.
@@ -279,7 +279,7 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
     # reconcile_drift is pinned to this grant's id, so a replacement recorded
     # mid-probe -- even one for the SAME target -- is never judged by its
     # predecessor's evidence. The other services' targets come from live
-    # config, and their drift check stays the unpinned one it was.
+    # config, so their drift check is not pinned to a grant.
     pre_probe = None
     if service == aws_consent.SERVICE_BEDROCK_KB:
         pre_probe = await asyncio.to_thread(aws_consent.read_grant, service)
@@ -287,7 +287,17 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
 
     # Drift check BEFORE reading the grant back, so a revoked-as-stale grant is
     # reported as absent in this same response instead of one request later.
-    if service != aws_consent.SERVICE_BEDROCK_KB:
+    if service in (aws_consent.SERVICE_S3, aws_consent.SERVICE_COST_EXPLORER):
+        # With no app to name the account's key the target is the default credential
+        # chain, whose account says nothing about a grant for a named profile.
+        drifted = await asyncio.to_thread(
+            aws_consent.reconcile_drift,
+            service,
+            identity,
+            probed_profile=profile,
+            probed_region=region,
+        )
+    elif service != aws_consent.SERVICE_BEDROCK_KB:
         drifted = await asyncio.to_thread(aws_consent.reconcile_drift, service, identity)
     elif pre_probe is not None:
         # The probed target is passed through so reconcile_drift only judges a
@@ -379,7 +389,7 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
     if not identity.ok:
         return web.json_response(
             {
-                "error": "could not resolve the AWS account, so nothing was confirmed",
+                "error": "The AWS account could not be resolved. Check the AWS CLI, profile and credentials on the machine running this gateway, then confirm again.",
                 "code": _CODE_IDENTITY_UNRESOLVED,
                 "identityDetail": identity.detail,
             },
@@ -396,8 +406,10 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "the settings changed since they were shown, so nothing was "
-                    "confirmed -- review the account and confirm again"
+                    (
+                        "The settings changed after they were shown. Review the account and "
+                        "confirm again."
+                    )
                 ),
                 "code": _CODE_STALE_CONFIRMATION,
                 "shown": shown,
@@ -476,8 +488,10 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was confirmed; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },

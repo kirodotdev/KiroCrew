@@ -40,6 +40,7 @@ from kiro_crew.dashboard import crew_api_chat_stream as stream
 from kiro_crew.dashboard import crew_api_chat_stream_route as stream_route
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import (
+    owed_tabs,
     route_access,
     slot_queue_repository,
 )
@@ -797,6 +798,39 @@ async def test_a_message_saved_before_a_restart_is_accepted_on_a_retry(
 
 
 @pytest.mark.asyncio
+async def test_a_send_and_its_retry_wait_for_a_chat_that_is_still_coming_back(
+    crew, monkeypatch, tmp_path_factory
+) -> None:
+    """A retry is not told that its first answer is gone while its chat has no slot yet."""
+    slot, chat = crew.chat()
+    copy, real = tmp_path_factory.mktemp("left") / "data", send._until_known
+
+    async def _stop(*args: Any) -> None:
+        await crew.settle(slot)
+        await asyncio.to_thread(crew.state._flush_dirty_slots)
+        crew.leave(copy)
+        await real(*args)
+
+    monkeypatch.setattr(send, "_until_known", _stop)
+    first = await crew.post(chat, headers=KEY)
+
+    crew.restart(copy, monkeypatch)
+    crew.state.begin_slot_list_rebuild()
+    monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+    async with TestClient(TestServer(_app(crew))) as client:
+        crew.http = client
+        for headers in (KEY, {}):
+            answer = await crew.post(chat, status=503, headers=headers)
+            assert answer["error"]["code"] == "instance_unavailable"
+        (config_dir() / "open_slots.json").write_text(json.dumps({"keys": [slot.key], "ts": 0.0}))
+        assert await asyncio.to_thread(restore_open_slots, crew.state) == 1
+        owed_tabs.end(crew.state)
+        again = await crew.post(chat, headers=KEY)
+    assert (again["status"], again["id"]) == ("accepted", first["id"])
+    assert crew.engine.prompts == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("busy", [False, True])
 async def test_a_chat_whose_file_was_deleted_takes_no_message_for_saved(
     crew, monkeypatch, busy
@@ -926,14 +960,21 @@ async def test_a_message_gone_after_its_first_save_is_not_accepted(crew, monkeyp
             path.unlink()
         else:
             del crew.state._slots[slot.key]
+        # Only the last save has the short deadline.
+        monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.5)  # flake-ok: no save ever holds it
         await waits(*args)
 
+    # The route's two saves are the chat's only queue writers.
+    monkeypatch.setattr(chat_delivery, "start_queue_persist", lambda *_args: None)
     monkeypatch.setattr(send, "_until_known", _until_known)
     monkeypatch.setattr(send, "OPEN_WAIT_SECS", 0)
-    monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.5)  # flake-ok: no save ever holds it
+    monkeypatch.setattr(send, "STORE_WAIT_SECS", default_timeout())
     refused = await crew.post(chat, status=404 if how == "closed" else 503, headers=KEY)
     code = "not_found" if how == "closed" else "instance_unavailable"
     assert refused["error"]["code"] == code
+    # The refusal can come while its last save still runs in its thread, and the retry
+    # reads the file: it is asked once the chat owes the file no queue change.
+    await async_wait_until(lambda: not slot.queue_persist_pending)
     unsure = await crew.post(chat, status=404, headers=KEY)
     assert unsure["error"]["code"] == "idempotency_result_gone"
     if how == "closed":

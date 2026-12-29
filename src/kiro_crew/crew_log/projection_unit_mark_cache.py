@@ -22,7 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, Final, NamedTuple, Protocol, TypeVar
 
 from kiro_crew.crew_log.schema import KIND_SESSION
-from kiro_crew.crew_log.store import crew_log_dir, segment_paths
+from kiro_crew.crew_log.store import crew_log_dir, recorded_segment_paths, segment_paths
 
 #: A unit whose directory or segments changed this recently is never cached: a second
 #: change inside the same timestamp tick could leave every stat below unchanged. Two
@@ -112,7 +112,17 @@ def _segment_stamps(
 
 
 def _read_and_cache_mark(home: str, unit_id: str, read: "Callable[[str], _M]") -> _M:
-    """``read(unit_id)``, with stats taken first and cached beside it when settled."""
+    """``read(unit_id)``, with stats taken first and cached beside it when settled.
+
+    Under a held listing that recorded the unit, the mark is read from the recorded
+    segments, which a segment rolled since the record is not among, so live stamps would
+    not describe it: the mark is returned uncached and any older entry dropped.
+    """
+    if recorded_segment_paths(KIND_SESSION, unit_id) is not None:
+        mark = read(unit_id)
+        with _mark_cache_guard:
+            _mark_cache.pop((home, unit_id), None)
+        return mark
     stamps: "tuple[tuple[int, ...], ...] | None" = None
     directory = ""
     segments: "tuple[str, ...]" = ()

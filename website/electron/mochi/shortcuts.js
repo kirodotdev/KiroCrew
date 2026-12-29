@@ -125,7 +125,8 @@ function setShortcutLogger(fn) {
  * thrown, so a single taken key never blocks the others or the enable path.
  */
 function registerMochiShortcuts(handlers, accelerators) {
-  reserveMochiShortcuts(accelerators);
+  // First: a chord the window host holds for the installed Mochi is freed by this.
+  reserveMochiShortcuts(accelerators, { held: true });
   // Re-register cleanly: drop any prior Mochi bindings first so a stale handler
   // (e.g. bound to a window that has since been recreated) is never left live.
   unregisterMochiShortcuts();
@@ -169,15 +170,29 @@ function registerMochiShortcuts(handlers, accelerators) {
 }
 
 /**
- * Keep the configured accelerators from apps' declared shortcuts, bound or not:
+ * Keep the configured accelerators from other apps' declared shortcuts, bound or not:
  * Mochi releases them while disabled and binds them again on enable, and a
  * chord an app took in between would make that register() fail.
+ *
+ * While this module binds them (*held*) nobody else may. While it does not, they are
+ * handed over (`{ app: true }`): the window host may bind them for the installed Mochi
+ * whose record it serves, and for no other app.
  */
-function reserveMochiShortcuts(accelerators) {
+function reserveMochiShortcuts(accelerators, { held = false } = {}) {
   shellShortcutReservations.reserve(
     "mochi",
     MOCHI_SHORTCUT_ACTIONS.map(([action]) => pickAccelerator(accelerators, action)),
+    { app: !held },
   );
+}
+
+/**
+ * Let go of the accelerators and hand them over, in this order: the reservation's
+ * change makes the window host bind them at once, and it finds each one free.
+ */
+function releaseMochiShortcuts(accelerators) {
+  unregisterMochiShortcuts();
+  reserveMochiShortcuts(accelerators);
 }
 
 /** The configured accelerator for an action, or its default. */
@@ -250,6 +265,7 @@ function areMochiShortcutsRegistered() {
 module.exports = {
   MOCHI_SHORTCUT_ACTIONS,
   registerMochiShortcuts,
+  releaseMochiShortcuts,
   reserveMochiShortcuts,
   unregisterMochiShortcuts,
   areMochiShortcutsRegistered,

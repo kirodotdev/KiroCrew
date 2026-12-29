@@ -11,6 +11,7 @@
  */
 import { fmtBytes, fmtLanguageName, fmtPercent } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { speechProviderRefusal } from './speechProviders'
 
 /** Resident speech recogniser inside the gateway process. The default, every OS. */
 export const PROVIDER_LOCAL = 'local'
@@ -105,6 +106,7 @@ export const UNAVAILABLE_CODE_KEY: Record<string, string> = {
   stt_extra_missing: 'pages.settings.sttSettings.unavailable_extra_missing',
   stt_no_wheel_for_platform: 'pages.settings.sttSettings.unavailable_no_wheel',
   stt_import_failed: 'pages.settings.sttSettings.unavailable_import_failed',
+  stt_custom_model_unusable: 'pages.settings.sttSettings.unavailable_custom_model',
   stt_unsupported_cpu: 'pages.settings.sttSettings.unavailable_unsupported_cpu',
   stt_load_crashed: 'pages.settings.sttSettings.unavailable_load_crashed',
   stt_native_probe_crashed: 'pages.settings.sttSettings.unavailable_native_probe_crashed',
@@ -135,6 +137,7 @@ export const CODE_PROVIDER_OFF = 'stt_provider_off'
 
 export const INSTALLED_BUT_REFUSED_CODES: ReadonlySet<string> = new Set([
   'stt_import_failed',
+  'stt_custom_model_unusable',
   'stt_unsupported_cpu',
   'stt_load_crashed',
   'stt_native_probe_crashed',
@@ -173,7 +176,7 @@ export function unavailableMessage(code: string, detail = ''): string {
  * at a control that is not on screen is the dead end this surface removes, so:
  *
  *   - a code whose sentence is self-contained (extra missing, no wheel, import
- *     failed, the Apple codes) renders that sentence unchanged;
+ *     failed, the user's own model file, the Apple codes) renders that sentence unchanged;
  *   - `stt_model_missing` gets a modal-specific sentence — its generic fallback
  *     would wrongly say "provider isn't installed" when only the model is absent —
  *     naming the real cause and pointing at the modal's own Open settings button;
@@ -186,6 +189,7 @@ const MODAL_SAFE_UNAVAILABLE_CODES = new Set([
   'stt_extra_missing',
   'stt_no_wheel_for_platform',
   'stt_import_failed',
+  'stt_custom_model_unusable',
   'stt_apple_unsupported',
   'stt_apple_needs_toolchain',
   'stt_codex_missing',
@@ -239,6 +243,8 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   // Mixed languages are picked but the gateway's amazon-transcribe package predates
   // the parameters they need. Upgrading it, or picking one language, is the fix.
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',
+  // The desktop agent panel's duplex voice provider (`lib/duplexVoice.ts`).
+  duplex_failed: 'desktopAgent.panel.live_voice_failed',
 }
 
 /**
@@ -290,8 +296,12 @@ export function nextTranscribeLanguages(
  * settings panel already shows), then the server's own `detail`. An unrecognised
  * code with a server sentence beside it is still actionable; the caller supplies
  * the generic last resort when even that is empty.
+ *
+ * A registered provider that cannot run now says its own reason, and `account` is
+ * what it asks the person to sign in to (`speechProviderRefusal`).
  */
-export function streamErrorMessage(code: string, detail = ''): string {
+export function streamErrorMessage(code: string, detail = '', account = ''): string {
+  if (code === CODE_PROVIDER_UNAVAILABLE) return speechProviderRefusal(detail, account)
   return Object.prototype.hasOwnProperty.call(STREAM_ERROR_CODE_KEY, code)
     ? i18nT(STREAM_ERROR_CODE_KEY[code])
     : unavailableMessage(code, detail)

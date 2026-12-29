@@ -436,6 +436,16 @@ BASH = shutil.which("bash")
 real_bash = pytest.mark.skipif(
     terminal.platform_compat.IS_WINDOWS or not BASH, reason="needs a POSIX Bash"
 )
+#: The login Bash reads this host's ``/etc/profile`` before the test's own profile. This
+#: drops the array elements the host appended to ``PROMPT_COMMAND``, and ``PS0``; element
+#: zero, the line the tab inherited, stays. It assumes the host only appends: systemd's
+#: ``/etc/profile.d/80-systemd-osc-context.sh`` (Ubuntu 26.04) appends a function of its
+#: own, which runs ``$(...)``, fires the user's traps and prints OSC 3008 to the shell's
+#: output, and sets ``PS0``.
+HOST_PROMPT_OFF = (
+    "_kc_host=${PROMPT_COMMAND-}; unset PROMPT_COMMAND PS0\n"
+    "PROMPT_COMMAND=$_kc_host; export PROMPT_COMMAND; unset _kc_host\n"
+)
 
 
 class _Tab:
@@ -482,7 +492,7 @@ def real_tab(monkeypatch, tmp_path):
 
     @asynccontextmanager
     async def open_tab(profile: str = ""):
-        (tmp_path / ".bash_profile").write_text(f"PS1='P$ '\n{profile}\n")
+        (tmp_path / ".bash_profile").write_text(f"{HOST_PROMPT_OFF}PS1='P$ '\n{profile}\n")
         registry: dict = {}
         async with TestClient(TestServer(_make_app(registry=registry))) as client:
             async with client.ws_connect("/api/ws/terminal/t") as ws:

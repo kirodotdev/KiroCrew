@@ -54,9 +54,9 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack.files import file_rows
+from kirocrew_channel_kit.files import file_rows
+from kirocrew_channel_kit.owner import open_state, read_state
 from kirocrew_channel_slack.names import Names, user_label
-from kirocrew_channel_slack.owner import open_state, read_state
 
 #: Message subtypes that are a person (or bot) saying something new. Edits,
 #: deletes, joins and the like are not delivered.

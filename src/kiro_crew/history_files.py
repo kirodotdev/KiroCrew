@@ -118,7 +118,7 @@ def _next_segment(adir: Path, stem: str, stamp: str) -> tuple[str, int]:
     from kiro_crew.history_archive_text import recorded_rows, segment_stamp_order
 
     names = [path.name for path in archive_segments_listed(adir, stem)]
-    names += recorded_rows(adir.parent, stem)
+    names += recorded_rows(adir.parent, stem, every_chat=True)
     start = len(stem + ARCHIVE_SEGMENT_DELIMITER)
     orders = [segment_stamp_order(name[start : -len(".jsonl")]) for name in names]
     last, n = max((o for o in orders if _SEGMENT_STAMP.fullmatch(o[0])), default=("", 0))

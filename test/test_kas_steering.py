@@ -157,11 +157,25 @@ class TestSteeringResources:
             )
         assert kas_steering_resources([GLOB], str(covered)) == []
 
-    def test_a_backslash_in_the_body_only_still_drops_the_entry(self, covered):
-        (covered / ".kiro" / "steering" / "code.md").write_text(
-            "---\ninclusion: manual\n---\na\\b\n"
-        )
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "---\ninclusion: manual\n---\na\\b\n",
+            "Use `\\d+` for digits.\n",
+            "\ufeffUse `\\d+` for digits.\n",
+            "-----\nUse `\\d+` for digits.\n",
+        ],
+        ids=["front-matter", "none", "none-after-bom", "five-dash-rule"],
+    )
+    def test_a_backslash_in_the_body_only_still_drops_the_entry(self, covered, text):
+        (covered / ".kiro" / "steering" / "code.md").write_text(text, encoding="utf-8")
         assert kas_steering_resources([GLOB], str(covered)) == []
+
+    def test_an_escaped_auto_behind_a_byte_order_mark_is_sent_by_its_own_path(self, covered):
+        (covered / ".kiro" / "steering" / "bom.md").write_text(
+            '\ufeff---\ninclusion: "\\x61uto"\n---\nbody\n', encoding="utf-8"
+        )
+        assert kas_steering_resources([GLOB], str(covered)) == [f"{STEERING}/bom.md"]
 
     def test_a_file_link_keeps_the_entry(self, covered, tmp_path_factory):
         target = tmp_path_factory.mktemp("outside") / "x.md"

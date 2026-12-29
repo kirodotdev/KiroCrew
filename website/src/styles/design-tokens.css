@@ -11,11 +11,19 @@
      the app header. Only when the app IS the window (installed PWA) does the
      viewport really extend under the cutout, and display-mode is exactly that
      signal — the @media block after this rule re-enables env() there.
-     Bottom/left/right stay bare env() in those utilities — those insets are real
+     Left/right stay bare env() in those utilities — those insets are real
      in-browser. Declared INSIDE this first :root block deliberately:
      src/i18n/scriptFonts.test.ts reads the stylesheet's first :root body for the
      script-fallback tokens, so a separate leading block would shadow it. */
   --safe-area-top: 0px;
+  /* Bottom safe-area inset, consumed by the bottom safe-area utilities and by
+     every surface that clears the bottom edge. The real env() inset by default:
+     in iOS browsers the home indicator sits over the page when the toolbar
+     minimizes, so a blanket in-browser 0 would regress them. Zeroed only under
+     html[data-false-safe-area] (set by index.html for the AEA Android WebView,
+     which reports a ~37px bottom inset while the page ends above the system
+     bar, painting a dead band below the app). */
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   /* The wider of the two side insets. A surface centred with left-1/2 and a
      width taken from the viewport (calc(100% - 4rem)) keeps the same gutter on
      both sides, so the gutter has to clear whichever side is larger: in iOS
@@ -67,6 +75,9 @@
 @media (display-mode: standalone), (display-mode: fullscreen) {
   :root { --safe-area-top: env(safe-area-inset-top, 0px); }
 }
+/* The false-inset half of the --safe-area-bottom token declared above: the
+   marked WebView's bottom env() inset describes no region the page occupies. */
+html[data-false-safe-area] { --safe-area-bottom: 0px; }
 /* A side inset in a portrait-shaped viewport is a status rail: the iPhone Duo
    outer display, or one of two windows side by side on its inner display, puts
    the status bar on one side and reports it as that side's inset, though the

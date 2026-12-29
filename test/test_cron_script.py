@@ -14,7 +14,7 @@ import threading
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register by import
@@ -1492,8 +1492,9 @@ class TestMcpToolClientProtocol:
         client._sandbox_cleanup = str(cleanup_file)
         client.close()
         client._proc.kill.assert_called_once()
-        # The kill is reaped with an unbounded wait after the bounded one expired.
-        assert client._proc.wait.call_args_list == [call(timeout=5), call()]
+        # The kill is reaped with a longer wait after the grace expired.
+        waits = [waited.kwargs for waited in client._proc.wait.call_args_list]
+        assert waits == [{"timeout": 5}, {"timeout": pc.REAP_TIMEOUT_SECS}]
         # A server that had to be killed still has its sandbox file removed.
         assert not cleanup_file.exists()
 

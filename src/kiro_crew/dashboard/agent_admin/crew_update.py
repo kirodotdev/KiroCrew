@@ -98,12 +98,16 @@ def _starters_masked_response() -> web.Response:
 async def _apply_member_approval_to_live_thread(request: web.Request, name: str, mode: str) -> None:
     """Put crewmate ``name``'s live DM slot and live workers on ``mode`` (``/api/chat/mode``'s path)."""
     from kiro_crew import members as members_mod
+    from kiro_crew.dashboard import pending_modes
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
     from kiro_crew.dashboard.crewmate_approval import apply_to_live_sessions
 
     state = request.app.get("state")
     if state is None:
         return
+    # First what its sessions that are not back kept: one that comes back from here on
+    # takes nothing, and one that came back before is live now.
+    await pending_modes.end_for_bot(state, name)
     # Its workers follow the Profile too; a worker not live now takes the record
     # at its next turn.
     await apply_to_live_sessions(state, name, mode)
@@ -197,6 +201,14 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # by recomputing the redaction of `agent` would have to wait for the config
     # load inside the lock, and would therefore sit after these validations.
     body = {key: val for key, val in body.items() if not _carries_mask(val)}
+    # Its open chats take a new harness and name from here, so every one of them must be
+    # back. A new approval mode alone waits for less, below: it ends what the chats still
+    # coming back would bring with them.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if set(body) - {"approval_mode", "expected_approval_mode"}:
+        if (held := await hold_for_every_chat(request)) is not None:
+            return held
     # Binding-only fast path (the template pane's saved-as-you-go switch). The
     # generic path below writes a full ``cfg.save()`` snapshot, which races
     # every other config writer (CLI, settings PUTs) and silently reverts
@@ -373,6 +385,18 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if "approval_mode" in body:
+        # The Bot's live thread takes the new mode below, so one still coming back after a
+        # restart is waited for. One this start could not read holds no save: what it kept
+        # is ended with the save (``pending_modes.end_for_bot``).
+        from kiro_crew.dashboard import owed_tabs, pending_modes, tab_waits
+
+        state = request.app.get("state")
+        loading = await tab_waits.hold_for_bot(request, name=name)
+        if loading is not None and not owed_tabs.over(state):
+            return loading
+        if not await pending_modes.until_read(state, owed_tabs.CHANGE_WAIT_SECONDS):
+            return tab_waits.sessions_loading()
     if "starred" in body and not isinstance(body["starred"], bool):
         return web.json_response(
             {"error": "starred must be a boolean", "code": "invalid_starred"}, status=400
@@ -569,15 +593,21 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # crewmate gets a new store). An ordinary update carries no key.
         from kiro_crew.dashboard.handlers.undo_identity_guard import (
             REQ_CARD_UNDO_CREWMATE_EXPECT,
+            REQ_CREWMATE_BEFORE_WRITE,
+            REQ_CREWMATE_EXPECT_SOURCE,
             UNDO_IDENTITY_CHANGED_CODE,
             UNDO_IDENTITY_CHANGED_MESSAGE,
             identity_mismatch,
         )
 
         undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
-        if isinstance(undo_expect, str) and identity_mismatch(
-            undo_expect or None, getattr(agent, "member_id", None) or None
-        ):
+        # Compared here before any side effect, and by the write itself with the record
+        # on disk under the cross-process lock.
+        expected_source = request.get(REQ_CREWMATE_EXPECT_SOURCE)
+        if (
+            isinstance(undo_expect, str)
+            and identity_mismatch(undo_expect or None, getattr(agent, "member_id", None) or None)
+        ) or (expected_source is not None and agent.source != expected_source):
             return web.json_response(
                 {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
                 status=409,
@@ -951,6 +981,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # memory binding survives even when the request was cancelled.
         from kiro_crew.memory_stores import (
             MemberApprovalConflict,
+            MemberFieldConflict,
             MemberStartersMasked,
             check_member_approval_mode,
             check_member_starters,
@@ -970,8 +1001,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_store=prior_memory_store,
                     changed_fields=set(changed),
                     expected_approval_mode=expected_on_disk,
+                    expected_values=(
+                        None if expected_source is None else {"source": expected_source}
+                    ),
                     replaced=replaced_on_disk,
                     refuse_stored_starters=_starters_masked if refuse_masked_starters else None,
+                    before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                 )
             )
             if harness_changed:
@@ -1156,6 +1191,14 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             return _starters_masked_response()
+        except MemberFieldConflict:
+            # Another process changed the Bot's source: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception) and _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)

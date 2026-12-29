@@ -21,7 +21,9 @@ from typing import Any, Callable, Optional
 from kiro_crew import platform_compat
 from kiro_crew.chat_names import ClearedName
 from kiro_crew.credential_cut import MARK, cut_head
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+from kiro_crew.dashboard.external_turns import child_report_mark
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
@@ -36,6 +38,10 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_surface import dashboard_tab_name
 
 logger = logging.getLogger(__name__)
+
+
+#: The name of the task that delivers a result, before the session key it goes to.
+DELIVERY_TASK = "workflow-delivery:"
 
 
 def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
@@ -313,6 +319,9 @@ def inject_workflow_result(
             # exactly one identity-carrying door — an unconditional explicit
             # frame here carries no ``meta.mid``, so the client renders the same
             # result twice whenever append's own broadcast also fires.
+            # A run a webhook's turn started reports what that turn asked for, so its
+            # result stays out of memory too.
+            unsaved = child_report_mark(snapshot)
             window_mid = row_mid(
                 append_and_surface(
                     state,
@@ -320,7 +329,7 @@ def inject_workflow_result(
                     "assistant",
                     msg,
                     "msg msg-a",
-                    meta={"kind": "workflow_result"},
+                    meta={"kind": "workflow_result", **unsaved},
                 )
             )
             # Persist so a follow-up chat turn has the result as context.
@@ -346,7 +355,12 @@ def inject_workflow_result(
                     # under the SAME per-session lock the slot save takes, so the
                     # write collapses to a no-op when the save already landed it.
                     append_if_absent_off_loop(
-                        state.conversation_log, session_key, "assistant", msg, mid=window_mid
+                        state.conversation_log,
+                        session_key,
+                        "assistant",
+                        msg,
+                        mid=window_mid,
+                        extra_meta=unsaved,
                     )
             except Exception:  # noqa: BLE001
                 pass
@@ -550,6 +564,15 @@ async def inject_bound_workflow_result(
         origin = snapshot.get("session_key", "")
         getter = getattr(state, "get_slot", None)
         if isinstance(origin, str) and origin and callable(getter):
+            # Right after a restart either tab may still be on its way back.
+            for name in (_slot_key_from_session(origin), f"workflow-{run_id}"):
+                if not await owed_tabs.until_settled(state, name):
+                    logger.warning(
+                        "workflow %s: the gateway stops before its chat is back; read the result"
+                        " with workflow_result",
+                        run_id,
+                    )
+                    return False
             live = getter(_slot_key_from_session(origin))
             if live is not None:
                 await load_window_off_loop(live)

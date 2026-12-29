@@ -328,7 +328,7 @@ async def test_without_a_tailnet_path_every_boot_keeps_the_raw_list(
 @pytest_asyncio.fixture
 async def frontend_dist(tmp_path, monkeypatch):
     """Build files only, independent of the checkout's frontend installation."""
-    from kiro_crew.dashboard import dist_file_response, token_auth
+    from kiro_crew.dashboard import dist_file_response
 
     dist = tmp_path / "dist"
     files = {
@@ -343,7 +343,6 @@ async def frontend_dist(tmp_path, monkeypatch):
         path.write_bytes(content)
     monkeypatch.setattr(startup.srv, "_DIST_DIR", dist)
     monkeypatch.setattr(startup.srv, "warm_own_host_names", lambda: None)
-    monkeypatch.setattr(token_auth, "_APP_WINDOW_EXCLUDED_PATHS", frozenset())
     earlier = set(dist_file_response._PENDING_CLOSES)
     yield files
     # File responses close on the static pool after sending their last byte. Wait only
@@ -375,6 +374,17 @@ async def test_app_window_and_shared_build_files_are_served(
                 200,
                 frontend_dist["src/apps/demo/panel.html"],
             )
+            # A page this build does not have is a 404 for the same session. The dashboard
+            # with a 200 would open in an older desktop app's window over the display.
+            for name in ("demo/gone.html", "gone/pet.html"):
+                response = await client.get(f"/app-windows/{name}", allow_redirects=False)
+                assert response.status == 404, name
+                client.session.cookie_jar.clear()
+                response = await client.get(f"/app-windows/{name}", allow_redirects=False)
+                assert response.status == 403, name
+                await client.get(
+                    "/app-windows/demo/panel.html", params={"token": generate_token("w")}
+                )
 
 
 @pytest.mark.asyncio

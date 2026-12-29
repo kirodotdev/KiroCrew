@@ -106,7 +106,9 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.install_mcp(server_id)
+        from kiro_crew.apps.dependencies import install_for_person
+
+        res = await install_for_person(mgr, "mcp", server_id)
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
@@ -180,7 +182,9 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.uninstall_mcp(server_id)
+        from kiro_crew.apps.dependencies import uninstall_for_person
+
+        res = await uninstall_for_person(mgr, "mcp", server_id)
         if not res.ok:
             return web.json_response(
                 {"error": (res.message or "uninstall failed")[:500]}, status=500
@@ -249,7 +253,9 @@ async def api_capability_skills_install(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.install_skill(package)
+        from kiro_crew.apps.dependencies import install_for_person
+
+        res = await install_for_person(mgr, "skills", package)
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         # Regenerate agent config to pick up new skill paths, and REPORT whether
@@ -290,7 +296,9 @@ async def api_capability_skills_uninstall(request: web.Request) -> web.Response:
     if not mgr.available():
         return web.json_response({"error": _CAPABILITY_UNAVAILABLE}, status=503)
     try:
-        res = await mgr.uninstall_skill(package)
+        from kiro_crew.apps.dependencies import uninstall_for_person
+
+        res = await uninstall_for_person(mgr, "skills", package)
         if not res.ok:
             return web.json_response(
                 {"error": (res.message or "uninstall failed")[:500]}, status=500

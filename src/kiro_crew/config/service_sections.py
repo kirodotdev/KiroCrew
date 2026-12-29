@@ -380,6 +380,7 @@ class WatchdogConfig:
             "host without procfs, or a backend connection that is momentarily "
             "down. Its cost is wedge-recovery latency on a runtime that is "
             "already dead, never lost work.",
+            exclusive_min=0,
         ),
     )
     tool_stall_suspect_secs: float = field(
@@ -401,6 +402,7 @@ class WatchdogConfig:
             "warning, while one that merely exceeds agent.chat_turn_timeout_secs is "
             "warned about but left as set, because the same handle also serves "
             "callers that pass a larger prompt timeout (review and cron turns).",
+            exclusive_min=0,
         ),
     )
     tool_stall_hard_cap_secs: float = field(
@@ -418,6 +420,7 @@ class WatchdogConfig:
             "this cap is consulted and is bounded only by the turn's own ceiling. "
             "Default 2h, clamped against the transport's per-prompt timeout like "
             "the suspect window.",
+            exclusive_min=0,
         ),
     )
     model_silent_probe_secs: float = field(
@@ -429,6 +432,7 @@ class WatchdogConfig:
             "e.g. long xhigh thinks). Probing a live think cancels and regenerates "
             "it, so this window is deliberately generous: 30 min clears the long "
             "end of an extended-effort think.",
+            exclusive_min=0,
         ),
     )
     remote_flat_probe_secs: float = field(

@@ -94,6 +94,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_write_asks: tuple[str, ...] = ()
         # Those of either set that spell the home folder a second way (_respelled_home_asks).
         self._claude_respelled_asks: frozenset[str] = frozenset()
+        # The write-protected asks the cuts leave out first (_ask_cuts).
+        self._claude_write_asks_cut_first: frozenset[str] = frozenset()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -179,6 +181,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # recorded at spawn: ``agent.env`` may have changed since. False until then,
         # so an unread answer keeps Crew's own copy.
         self._claude_process_loads_user_memory = False
+        self._claude_cli_named = False
         # Whether that envelope left the held local source out, so Crew carries
         # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
         self._claude_local_memory_held: bool | None = None

@@ -370,6 +370,32 @@ describe('TrustDropdown', () => {
   })
 })
 
+// The always-allow grant has no end of its own, so its row says where it is
+// turned off. A refused row grants nothing and a lone button would read the
+// line as part of its name, so neither shows it.
+describe('TrustDropdown always-allow undo hint', () => {
+  const undo = 'Turn it off in MCP Servers.'
+
+  it.each([false, true])('says where to turn the grant off in the menu row (timedGrants=%s)', timedGrants => {
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell timedGrants={timedGrants} alwaysAllowTool="@slack/post_message" className={btnClass} onAction={() => {}} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const row = screen.getByTestId('trust-always-ref').closest('[role="menuitem"]')!
+    expect(row).toHaveTextContent(undo)
+  })
+
+  it('shows no hint on a refused row', () => {
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell alwaysAllowRefusal="Asks every time" className={btnClass} onAction={() => {}} />)
+    fireEvent.click(screen.getByText('Trust'))
+    expect(screen.getByText('Asks every time')).toBeInTheDocument()
+    expect(screen.queryByText(undo)).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('keeps the hint out of a lone always-allow button (timedGrants=%s)', timedGrants => {
+    render(<TrustDropdown fullCommand="x" baseCommand="x" isShell={false} hasCommand={false} showTrustAll={false} timedGrants={timedGrants} alwaysAllowTool="@slack/post_message" className={btnClass} onAction={() => {}} />)
+    expect(screen.getByRole('button')).not.toHaveTextContent(undo)
+  })
+})
+
 describe('TrustDropdown without a command (hasCommand=false)', () => {
   // The channels surface titles its approval with an agent ROLE, not a
   // command, and its backend accepts only approved/rejected/trust — so the
@@ -389,6 +415,17 @@ describe('TrustDropdown without a command (hasCommand=false)', () => {
     const only = screen.getByRole('button')
     expect(only.textContent).not.toContain('commands')
     expect(only.textContent).toContain('Trust all tools for this session')
+  })
+
+  it.each([false, true])('keeps the base tier alone when only it can be granted (timedGrants=%s)', timedGrants => {
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="git status && ./b.sh" baseCommand="git" isShell hasCommand={false} hasBase timedGrants={timedGrants} className={btnClass} onAction={onAction} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const rows = screen.getAllByRole('menuitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('git')
+    fireEvent.click(rows[0])
+    expect(onAction).toHaveBeenCalledWith('trust_base', 'git *')
   })
 
   it('emits the plain trust decision with no pattern', () => {

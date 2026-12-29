@@ -312,7 +312,7 @@ describe('NeedsMeHoverCard', () => {
   it('shows no card for a session that is only blocked by a safety rule', async () => {
     mount()
     hover('blocked')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80, undefined, expect.any(AbortSignal)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('needs-me-card')).toBeNull()
   })
@@ -338,7 +338,7 @@ describe('NeedsMeHoverCard', () => {
     })
     mount()
     hover('gate')
-    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands' })
+    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands Shell' })
     // Not the filled button, and never without the line that it cannot be undone.
     expect(allow).not.toHaveClass('bg-ok')
     expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
@@ -347,6 +347,18 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
     fireEvent.click(allow)
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
+  })
+
+  it('warns on a cloud command that cannot be undone outside Trust too', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ soft_confirm: 'aws-s3-rb' })],
+    })
+    mount()
+    hover('gate')
+    expect(await screen.findByRole('button', { name: 'Allow once Shell' })).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it names an Approve button.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
   })
 
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
@@ -432,7 +444,7 @@ describe('NeedsMeHoverCard', () => {
     mount()
     hover('ask')
     await screen.findByText('Which tone should the notes use for the release?')
-    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask'))
+    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask', expect.any(AbortSignal)))
     // No approval is pending, so the transcript is never fetched.
     expect(api.chatSlotDetail).not.toHaveBeenCalled()
     const q = screen.getAllByTestId('needs-me-ask').find(el => el.dataset.kind === 'question')!
@@ -566,7 +578,7 @@ describe('NeedsMeHoverCard', () => {
     container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
     await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
     expect(screen.getByTestId('needs-me-card')).toBe(card)
-    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', 80, undefined, expect.any(AbortSignal))
   })
 
   describe('closing leaves nothing on screen', () => {
@@ -646,6 +658,11 @@ describe('needsMeCard model', () => {
     ], undefined, { settled: new Set(['mine\u0000m-mine']) })
     expect(asks).toHaveLength(1)
     expect(asks[0]).toMatchObject({ kind: 'approval', requestId: 'mine' })
+  })
+
+  it('shows the command of a card whose exact command cannot be granted', () => {
+    const [ask] = collectAsks([permission({ full_command: undefined, shown_command: './build.sh', tool_input: '{"command":"./build.sh"}' })], undefined)
+    expect(ask).toMatchObject({ kind: 'approval', command: './build.sh' })
   })
 
   it('never parses the display title for the tool name', () => {

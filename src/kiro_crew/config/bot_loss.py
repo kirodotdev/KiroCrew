@@ -60,6 +60,12 @@ def holdings(document: object) -> Holdings:
     return _bots(document), _named_stores(document)
 
 
+def drops_every_bot(prior: Holdings, new: object) -> bool:
+    """Whether *new* keeps none of the Bots in *prior*, a single one included."""
+    bots, _stores = prior
+    return bool(bots) and not _keeps_a_bot(bots, _bots(new))
+
+
 def bot_loss(prior: Holdings, new: object) -> str | None:
     """What writing *new* over a document with *prior* loses whole, in words, or ``None``.
 

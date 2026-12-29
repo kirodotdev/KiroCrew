@@ -22,9 +22,7 @@ from test_computer_use_linux_driver import (
 
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import launch_linux
-from kiro_crew.computer_use.driver_runtime import backend as cua_backend
-from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX
-from kiro_crew.computer_use.types import ERR_LAUNCH_ALREADY_RUNNING, AppRef
+from kiro_crew.computer_use.types import ERR_LAUNCH_ALREADY_RUNNING
 
 VIM = 0x00C00002
 VIM_PID = 3404
@@ -283,16 +281,3 @@ def test_a_process_runs_the_script_only_through_its_interpreter(
         run_as(str(tmp_path), 7, *argv)
     script = launch_linux.launched_script(FOO_TARGET)
     assert launch_linux.runs_script(script, 7, proc_root=str(tmp_path)) is runs
-
-
-@pytest.mark.parametrize(("running", "trusted"), [(True, True), (False, True), (True, False)])
-def test_the_downloaded_driver_knows_a_script_the_same_way(
-    monkeypatch: pytest.MonkeyPatch, running: bool, trusted: bool
-) -> None:
-    app = AppRef(name="python3", pid=7, bundle_id="python3", window_id=1, window_title="Foo")
-    backend = cua_backend.CuaBackend(os_id=OS_LINUX)
-    monkeypatch.setattr(backend, "_windows", lambda: [app])
-    monkeypatch.setattr(launch_linux, "runs_script", lambda script, pid: running)
-    monkeypatch.setattr(cua_backend, "exe_is_trusted", lambda link: trusted)
-    found = backend._find_launched(launch_linux.target_identity(FOO_TARGET, "Foo Viewer"))
-    assert found == (app if running and trusted else None)

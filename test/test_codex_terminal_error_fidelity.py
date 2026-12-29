@@ -29,6 +29,7 @@ from kiro_crew.acp import _dispatch
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
+    EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     EVENT_TEXT_CHUNK,
@@ -310,6 +311,130 @@ class TestTerminalErrorIsAFailure:
 
 
 # What must keep its current behaviour
+
+
+#: codex-acp's answer to a failed turn on an ACP v1 client that declared no typed
+#: session failures: ``finishPromptTurn`` on 2.16.1, captured off the wire on a
+#: turn whose model answered HTTP 503 every time.
+def _bare_failure(info: object = None) -> JsonRpcMessage:
+    data: dict[str, Any] = {"message": "Codex turn failed."}
+    if info is not None:
+        data["codexErrorInfo"] = info
+    return JsonRpcMessage(
+        id=_REQ_ID, error={"code": -32603, "message": "Internal error", "data": data}
+    )
+
+
+_HTTP_503 = {"httpConnectionFailed": {"httpStatusCode": 503}}
+#: The text codex-acp wrote just before that answer.
+ERROR_CHUNK_503 = _chunk(
+    "unexpected status 503 Service Unavailable: stub refuses, url: http://127.0.0.1:9/v1/responses\n\n"
+)
+#: ``getTurnFailure`` (2.13.0 to 2.16.1) for a failed turn whose error has no message,
+#: the Bedrock credential-export case.
+BARE_2_15 = JsonRpcMessage(id=_REQ_ID, error={"code": -32603, "message": "Codex turn failed."})
+
+
+class TestTheBareTurnFailure:
+    """codex-acp 2.16.1 answers a failed turn with ``Codex turn failed.`` instead of
+    ``end_turn``; the error it wrote as text just before is still the turn's failure."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "chunk, info",
+        [(ERROR_CHUNK_503, _HTTP_503), (ERROR_CHUNK_2_1, "other"), (ERROR_CHUNK_2_0, "other")],
+        ids=["503", "400-2.1", "400-2.0"],
+    )
+    async def test_it_fails_the_turn_as_end_turn_after_the_text_does(self, chunk, info):
+        _events, by_end_turn = await _run(_handle([chunk, END_TURN]))
+        events, exc = await _run(_handle([chunk, _bare_failure(info)]))
+
+        assert isinstance(exc, AcpError) and isinstance(by_end_turn, AcpError)
+        assert str(exc) == str(by_end_turn)
+        assert acp_error_is_transient(exc) is acp_error_is_transient(by_end_turn)
+        assert _texts(events) == [] and _completes(events) == []
+        assert "codexErrorInfo" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_503_reads_as_a_transient_5xx(self):
+        _events, exc = await _run(_handle([ERROR_CHUNK_503, _bare_failure(_HTTP_503)]))
+
+        assert isinstance(exc, AcpError)
+        assert "transient error (HTTP 5xx)" in str(exc)
+        assert acp_error_is_transient(exc) is True
+        assert exc.server_error is True
+
+    @pytest.mark.asyncio
+    async def test_with_no_text_before_it_the_status_alone_reads_as_a_5xx(self):
+        _events, exc = await _run(_handle([_bare_failure(_HTTP_503)]))
+
+        assert isinstance(exc, AcpError)
+        assert "transient error (HTTP 5xx)" in str(exc)
+        assert acp_error_is_transient(exc) is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "answer",
+        [BARE_2_15, _bare_failure("other"), _bare_failure()],
+        ids=["2.15", "other", "none"],
+    )
+    async def test_with_nothing_more_it_says_the_turn_failed_not_the_frame(self, answer):
+        _events, exc = await _run(_handle([answer]))
+
+        assert isinstance(exc, AcpError)
+        assert str(exc) == "Codex turn failed."
+        assert acp_error_is_transient(exc) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["Bad Gateway\n\n", "502 Bad Gateway\n\n"])
+    async def test_text_without_a_status_prefix_keeps_the_answers_status(self, text):
+        info = {"httpConnectionFailed": {"httpStatusCode": 502}}
+        _events, exc = await _run(_handle([_chunk(text), _bare_failure(info)]))
+
+        assert isinstance(exc, AcpError)
+        assert acp_error_is_transient(exc) is True
+        assert exc.server_error is True
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_the_failed_turn_left_open_is_closed_as_failed(self):
+        start = JsonRpcMessage(
+            method="session/update",
+            params={
+                "sessionId": _SID,
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "compact-1",
+                    "kind": "think",
+                    "title": "Compact conversation",
+                    "status": "in_progress",
+                },
+            },
+        )
+        events, exc = await _run(_handle([start, ERROR_CHUNK_503, _bare_failure(_HTTP_503)]))
+
+        assert isinstance(exc, AcpError)
+        statuses = [e.text for e in events if e.kind == EVENT_COMPACTION_STATUS]
+        assert statuses == ["started", "failed"]
+
+    @pytest.mark.asyncio
+    async def test_the_handle_takes_the_next_turn(self):
+        queue: asyncio.Queue = asyncio.Queue()
+        rt = _Runtime(queue, [ERROR_CHUNK_503, _bare_failure(_HTTP_503)], ACP_BACKEND_CODEX)
+        handle = AcpSessionHandle(_SID, queue, rt)
+        _events, exc = await _run(handle)
+        assert exc is not None
+
+        rt._frames = [_chunk("fine now", "msg_2"), END_TURN]
+        events, exc = await _run(handle)
+        assert exc is None
+        assert _texts(events) == ["fine now"]
+
+    @pytest.mark.asyncio
+    async def test_another_harness_keeps_its_own_answer(self):
+        _events, exc = await _run(_handle([_bare_failure(_HTTP_503)], backend=ACP_BACKEND_OPENCODE))
+
+        assert isinstance(exc, AcpError)
+        assert "codexErrorInfo" in str(exc)
 
 
 class TestNothingElseIsReclassified:

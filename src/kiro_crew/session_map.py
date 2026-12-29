@@ -148,6 +148,13 @@ BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
 #: claim starts fresh.
 COMPACTED_FLAG = "compacted_since_reinjection"
 
+#: A context-cap trim made while the chat was idle still owes its seed to the next
+#: cold start (``dashboard/chat_turn/context_cap.py``), which a restart can come
+#: before. Written before the trim's teardown clears the session, so a restart keeps
+#: it; cleared once a turn's provider keeps the seed, or a reset that replays nothing
+#: drops it.
+CONTEXT_CAP_SEED_FLAG = "context_cap_seed_owed"
+
 #: The sid of a fresh native session that still owes its Kiro Crew history: the
 #: session was mapped at creation, but no turn has delivered the history to it yet
 #: (``SessionManager.mark_first_turn_history_owed`` writes it, the settle in
@@ -797,6 +804,17 @@ class SessionMap:
         """
         entry = self._resolve_alias(key)[1]
         return bool(entry and entry.get("sid"))
+
+    def may_resume(self, key: str) -> bool:
+        """Read-only, in-memory: is there a ``sid`` for *key* that :meth:`get` may resume?
+
+        :meth:`get` without its look at the transcript files and without its prune, so it
+        is safe on the event loop and can say yes where :meth:`get` then says no. A sid
+        that never landed its history (:data:`UNLANDED_SID_FIELD`) is a no.
+        """
+        entry = self._resolve_alias(key)[1] or {}
+        sid = entry.get("sid")
+        return bool(sid) and entry.get(UNLANDED_SID_FIELD) != sid
 
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.

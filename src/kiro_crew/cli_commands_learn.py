@@ -289,7 +289,7 @@ def _learn(args: argparse.Namespace) -> None:
                     from kiro_crew.memory_origin_gate import record_origin_gate
 
                     record_origin_gate(vs, origin.gate)
-            neg = f" ({negative})" if negative else ""
+            neg = f" (NOT: {negative})" if negative else ""
             # What the save COST. The store's dedup rules tombstone a stored lesson
             # the submitted rule contains or heavily overlaps, and printing "Saved:"
             # plus the dedup NOTE below without ever naming the removed rule would
@@ -406,16 +406,17 @@ def _learn(args: argparse.Namespace) -> None:
                     # stored lesson was kept, it does not cover it.
                     covered = (
                         "Not saved: a stored lesson with higher authority overlaps this "
-                        f"one and was kept ({result.reason}); `learn list` shows it"
+                        "one and was kept."
                     )
                 elif result.reason == "stored_clause_kept":
                     covered = (
                         "Not saved: a stored lesson with a NOT-clause overlaps this one and "
-                        f"was kept ({result.reason}); `learn list` shows it"
+                        "was kept."
                     )
                 else:
-                    covered = f"Not saved: an existing lesson already covers this ({result.reason})"
-                print(f"{covered}{lost}")
+                    covered = "Not saved: an existing lesson already covers this."
+                # The stored text stays out: it can hold model output the user never typed.
+                print(f"{covered} `kirocrew learn list` shows it.{lost}")
             elif result.proposal_id is not None:
                 # The store kept the write as a review proposal: name it and who can
                 # act on it, so the refusal is not read as a wording problem.
@@ -497,7 +498,11 @@ def _learn(args: argparse.Namespace) -> None:
                 if not lessons and not unreadable:
                     print("No lessons.")
                 for le in lessons:
-                    neg = f" — {_TERMINAL_CTRL_RE.sub('', str(le.negative))}" if le.negative else ""
+                    neg = (
+                        f" — NOT: {_TERMINAL_CTRL_RE.sub('', str(le.negative))}"
+                        if le.negative
+                        else ""
+                    )
                     # Same display policy as the vector-store branch above and
                     # the dashboard's JSONL path: a blank/legacy category gets
                     # the store's own "knowledge" default instead of printing [].

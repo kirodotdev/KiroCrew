@@ -97,6 +97,16 @@ ENTRY_TOKEN_CLIENT_FAILURE = "entry_token_client_failure"
 ENTRY_TOKEN_PEER_FAILURE = "entry_token_peer_failure"
 MAX_ENTRY_TOKEN_CLIENT_FAILURES_PER_WINDOW = 10
 MAX_ENTRY_TOKEN_PEER_FAILURES_PER_WINDOW = 100
+#: A webhook connection sending a message (``webhook_delivery``), keyed by the token's
+#: id: each message can start a turn. A proposal, not a measured value: one every five
+#: seconds covers a burst of events, and a caller stuck in a loop stops there.
+WEBHOOK_SEND = "webhook_send"
+MAX_WEBHOOK_SENDS_PER_WINDOW = 60
+#: The log rows of a connection refused by that budget (or the new-chat one), keyed the
+#: same way: one says the caller sends too often, and a loop's next thousand would push
+#: every other call out of the short history.
+WEBHOOK_LIMITED_ROW = "webhook_limited_row"
+MAX_WEBHOOK_LIMITED_ROWS_PER_WINDOW = 1
 
 _BUDGETS = {
     SESSION_CREATE: MAX_SESSION_CREATES_PER_WINDOW,
@@ -105,6 +115,8 @@ _BUDGETS = {
     TAG_COLUMN_CREATE: MAX_TAG_COLUMN_CREATES_PER_WINDOW,
     GENERATE_TITLE: MAX_TITLE_GENERATIONS_PER_WINDOW,
     APP_BOT_WAKE: MAX_APP_BOT_WAKES_PER_WINDOW,
+    WEBHOOK_SEND: MAX_WEBHOOK_SENDS_PER_WINDOW,
+    WEBHOOK_LIMITED_ROW: MAX_WEBHOOK_LIMITED_ROWS_PER_WINDOW,
     POD_HOST_SIGN_IN_TOKEN: MAX_POD_HOST_SIGN_IN_PER_WINDOW,
     POD_HOST_SIGN_IN_REFUSED: MAX_POD_HOST_SIGN_IN_PER_WINDOW,
     ENTRY_TOKEN_CLIENT_FAILURE: MAX_ENTRY_TOKEN_CLIENT_FAILURES_PER_WINDOW,

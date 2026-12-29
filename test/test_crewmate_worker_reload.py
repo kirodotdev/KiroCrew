@@ -575,3 +575,36 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     asyncio.run(go())
     assert told == []
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
+
+
+@pytest.mark.parametrize("caller", ["direct", "workers", "turn end", "apply", "app tools"])
+def test_issue_56763_a_reload_that_was_asked_for_does_not_wait_for_a_background_job(
+    reloads, monkeypatch, caller
+):
+    from kiro_crew import bot_chat_app_tools as tools
+    from kiro_crew.channel_host import boot
+
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda provider: True)
+    state = _state("w1")
+    slot = state._slots["w1"]
+    state.get_slot = lambda key: slot
+    monkeypatch.setattr(reload_mod, "_workers_of", lambda st, member: [slot])
+    monkeypatch.setattr(tools, "_live_slot", lambda st, slug: slot)
+
+    async def ask():
+        if caller == "direct":
+            return await reload_mod.reload_if_idle(state, slot)
+        if caller == "workers":
+            return await reload_mod.reload_workers(state, "Scout")
+        if caller == "apply":
+            return await boot._reload_chat(SimpleNamespace(dashboard_state=state), "dashboard:w1")
+        if caller == "app tools":
+            return await tools.reload_bot_chats(state, ["w1"])
+        reload_mod._mark(state, slot, True)
+        reload_mod.note_turn_end(state, slot)
+        return await asyncio.wait_for(
+            asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS
+        )
+
+    asyncio.run(ask())
+    assert reloads == [("w1", slot)] and not reload_mod.is_owed(state, slot)

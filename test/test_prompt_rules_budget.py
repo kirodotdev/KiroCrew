@@ -209,18 +209,18 @@ def test_the_options_reminder_keeps_every_constraint(phrase):
 #: Each reader's session key, how its turn is built, and the ceiling of its whole first
 #: message: the measured size plus about 500 bytes.
 _FIRST_MESSAGES: dict[str, tuple[str | None, dict[str, Any], int]] = {
-    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 43_870),
-    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 41_250),
-    "cron job": ("cron:job-1", {"interactive": False}, 40_780),
+    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 44_340),
+    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 41_750),
+    "cron job": ("cron:job-1", {"interactive": False}, 41_280),
     "minimal cron job": ("cron:job-2", {"interactive": False, "minimal_context": True}, 33_840),
     "run with no session key": (None, {"interactive": False}, 39_540),
-    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 30_550),
+    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 31_074),
     "unnamed sub-agent": (
         "subagent:run-2",
         {"interactive": False, "spawns_forbidden": True},
-        27_150,
+        27_676,
     ),
-    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 30_570),
+    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 31_096),
 }
 
 

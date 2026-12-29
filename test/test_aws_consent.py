@@ -909,6 +909,28 @@ class TestConsentEndpointReads:
         assert body["granted"] is False
         assert body["grant"] is None
 
+    @pytest.mark.parametrize("service", ["s3", "ce"])
+    @pytest.mark.parametrize("target, revoked", [("", False), ("kit", True)])
+    def test_only_the_grants_own_key_can_show_that_its_account_changed(
+        self, home, service, target, revoked
+    ):
+        """With its app away the service has no key to name, and the default credentials
+        that are probed then can be another account's."""
+        from kiro_crew.dashboard.handlers import aws_consent as handler
+
+        _grant(service, profile="kit", region="us-east-1", account="111122223333")
+        other = aws_consent.Identity(ok=True, account="999988887777", arn="arn:aws:iam::9:u/x")
+        with (
+            patch.object(handler.aws_consent, "probe_identity", AsyncMock(return_value=other)),
+            patch.object(
+                handler, "_effective_target", AsyncMock(return_value=(target, "us-east-1"))
+            ),
+        ):
+            resp = asyncio.run(handler.api_aws_consent_get(self._req({"service": service})))
+        body = json.loads(resp.text)
+        assert body["revokedOnAccountChange"] is revoked and body["granted"] is False
+        assert (aws_consent.read_grant(service) is None) is revoked
+
     def test_an_unresolved_identity_is_reported_not_fatal(self, home):
         from kiro_crew.dashboard.handlers import aws_consent as handler
 
@@ -1261,7 +1283,7 @@ class TestIdentityProbeInputs:
         with patch("shutil.which", return_value=None):
             identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))
         assert identity.ok is False
-        assert "could not be found" in identity.detail
+        assert "Install the AWS CLI" in identity.detail
 
     def test_cli_probe_resolves_under_minimal_path(self, home, monkeypatch, tmp_path):
         """A GUI-launched gateway's minimal PATH must not fail the consent gate
@@ -1748,8 +1770,7 @@ class TestConfirmNeverImportsTheConnectorOnTheLoop:
         assert resp.status == 503
         assert json.loads(resp.text) == {
             "error": (
-                "could not check the existing Bedrock Knowledge Base "
-                "source, so nothing was confirmed; try again"
+                "The existing Bedrock Knowledge Base source could not be checked. Try again."
             ),
             "code": "bedrock_kb_conflict_check_failed",
         }

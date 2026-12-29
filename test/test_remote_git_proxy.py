@@ -400,6 +400,8 @@ async def test_the_git_helper_is_never_allowed_to_prompt(clis):
     env = calls[0]["env"]
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GCM_INTERACTIVE"] == "never"
     assert env["GIT_ASKPASS"] == "" and env["SSH_ASKPASS"] == ""
+    # WSL interop hands a Windows helper only the variables WSLENV names.
+    assert "GCM_INTERACTIVE" in env["WSLENV"].split(":")
 
 
 # ── End to end: real git, real guest proxy, real gateway channel ─────────

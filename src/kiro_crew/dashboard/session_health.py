@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Tuple
 
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.deferred_approvals import is_deferred
 from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_FIRST_EVENT_WAIT,
     GATEWAY_NOTICE_META_KEY,
@@ -407,7 +408,9 @@ def snapshot_slot(
     )
     futures = _getattr_soft(slot, "_approval_futures", None) or {}
     try:
-        snap.pending_approval = any(not f.done() for f in futures.values())
+        snap.pending_approval = any(
+            not f.done() and not is_deferred(slot, rid, f) for rid, f in futures.items()
+        )
     except Exception:
         snap.pending_approval = False
     snap.question_pending = bool(_getattr_soft(slot, "_question_pending", False))
@@ -645,6 +648,12 @@ class SessionHealthMonitor:
             self._progress[snap.key] = (snap.progress_marker, mono_now)
             return 0.0
         return max(0.0, mono_now - prev[1])
+
+    def progress_age(self, key: str, mono_now: float) -> float | None:
+        """Seconds since *key*'s progress marker last moved. A scheduled retry wait does
+        not shorten it, as it does the age a stall is judged on."""
+        prev = self._progress.get(key)
+        return None if prev is None else max(0.0, mono_now - prev[1])
 
     def classify_slot(
         self, snap: SlotSnapshot, *, mono_now: float, log_hit: Mapping[str, Any] | None = None

@@ -124,6 +124,7 @@ def _build_member_section(
     crew_text_out: list[str] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    session_key: str | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -140,6 +141,7 @@ def _build_member_section(
         crew_text_out=crew_text_out,
         own_library=own_library,
         own_worker=own_worker,
+        session_key=session_key,
         # Absent on a stand-in builder, which then reads as a build with no dashboard.
         dashboard_state=getattr(self, "dashboard_state", None),
     )
@@ -173,6 +175,8 @@ def _build_v2_essentials(
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    recalls: bool = True,
+    session_key: str | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
@@ -205,4 +209,6 @@ def _build_v2_essentials(
         own_library=own_library,
         own_worker=own_worker,
         user_memory_loaded=user_memory_loaded,
+        recalls=recalls,
+        session_key=session_key,
     )

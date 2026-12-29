@@ -245,6 +245,22 @@ def _resolve_one_shot_at(
     return at_ts, None
 
 
+def _slack_channel_of(state: DashboardState, session_key: str) -> str:
+    """The channel of the Slack thread *session_key* names, by its live session, else ``""``.
+
+    An engine that starts Crew's MCP servers itself hands them the session key alone, so
+    the ``cron_add`` they forward can name no channel, and only this process knows it.
+    """
+    from kiro_crew.messaging.link import legacy_key
+
+    if legacy_key(session_key) is None:
+        return ""
+    provider = state.sessions.get_provider(session_key)
+    owning_channel = getattr(provider, "_owning_channel_id", None)
+    channel = owning_channel() if callable(owning_channel) else ""
+    return channel if isinstance(channel, str) else ""
+
+
 async def api_cron_tools(request: web.Request) -> web.Response:
     """Run cron tools with ordinary authenticated session routing."""
     if request.get("internal_auth") is not True:
@@ -378,6 +394,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
         bot_thread = ""
     caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
+    caller_channel = _slack_channel_of(state, actual) if name == "cron_add" else ""
     loop = asyncio.get_running_loop()
     # An unreadable store loads as an EMPTY list, which the tools would answer as
     # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
@@ -393,7 +410,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             store_refusal = f"Error: {exc}"
 
+    started = False
+
     def dispatch(refusal: str = "") -> str:
+        nonlocal started
+        started = True
         # A tool that calls back into the gateway (cron_add creating a missing
         # folder through POST /api/cron-folders) must name the same session
         # behind an attestation, or that route answers it as a caller it cannot
@@ -412,6 +433,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             CallerContext(
                 session_key=actual,
                 session_type=actual.partition(":")[0],
+                channel_id=caller_channel,
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,
@@ -445,18 +467,22 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     try:
         result = await run_cron_tool_call(dispatch)
     except Exception as exc:
+        not_run = ""
         if isinstance(exc, CronQueueTimeout):
-            # The call never started, so record it here as this caller's failed
-            # invocation, off the loop because the audit row is a write.
             not_run = (
                 f"Error: the cron tool got no worker within {exc.waited:.0f}s and was not run."
             )
+        else:
+            logger.exception("Cron tool dispatch failed")
+            if not started:  # the host refused the pool's threads, say
+                not_run = "Error: the cron tool could not be given to a worker and was not run."
+        if not_run:
+            # The call never started, so record it here as this caller's failed
+            # invocation, off the loop because the audit row is a write.
             try:
                 await asyncio.to_thread(dispatch, not_run)
             except Exception:
                 logger.exception("Recording a cron tool call that was not run failed")
-        else:
-            logger.exception("Cron tool dispatch failed")
         return web.json_response(
             {
                 "error": "The cron tool did not finish. Check cron_list before retrying a mutation.",
@@ -848,7 +874,10 @@ async def _resolve_target_session(
         )
     # Body-scope: keeps ``_held_by_another`` out of this module's names (the cron.py facade).
     from kiro_crew.dashboard.cron_inject import _held_by_another, shows_own_dashboard_session
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
 
+    if (held := await hold_for_chats(request, key)) is not None:
+        return "", held
     slot = state.get_slot(key.removeprefix("dashboard:"))
     # Judged as delivery judges it: a chat an app or a script cron holds never receives the result,
     # and an unbound channel tab's transcript is the channel's, not this key's.
@@ -1217,6 +1246,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "'every' must be an integer", "code": "invalid_every"}, status=400
             )
+        from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+        try:
+            # An app's own request keeps what main accepted (_app_caller, cron_shared.py).
+            if not _app_caller(request):
+                refuse_every_past_ceiling(every)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc), "code": "invalid_every"}, status=400)
         schedule_kwargs = {"every_secs": every}
         if cron_expr:
             # Both arrived; `every` is the one this route has always used, so the
@@ -1743,6 +1780,27 @@ async def api_cron_update(request: web.Request) -> web.Response:
             update_flag_warnings.append(
                 "'every' is empty or zero, so the schedule was left unchanged"
             )
+        from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+        try:
+            # The store's own conversion (apply_job_update); a value it refuses is its to refuse.
+            new_every = int(body["every"])
+        except (ValueError, TypeError, OverflowError):
+            new_every = None
+        try:
+            # An app's own request keeps what main accepted (_app_caller, cron_shared.py).
+            if not _app_caller(request):
+                refuse_every_past_ceiling(new_every)
+        except ValueError as exc:
+            # A job saved with a longer interval keeps it when the edit resends it. A
+            # missing job, or a request that also names a cron, keeps the store's refusal.
+            stored = await state.crons.get_job_async(job_id)
+            if (
+                stored is not None
+                and not body.get("cron")
+                and stored.schedule.every_secs not in (new_every, body["every"])
+            ):
+                return web.json_response({"error": str(exc), "code": "invalid_every"}, status=400)
     if "timezone" in body:
         tz_val = (body["timezone"] or "").strip()
         if tz_val and not is_valid_timezone(tz_val):
@@ -1861,8 +1919,14 @@ async def api_cron_enable(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
         )
+    from kiro_crew.cron import CronTurnOnRefused
+
     try:
         ok = await state.crons.enable_job_async(job_id, enabled=enabled)
+    except CronTurnOnRefused as exc:
+        # A page refresh script turns on only while today's policy would let it run,
+        # decided under the store's lock (``CronService._enable_job_locked``).
+        return web.json_response({"error": str(exc), "code": "refresh_script_refused"}, status=409)
     except CronStoreBusy:
         return web.json_response(_CRON_BUSY_BODY, status=_CRON_BUSY_STATUS)
     except CronStoreUnreadable as exc:

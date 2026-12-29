@@ -65,7 +65,7 @@ async function main() {
   //    held feature, with the moved opt-in as its own card rather than folded
   //    into the existing Crew card (the word names two unrelated features).
   await page.goto(base + '/settings/developer', { waitUntil: 'domcontentloaded' })
-  const previews = page.getByRole('switch', { name: /webhooks/i })
+  const previews = page.getByRole('switch', { name: /artifact deploy/i })
   await previews.waitFor({ state: 'visible', timeout: 15000 })
   await page.waitForTimeout(500) // let the cards' rise animation finish
   await save('feature-previews')

@@ -39,6 +39,7 @@ import { sseSlots, addSlotOptimistic, armConfirmedCloseHold, removeSlotOptimisti
 import { addNotification, deleteNotification, approvalDecisionSettled } from '../store/notificationsSlice'
 import type { ChatSlot } from '../types'
 import { i18nT } from '../i18n/t'
+import { useCountOpenHistoryPane } from '../hooks/historyPaneOpen'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio } from './UseWebSocketCoverageTestUtils'
 
 vi.mock('../api/client', () => ({
@@ -1365,15 +1366,21 @@ describe('useWebSocket frame router', () => {
     expect(chat().subagents['orphan']).toBeUndefined()
   })
 
-  it('re-fetches the session list when a refresh names history', () => {
+  it('re-fetches Older Sessions when a refresh names history, only while a pane shows them', () => {
     const { ws } = mount()
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
-    expect(api.sessions).toHaveBeenCalled()
+    expect(api.sessions).not.toHaveBeenCalled()
     expect(dash().refreshTrigger).toBeGreaterThan(0)
 
-    ;(api.sessions as ReturnType<typeof vi.fn>).mockClear()
+    const pane = renderHook(({ open }: { open: boolean }) => useCountOpenHistoryPane(open), { initialProps: { open: true } })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
     act(() => { ws.simulateMessage({ type: 'refresh', data: {} }) })
-    expect(api.sessions).not.toHaveBeenCalled()
+    expect(api.sessions).toHaveBeenCalledTimes(1)
+
+    pane.rerender({ open: false })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
   })
 
   it('clears the transcript only for the viewed slot on a slash-clear', () => {

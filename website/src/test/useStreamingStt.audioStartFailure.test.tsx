@@ -189,6 +189,24 @@ describe('audio start-up failures', () => {
     expect(onError).not.toHaveBeenCalledWith(i18nT(MODULE_FAILED))
   })
 
+  it('keeps the provider\'s reason when it arrives during the resume', async () => {
+    // The refusal's cleanup() closes the context, and that rejects the resume.
+    audio.state = 'suspended'
+    audio.resume = () => {
+      sockets.at(-1)?.onmessage?.({ data: JSON.stringify({
+        type: 'error', code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account',
+      }) })
+      return Promise.reject(new DOMException('context closed', 'AbortError'))
+    }
+
+    const { onError, started } = await startAndCollectError()
+
+    // start() has settled, so the resume's catch has run.
+    expect(started).toBe(false)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('Not signed in to Acme. Sign in with your Acme account to use it.', 'stt_provider_unavailable')
+  })
+
   it('a microphone that opened with no audio track fails the start, says why, tears it down, and the start resolves', async () => {
     mic.audioTrack = false
 

@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_reply_limit import limited, page_limit
 from kiro_crew.mcp_tools.catalog.skills import (  # noqa: F401
     schemas,
 )
@@ -216,7 +217,10 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     if action == "read":
         if not matches:
             refused = _refused_read(key, refusal, offset)
-            if worker_scope and (refusal or {}).get("reason") == "outside_scope":
+            outside = (refusal or {}).get("reason") == "outside_scope"
+            if outside and not (refusal or {}).get("incomplete"):
+                refused += _full_key_hint(key, session)
+            if worker_scope and outside:
                 refused += _WORKER_SCOPE_NOTE
             return refused
         return _render_read(str(matches[0].get("key") or key), matches[0], offset)
@@ -252,7 +256,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             if "content" in s
             else f"load: skill_search(action='read', key='{s['key']}') or `${s['key']}`"
         )
-        lines.append(f"- **{s['name']}** (`{s['key']}`): {desc}\n  {load}")
+        note = _USER_ONLY_NOTE if s.get("user_only") else ""
+        lines.append(f"- **{s['name']}** (`{s['key']}`): {note}{desc}\n  {load}")
     if incomplete:
         lines.insert(
             1,
@@ -264,6 +269,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         lines.append(_WORKER_SCOPE_NOTE.strip())
     return "\n".join(lines)
 
+
+#: On a row whose author reserved the skill for the user (``frontmatter.user_only``).
+_USER_ONLY_NOTE = "[Only when the user asks for this skill by name] "
 
 _DESCRIPTION_MAX = 300
 
@@ -286,7 +294,8 @@ def _read_capacity(key: str, offset: int) -> int:
     lines to the cut while the next offset already counted them as delivered.
     So the page is sized for the wrapped response: the framing is rendered with
     an empty body and the widest numbers a page can carry, and its length comes
-    off ``SKILL_READ_CAPACITY``, which remains the ceiling. The framing repeats
+    off ``SKILL_READ_CAPACITY``, which remains the ceiling, or off the calling engine's
+    smaller one (``mcp_reply_limit``). The framing repeats
     the key, so a longer key leaves a smaller page; the delivered-bytes figure is
     the one number an empty rendering understates, and its widest form is added.
     The description is not known until the read returns, so the frame carries
@@ -310,7 +319,8 @@ def _read_capacity(key: str, offset: int) -> int:
         },
         offset,
     )
-    return max(1, SKILL_READ_CAPACITY - len(frame) - len(f"{SKILL_READ_CAPACITY:,}"))
+    ceiling = page_limit() if limited() else SKILL_READ_CAPACITY
+    return max(1, ceiling - len(frame) - len(f"{ceiling:,}"))
 
 
 def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
@@ -368,6 +378,64 @@ def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
         )
     # A gateway that predates the reasons answers with an empty match list only.
     return f"Error: the exact read of `{key}` returned nothing and no reason was reported."
+
+
+def _leaf(key: str) -> str:
+    """The last name of a skill key or of a path to its SKILL.md."""
+    text = key.replace("\\", "/").rstrip("/")
+    if text.lower().endswith("/skill.md"):
+        text = text[: -len("/skill.md")]
+    return text.rsplit("/", 1)[-1]
+
+
+def _full_key_hint(key: str, session: str) -> str:
+    """For a read refused as outside the scope, the full key(s) in this scope whose
+    last name is *key*'s, so a leaf name or a SKILL.md path is not taken as missing.
+
+    One search by that name, in the same scope the read used. Best effort: a failed
+    search adds nothing to the refusal it follows.
+    """
+    leaf = _leaf(key)
+    # Only for the two shapes agents send by mistake: a bare leaf name, or a path
+    # to a SKILL.md. A wrong full key is just wrong, and costs no second search.
+    path = key.replace("\\", "/").lower().endswith("/skill.md")
+    if not leaf or ("/" in key.replace("\\", "/") and not path):
+        return ""
+    try:
+        if session:
+            params = {
+                "scope": "installed",
+                "q": leaf,
+                "limit": 50,
+                "action": "search",
+                "key": "",
+                "offset": 0,
+            }
+            found = mcp_core._get(
+                "/api/skills/-/discover?" + urlencode(params), session_key=session
+            ).get("matches", [])
+        else:
+            loader = mcp_core.SkillsLoader(install_builtins=False)
+            try:
+                found = loader.search_skills_report(leaf, limit=50, offset=0).matches
+            finally:
+                loader.close()
+    except Exception:
+        return ""
+    # Each key keeps the note a search row carries for a skill its author
+    # reserved for the user, so the hint widens no one's reach to it.
+    named: dict[str, str] = {}
+    for m in found:
+        if isinstance(m, dict) and m.get("key") and _leaf(str(m["key"])) == leaf:
+            named[str(m["key"])] = _USER_ONLY_NOTE if m.get("user_only") else ""
+    named.pop(key, None)
+    keys = sorted(named)
+    if len(keys) == 1:
+        return f" Use the full key: {named[keys[0]]}`{keys[0]}`."
+    if keys:
+        listed = ", ".join(f"{named[k]}`{k}`" for k in keys[:5])
+        return f" Several full keys end in that name: {listed}."
+    return ""
 
 
 def _render_read(key: str, match: dict[str, Any], offset: int) -> str:

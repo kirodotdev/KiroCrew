@@ -8,8 +8,7 @@ window, when every rule below holds. Otherwise the whole tree goes, as before:
 
 * the same window, walked with the same node, depth and text budgets;
 * both renders complete (:class:`~kiro_crew.computer_use.render.TreeLines`): no walk
-  or response cut, and redaction left each render's line count alone, so each line
-  is cut from the redacted text the model was shown;
+  or response cut, so each line is cut from the redacted text the model was shown;
 * every index in both keeps its role, subrole and depth; rows are only added after
   the last row or removed from the end; the window line is unchanged; no trailer
   line went away;

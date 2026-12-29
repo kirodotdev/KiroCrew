@@ -68,7 +68,7 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent import _prompt_path, _shipped_prompt, is_managed_prompt  # noqa: F401
-from kiro_crew.agent_discovery import WHOLE_CATALOG_TEMPLATES, agent_skill_globs
+from kiro_crew.agent_discovery import agent_skill_globs, is_whole_catalog_template
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP, is_claude_code  # noqa: F401
 from kiro_crew.agent_spec_format import iter_agent_spec_files, parse_agent_spec_text  # noqa: F401
@@ -1175,16 +1175,17 @@ def _project_steering_delivered(
     the declared resources, so the folder carries the trees minus the
     documents in the launch record); a harness Crew loads the spec's steering
     for (``acp_driver.crew_loads_spec_steering``: the Claude Code seam,
-    Codex, OpenCode and Pi) receives the explicit ``[Steering resources]`` load in
+    Codex, OpenCode, Pi and Antigravity) receives the explicit ``[Steering resources]`` load in
     ``build_message``, but only for the Kiro Crew default agent: that load
     sends nothing for a custom *agent*, so there the folder still carries the
     trees (``None`` is the default agent); KAS reports ``native_steering`` on
-    its session provider. Every other harness -- Goose, DeepSeek and
-    the rest -- has NO path for those trees today, so a folder that declares one
-    of them must deliver its documents itself rather than skip them as "already
-    delivered" with nothing arriving in their place. A harness that is not
-    named (``None``) is not assumed to be kiro-cli: it matches no path here, so
-    the folder carries the trees whole. The opt-out is read only
+    its session provider. Every other harness -- Goose, DeepSeek, Copilot,
+    Strands and MiMo Code -- has NO path for those trees today,
+    so a folder that declares one of them must deliver its documents itself
+    rather than skip them as "already delivered" with nothing arriving in
+    their place. A harness that is not named (``None``) is not assumed to be
+    kiro-cli: it matches no path here, so the folder carries the trees whole.
+    The opt-out is read only
     on the kiro-cli disjunct: a kiro-cli setting changes nothing on another
     harness. The driver is asked directly, with no admission check on
     *project*: this path also serves non-member sessions and must not raise.
@@ -1625,9 +1626,10 @@ def _skills_injection_plan(
         )
     else:
         globs = []
-    # ``WHOLE_CATALOG_TEMPLATES`` holds every default agent, so it is the whole test:
-    # ``session_skill_globs`` reads the same set, and the two cannot disagree.
-    is_custom = bool(agent) and agent not in WHOLE_CATALOG_TEMPLATES
+    # ``is_whole_catalog_template`` (every default agent, and a crew's private copy of
+    # one) is the whole test: ``session_skill_globs`` asks the same predicate, and the
+    # two cannot disagree.
+    is_custom = bool(agent) and not is_whole_catalog_template(agent)
     return (bool(globs) or not is_custom), globs
 
 
@@ -1851,6 +1853,9 @@ class ContextBuilder:
             self._decisions_loop = None
         self.memory_mode_for_session: Callable[[str], Awaitable[str]] | None = None
         self.live_memory_mode_for_session: Callable[[str], str | None] | None = None
+        # The mode for what the session's running turn starts: stricter than the
+        # session's own while a message from outside is what opened that turn.
+        self.child_memory_mode_for_session: Callable[[str], str | None] | None = None
         self._session_memory_modes: dict[str, str] = {}
         # Installed by the dashboard: a channel turn's build reads the sub-agent
         # notices queued on its conversation's tab through it, and hands the call

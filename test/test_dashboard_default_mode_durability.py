@@ -28,7 +28,7 @@ async def test_only_a_default_mode_save_syncs_the_file_then_its_resolved_directo
     # and reads fsync_dir from the file API facade: each is patched where it is read.
     # `cfg_file` already points `loader.config_path` at the temp file; patching it
     # again here would outlive the fixture's own patch on teardown.
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     write = MagicMock(wraps=loader.update_config_locked)
     monkeypatch.setattr(loader, "update_config_locked", write)
     # A resolved config can live outside its nominal directory (a symlink).
@@ -39,7 +39,7 @@ async def test_only_a_default_mode_save_syncs_the_file_then_its_resolved_directo
 
     def _sync(directory):
         assert directory == target.parent
-        assert json.loads(cfg_file.read_text(encoding="utf-8"))["dashboard"] == body
+        assert json.loads(target.read_text(encoding="utf-8"))["dashboard"] == body
         assert write.call_args.kwargs["fsync"] is True
 
     sync = MagicMock(side_effect=_sync)
@@ -69,7 +69,7 @@ async def test_a_refused_directory_sync_reports_the_default_saved_but_unconfirme
     from kiro_crew.dashboard import mode_scope, yolo_migration
     from kiro_crew.dashboard.handlers import files as files_facade
 
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     sync = MagicMock(side_effect=OSError("sync refused"))
     monkeypatch.setattr(files_facade, "fsync_dir", sync)
     apply = AsyncMock()
@@ -107,4 +107,39 @@ async def test_a_refused_directory_sync_reports_the_default_saved_but_unconfirme
     assert any(
         record.levelno == logging.WARNING and "Could not sync" in record.getMessage()
         for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_favorites_save_leaves_the_default_unsaved_and_restores_the_move(
+    config_client_app, cfg_file, mock_sel, monkeypatch  # noqa: F811
+):
+    from kiro_crew.dashboard import mode_scope, yolo_migration
+    from kiro_crew.dashboard.handlers import files as files_facade
+
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
+    sync = MagicMock()
+    monkeypatch.setattr(files_facade, "fsync_dir", sync)
+    restore = AsyncMock()
+    monkeypatch.setattr(mode_scope, "_restore_move", restore)
+    async with TestClient(TestServer(config_client_app)) as client:
+        response = await client.put(
+            "/api/dashboard/config",
+            json={
+                "default_approval_mode": "off",
+                "session_favorites": [],
+                # Nothing is stored, so this base is one another save changed.
+                "session_favorites_base": [{"label": "Mine", "memory_mode": "temporary"}],
+            },
+        )
+        assert response.status == 409
+        assert (await response.json())["code"] == "session_favorites_changed"
+    assert "dashboard" not in json.loads(cfg_file.read_text(encoding="utf-8"))
+    sync.assert_not_called()
+    restore.assert_awaited_once()
+    mock_sel.log_tool_invocation.assert_called_once_with(
+        session_key="dashboard",
+        tool_name="dashboard_config_write",
+        outcome="failure",
+        error="session_favorites_changed",
     )

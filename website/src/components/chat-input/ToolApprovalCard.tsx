@@ -97,22 +97,16 @@ export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced:
   )
 }
 
-/** Where the request stands, in words. The dot breathes only while a decision
- *  is still owed, and holds still for a reader who asked for less motion, who
- *  also gets no shared-layout move. */
+/** Where the request stands, in words. The dot never moves, also while a decision
+ *  is owed: a card can wait for hours. A reader who asked for less motion gets no
+ *  shared-layout move. */
 export function ApprovalStatusPill({ state, layoutId }: { state: ApprovalState; layoutId?: string }) {
   const reduced = useReducedMotion()
-  const still = reduced || state !== 'waiting'
   return (
     // Keyed on the id it holds: Framer Motion reads `layoutId` only at mount, so
     // a pill whose request changes under the same card remounts to take its id.
     <motion.span key={reduced ? 'still' : layoutId} layoutId={reduced ? undefined : layoutId} data-layout-id={reduced ? undefined : layoutId} transition={{ layout: APPROVAL_SETTLE }} className={`inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] leading-4 font-body font-medium ${STATUS_CLASS[state]}`}>
-      <motion.span
-        aria-hidden
-        className="size-1.5 rounded-full bg-current"
-        animate={still ? { opacity: 1 } : { opacity: [1, 0.3, 1] }}
-        transition={still ? { duration: 0 } : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-      />
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
       {i18nT(STATUS_LABEL_KEY[state])}
     </motion.span>
   )
@@ -170,6 +164,8 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
         <Btn
           type="button"
           data-testid="approval-title-toggle"
+          // Local disclosure of loaded text: the offline guard lets it through.
+          data-offline-local=""
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => setExpanded(v => !v)}
@@ -230,7 +226,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -293,7 +289,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
   const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
-  const canShowInChat = showGhost && !!approvalToolCallId
   // An override card states the refused command in its own warning below.
   // A browser site grant's `full_command` is the site's host, the grant's
   // scope, not what Allow once runs: the call itself is its input, below, and
@@ -439,6 +434,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               baseCommand={approvalBaseCommand}
               isShell={approvalIsShell && approvalTrustBaseGrantable}
               hasCommand={approvalTrustCommandGrantable}
+              hasBase={approvalTrustBaseGrantable}
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}

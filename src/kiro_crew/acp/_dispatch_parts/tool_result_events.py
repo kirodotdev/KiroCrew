@@ -41,7 +41,6 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SETTLED_TOOL_CALL
 from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.metrics.tool_calls import record_tool_call_finished
-from kiro_crew.security.credential_sources import tool_output_fingerprints
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.acp._dispatch")
@@ -485,43 +484,12 @@ def settles_on_arrival(update: dict[str, Any], backend: str) -> bool:
     )
 
 
-def _build_tool_result_event(
-    update: dict[str, Any], cache_scope: str = "", *, duration_known: bool = True
-) -> AcpEvent | None:
-    """Build an ``EVENT_TOOL_RESULT`` from output or a terminal tool status.
+def _output_parts(update: dict[str, Any]) -> list[str]:
+    """The RAW output parts of a tool-result *update*, in the order they are joined.
 
-    Three output shapes: ``content[].content.text`` blocks (stream mid-turn),
-    ``rawOutput.items[]`` (``Text`` / ``Json.stdout``) on ``status=completed``,
-    and -- since ``rawOutput`` is unstructured passthrough rather than a
-    contract -- any other non-empty ``rawOutput`` object, serialised. A terminal
-    update with no renderable output emits the observed status without inventing
-    output. Returns None when the update carries neither output nor terminal
-    status (refinement-only updates are handled by
-    :func:`_build_tool_refinement_event`).
-
-    ``cache_scope`` is the emitting session's origin scope, forwarded only so the
-    duration histogram closes the same registry entry its start opened.
-    ``duration_known`` is False for a ``tool_call`` that is the call's start and
-    its result at once: the call is closed with no duration sample.
+    Pure: it reads *update* and changes nothing, so a caller may read the joined text
+    ahead of the builder (``tool_output_facts.precompute_frame``).
     """
-    tool_use_id = update.get("toolCallId", "")
-    if not tool_use_id:
-        return None
-    # A terminal status is useful even when output parsing finds no text: it
-    # closes the observed round-trip without claiming a result body. A
-    # non-terminal status leaves the clock running for the real completion.
-    record_tool_call_finished(
-        tool_use_id, status=update.get("status"), scope=cache_scope, duration_known=duration_known
-    )
-    # Parts are collected RAW and redaction runs once over their JOIN, before
-    # the single 8000-char bound. Both orderings matter: bounding first can
-    # split a credential at a cut into fragments no redaction regex matches,
-    # and redacting per part would blind the multi-line PEM pattern
-    # (``BEGIN ... [\s\S]*? END``) to a key whose header and footer arrive in
-    # DIFFERENT parts — only the combined text shows such a secret whole. The
-    # former per-part 4000 cut is deliberately gone: applied before redaction
-    # it IS this defect class, and it cannot be reconstructed afterwards, so
-    # the final head cut is the one bound.
     output_parts: list[str] = []
     # Path 1: content blocks (mid-stream).
     content = update.get("content")
@@ -585,6 +553,48 @@ def _build_tool_result_event(
                     output_parts.append(
                         _dumps_degraded(_without_image_data(raw_output), default=str)
                     )
+    return output_parts
+
+
+def _build_tool_result_event(
+    update: dict[str, Any], cache_scope: str = "", *, duration_known: bool = True
+) -> AcpEvent | None:
+    """Build an ``EVENT_TOOL_RESULT`` from output or a terminal tool status.
+
+    Three output shapes: ``content[].content.text`` blocks (stream mid-turn),
+    ``rawOutput.items[]`` (``Text`` / ``Json.stdout``) on ``status=completed``,
+    and -- since ``rawOutput`` is unstructured passthrough rather than a
+    contract -- any other non-empty ``rawOutput`` object, serialised. A terminal
+    update with no renderable output emits the observed status without inventing
+    output. Returns None when the update carries neither output nor terminal
+    status (refinement-only updates are handled by
+    :func:`_build_tool_refinement_event`).
+
+    ``cache_scope`` is the emitting session's origin scope, forwarded only so the
+    duration histogram closes the same registry entry its start opened.
+    ``duration_known`` is False for a ``tool_call`` that is the call's start and
+    its result at once: the call is closed with no duration sample.
+    """
+    tool_use_id = update.get("toolCallId", "")
+    if not tool_use_id:
+        return None
+    # A terminal status is useful even when output parsing finds no text: it
+    # closes the observed round-trip without claiming a result body. A
+    # non-terminal status leaves the clock running for the real completion.
+    record_tool_call_finished(
+        tool_use_id, status=update.get("status"), scope=cache_scope, duration_known=duration_known
+    )
+    # Parts are collected RAW and redaction runs once over their JOIN, before
+    # the single 8000-char bound. Both orderings matter: bounding first can
+    # split a credential at a cut into fragments no redaction regex matches,
+    # and redacting per part would blind the multi-line PEM pattern
+    # (``BEGIN ... [\s\S]*? END``) to a key whose header and footer arrive in
+    # DIFFERENT parts — only the combined text shows such a secret whole. The
+    # former per-part 4000 cut is deliberately gone: applied before redaction
+    # it IS this defect class, and it cannot be reconstructed afterwards, so
+    # the final head cut is the one bound.
+    output_parts = _output_parts(update)
+    content = update.get("content")
     status = update.get("status")
     tool_status = status if isinstance(status, str) else ""
     # KAS names an app on the terminal update; only a completed call renders one.
@@ -605,13 +615,14 @@ def _build_tool_result_event(
             mcp_app_input=mcp_app_input,
         )
     joined = "\n".join(output_parts)
-    _redacted = _redact(joined)
-    # Measured only when the crew log is on. These two fields have exactly one
-    # consumer -- the flag-gated emitter -- so hashing every tool result while it
-    # is off is work nothing reads, and a tool result is as large as a file the
-    # model just printed. The defaults carry "not recorded" rather than a
-    # measurement of nothing, which is the distinction the emitter already keeps.
-    tool_output_digest, tool_output_bytes = _measure_tool_output(_redacted)
+    # The whole-output facts: precomputed off the loop for a large result
+    # (``tool_output_facts``), computed here otherwise. The digest pair is
+    # measured only when the crew log is on (``_measure_tool_output``).
+    # Lazy: a module-level binding here would be served by the ``_dispatch`` facade.
+    from kiro_crew.acp.tool_output_facts import facts_for
+
+    facts = facts_for(joined, update)
+    _redacted = facts.redacted
     final_output = _redacted[: session_directive.MAX_TOOL_RESULT_CHARS]
     # Both session-directive sentinels are TAIL-anchored, and this cut runs AFTER
     # redaction -- which can grow the text, since a credential is replaced by a
@@ -635,19 +646,21 @@ def _build_tool_result_event(
         tool_call_id=tool_use_id,
         tool_output=final_output,
         tool_facts=read_tool_call_facts(update).with_output(
-            update, joined, _redacted, session_directive.MAX_TOOL_RESULT_CHARS
+            update,
+            joined,
+            _redacted,
+            session_directive.MAX_TOOL_RESULT_CHARS,
+            full_bytes=facts.output_bytes,
         ),
-        tool_output_digest=tool_output_digest,
-        tool_output_bytes=tool_output_bytes,
+        tool_output_digest=facts.digest,
+        tool_output_bytes=facts.digest_bytes,
         hook_tool_output=(
             _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP]
             if len(_redacted) > session_directive.MAX_TOOL_RESULT_CHARS
             else ""
         ),
         hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
-        # Only a result the redactor changed can hold a credential worth a
-        # fingerprint, so an ordinary result pays nothing extra.
-        tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),
+        tool_output_credentials=facts.credentials,
         tool_final=tool_status == "completed",
         tool_status=tool_status,
         mcp_app=mcp_app,

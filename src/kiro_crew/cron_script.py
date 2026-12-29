@@ -81,6 +81,7 @@ from kiro_crew.cron_script_redaction import (
     _safe_tail_redaction_window,
     _script_exit_error,
 )
+from kiro_crew.cron_script_verified import CHANGED_ERROR, verified_body
 from kiro_crew.github_runner import prevalidated_gh_env
 from kiro_crew.mcp_gateway.backend_tmp import tmp_env
 from kiro_crew.sandbox import (
@@ -93,6 +94,7 @@ from kiro_crew.sandbox import (
     refused_by_config_save,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_unsealed_note
 from kiro_crew.security import redact
 
 #: The most of a script's timeout a local MCP call leaves unused, and the share of
@@ -175,6 +177,19 @@ def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -
     return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
+def _cancel_recorded(job_id: str | None, run_cancelled: Callable[[], bool] | None) -> bool:
+    """A cancel recorded against this run, from either record.
+
+    The spawn registry holds one recorded while the job was spawning or registered
+    (:func:`_spawn_cancelled`). The run's claim holds one ``cancel()`` flagged before
+    its kill call (``_RunClaim.cancelled``, read through *run_cancelled*), whatever
+    the registries said at that moment: a cancel that landed in the checks ahead of
+    the slot, before the worker took its hand-off claim, or between the two attempts
+    of the config-save rerun. A runner outside a run's callback has no claim to read.
+    """
+    return _spawn_cancelled(job_id) or (run_cancelled is not None and run_cancelled())
+
+
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -186,8 +201,16 @@ def run_script_sandboxed(
     delivery: str = "",
     internal_secret_provider: Callable[[], str] | None = None,
     job_env: dict[str, str] | None = None,
+    expected_sha256: str = "",
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` answers whether ``cancel()`` took this run (the flag on its
+    claim); it is read right before the spawn, beside the spawn registry's record.
+
+    ``expected_sha256`` names the bytes the job was approved for: they are read
+    once, checked and sent to the child over stdin (``cron_script_verified``).
 
     Returns: {"status": "ok"|"skip"|"done"|"error", "message": "...", "error": "..."}. A
     launch error on this gateway's own interpreter, which an update removed, is re-raised
@@ -220,7 +243,28 @@ def run_script_sandboxed(
 
     # A PERSISTED spec (see resolve_script_path): an app cron's stored path
     # points into its bundle, which no authoring path may name.
-    file_path_str, func_name = resolve_script_path(script_path, allow_bundle_roots=True)
+    try:
+        file_path_str, func_name = resolve_script_path(script_path, allow_bundle_roots=True)
+    except (OSError, RuntimeError):
+        # Only a page's refresh script names a digest.
+        from kiro_crew.dashboard.page_refresh import script_intact
+
+        if not expected_sha256 or script_intact(script_path):
+            # Unpinned, or the file still holds its bytes (a stalled filesystem, say):
+            # the resolver's own error, never a changed-script alert.
+            raise
+        # A digest-pinned script gone since its gates passed, or swapped for a link the
+        # resolver refuses or that loops (RuntimeError on Python 3.12), ran nothing: the
+        # same integrity refusal as a changed one, never a failure the job is counted for.
+        from kiro_crew.dashboard.page_refresh import _file_state
+
+        gone = _file_state(script_path)[0] == "missing"
+        return {
+            "status": "error",
+            "error": CHANGED_ERROR,
+            "integrity_refused": True,
+            "missing": gone,
+        }
 
     import_dir_str = os.path.dirname(file_path_str)
     resolved_secret_env: dict[str, str] = {}
@@ -235,7 +279,22 @@ def run_script_sandboxed(
         try:
             script_body = _read_script_body(file_path_str)
         except ValueError as exc:
+            if expected_sha256:
+                from kiro_crew.hooks import FileTooLargeError as _TooLarge
+
+                # A page-pinned body it cannot read: the integrity refusal, not a failure.
+                return {
+                    "status": "error",
+                    "error": CHANGED_ERROR,
+                    "integrity_refused": True,
+                    # Over the read cap is a change; any other read failure is gone.
+                    "missing": not isinstance(exc.__cause__, _TooLarge),
+                }
             return {"status": "error", "error": f"Script unreadable: {exc}"}
+        if expected_sha256 and verified_body(file_path_str, expected_sha256, script_body)[1]:
+            # The page's digest before the grant's pin: changed bytes are a refusal the
+            # owner is told of, never a stale grant to re-approve.
+            return {"status": "error", "error": CHANGED_ERROR, "integrity_refused": True}
         resolved_secret_env, secret_err = _secret_env_precheck(
             secret_env,
             secret_env_pin,
@@ -260,6 +319,41 @@ def run_script_sandboxed(
         pinned_dir = tempfile.mkdtemp(prefix="kirocrew_cron_pin_")
         import_dir_str = pinned_dir
 
+    checked_body, verify_err = verified_body(file_path_str, expected_sha256, script_body)
+    if verify_err:
+        if pinned_dir:
+            shutil.rmtree(pinned_dir, ignore_errors=True)
+        # Nothing ran: an integrity REFUSAL, the one the gates make before launch, so
+        # the runner settles it as a denial and never counts it.
+        gone = verify_err != CHANGED_ERROR  # the read failed: no bytes were compared
+        return {"status": "error", "error": verify_err, "integrity_refused": True, "missing": gone}
+    # The bytes the child gets: the granted path sends the verified ``script_body``
+    # (``verified_body`` then returns no buffer of its own), the plain one ``checked_body``.
+    sent = script_body if script_body is not None else checked_body
+    if expected_sha256 and sent is not None:
+        # Policy on write, and again at run time, on the very bytes the child gets: a
+        # body stored under an older policy is refused here too, after the gates.
+        from kiro_crew.artifact_store.dashboard_refresh import script_policy_refusal
+        from kiro_crew.dashboard.page_refresh import POLICY_SCRIPT_ERROR
+
+        try:
+            refused = script_policy_refusal(sent.decode("utf-8-sig"))
+        except UnicodeDecodeError:
+            refused = "it is not valid UTF-8"
+        if refused:
+            if pinned_dir:
+                shutil.rmtree(pinned_dir, ignore_errors=True)
+            return {
+                "status": "error",
+                "error": POLICY_SCRIPT_ERROR.format(why=refused),
+                "integrity_refused": True,
+                "policy_refused": True,
+            }
+    # The checked bytes travel over stdin and nothing is imported from a folder: the
+    # live crons/ one is agent-writable, and any copy would be reopened by path.
+    body_stdin: bytes | None = (
+        base64.b64encode(checked_body) + b"\n" if checked_body is not None else None
+    )
     stdin_payload: str | None = None
     if resolved_secret_env:
 
@@ -315,6 +409,8 @@ def run_script_sandboxed(
             "sys.path[:] = [p for p in sys.path if p not in ('', sys.path[0])]\n"
             "import base64, json, os, types\n"
         )
+    # A run of checked bytes imports from no folder: see ``body_stdin`` above.
+    import_path_line = f"sys.path.insert(0, {import_dir_str!r})\n" if body_stdin is None else ""
     launcher = prelude + (
         # The child's own clock, read before anything slow: a local MCP call must be
         # answered within ``_local_call_window`` of here, inside the parent's kill.
@@ -351,7 +447,7 @@ def run_script_sandboxed(
         "if _payload:\n"
         "    import kiro_crew.cron_script as _kcs\n"
         "    _kcs._GRANTED_ENV_KEYS.update(_payload['secrets'])\n"
-        f"sys.path.insert(0, {import_dir_str!r})\n"
+        f"{import_path_line}"
         f"mod = types.ModuleType('_cron_script')\n"
         f"mod.__file__ = {file_path_str!r}\n"
         # Registered before exec: dataclasses, typing.get_type_hints and pickle
@@ -362,6 +458,8 @@ def run_script_sandboxed(
         # file the operator knows.
         "if _payload:\n"
         f"    _src = base64.b64decode(_payload['body_b64'])\n"
+        f"elif {body_stdin is not None!r}:\n"
+        "    _src = base64.b64decode(sys.stdin.buffer.readline())\n"
         "else:\n"
         f"    with open({file_path_str!r}, 'rb') as f:\n"
         "        _src = f.read()\n"
@@ -531,13 +629,14 @@ def run_script_sandboxed(
         # own directory is carved back out as a private read-write window.
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode=sandbox_mode,
-            extra_hidden_dirs=hidden,
-            seal_hidden_dirs=True,
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode=sandbox_mode,
+                extra_hidden_dirs=hidden,
+                seal_hidden_dirs=True,
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         if stdin_payload is not None and sandboxed_argv == argv:
             # On a host with no OS sandbox backend, the unsandboxed-exec
             # opt-in makes wrap_argv hand back the argv UNMODIFIED — the
@@ -624,6 +723,11 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the slot: report it WITHOUT spawning, and consume the
+            # slot and any registry flag, as the command runner does after its probe.
+            _abandon_spawn(job_id)
+            return {"status": "cancelled", "error": "Cancelled by user"}
         spawned_at = time.monotonic()
         refused_fds: tuple[int, ...] = ()
         try:
@@ -631,7 +735,9 @@ def run_script_sandboxed(
             refused_mark, refused_fds = launch_refused_pipe(clean_env, sandbox_cleanup)
             proc = popen_limited(
                 sandboxed_argv,
-                stdin=subprocess.PIPE if stdin_payload is not None else None,
+                stdin=(
+                    subprocess.PIPE if stdin_payload is not None or body_stdin is not None else None
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=clean_env,
@@ -643,6 +749,7 @@ def run_script_sandboxed(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
                 | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
                 # as UTF-8 in it. Windows has no OS sandbox backend to hold a
@@ -676,6 +783,7 @@ def run_script_sandboxed(
             # stopped while it ran on and mutated state.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             # Reaped before its owner was recorded: the marker still names this
             # gateway, so the sweep would keep the dir. Nothing uses it now.
             cron_scratch_used = False
@@ -690,7 +798,7 @@ def run_script_sandboxed(
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
                 raw_stdout, raw_stderr = proc.communicate(
-                    input=(stdin_payload + "\n") if stdin_payload is not None else None,
+                    input=(stdin_payload + "\n") if stdin_payload is not None else body_stdin,
                     timeout=timeout,
                 )
             except subprocess.TimeoutExpired as timed_out:
@@ -713,6 +821,7 @@ def run_script_sandboxed(
             exited_at = time.monotonic()
             stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
         finally:
+            at_launch.finished()
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
@@ -775,8 +884,12 @@ def run_script_sandboxed(
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
             if isinstance(parsed, dict):
-                # A started script cannot ask for the rerun.
+                # A started script cannot ask for the rerun, nor claim the launcher's
+                # integrity refusal (which the runner alerts on and never counts).
                 parsed.pop(_CONFIG_SAVE_REFUSED, None)
+                parsed.pop("integrity_refused", None)
+                parsed.pop("policy_refused", None)
+                parsed.pop("missing", None)
                 _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed
@@ -1173,8 +1286,11 @@ def run_command_sandboxed(
     secret_env: dict[str, str] | None = None,
     secret_env_pin: str = "",
     job_env: dict[str, str] | None = None,
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` is as in :func:`run_script_sandboxed`.
 
     Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}, plus
     ``install_removed`` (True when the launch, or every probe behind a no-shell refusal,
@@ -1260,11 +1376,12 @@ def run_command_sandboxed(
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode="cc",
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode="cc",
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
@@ -1272,8 +1389,9 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
-        if _spawn_cancelled(job_id):
-            # Cancelled during the probe's backoff. Report it WITHOUT spawning:
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the spawn, in the probe's backoff (the registry) or
+            # anywhere earlier (the run's claim). Report it WITHOUT spawning:
             # a spawn-then-kill would still run the command until the signal
             # lands. No child exists, so consume the flag here so it cannot
             # leak into this job's next run.
@@ -1295,6 +1413,7 @@ def run_command_sandboxed(
                 pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"
                 # would turn every other byte into U+FFFD before delivery.
@@ -1322,6 +1441,7 @@ def run_command_sandboxed(
             # happened.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             cron_scratch_used = False  # owner never recorded; see the script path
             # As in the post-communicate cancellation below, a cancelled command
             # cron reports the child's returncode (the signal), not -1.
@@ -1348,9 +1468,11 @@ def run_command_sandboxed(
                         "status": "error",
                         "output": f"Error: Command timed out after {timeout}s",
                         "exit_code": -1,
+                        "timed_out": True,
                     }
                 output, stderr_out = exited
         finally:
+            at_launch.finished()
             if job_id:
                 cancelled = _unregister_proc(job_id, proc)
         if cancelled:
@@ -1438,6 +1560,7 @@ _OWNERS = (
     "kiro_crew.cron_script_redaction",
     "kiro_crew.cron_script_paths",
     "kiro_crew.cron_script_grants",
+    "kiro_crew.cron_script_verified",
     "kiro_crew.cron_script_procs",
     "kiro_crew.cron_script_mcp",
     "kiro_crew.cron_script_context",
@@ -1469,6 +1592,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _ACCOUNT_RESOURCE_RE,
         _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
+        _CHATS_POLL_SECS,
+        _CHATS_WAIT_SECS,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
         _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
@@ -1493,6 +1618,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _refused_argument,
         _scan_reason,
         _scanned_tool_args,
+        empty_dashboard_read,
         logger,
         require_bool_muted,
     )
@@ -1551,12 +1677,16 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_paths import (  # noqa: F401
         _bundle_relative_spec,
+        _case_alias_under,
         _data_home_spec,
+        _samefile,
         _split_script_spec,
         _trusted_script_bundle_roots,
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _CHILD_STOP_GRACE_SECS,
+        _CHILD_STOP_POLL_SECS,
         _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
         _MAX_TAIL_READ,
@@ -1571,6 +1701,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _read_so_far,
         _read_what_it_holds,
         _resolve_safe_pgid,
+        end_children,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
@@ -1591,6 +1722,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

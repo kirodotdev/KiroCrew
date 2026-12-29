@@ -88,7 +88,7 @@ def test_a_keyed_commit_walks_the_held_snapshot_once(monkeypatch, tmp_path, push
     state._notification_log[:] = held
     snapshot = _CountingList(held)
     arrival = _note(99_999, key="status")
-    state._notification_coordinator._commit_replacement(state, arrival, snapshot)
+    state._notification_coordinator._commit_replacement(state, arrival, snapshot, [])
     assert state._notification_log[-1] is arrival
     assert snapshot.steps <= len(held), (
         f"committing one keyed note among {len(held)} held notes walked the held snapshot"

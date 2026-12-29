@@ -73,9 +73,10 @@ accepts five events -- `preToolUse`, `postToolUse`, `userPromptSubmit`, `agentSp
 path to an existing file with no shell metacharacters. It is operator config, not an
 app contribution, so no app can add to it by being installed.
 
-**App backends are eager.** `start_enabled_app_backends` runs at gateway startup
-(`dashboard/server_runtime/app_platform.py`), so every enabled app with a backend costs a process at boot
-whether or not anything calls it. Every runtime adapter in this file pays that cost.
+**App backends all come up.** After a gateway start an app's backend starts when something
+calls the app, and otherwise in the background within minutes
+([app-kit-platform](app-kit-platform.md) §7.5), so every enabled app
+with a backend costs a process whether or not anything calls it. Every runtime adapter in this file pays that cost.
 
 ## 3. The matrix
 

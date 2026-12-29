@@ -166,6 +166,12 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The shipped built-ins declare agent-read-only directories in their manifests; like
     # the tables below, the declarations are pinned so a manifest edit leaves the goldens.
     monkeypatch.setattr(sandbox, "_app_declared_readonly_leaves", lambda: ())
+    # Installed app folders join the read-only layer (``test_sandbox_app_seal``). The
+    # scenarios make an ``apps/alpha`` folder only as a private-window fixture, so the
+    # seal is pinned off to keep the goldens to the output they were taken from.
+    from kiro_crew import sandbox_app_seal
+
+    monkeypatch.setattr(sandbox_app_seal, "app_tree_layer", lambda *_a, **_k: ((), ()))
     # Pin a present per-user systemd manager so the golden's stand-in-root order is the
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.

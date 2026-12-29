@@ -748,7 +748,7 @@ describe('useWebSocket lifecycle trace', () => {
   it('uses a secure socket on https and keeps the socket across a re-render', async () => {
     const original = window.location
     const { ws, view } = await mountOpen()
-    expect(ws.url).toMatch(/^ws:\/\/[^/]+\/api\/ws\?caps=slot_patch,slot_diff\.1,fold_delta\.1,fold_delta\.2,chunk_scope\.1&tab=[^&]+$/)
+    expect(ws.url).toMatch(/^ws:\/\/[^/]+\/api\/ws\?caps=slot_patch,slot_diff\.1,slot_diff\.2,fold_delta\.1,fold_delta\.2,chunk_scope\.1&tab=[^&]+$/)
     // A re-render keeps the socket: no owner identity changes, so neither
     // the mount effect nor the connect it runs fires again.
     act(() => { view.rerender() })
@@ -761,7 +761,7 @@ describe('useWebSocket lifecycle trace', () => {
       wrapper: ({ children }) => createElement(Provider, { store: testStore },
         createElement(QueryClientProvider, { client: qc }, children)),
     })
-    expect(WS_INSTANCES[0].url).toBe(`wss://crew.test/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`)
+    expect(WS_INSTANCES[0].url).toBe(`wss://crew.test/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`)
   })
 
   it('unmount', async () => {
@@ -1071,6 +1071,8 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1079,6 +1081,8 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-summary"]',
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
+    'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1126,6 +1130,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "session_summary": [
     'query invalidateQueries ["session-summary","slot-a"]',
+    'query invalidateQueries ["notifications","inbox"]',
   ],
   "pins_changed": [
     'query invalidateQueries ["chat-pins","slot-a"]',
@@ -1251,7 +1256,6 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
-    'action chat/fetchHistory/pending',
   ],
   "slot_clear active and background": [
     'action chat/clearMessages undefined',
@@ -1472,6 +1476,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "chat_status and variant switch": [
     'action chat/refreshSlot/pending',
+    'query invalidateQueries ["notifications","inbox"]',
     'frame',
     'cancel-frame 1',
     'action stream/flush {"slots":[{"slot":"slot-a","status":{"content":false,"thinking":false,"label":{"kind":"thinking","label":"Compacting"}}}],"subagents":[],"recency":[]}',
@@ -1626,10 +1631,11 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
 
 const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "first connect": [
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
@@ -1651,16 +1657,18 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "reconnect catch-up": [
     'action dashboard/sseDisconnected undefined',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action stream/flush {"slots":[{"slot":"slot-a","thinking":"kept","status":{"content":true,"thinking":true}}],"subagents":[],"recency":[]}',
     'cancel-frame 1',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["session-summary"]',
+    'query invalidateQueries ["notifications","inbox"]',
     'query invalidateQueries ["chat-pins"]',
     'query resetQueries ["dashboard-card"]',
     'query invalidateQueries ["command-center"]',
@@ -1672,6 +1680,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["artifact-events"]',
     'query invalidateQueries ["artifact-comments"]',
     'query invalidateQueries ["notification-dnd"]',
+    'query invalidateQueries ["notification-bot-rules"]',
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["cron-jobs"]',
@@ -1690,11 +1699,14 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',
     'query invalidateQueries ["instances"] {"exact":true}',
+    'query invalidateQueries ["cloud","launches"]',
+    'query invalidateQueries ["cloud","launch"]',
     'query fetchQuery ["credential-redaction"] {"staleTime":0}',
     'query invalidateQueries ["chat-thread"]',
     'query invalidateQueries ["chat-threads"]',
     'query invalidateQueries ["guide-pending"]',
     'query invalidateQueries ["desktop-agent-state"]',
+    'query invalidateQueries ["duplex-voice-choice"]',
     'query invalidateQueries ["change-cards"]',
     'query invalidateQueries ["member-goals"]',
     'query invalidateQueries ["member-dashboard"]',
@@ -1703,6 +1715,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries undefined <predicate>',
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
+    'event mc:apps-changed',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
@@ -1722,10 +1735,11 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "reconnect after an update restart reloads": [
     'action dashboard/sseDisconnected undefined',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'reload',
@@ -1738,14 +1752,16 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   ],
   "forceReconnect": [
     'close',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',
     'query invalidateQueries ["session-summary"]',
+    'query invalidateQueries ["notifications","inbox"]',
     'query invalidateQueries ["chat-pins"]',
     'query resetQueries ["dashboard-card"]',
     'query invalidateQueries ["command-center"]',
@@ -1757,6 +1773,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["artifact-events"]',
     'query invalidateQueries ["artifact-comments"]',
     'query invalidateQueries ["notification-dnd"]',
+    'query invalidateQueries ["notification-bot-rules"]',
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["cron-jobs"]',
@@ -1775,11 +1792,14 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
     'query invalidateQueries ["monitor-contract"]',
     'query invalidateQueries ["instances"] {"exact":true}',
+    'query invalidateQueries ["cloud","launches"]',
+    'query invalidateQueries ["cloud","launch"]',
     'query fetchQuery ["credential-redaction"] {"staleTime":0}',
     'query invalidateQueries ["chat-thread"]',
     'query invalidateQueries ["chat-threads"]',
     'query invalidateQueries ["guide-pending"]',
     'query invalidateQueries ["desktop-agent-state"]',
+    'query invalidateQueries ["duplex-voice-choice"]',
     'query invalidateQueries ["change-cards"]',
     'query invalidateQueries ["member-goals"]',
     'query invalidateQueries ["member-dashboard"]',
@@ -1788,6 +1808,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'query invalidateQueries undefined <predicate>',
     'action dashboard/triggerRefresh undefined',
     'action dashboard/triggerCronRefresh undefined',
+    'event mc:apps-changed',
     'query invalidateQueries ["autonudge-loops"]',
     'query fetchQuery ["automation-seed","legacy"] {"staleTime":0,"retry":false}',
     'query fetchQuery ["automation-seed","structured"] {"staleTime":0,"retry":false}',
@@ -1806,13 +1827,14 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/refreshSlot/fulfilled',
   ],
   "StrictMode mounts twice and connects once": [
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'close',
     'action chat/setVoicePlaying false',
-    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
+    'query invalidateQueries ["bots-missing"] {"cancelRefetch":false}',
     'query invalidateQueries ["mcpGatewayStatus"] {"cancelRefetch":false}',
     'query invalidateQueries ["shared-crew"] {"cancelRefetch":false}',
     'action dashboard/sseConnected undefined',

@@ -724,8 +724,13 @@ _ROLE_MGMT_VERBS = (
 #    root-path prefix, which stays so pre-path stacks can still be destroyed.
 #  * CreateRole accepts exactly two boundary names, and the launcher may read
 #    (never create) the opt-in kirocrew-ec2-kms-boundary.
+_SESSION_ARN = "arn:aws:ssm:*:*:session/*"
 EXPECTED_PERMISSION_DELTA_REMOVED = {
     *(("Allow", a, "Resource", "*", "null") for a in _EC2_DESCRIBES_REPLACED),
+    # Neither StartSession nor SendCommand authorizes a session resource.
+    ("Allow", "ssm:StartSession", "Resource", _SESSION_ARN, "null"),
+    ("Allow", "ssm:SendCommand", "Resource", _SESSION_ARN, "null"),
+    ("Deny", "ssm:StartSession", "NotResource", _SESSION_ARN, "null"),
     ("Allow", "iam:CreateRole", "Resource", _ROOT_ROLE, _BOUNDARY_COND),
     ("Allow", "iam:PutRolePolicy", "Resource", _ROOT_ROLE, _TAG_COND),
     ("Allow", "iam:TagRole", "Resource", _ROOT_ROLE, _TAG_COND),
@@ -746,6 +751,9 @@ EXPECTED_PERMISSION_DELTA_REMOVED = {
     ),
 }
 EXPECTED_PERMISSION_DELTA_ADDED = {
+    # The Lightsail lane's hosts are exempt from the session Deny (its own policy
+    # grants the session); every document but the port-forward one stays denied.
+    ("Deny", "ssm:StartSession", "NotResource", "arn:aws:ssm:*:*:managed-instance/*", "null"),
     ("Allow", "ec2:RevokeSecurityGroupEgress", "Resource", "*", _TAG_COND),
     ("Allow", "ec2:Describe*", "Resource", "*", "null"),
     ("Allow", "ssm:DescribeAssociation", "Resource", "*", "null"),
@@ -781,6 +789,19 @@ EXPECTED_PERMISSION_DELTA_ADDED = {
 
 
 class TestReachabilityCheck:
+    def test_without_service_reads_only_the_identity_is_read(self, monkeypatch):
+        """A lane whose policy grants no EC2 or CloudFormation read makes none."""
+        calls: list = []
+
+        def run(args, *a, **k):
+            calls.append(args[:2])
+            return 0, '{"Account": "000000000000", "Arn": "arn"}', ""
+
+        monkeypatch.setattr(aws, "run_aws", run)
+        r = iam.reachability_check("dev", "us-east-1", service_reads=False)
+        assert r["reachable"] is True and r["account"] == "000000000000"
+        assert calls == [["sts", "get-caller-identity"]] and r["denied_reads"] == []
+
     def test_profile_unresolved(self, monkeypatch):
         monkeypatch.setattr(
             aws, "run_aws", lambda *a, **k: (255, "", "Unable to locate credentials")
@@ -1196,8 +1217,8 @@ class TestFargateSessionGrants:
     def test_the_inverted_deny_names_only_this_lane_resources(self):
         """ALLOW direction: a legitimate port-forward cannot be caught by this Deny.
 
-        Every resource a real port-forward presents (the document, the EC2 or Fargate
-        target, the session) is exempt, whichever subset IAM evaluates.
+        Every resource a real port-forward presents (the document, the EC2, Fargate or
+        hybrid-node target) is exempt, whichever subset IAM evaluates.
         """
         statement = self._by_sid("DenyStartSessionOutsideTheLane")
         assert statement["Effect"] == "Deny"
@@ -1207,9 +1228,23 @@ class TestFargateSessionGrants:
             "arn:aws:ssm:*::document/AWS-StartPortForwardingSession",
             "arn:aws:ec2:*:*:instance/*",
             "arn:aws:ecs:*:*:task/kirocrew-crew-*/*",
-            "arn:aws:ssm:*:*:session/*",
+            "arn:aws:ssm:*:*:managed-instance/*",
         }, statement["NotResource"]
         assert len(statement["NotResource"]) == 4, "a duplicate would pass the set check"
+        assert statement["NotResource"] == list(iam.START_SESSION_TARGETS)
+
+    def test_no_statement_names_a_session_arn(self):
+        """``StartSession`` and ``SendCommand`` authorize no session resource.
+
+        The Service Authorization Reference lists a document, an instance, a managed
+        instance and a task for ``StartSession``, and a bucket, a document, an instance and
+        a managed instance for ``SendCommand``. A session ARN in either statement is dead
+        weight in a policy kept under IAM's size cap.
+        """
+        for statement in self._statements():
+            listed = statement.get("Resource", statement.get("NotResource"))
+            listed = listed if isinstance(listed, list) else [listed]
+            assert "arn:aws:ssm:*:*:session/*" not in listed, statement["Sid"]
 
     def test_every_start_session_allow_resource_is_exempt_from_the_deny(self):
         """The lane cannot be broken by an Allow the Deny does not exempt.

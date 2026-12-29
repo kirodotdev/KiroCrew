@@ -64,6 +64,48 @@ async def _dispatch(new: KiroCrewConfig, *paths: str) -> None:
     await live.watch()._dispatch(change(new, *paths, old=KiroCrewConfig()))
 
 
+class TestConstructionReadsTheConfigOnce:
+    def test_one_load_gives_every_captured_value_and_a_bad_one_falls_back_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each load builds every Bot's record again, so the constructor asks once."""
+        cfg = KiroCrewConfig()
+        cfg.agent.approval_mode = "yolo"
+        cfg.agent.subagent_result_ttl_secs = "soon"  # type: ignore[assignment]
+        cfg.agent.subagent_spawn_stagger_secs = 1.5
+        cfg.agent.session_start_concurrency = 3
+        cfg.agent.subagent_queue_max_wait_secs = 90
+        loads: list[KiroCrewConfig] = []
+
+        def load(_cls: type[KiroCrewConfig]) -> KiroCrewConfig:
+            loads.append(cfg)
+            return cfg
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(load))
+        monkeypatch.setattr(SubagentManager, "_open_taskq", lambda _self: None)
+        mgr = _mgr()
+
+        assert len(loads) == 1
+        assert mgr._global_approval_mode == "yolo"
+        assert mgr._result_ttl_secs == 3600
+        assert mgr._spawn_stagger_secs == 1.5
+        assert mgr._session_start_configured == 3
+        assert mgr._subagent_queue_max_wait_secs == 90
+
+    def test_a_config_that_cannot_be_read_gives_every_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def load(_cls: type[KiroCrewConfig]) -> KiroCrewConfig:
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(load))
+        monkeypatch.setattr(SubagentManager, "_open_taskq", lambda _self: None)
+        mgr = _mgr()
+
+        assert (mgr._global_approval_mode, mgr._result_ttl_secs) == ("", 3600)
+        assert (mgr._spawn_stagger_secs, mgr._session_start_configured) == (0.25, 2)
+
+
 class TestReconfigureDerivesEveryField:
     @pytest.mark.asyncio
     async def test_dispatched_change_updates_each_captured_value(self) -> None:

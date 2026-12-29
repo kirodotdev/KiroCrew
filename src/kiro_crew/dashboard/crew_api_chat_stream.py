@@ -114,7 +114,8 @@ segment (its cut deferred over the call) keeps the end it was sent with;
 Which chats: exactly the ids ``GET /v1/crew/chats`` lists to the machine owner now.
 An unknown id and one the list leaves out are the same ``404 not_found``. No turn
 running is ``404 turn_not_running``; a ``response_id`` that is not the running turn's
-(it ended, or a regenerate reran the turn under a new id) is ``410 response_ended``.
+(it ended, a regenerate reran the turn, or a close let its streams go, the last two
+under a new id) is ``410 response_ended``.
 
 Known limit: a run held at a tool call and given back after the call's frame lands in
 a new ``message`` item after the call, not in the item the call closed; its row holds it
@@ -228,6 +229,10 @@ MESSAGE_ID: Final = re.compile(r"msg_[0-9a-f]{32}")
 Lookup = Callable[[], Awaitable[list[tuple[dict[str, Any], Any]]]]
 
 
+def _new_response_id() -> str:
+    return "resp_" + uuid.uuid4().hex
+
+
 @dataclass(eq=False)
 class _Turn:
     """One running turn of one chat, as its stream readers see it."""
@@ -295,6 +300,17 @@ class _Turn:
     stop_reason: str | None = None
     #: The ids of the messages sent through the Crew API that the turn answers.
     message_ids: tuple[str, ...] = ()
+    #: A scheduler's run (:func:`open_run`): no close of the chat stops it.
+    elsewhere: bool = False
+    #: The closes under way that end this record's streams themselves once over. A count:
+    #: two closes can hold one record, and each takes back only its own mark.
+    closing: int = 0
+    #: How often its readers were let go while the turn runs on (:meth:`let_go`).
+    let_goes: int = 0
+    #: ``crew_api_chat_cancel`` stops it (:func:`close_turn`).
+    stopping: bool = False
+    #: The task that held the turn's session when the turn opened (:func:`session_holder`).
+    holder: Any = None
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -320,6 +336,15 @@ class _Turn:
             if kind == _ASK and not (self.watched and ask.task is not None and not ask.task.done()):
                 ask.settle(None, wake=False)
         self.result = result
+        self._wake()
+
+    def let_go(self) -> None:
+        """End the streams that follow it now, as ``incomplete``. The turn runs on, and so
+        does this record: a stream opened later has all of it. That stream is under a new
+        response id: the ended ones spent sequence numbers on their last events, so a
+        cursor taken from one would skip what the turn writes next."""
+        self.response_id = _new_response_id()
+        self.let_goes += 1
         self._wake()
 
     def _wake(self) -> None:
@@ -420,6 +445,13 @@ def running(state: Any, key: str) -> _Turn | None:
     return records.turns.get(key) if records is not None else None
 
 
+def slots_with_a_turn(state: Any) -> list[Any]:
+    """The open chats whose running turn has a record."""
+    records = book(state)
+    keys = records.turns if records is not None else ()
+    return [slot for key in keys if (slot := state._slots.get(key)) is not None]
+
+
 def turn_start(state: Any, key: str) -> tuple[int, str] | None:
     """The crew-log number of the turn running in the slot *key* and the ``meta.mid``
     of the last row the chat held when it opened (``""`` for none), or ``None``.
@@ -517,16 +549,23 @@ def forget(state: Any, message_id: str) -> None:
         records.joins.pop(message_id, None)
 
 
+def session_holder(state: Any, session_key: str) -> Any:
+    """The task that holds *session_key*'s turn permit, or None."""
+    held_by = getattr(getattr(state, "sessions", None), "turn_holder", None)
+    return held_by(session_key) if callable(held_by) and session_key else None
+
+
 def open_turn(
     state: Any,
     slot: Any,
     turn: int,
     start_mid: str = "",
     message_ids: tuple[str, ...] = (),
+    session_key: str = "",
 ) -> None:
     """Open the record of crew-log turn *turn* of *slot*, whose last row when the
-    turn opened has the ``meta.mid`` *start_mid* and which answers the messages
-    *message_ids* (:func:`sent_ids`). Never raises."""
+    turn opened has the ``meta.mid`` *start_mid*, which answers the messages
+    *message_ids* (:func:`sent_ids`) and runs on *session_key*. Never raises."""
     try:
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -543,10 +582,11 @@ def open_turn(
             key=slot.key,
             history_key=slot_history_key(slot),
             turn=turn,
-            response_id="resp_" + uuid.uuid4().hex,
+            response_id=_new_response_id(),
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
             message_ids=message_ids,
+            holder=session_holder(state, session_key),
         )
         for message_id in message_ids:
             waiting = records.expected.pop(message_id, None)
@@ -697,9 +737,12 @@ def open_run(state: Any, session_key: str) -> tuple[str, int] | None:
             return None
         turn = int(getattr(slot, "_disk_older_durable_count", 0) or 0)
         turn += durable_row_count(slot.messages) + 1
-        open_turn(state, slot, turn)
+        open_turn(state, slot, turn, session_key=session_key)
         record = running(state, slot.key)
-        return (slot.key, turn) if record is not None and record.turn == turn else None
+        if record is None or record.turn != turn:
+            return None
+        record.elsewhere = True
+        return slot.key, turn
     except Exception as exc:  # noqa: BLE001 - the run never fails for it
         logger.warning("Crew API chat stream run not opened: %s", type(exc).__name__)
         return None
@@ -1173,19 +1216,30 @@ def drop(state: Any, key: str) -> None:
     _add(state, key, _DROP)
 
 
-def close_turn(state: Any, key: str, turn: int, result: str | None) -> None:
-    """End the record of turn *turn* of slot *key* with *result*. Never raises."""
+def close_turn(state: Any, key: str, turn: int, result: str | None) -> str | None:
+    """End the record of turn *turn* of slot *key* with *result*. Never raises. Returns the
+    result the turn's other events give, None when *result* is.
+
+    A turn the Crew API stops whose agent does not confirm has its session restarted, and
+    its runner reads that as a failure: the record ends ``cancelled``, as its caller was
+    told. So does a scheduled run cut between an attempt that died and its retry.
+    """
     try:
         records = book(state)
         if records is not None and records.starts.get(key, (None,))[0] == turn:
             del records.starts[key]
         record = records.turns.get(key) if records is not None else None
         if records is None or record is None or record.turn != turn:
-            return
+            return result
         del records.turns[key]
+        if record.stopping and (
+            result == "failed" or (record.elsewhere and result in (None, "incomplete"))
+        ):
+            result = "cancelled"
         record.end(result or "incomplete")
     except Exception as exc:  # noqa: BLE001 - the turn never fails for it
         logger.warning("Crew API chat stream record not closed: %s", type(exc).__name__)
+    return result
 
 
 class _Builder:
@@ -1193,6 +1247,8 @@ class _Builder:
 
     def __init__(self, record: _Turn, chat: str) -> None:
         self._record = record
+        #: Kept to the end: a let-go gives the record a new one for later streams.
+        self._response_id = record.response_id
         self._chat = chat
         self._sequence = 0
         #: The items the ``Response``'s ``output`` holds: a dropped item is not one.
@@ -1217,7 +1273,7 @@ class _Builder:
         return event
 
     def _item_id(self) -> str:
-        return f"msg_{self._record.response_id[5:]}_{self._index}"
+        return f"msg_{self._response_id[5:]}_{self._index}"
 
     def _at(self) -> dict[str, Any]:
         return {"item_id": self._item_id(), "output_index": self._index, "content_index": 0}
@@ -1225,7 +1281,7 @@ class _Builder:
     def response(self, status: str, *, incomplete: str | None = None) -> dict[str, Any]:
         record = self._record
         return {
-            "id": record.response_id,
+            "id": self._response_id,
             "object": "response",
             "created_at": record.created_at,
             "status": status,
@@ -1313,7 +1369,7 @@ class _Builder:
         events = self._close_text()
         item = {
             "type": "mcp_call",
-            "id": f"mcp_{self._record.response_id[5:]}_{self._index}",
+            "id": f"mcp_{self._response_id[5:]}_{self._index}",
             "status": "in_progress",
             **self._call_fields(named),
             "output": None,

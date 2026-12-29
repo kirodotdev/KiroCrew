@@ -79,7 +79,7 @@ def vendor(tmp_path, monkeypatch):
     monkeypatch.setattr(crew_oauth_dcr, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(crew_oauth, "_audit", lambda *a, **k: None)
     # A local gateway: no public URL configured.
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: "")
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: "")
     v.card(
         STRIPE_MCP,
         STRIPE_ISS,
@@ -776,7 +776,16 @@ def _config(monkeypatch, url, tunnel=""):
 @pytest.mark.parametrize(
     ("url", "tunnel", "expected"),
     [
-        (f"{POD}/some/page", "", POD_REDIRECT),
+        (POD, "", POD_REDIRECT),
+        (f"{POD}/", "", POD_REDIRECT),
+        # A sub-path is the prefix a proxy publishes the dashboard under and
+        # strips before forwarding, so the vendor's redirect keeps it.
+        (f"{POD}/proxy/kirocrew", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        (f"{POD}/proxy/kirocrew/", "", f"{POD}/proxy/kirocrew/api/connections/oauth/callback"),
+        # Any path is that prefix: dashboard.url names where the dashboard is served.
+        (f"{POD}/some/page", "", f"{POD}/some/page/api/connections/oauth/callback"),
+        # A path dashboard_path_prefix refuses keeps the root route.
+        (f"{POD}/a/../b", "", POD_REDIRECT),
         # A local gateway keeps the loopback: no URL (a live tunnel is not
         # configuration), plain http, or a loopback host.
         ("", "https://t.example.net/", "http://127.0.0.1:48100/callback"),
@@ -793,7 +802,7 @@ def test_the_redirect_host_comes_from_config_never_a_request(monkeypatch, url, t
 def test_a_gateway_gaining_a_public_url_registers_again_and_drops_the_old_pair(vendor, monkeypatch):
     asyncio.run(crew_oauth_dcr.prepare("stripe"))
     TokenStore().replace("stripe", Tokens("a", "r", None, ""))
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     plan = asyncio.run(crew_oauth_dcr.prepare("stripe"))
     registered = _registered(vendor)
     assert len(registered) == 2 and registered[1][3]["redirect_uris"] == [POD_REDIRECT]
@@ -876,7 +885,7 @@ def test_the_gateway_route_answers_its_state_with_a_fixed_page(audits):
 def test_a_pod_sign_in_state_is_gone_after_the_sign_in_window(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     # 0: the wait gives up at once, with no real clock in the test.
     monkeypatch.setattr(crew_oauth, "SIGN_IN_TTL_SECS", 0)
 
@@ -932,7 +941,7 @@ def test_the_gateway_route_is_token_free_for_get_only():
 def test_a_dcr_sign_in_on_a_pod_completes_through_the_gateway_route(vendor, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
 
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: POD)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: POD)
     monkeypatch.setattr(crew_oauth_dcr, "drop_harness_grants", lambda *a: asyncio.sleep(0))
     vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
         (200, {"access_token": "at", "refresh_token": "rt", "expires_in": 60}, "")

@@ -199,9 +199,9 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
-    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
-    # ask for confirmation, so a forged copy would hand attacker text that say.
-    # ``build_message`` mints the genuine one after this scrub.
+    # Nothing mints an ``[APPROVAL MODE]`` note, but a resumed conversation may
+    # still hold one that tells the model not to ask for confirmation, so a copy
+    # in an untrusted source would hand attacker text that say.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
     # The Slack sender block (``slack.sender_label.sender_block``) says what a person
     # the owner shares Slack access with may ask for, so a forged copy would hand
@@ -613,6 +613,30 @@ def neutralize_semantic_frame(text: str) -> str:
     return _apply_marker_spans(
         text, _marker_spans(text, _STORED_MEMORY_FRAME_RES, drop_controls=True)
     )
+
+
+# The closer of the wrapper a cron delivery is framed in
+# (``state_parts.injected_turns``: ``[Cron notification from "<job>"]`` ...
+# ``[End of cron notification]``). A cron's message and its job name are job-authored,
+# so a copy of the closer in either would end the frame early and the text after it
+# would read as outside the notification. Only the exact bracketed closer matches;
+# the opener is matched by the drain at the start of the turn text only, so a copy
+# inside the body is left as written.
+_CRON_NOTIFY_CLOSER_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*END\s*OF\s*CRON\s*NOTIFICATION\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_cron_notify_closer(text: str) -> str:
+    """*text* with every look-alike ``[End of cron notification]`` closer neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _CRON_NOTIFY_CLOSER_RES, drop_controls=True)
+    )
+
+
+def cron_notify_label(name: str) -> str:
+    """A cron job's *name* as the wrapper's one-line label, closer neutralized."""
+    return neutralize_cron_notify_closer(" ".join(name.split()))
 
 
 # The frame ``pinned_memory.render`` mints around a session's pinned memory:

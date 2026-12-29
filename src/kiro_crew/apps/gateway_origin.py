@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from kiro_crew.loopback_http import loopback_url_host
+
 
 def loopback_gateway_origin() -> str:
     """``http://<loopback host>:<bound port>``, or ``""`` when there is no such evidence.
@@ -24,7 +26,4 @@ def loopback_gateway_origin() -> str:
         return ""
     if bound_host not in ("", "::1"):
         return ""
-    host = bound_host or "127.0.0.1"
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return f"http://{host}:{int(bound_port)}"
+    return f"http://{loopback_url_host(int(bound_port))}:{int(bound_port)}"

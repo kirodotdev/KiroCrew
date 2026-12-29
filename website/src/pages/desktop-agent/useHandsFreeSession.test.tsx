@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { addressed, cancelVoice, cutUtterance, deliver, disarmForSend, endHandsFreeSessionCase, fake, field, flush, fx, mount, onLost, openSession, rejectStart, replyPlayed, resetHandsFreeSessionCase, say, settleStart, shownError, START_ERROR, startsPlaying, startVoice, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { setVoicePlaying } from '../../store/chatSlice'
+import { beginVoiceSession, endVoiceSession, setDuplexPicked } from '../../lib/duplexVoice'
 import { noteAudible, noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle } from '../../lib/spokenLines'
 import {
   BARGE_IN_LEVEL,
@@ -37,6 +38,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  setDuplexPicked('')
+  beginVoiceSession()
+  endVoiceSession()
   // A case may answer the addressee check itself; its answer ends with the case.
   addressed.mockRestore()
   endHandsFreeSessionCase()
@@ -446,6 +450,22 @@ describe('hands-free session: closing', () => {
     available.current = false
     view.rerender()
     expect(view.result.current.open).toBe(false)
+  })
+
+  it('Computer Use turned off closes a conversation with a provider, and the words stay as a draft', async () => {
+    setDuplexPicked('acme')
+    const available = { current: true }
+    const view = mount(available)
+    field.current = 'draft'
+    await openSession(view)
+    act(() => voice.setPartial('did you see'))
+    field.current = 'draft did you see'
+    available.current = false
+    view.rerender()
+    await flush()
+    expect(view.result.current.open).toBe(false)
+    expect(field.current).toBe('draft did you see')
+    expect(stopVoice).toHaveBeenCalledTimes(1)
   })
 
   it('a voice error closes it', async () => {

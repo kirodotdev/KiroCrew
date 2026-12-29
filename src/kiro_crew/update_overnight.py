@@ -61,6 +61,9 @@ from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+# ``service.live_target`` is read at the end of a night, when an installer may have removed
+# the files this gateway runs from, so it is loaded with the gateway.
+import kiro_crew.service.live_target  # noqa: F401
 from kiro_crew import quiescence, shutdown_event, update_ownership
 from kiro_crew.log_gate import info_past_default_gate
 
@@ -942,6 +945,8 @@ async def settle_last_night(state: Any) -> str:
                 "The overnight restart came back on the version it left. Restart Kiro Crew "
                 "yourself, or update from Settings > About.",
                 i18n={"id": "overnight_update_not_installed", "params": {"version": lost}},
+                # Said once; the old version keeps running until the person acts.
+                waits_on_person=True,
             )
         except Exception:
             logger.debug("overnight update: bell entry failed", exc_info=True)

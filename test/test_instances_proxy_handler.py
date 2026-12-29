@@ -299,6 +299,16 @@ class TestProxyHandlerPolicy:
             ("GET", ("api", "channels")),
             ("GET", ("api", "channels", "*")),
             ("POST", ("api", "channels", "*", "messages")),
+            # The crew's Smart notification inbox: its read, the answers it names, and
+            # taking an item off it.
+            ("GET", ("api", "notifications", "inbox")),
+            ("POST", ("api", "notifications", "inbox", "dismiss")),
+            ("POST", ("api", "notifications", "ack")),
+            ("DELETE", ("api", "notifications")),
+            ("POST", ("api", "ask-question", "*", "answer")),
+            ("POST", ("api", "approvals", "*", "approve")),
+            ("POST", ("api", "approvals", "*", "reject_once")),
+            ("POST", ("api", "crons", "*", "ack")),
         )
         # The crew's fixed siblings of the room id, which `*` never stands for.
         assert _PROXY_ROUTE_RESERVED_SEGMENTS == ("presets",)
@@ -573,11 +583,50 @@ class TestProxyHandlerPolicy:
             assert _body(resp)["code"] == "proxy_thread_reply_denied"
 
     @pytest.mark.asyncio
-    async def test_room_rows_reach_only_the_room_list_read_and_post_handlers(
-        self, tmp_path, monkeypatch
+    @pytest.mark.parametrize("action", ["approve", "reject_once"])
+    @pytest.mark.parametrize(
+        "query,forwarded",
+        [
+            ({"origin": "coordinator", "slot": "s1", "instance": "i1"}, True),
+            ({"origin": "coordinator", "slot": "", "instance": "i1"}, True),
+            ({}, False),
+            ({"origin": "native", "slot": "s1", "instance": "i1"}, False),
+            ({"origin": "coordinator", "instance": "i1"}, False),
+            ({"origin": "coordinator", "slot": "s1", "instance": ""}, False),
+        ],
+    )
+    async def test_a_proxied_approval_covers_the_one_named_call(
+        self, tmp_path, monkeypatch, action, query, forwarded
     ):
+        """The crew reads a session-wide yes from the body, so the body is never the
+        client's; without a target the id could name a later request."""
+        from kiro_crew.dashboard.handlers_instances import api_instances_proxy
+
+        sent: list = []
+
+        class _Mgr:
+            @contextlib.asynccontextmanager
+            async def proxy_request(self, iid, method, path, **kwargs):
+                sent.append((method, path, kwargs["params"], kwargs["data"]))
+                yield types.SimpleNamespace(status=200, headers={"Content-Type": "text/html"})
+
+        raw = f"api/approvals/a1/{action}"
+        req = self._req(tmp_path, monkeypatch, path=raw, method="POST", manager=_Mgr())
+        req.query = query
+        req.body_exists = True
+        req.content = BodyStreamPayload(_json_bytes({"scope": "session"}))
+        resp = await api_instances_proxy(req)
+        if forwarded:
+            assert sent == [("POST", raw, query, b"{}")]
+        else:
+            assert sent == []
+            assert resp.status == 400
+            assert _body(resp)["code"] == "proxy_approval_denied"
+
+    @pytest.mark.asyncio
+    async def test_exact_rows_reach_only_the_room_and_inbox_handlers(self, tmp_path, monkeypatch):
         """Walk the LIVE dashboard router: every registered route whose method and
-        path the exact rows admit is one of the three room read/post handlers, so a
+        path the exact rows admit is a room read/post or an inbox answer handler, so a
         route added later under one of the shapes fails here until it is decided."""
         # The router build the pane-route-class pins walk (`_live_routes` there).
         from test_dashboard_server_startup_coverage import _dashboard
@@ -602,8 +651,11 @@ class TestProxyHandlerPolicy:
         admitted: dict[str, str] = {}
         for (method, canonical), name in sorted(handlers.items()):
             # One sample segment per path variable: the shape a browser call takes.
+            # One handler decides every approval action, so its sample is one the rows admit.
+            samples = {"{action}": "approve"}
             sample = "/".join(
-                "x1" if seg.startswith("{") else seg for seg in canonical.strip("/").split("/")
+                samples.get(seg, "x1") if seg.startswith("{") else seg
+                for seg in canonical.strip("/").split("/")
             )
             if sample.split("/")[:2] in (["api", "chat"], ["api", "stream"]):
                 continue  # the prefix rows, pinned above
@@ -614,6 +666,14 @@ class TestProxyHandlerPolicy:
             "api_channels_list",
             "api_channel_get",
             "api_channel_post",
+            # The crew's Smart notification inbox and what answers it.
+            "_lazy_notification_inbox",
+            "api_notification_inbox_dismiss",
+            "api_notification_ack",
+            "api_notification_delete",
+            "api_ask_question_answer",
+            "api_approval_resolve",
+            "api_cron_ack",
         }, admitted
 
 

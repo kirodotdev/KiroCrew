@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '../../api/client'
 import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
@@ -110,6 +112,7 @@ describe('importedItemCount', () => {
     'ui-prefs (nothing to restore)',
     'ui-prefs (nothing to restore; 3 unstorable entries dropped)',
     'hooks (skipped, already exists)',
+    'skills (skipped: held back, not installed: helper, loose.sh)',
     'crons (skipped: unreadable or invalid cron store)',
     'memory_stores/work (kept the existing store; the archive\'s copy was not merged into it)',
   ])('does not count an item the import left alone: %s', (item) => {
@@ -126,6 +129,23 @@ describe('importedItemCount', () => {
       'notification-settings (restored)',
       'skills (merged, auto/ skipped)',
     ])).toBe(6)
+  })
+})
+
+describe('PortabilityTab for a teammate', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('turns the export and the import off, and still previews an archive', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      { ok: true, manifest: { version: 1, created_at: 't', hostname: 'archive-host', user: 'u', contents: {} } },
+    ), { status: 200 })))
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    render(<QueryClientProvider client={new QueryClient()}><PortabilityTab held /></QueryClientProvider>)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /download export/i })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/choose import file/i), { target: { files: [new File(['PK'], 'e.zip')] } })
+    await screen.findByText(/archive-host/)
+    expect(screen.getByRole('button', { name: /^import$/i })).toBeDisabled()
   })
 })
 
@@ -450,6 +470,26 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(sessionStorage.getItem(IMPORT_RESULT_KEY)).toBeNull()
   })
 
+  it('names the skills a Merge held back, with the overflow, on its own warning line', async () => {
+    await importWith({
+      items: ['config (merged)', 'skills (skipped: held back, not installed: helper, loose.sh +3 more)'],
+      skills_held: ['helper', 'loose.sh'],
+      skills_held_more: 3,
+    })
+
+    expect(screen.getByText(/Import complete \(1 item\)/)).toBeTruthy()
+    const line = screen.getByTestId('portability-import-warning').textContent ?? ''
+    expect(line).toContain('helper')
+    expect(line).toContain('loose.sh')
+    expect(line).toContain('3 more')
+    expect(line).toContain('Merge never installs')
+  })
+
+  it('shows no held-skills line when the summary names none', async () => {
+    await importWith({ items: ['config (merged)'] })
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+  })
+
   it('reloads after a clean restore and shows the success line after the reload', async () => {
     const view = await importWith({ items: ['ui-prefs (merged)', 'config (merged)'], ui_prefs_restored: true })
 
@@ -657,6 +697,15 @@ describe('PortabilityTab chat history', () => {
     await screen.findByText('manifest.json is missing')
     expect(screen.queryByTestId('portability-preview-checking')).toBeNull()
     expect(input.disabled).toBe(false)
+  })
+
+  it('marks the Skills row not imported under Merge, and not under Replace', async () => {
+    await preview({ skill_count: 2 })
+    expect(screen.getByTestId('portability-preview-skills-held').textContent).toBe(' (not imported)')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
+    expect(screen.queryByTestId('portability-preview-skills-held')).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('says when the chosen archive has no chats', async () => {

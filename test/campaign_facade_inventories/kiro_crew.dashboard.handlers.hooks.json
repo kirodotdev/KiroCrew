@@ -42,7 +42,7 @@
   "wait_for_memory_preparation",
   "webhooks"
  ],
- "note": "A mirror facade (kiro_crew._facade_mirror) over the hooks_webhook_intake, hooks_scripts and hooks_webhooks owners beside it: names an owner holds are served from that owner, and a write through the facade reaches every module holding the name.",
+ "note": "A mirror facade (kiro_crew._facade_mirror) over the hooks_webhook_intake, hooks_scripts, hooks_webhook_admission and hooks_webhooks owners beside it: names an owner holds are served from that owner, and a write through the facade reaches every module holding the name.",
  "rebound": {
   "CapabilityError": "kiro_crew.agent_capabilities",
   "CapabilityStartupError": "kiro_crew.session_capabilities",

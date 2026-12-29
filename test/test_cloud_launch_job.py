@@ -150,6 +150,15 @@ class TestStoreDurability:
         assert s.get(a.id) is None
         assert len(s.list()) == 1
 
+    def test_delete_forgets_the_job_in_memory_too(self, tmp_path):
+        s = _store(tmp_path)
+        job = s.create(profile="dev", region="us-east-1", size_key="light")
+        s.keep_request(job.id, "cancel_requested")
+        s.keep_removal_request(job.id, 1000.0)
+        assert s.delete(job.id) is True
+        for held in (s._owned, s._requests, s._removals, s._removed):
+            assert job.id not in held
+
     def test_bad_job_id_cannot_escape_store(self, tmp_path):
         s = _store(tmp_path)
         assert s.get("../etc/passwd") is None
@@ -1388,3 +1397,17 @@ def test_a_new_tag_is_long_enough_that_two_gateways_never_draw_the_same_one() ->
     # The names built from the tag stay inside their limits.
     assert ec2.validate_tag(tag) == tag
     assert len(fargate_engine._started_by_for(tag)) <= runtask.STARTED_BY_MAX
+
+
+def test_a_lightsail_hosts_connect_step_does_not_claim_my_crews() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.cloud import launch_job as lj_mod
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    assert lj_mod.connect_done_detail(
+        SimpleNamespace(provider_id=LIGHTSAIL_PROVISIONER_ID), signed=True
+    ) == ("The host answered its check.")
+    assert lj_mod.connect_done_detail(SimpleNamespace(provider_id="aws_ec2"), signed=True) == (
+        "Added to My Crews."
+    )

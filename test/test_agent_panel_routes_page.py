@@ -304,6 +304,70 @@ class TestTheApplyAndRollbackRoutesOverHttp:
         assert reply["dashboard"] == f"[DASHBOARD for {SLUG}]\nUpkeep: x"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [(APPLY_PATH, {"template_id": "fixture-board"}), (ROLLBACK_PATH, {"to_version": 2})],
+        ids=["apply", "rollback"],
+    )
+    async def test_the_tab_is_told_only_after_the_refresh_scripts_are_synced(
+        self, vetted, monkeypatch, path, body
+    ) -> None:
+        """A tab refetches on the frame: the new page's script files are written first."""
+        _page_store(monkeypatch)
+        order: list[str] = []
+
+        async def sync(_state, _slug, _crew, **_kw):
+            order.append("sync")
+            return {}
+
+        monkeypatch.setattr(routes, "_sync_refresh", sync)
+        async with _client() as c:
+            state = c.server.app["state"]
+            monkeypatch.setattr(state, "broadcast_ws", lambda kind, _data: order.append(kind))
+            resp = await c.post(path, json=body, headers={"X-Session-Key": "dashboard:chat-1"})
+            assert resp.status == 200, await resp.text()
+        assert order == ["sync", "dashboard_instance_changed"], order
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [(APPLY_PATH, {"template_id": "fixture-board"}), (ROLLBACK_PATH, {"to_version": 2})],
+        ids=["apply", "rollback"],
+    )
+    async def test_a_chat_bound_to_no_bot_gets_no_refresh_error(
+        self, vetted, monkeypatch, path, body
+    ) -> None:
+        """A root session's page key (``session:<digest>``) names no Bot, so it has no
+        refresh scripts to reconcile: the reply says nothing about them."""
+        from kiro_crew import mcp_panel
+
+        _page_store(monkeypatch, is_session_key=lambda slug: slug.startswith("session:"))
+
+        async def root(_request, _tool):
+            return ("session:" + "a" * 32, "", "dashboard:chat-1"), None
+
+        # Through the facade, which re-binds every holder of the name.
+        monkeypatch.setattr(routes, "_resolve_dashboard_caller", root)
+
+        class _Crons:
+            async def list_jobs_async(self, include_disabled: bool = False, **_kw: Any) -> list:
+                return []
+
+            def raise_if_store_unreadable(self) -> None:
+                return None
+
+        async with _client() as c:
+            state = c.server.app["state"]
+            monkeypatch.setattr(state, "crons", _Crons(), raising=False)
+            # A root session's page frame goes to the owners' sockets.
+            monkeypatch.setattr(state, "broadcast_ws_owners", lambda *_a, **_k: None, raising=False)
+            resp = await c.post(path, json=body, headers={"X-Session-Key": "dashboard:chat-1"})
+            assert resp.status == 200, await resp.text()
+            reply = await resp.json()
+        assert "error" not in reply["refresh"] and not reply["refresh"].get("added")
+        assert mcp_panel._refresh_tail(reply) == ""  # the agent is told nothing to retry
+
+    @pytest.mark.asyncio
     async def test_apply_with_no_template_and_no_saved_page_is_a_refusal(
         self, vetted, monkeypatch
     ) -> None:

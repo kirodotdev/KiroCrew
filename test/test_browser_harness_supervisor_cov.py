@@ -24,10 +24,19 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
+from kiro_crew import platform_compat
 from kiro_crew.browser_harness import HARNESS_VERSION, chromium, credentials, discover, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
+
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(_floor_monkeypatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    for name in ("_x11_display_is_live", "_wayland_display_is_live"):
+        _floor_monkeypatch.setattr(platform_compat, name, lambda *_: True)
+
 
 try:
     from kiro_crew.browser_harness import user_browser_proof
@@ -790,6 +799,37 @@ async def test_user_browser_url_names_what_the_person_must_do(
     assert url == "ws://127.0.0.1:9/devtools/browser/a"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved_port", [None, "refused"])
+async def test_an_inactive_moved_profile_does_not_hide_the_running_chrome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moved_port: str | None
+) -> None:
+    """The gateway's own variable names a directory with no port that may be attached."""
+    moved, live = tmp_path / "xdg/google-chrome", tmp_path / "home/.config/google-chrome"
+    moved.mkdir(parents=True)
+    live.mkdir(parents=True)
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    monkeypatch.setattr(discover.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    env = {"DISPLAY": ":0", "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    facts = discover.probe_host("linux", home=tmp_path / "home", env=env)
+    choice = discover.choose_browser({}, "linux", facts=facts)
+    ports = {moved: moved_port, live: "live"}
+
+    async def _url(profile: Path) -> str | None:
+        return ports[profile]
+
+    monkeypatch.setattr(supervisor, "_devtools_ws_url", _url)
+    if user_browser_proof is not None:
+        monkeypatch.setattr(
+            user_browser_proof, "listener_refusal", lambda url, _timeout: url == "refused"
+        )
+    sup = HarnessSupervisor(tmp_path / "data", config_reader=lambda: {"choice": "auto"})
+    assert await sup._auto_falls_back(choice) is False
+    assert await sup._user_browser_ws_url(choice) == "live"
+    ports[live] = None
+    assert await sup._auto_falls_back(choice) is True
+
+
 # ── Kiro's Chromium launchers ──
 
 
@@ -957,7 +997,7 @@ async def test_the_daemon_start_returns_once_the_daemon_answers_its_ping(
     sup._shutdown_stray_daemon = _no_stray  # type: ignore[method-assign]
     sup._daemon_env = lambda: {"PATH": "/usr/bin"}  # type: ignore[method-assign]
     assert await sup._start_daemon(Path("python"), "http://relay") is daemon
-    if supervisor.platform_compat.IS_LINUX:
+    if supervisor.platform_compat.IS_LINUX or supervisor.platform_compat.IS_MACOS:
         # The relay URL reaches the daemon on its stdin, never in its environment.
         assert envs == [{"PATH": "/usr/bin"}] and stdins == [b"http://relay\n"]
     else:

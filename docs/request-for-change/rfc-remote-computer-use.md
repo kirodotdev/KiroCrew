@@ -17,6 +17,14 @@ revision: 2
 
 **Status:** `accepted` by maintainer bolichen97 on 2026-12-25 on `5bdee9ab90` ([decision](https://github.com/kirodotdev/KiroCrew/pull/40207#issuecomment-8057590658)). The gateway may drive apps on a paired Mac over the Mac's existing connected-computer connection, with no new port and no new credential, and only after the owner turns on the Mac-side desktop capability, which the gateway cannot turn on. The accepted risk is the one "Security considerations" states: a compromised gateway can operate that Mac, open terminals included. Nothing here is built. Measured against main `a3d24bb9d6`.
 
+**Changed on main since `a3d24bb9d6` (2026-12-25).** The downloaded Linux driver is
+retired: `computer_use/driver_runtime/` with its `CuaBackend`, and the keystone's `driver`
+key. Every sentence below about a `driver` choice (`auto`, `native` or `upstream`) records
+main before that. Now `select_default_backend()` returns the built-in Linux driver whatever
+the file holds, so that driver is what answers while no Mac offers its desktop. And
+`get_shared_backend()` no longer reads the keystone on each call, so Phase 3 adds its own
+per-call check rather than joining one. No decision of this document changes.
+
 **Revision 2 (2026-11-20).** Revision 1 gave the Mac a transport of its own: a
 scoped bearer credential minted over SSH, six pull routes through the tunnel,
 and an Electron channel. Since then the gateway half of connected computers

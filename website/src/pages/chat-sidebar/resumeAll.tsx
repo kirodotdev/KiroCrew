@@ -228,14 +228,16 @@ export function resumeAllErrorText(e: unknown): string {
 
 type WaitedRun = { id: string; total: number; adopted: boolean }
 
-/** The row's state: the candidate count, the write, and the run it waits on. */
-export function useResumeAll({ localSlots, connected }: { localSlots: Slot[]; connected: boolean }) {
+/** The row's state: the candidate count, the write, and the run it waits on. While the
+ *  gateway is still restoring sessions (*restoring*) there is no count: it would change
+ *  with every chat that comes back, and a press would leave the later ones out. */
+export function useResumeAll({ localSlots, connected, restoring = false }: { localSlots: Slot[]; connected: boolean; restoring?: boolean }) {
   // The sessions whose banner the user closed. They stay interrupted on the
   // server and keep their own Resume; they only drop out of this row's count.
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => readResumeAllDismissed())
   const candidates = useMemo(
-    () => interruptedIdleSlots(localSlots).filter(s => !dismissed.has(s.key)),
-    [localSlots, dismissed],
+    () => (restoring ? [] : interruptedIdleSlots(localSlots).filter(s => !dismissed.has(s.key))),
+    [localSlots, dismissed, restoring],
   )
   const count = candidates.length
   // A closed session that is no longer interrupted (resumed, or its turn

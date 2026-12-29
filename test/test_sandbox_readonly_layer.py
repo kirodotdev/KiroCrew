@@ -395,6 +395,13 @@ def test_the_crew_carve_outs_are_validated_exactly_as_before() -> None:
 # The live adapter reads the operator's config.json, without rewriting it.
 
 
+def _operator_entries(entries: tuple[str, ...]) -> tuple[str, ...]:
+    """*entries* without the app update staging folder, which every spawn seals."""
+    from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
+
+    return tuple(e for e in entries if os.path.basename(e) != UPDATE_STAGING_DIRNAME)
+
+
 def _write_config(agent: dict[str, Any]) -> Path:
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -410,7 +417,7 @@ def test_the_config_keys_reach_the_live_plan(tmp_path: Path) -> None:
         {"sandbox_readonly_paths": [str(drive)], "sandbox_readonly_exceptions": [str(docs)]}
     )
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
-    assert plan.operator_readonly == (os.path.realpath(drive),)
+    assert _operator_entries(plan.operator_readonly) == (os.path.realpath(drive),)
     assert plan.operator_writable == (os.path.realpath(docs),)
 
 
@@ -446,7 +453,7 @@ def test_a_refused_read_only_entry_pins_no_parent(tmp_path: Path) -> None:
         }
     )
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
-    assert plan.operator_readonly == (os.path.realpath(kept / "data"),)
+    assert _operator_entries(plan.operator_readonly) == (os.path.realpath(kept / "data"),)
     assert os.path.normpath(kept) in plan.runtime_ancestor_guards
     assert os.path.normpath(gone) not in plan.runtime_ancestor_guards
     assert os.path.normpath(notes) not in plan.runtime_ancestor_guards
@@ -482,7 +489,7 @@ def test_a_read_only_entry_behind_a_locked_parent_stays_in_the_plan(tmp_path: Pa
         plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
     finally:
         parent.chmod(0o755)
-    assert plan.operator_readonly == (expected,)
+    assert _operator_entries(plan.operator_readonly) == (expected,)
     assert plan.operator_writable == ()
 
 
@@ -608,7 +615,8 @@ def test_an_unset_config_renders_the_same_launcher_as_explicitly_empty_keys(
     assert unset == empty
     from test_sandbox_launcher_program import rendered_payload
 
-    assert "operator_readonly_dirs" not in rendered_payload(unset)
+    readonly = rendered_payload(unset).get("operator_readonly_dirs", [])
+    assert _operator_entries(tuple(readonly)) == ()
 
 
 def test_the_loader_coerces_both_keys_to_lists_of_strings() -> None:
@@ -726,6 +734,40 @@ class TestSealOperatorReadonly:
             (docs, _MS_BIND | _MS_REC),
             (docs, _MS_REMOUNT | _MS_BIND),
         ]
+
+    def test_a_mount_below_an_app_data_folder_keeps_its_flags_but_a_rule_still_seals_it(
+        self, tmp_path: Path, drive: dict[str, Path]
+    ) -> None:
+        """An app's ``data/`` exception leaves a nested volume writable; other mounts seal."""
+        from test_sandbox_launcher_program import RecordingLibc, launch, payload
+
+        from kiro_crew import sandbox_launcher_program as program
+
+        data = drive["root"] / "data"
+        uploads = data / "uploads"
+        uploads.mkdir(parents=True)
+        info = Path(program._MOUNTINFO)
+        # ID 42: the fixture's pinned descriptors all report the mount ``42``.
+        info.write_bytes(
+            info.read_bytes() + b"42 22 0:41 / " + _kernel_escaped(uploads) + b" rw - x x rw\n"
+        )
+        base = {
+            "operator_readonly_dirs": [str(drive["root"])],
+            "operator_writable_dirs": [str(data)],
+        }
+
+        sealed = RecordingLibc()
+        program.seal_operator_readonly(launch(tmp_path, payload(**base), libc=sealed))
+        assert (str(uploads), _MS_REMOUNT | _MS_BIND | _MS_RDONLY) in _mount_shapes(sealed)
+
+        kept = RecordingLibc()
+        program.seal_operator_readonly(
+            launch(tmp_path, payload(**base, app_data_open=[str(data)]), libc=kept)
+        )
+        shapes = _mount_shapes(kept)
+        assert all(path != str(uploads) for path, _flags in shapes)
+        assert (str(drive["sub"]), _MS_REMOUNT | _MS_BIND | _MS_RDONLY) in shapes
+        assert (str(data), _MS_REMOUNT | _MS_BIND) in shapes
 
     def test_a_mount_the_namespace_cannot_reach_is_skipped_not_refused(
         self, tmp_path: Path, drive: dict[str, Path]

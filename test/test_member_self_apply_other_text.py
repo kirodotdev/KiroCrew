@@ -22,6 +22,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 
 
 async def _run_checkin(state, slot) -> None:
@@ -184,19 +185,18 @@ async def test_a_host_notice_steered_into_a_check_in_ends_it(helper: str, steers
 
 def test_only_the_notices_that_name_the_call_end_a_check_in() -> None:
     # A refusal names the call, so every caller of the refusal helper names the
-    # turn's slot. Of the host-notice helper's callers, the repeat-loop warning names
-    # the call and a PreToolUse hook note is hook-authored text, so both pass it;
-    # lessons and pinned memory are content the prompt carried.
+    # turn's slot. Of the host-notice helper's callers, the repeat-loop warning and
+    # the shell parse hint name the call and a PreToolUse hook note is hook-authored
+    # text, so all three pass it; lessons and pinned memory are content the prompt
+    # carried.
     import ast
-    from pathlib import Path
 
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
     policy_calls = 0
     host_callers: dict[str, set[bool]] = {}
-    for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("_steer_policy_notice", "_steer_repeat_loop_notice"),
+        skip_syntax_errors=False,
+    ):
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue

@@ -149,7 +149,7 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
           border: 0,
           background: 'var(--bg)',
           paddingTop: 'env(safe-area-inset-top)',
-          paddingBottom: 'env(safe-area-inset-bottom)',
+          paddingBottom: 'var(--safe-area-bottom)',
         }}
         onCloseAutoFocus={e => {
           if (!returnFocus.current) return

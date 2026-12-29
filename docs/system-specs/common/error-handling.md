@@ -114,6 +114,7 @@ instead of the row simply disappearing.
 |----------|----------|
 | ACP → CLI | Catch `AcpError`, print user-friendly message, `sys.exit(1)`. A session start that the backend refuses can raise `AcpRuntimeError` instead (a KAS engine install that cannot fetch the engine, for one), which is outside the `AcpError` hierarchy, so `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (which imports both from `agent_sdk.drivers.acp_vocab`) catch both and print the refusal's own text as one line, with the stack trace only in the debug log |
 | Sandbox refusal → CLI and boot logs | `SandboxCeilingUnsealable` and `SandboxUnavailableError` sit outside the `AcpError` hierarchy, and each one's own text names the host's remedy. `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (a scenario or `--judge` session) print that text as one line through `safe_terminal_line` and exit 1; the built-in adoption STAGE pass logs a `SandboxUnavailableError` as one warning carrying it. None of them prints a stack trace outside debug logging |
+| Sandbox refusal → Telegram and Slack | A message for which the host can start no agent is answered with the fixed `host_sandbox_refusal.CHANNEL_TEXT` in place of "please try again" (`channel_text`; on Slack in both ways a turn is driven). It names no host detail and no command, only `gateway.log`, where the channel logs the refusal with its remedy. A momentary refusal keeps the retry wording |
 | JSON-RPC read | Non-JSON lines silently skipped (kiro-cli debug output) |
 | KAS HTTP MCP bridge (`kas_http_bridge.Bridge.send`) | A server it cannot reach, or that stops answering mid-answer, is reported on stderr and in each unanswered request's JSON-RPC error with the plain cause `asset_downloader.network_failure_cause` names (`could not be reached (connection refused)`, `stopped answering (timed out)`); on the older `sse` transport, each request still waiting when the event stream ends gets `stopped answering (its event stream closed)`; a 404 to a request other than the engine's own `initialize` that carries a session id is answered after one fresh `initialize` and one more try (on the Connection bridge, where each `tools/call` consumes one one-shot approval at the proxy, the new session is started but the call is not sent again: that call is reported as `answered HTTP 404 from the provider` and the next approved call runs on the new session), and that try's failure, if any, is reported with its own reason (`answered HTTP 404` when the new session is forgotten too); with no engine `initialize` recorded the first 404 is reported as it is; a fresh `initialize` or its `notifications/initialized` that fails or times out (each read waits at most `_REPEAT_SECS`, and an event stream that has not answered within `_REPEAT_SECS` is given up) is reported on that request with its own reason (`answered HTTP 503`, `could not be reached (...)`, `refused to start a new session`) and leaves the stale session id in place for the next request to renew; any other failure is named by its `reason`, its text or its type; on the Connection bridge (`kas_connection_bridge.ConnectionBridge._http_error_reason`) an HTTP error the proxy did not mark as its own refusal reads `answered HTTP <code> from the provider`, followed by `, which said: "<text>"` only when the body is the provider's own JSON-RPC error answering the one request sent (its `error.message`, cut to one line of at most 300 characters by `preview_text.clip_preview`, control and format characters and double quotes removed, a link with a query string left out; a body that is not JSON, nests too deep or was cut off counts as no such error), the text the same provider's error would carry in a 200 answer; any other body is never quoted |
 | Config load | Invalid JSON → log warning, return defaults |
@@ -201,7 +202,7 @@ ONE card on the run's first row (`website/src/pages/chat/errorRuns.ts`), so the
 card keeps its place while later attempts land. It says how many times it
 happened and when the newest did; expanded, it lists every attempt's time. Two
 attempts are consecutive when nothing but the Resume press that re-ran the first
-(its `[Continue — requested by the user]` inject) lies between them; that press
+(its `[Continue — requested by the user]` inject, or the `[Continue — automatic]` one of a resume nobody pressed) lies between them; that press
 folds into the run, and any other row ends it. The card offers Resume only when
 the run's newest row is the chat's newest error, as that row would. A row whose
 `kind` or `code` marks it as a card of its own (a sign-in, a usage limit, a turn
@@ -484,7 +485,9 @@ names no place to sign in. `_RE_SESSION_EXPIRED` carries that exact sentence, so
 the turn takes the session-expiry arm: the harness's signed-out message (the Kiro
 sign-in card and, on a terminal, `kirocrew kas login` for KAS; `kiro-cli login`
 for the Kiro CLI harness), terminal, tagged `sign_in_needed` (and `auth_required`
-where the card is the fix), with the request id after the message. Bare
+where the card is the fix), with the request id after the message. On an engine that
+runs on Crew's sign-in, a prompt's answer is first checked against that sign-in, and
+only a refused renewal keeps these tags (kas-auth.md, the callback). Bare
 "access denied" text and a name such as `AccessDeniedError` in prose match
 nothing.
 
@@ -585,19 +588,24 @@ message after output or a nested turn cuts short can end on the give-up row, or 
 error row of its own, rather than the card. `test/test_terminal_throttle_error_kind.py`
 pins the card cases.
 
+An **internal error with an empty `data`** (`{"message": "Internal error", "data": {}}`,
+`structured_error_data.is_unexplained_internal_error`) is what KAS sends for a failure it has
+no name for, among them the EACCES that Windows gives a connection its firewall blocks. The
+turn ends with a sentence that says so and asks to send the message again, not with the raw
+frame. It is not retried: the frame does not say that nothing was done.
+
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
 `PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
-connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
-`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
+`NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
-`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
-and its card and fallback row name a server error. The verdict still travels as
+the generic 5xx prose; a KAS network error keeps KAS's own sentence, also where that sentence carries a
+retry hint (`ServerConnectionResetError`). The verdict still travels as
 a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
@@ -617,6 +625,29 @@ notice stays pending. Another re-queued recovery row (`kind: transient_retry`,
 such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
+
+A restart row whose turn left no reply text and no tool row carries
+`notice_args.partial: 0` (`slot_persistence/turn_marker`): there is no partial output
+above it to review, so neither its text nor its card asks for that.
+
+The red rows that report a cut turn and ask the person to resume it settle too,
+once the turn has resumed: "Connection lost — please retry.", the transient
+give-ups, and "This turn was interrupted when the app restarted / its chat was
+closed … then resume to continue." The busy, stalled and tools-not-ready
+give-ups draw the same Resume button but stay red until they have past-tense
+copy of their own (#60458). When the next turn below such a row is a
+Continue (`[Continue — requested by the user]` from Resume, or
+`[Continue — automatic]` from the resume after a restart) and the model has started
+answering it, the dashboard draws the row as a muted past-tense line with no ask ("Connection
+interrupted", "Throttling cleared", "This turn was interrupted when the app
+restarted."), because
+there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
+the same give-up that `errorRuns.ts` folds into one card is judged by what
+followed its newest attempt. Any other turn first keeps the red row: a message
+the person typed instead, or an answer with no Continue above it (a job's end,
+a check-in), is not that turn resuming. If the Continue is cut too, its own row
+below asks again. The row itself is unchanged on disk, so a channel mirror and
+the model still read its text.
 
 A dead process is read by `llm_helpers.acp_error_is_pipe_death`: the client's
 own "process exited" / "not running" wording on an `AcpError` that carries no
@@ -660,6 +691,14 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+- codex-acp's bare answer to a failed turn names no cause: `getTurnFailure`'s
+  `{code: -32603, message: "Codex turn failed."}`, and, from 2.16.1 on an ACP v1
+  client with no typed session failures, `finishPromptTurn`'s `-32603` whose
+  `data` is `{message: "Codex turn failed.", codexErrorInfo}`, sent where 2.15.0
+  answered `end_turn`. Behind held chunks it fails the turn exactly as that
+  `end_turn` does. Alone, it raises as the text `Codex turn failed.`, with
+  `(HTTP N)` when any `codexErrorInfo` variant carries an `httpStatusCode`, so a
+  5xx is still transient (`codex_bare_turn_failure`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant
@@ -810,8 +849,11 @@ each surface does what it did before.
    `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
    `usage_limit_held_until`, so the Schedule list shows the wait in muted text
    instead of the red Failed badge and the rail does not flag it. The run's tab gets
-   one row naming the reset; the bell rings once per window (two resets within a
-   minute are one window), not once per job, and never for a silent job. A command
+   one row naming the reset, in the job's own zone as its run stamp and
+   schedule label are; a job that follows the host reads the host's clock. The
+   bell rings once per window (two resets within a minute are one window), not
+   once per job, and never for a silent job; it names the reset in the zone of the
+   job it rings for. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
    one-shot never runs again after a failed run, so it keeps its failure alert.
 4. **Background passes wait.** Every surface that sees the limit records the

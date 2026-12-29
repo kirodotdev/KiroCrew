@@ -828,6 +828,12 @@ class Permissions:
     kiroOperations: list[str] = field(default_factory=list)  # noqa: N815
     #: ``kiroOperations`` present but not a list of strings. Not serialized.
     bad_kiro_operations: bool = False
+    #: Connection tools the gateway may call for the app with Crew's sign-in, as an
+    #: object of slug to exact tool names, kept raw (``apps/connection_call_grants.py``
+    #: parses and validates it). A staged grant family the owner approves.
+    connectionCalls: dict[str, Any] = field(default_factory=dict)  # noqa: N815
+    #: ``connectionCalls`` present but not an object. Not serialized.
+    bad_connection_calls: bool = False
     #: Fixed click steps on CSS selectors the gateway runs on the app's own agent's
     #: browser tab, kept raw (``apps/browser_recipes.py`` parses them). Never approved
     #: by an install: the owner approves them on the app's page. Validated by
@@ -907,6 +913,11 @@ class Permissions:
     #: it launched and inside the owner's ``app_hosts`` limits, through ``ctx.hosts``
     #: (``apps/hosts_sdk.py``). A staged grant family like ``pods`` (``apps/hosts_grant.py``).
     hosts: bool = False
+    #: May make webhook connections to its own Bots and chats, and list, rotate and remove
+    #: only those, through ``ctx.webhook_connections`` (``apps/webhook_connections_sdk.py``).
+    #: Not ``webhookSource``, which is a route of its own. A staged grant family like
+    #: ``pods`` (``apps/webhook_connections_grant.py``).
+    webhookConnections: bool = False  # noqa: N815
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -973,6 +984,8 @@ class Permissions:
             d["browserSites"] = list(self.browserSites)
         if self.kiroOperations:
             d["kiroOperations"] = list(self.kiroOperations)
+        if self.connectionCalls:
+            d["connectionCalls"] = dict(self.connectionCalls)
         if self.browserRecipes:
             d["browserRecipes"] = list(self.browserRecipes)
         if self.browser:
@@ -1003,6 +1016,8 @@ class Permissions:
             d["pullRequests"] = True
         if self.hosts:
             d["hosts"] = True
+        if self.webhookConnections:
+            d["webhookConnections"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -1020,7 +1035,10 @@ class Permissions:
         return list_grant_errors(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Permissions:
+    def from_dict(cls, data: dict[str, Any], app_name: str = "") -> Permissions:
+        # *app_name* is the manifest's own name, which ``chatLaunch.ownKey`` is judged
+        # against; without it such a declaration reads as nothing.
+        #
         # `is True`, not `bool(...)`, for every CAPABILITY GRANT below. `bool()` on a
         # JSON value that is not a boolean grants on anything truthy — and the
         # string `"false"` is truthy, so a manifest that writes `"spawn": "false"`
@@ -1047,6 +1065,8 @@ class Permissions:
         sites_ok = isinstance(raw_sites, list) and all(isinstance(e, str) for e in raw_sites)
         raw_ops = data.get("kiroOperations", [])
         ops_ok = isinstance(raw_ops, list) and all(isinstance(e, str) for e in raw_ops)
+        raw_calls = data.get("connectionCalls", {})
+        calls_ok = isinstance(raw_calls, dict)
         raw_aws = data.get("awsCli", [])
         aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
         raw_host = data.get("hostData", [])
@@ -1072,7 +1092,7 @@ class Permissions:
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
             sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
-            chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
+            chatLaunch=parse_chat_launch(data.get("chatLaunch"), app_name),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
             reachableByUserSessions=declared_verbs(data.get("reachableByUserSessions")),
             desktopCapabilities=declared_capabilities(data.get("desktopCapabilities")),
@@ -1080,6 +1100,8 @@ class Permissions:
             bad_browser_sites=not sites_ok,
             kiroOperations=list(raw_ops) if ops_ok else [],  # noqa: N815
             bad_kiro_operations=not ops_ok,
+            connectionCalls=dict(raw_calls) if calls_ok else {},  # noqa: N815
+            bad_connection_calls=not calls_ok,
             browserRecipes=list(raw_recipes) if recipes_ok else [],  # noqa: N815
             bad_browser_recipes=not recipes_ok,
             browser=browser_verbs(data.get("browser")),
@@ -1097,6 +1119,7 @@ class Permissions:
             pods=data.get("pods") is True,
             pullRequests=data.get("pullRequests") is True,  # noqa: N815
             hosts=data.get("hosts") is True,
+            webhookConnections=data.get("webhookConnections") is True,  # noqa: N815
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815

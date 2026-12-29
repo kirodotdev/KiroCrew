@@ -14,6 +14,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
@@ -31,6 +32,24 @@ from kiro_crew.platform.governance_parts.matching import (
 )
 
 logger = logging.getLogger("kiro_crew.platform.governance")
+
+
+#: A one-character ``[...]`` class (``[1]``): it equals that character, so it is
+#: almost always a folder name with brackets, not a class. The escapes ``[[]``,
+#: ``[]]``, ``[*]``, ``[?]`` and the negations ``[!``/``[^`` are left out.
+_ONE_CHAR_CLASS = re.compile(r"\[[^\[\]!^*?\\/]\]")
+
+
+def _names_bracket_folder(pattern: str) -> bool:
+    """Whether a path entry holds a one-character ``[...]`` class such as ``app[1]``.
+
+    The matcher reads ``app[1]`` as ``app`` plus a class holding ``1``, so the entry
+    never meets a folder spelled ``app[1]``. Read from the pattern alone: profile
+    loading runs on the event loop and must not wait on the file system.
+    shortcut: a class of two or more characters (``build[dev]``) is not flagged; a
+    disk check off the loop would catch it.
+    """
+    return _ONE_CHAR_CLASS.search(pattern) is not None
 
 
 # ScopedRuleset modes.
@@ -232,6 +251,21 @@ class ScopedRuleset:
                     index,
                     effect,
                 )
+        # ``[`` opens an fnmatch class, so an entry naming a real folder with
+        # brackets in its name meets nothing under it. Warn, naming the escape.
+        if matcher == "path":
+            for index, pattern in enumerate(live):
+                if "[" in pattern and _names_bracket_folder(pattern):
+                    logger.warning(
+                        "scope %r uses matcher=path and %s[%d] holds a '[...]' that is read "
+                        "as a character class, so if it names a folder whose name holds "
+                        "those brackets it does not meet it, and the scope %s that path; "
+                        "write '[[]' for a literal '[' (app[[]1] for app[1])",
+                        scope,
+                        listed,
+                        index,
+                        effect,
+                    )
         return ScopedRuleset(mode=mode, allow=allow, deny=deny, matcher=matcher)
 
     def permits(self, item: str) -> Decision:

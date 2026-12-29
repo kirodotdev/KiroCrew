@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,12 @@ from kiro_crew.mcp_cleanup import (
     warn_invalid_disabled,
 )
 from kiro_crew.mcp_discovery_managed import _fix_stale_managed_command
-from kiro_crew.mcp_discovery_probe_state import _get_cached, _probe_identity, probe_metadata
+from kiro_crew.mcp_discovery_probe_state import (
+    _get_cached,
+    _probe_identity,
+    _probe_keys,
+    probe_metadata,
+)
 from kiro_crew.mcp_discovery_server_info import (
     SCOPE_CC_GLOBAL,
     SCOPE_KIRO_GLOBAL,
@@ -44,9 +50,14 @@ from kiro_crew.mcp_oauth_projection import (
     oauth_withheld,
     uses_client_credentials,
 )
-from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
+from kiro_crew.mcp_provenance import MISSING_KEY, WITHHELD_KEY, is_rebuild_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
-from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
+from kiro_crew.user_json import (
+    NOT_UTF8_REASON,
+    jsonc_error_line,
+    loads_user_jsonc,
+    wide_bom_reason,
+)
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
@@ -189,10 +200,11 @@ def _load_mcp_json_by_source(
     corresponding scopes are recovered by looking up each patched path; any
     unknown path falls back to :data:`SCOPE_KIROCREW`.
 
-    *skipped* gets ``(path, reason)`` for each file skipped because it is saved
-    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`) or is
-    otherwise not UTF-8 text (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), so
-    the dashboard can name it.
+    *skipped* gets ``(path, reason)`` for each file whose servers are left out, so
+    the dashboard can name it: one saved as UTF-16 or UTF-32
+    (:func:`~kiro_crew.user_json.wide_bom_reason`), otherwise not UTF-8 text
+    (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), not JSON, not an object of
+    servers, or one that cannot be opened. A reason never quotes the file.
     """
     result: dict[str, dict[str, Any]] = {
         SCOPE_KIROCREW: {},
@@ -207,13 +219,15 @@ def _load_mcp_json_by_source(
     scan_paths: tuple[Path, ...] = tuple(_mcp_json_paths()) + tuple(p for p, _ in extra_sources)
     for p in scan_paths:
         scope = path_to_scope.get(p, SCOPE_KIROCREW)
-        if not p.is_file():
-            continue
         try:
+            if not stat.S_ISREG(p.stat().st_mode):
+                continue
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
             # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
-            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True), blank_ok=True)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.
             # A UTF-16/UTF-32 file (a Windows redirect's default) fails one way or
@@ -224,22 +238,29 @@ def _load_mcp_json_by_source(
             logger.warning(
                 "Failed to load MCP config from %s: %s", p, reason if reason is not None else exc
             )
-            if reason is None and isinstance(exc, UnicodeDecodeError):
-                # Not UTF-8 and not UTF-16/UTF-32 either (Latin-1, say). The log
-                # above keeps the codec's byte position; the dashboard gets the repair.
-                reason = NOT_UTF8_REASON
-            if reason is not None and skipped is not None:
+            if reason is None:
+                # Not UTF-16/UTF-32: another encoding (Latin-1, say), whose byte
+                # position only the log above keeps, or text that is not JSON.
+                if isinstance(exc, UnicodeDecodeError):
+                    reason = NOT_UTF8_REASON
+                else:
+                    line = jsonc_error_line(exc)
+                    reason = "it is not valid JSON" + (f" (line {line})" if line else "")
+            if skipped is not None:
                 skipped.append((p, reason))
             continue
         except OSError as exc:
             # PermissionError (subclass of OSError) is raised by safe_read_file
             # when the sensitive-path gate refuses the read.
             logger.warning("Failed to load MCP config from %s: %s", p, exc)
+            if skipped is not None:
+                skipped.append((p, f"it cannot be opened ({exc.strerror or 'access refused'})"))
             continue
-        if not isinstance(data, dict):
-            continue
-        servers = data.get("mcpServers", {})
-        if isinstance(servers, dict):
+        servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            if skipped is not None:
+                skipped.append((p, 'its "mcpServers" is not an object of servers'))
+        else:
             # Merge instead of overwriting — if two paths resolve to the
             # same scope (legitimate duplicates, or tests that monkeypatch
             # _MCP_JSON_PATHS with fallback-scoped paths), setdefault keeps
@@ -336,6 +357,28 @@ def _declared_type(spec: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _runs_headers_helper(spec: dict, source: str = "agent") -> bool:
+    """Whether the KAS bridge runs this url entry's ``headersHelper`` (never its command).
+
+    An agent-spec entry whenever the bridge dials its url (``agent_specs.remote_bridgeable``,
+    the projection's own check). A settings-file entry (*source* ``mcp.json``) also
+    needs what its shadow needs (``kas_settings_mcp_env._needs_shadow``): no ``${``
+    reference and a url KAS accepts; otherwise the engine opens it, helper unused.
+    """
+    from kiro_crew.agent_sdk.agent_specs import kas_accepts_remote_url, remote_bridgeable
+    from kiro_crew.mcp_cleanup import mcp_entry_is_remote
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    url = spec.get("url")
+    if not (isinstance(url, str) and url and helper_argv(spec.get("headersHelper"))):
+        return False
+    if not mcp_entry_is_remote(spec):  # a stdio command runs; its url and helper do not
+        return False
+    if not remote_bridgeable({k: v for k, v in spec.items() if k != "command"}):
+        return False
+    return source != "mcp.json" or ("${" not in url and kas_accepts_remote_url(url))
+
+
 def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
     return McpServerInfo(
         name=name,
@@ -344,6 +387,7 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
         env=spec.get("env", {}),
         url=_display_transport(spec.get("url", "")),
         declared_type=_declared_type(spec),
+        runs_headers_helper=_runs_headers_helper(spec, source),
         headers=spec.get("headers", {}),
         scopes=_spec_scopes(spec),
         client_id=_spec_client_id(spec),
@@ -427,12 +471,19 @@ def list_servers() -> list[McpServerInfo]:
         if isinstance(spec, dict):
             # The rebuild's own withheld mute is not the user switching the
             # server off: it lifts once the server is routed, and routing is
-            # turned on from this table, so the row is listed as declared.
-            if mcp_entry_is_muted(spec) and not is_withheld_mute(spec):
+            # turned on from this table, so the row is listed as declared. So is
+            # its missing-program mute, so the row keeps its "not found" note, and a
+            # mute the organization's policy caused, which ``policyBlocked`` states.
+            ours = is_rebuild_mute(spec) and spec.get("disabled") is True
+            if mcp_entry_is_muted(spec) and not ours:
                 disabled_in_agent.add(name)
             else:
-                if is_withheld_mute(spec):
-                    spec = {k: v for k, v in spec.items() if k not in (WITHHELD_KEY, "disabled")}
+                if ours:
+                    spec = {
+                        k: v
+                        for k, v in spec.items()
+                        if k not in (WITHHELD_KEY, MISSING_KEY, "disabled")
+                    }
                 # Re-resolve stale managed MCP server paths at runtime
                 _fix_stale_managed_command(name, spec)
                 servers[name] = _server_from_spec(name, spec, "agent")
@@ -646,9 +697,10 @@ def list_servers() -> list[McpServerInfo]:
     # 4. Merge cached probe results
     for s in servers.values():
         # The identity is computed from the row just built out of CURRENT config,
-        # so an entry probed under an edited command, url or env is not served.
+        # so an entry probed under an edited command, url or env is not served, and
+        # one probed with another key keeps its tools without its status.
         identity = _probe_identity(s)
-        status, tools, error, probed_at, probe_mode = _get_cached(s.name, identity)
+        status, tools, error, probed_at, probe_mode = _get_cached(s.name, identity, _probe_keys(s))
         s.status = status
         s.tools = tools
         s.error = error
@@ -670,7 +722,7 @@ def list_servers() -> list[McpServerInfo]:
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
             # Crew custody (the bridge's routing) and Crew's grant are read live, not
             # part of the identity, so a deleted grant or a card taking the server
-            # over shows at once; once custody ends the row reads "Not verified"
+            # over shows at once; once custody ends the row reads "Not checked"
             # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
             from kiro_crew.connections.oauth_clients import provider_for_server
@@ -679,7 +731,9 @@ def list_servers() -> list[McpServerInfo]:
                 s.auth_grant_present = cached.auth_grant_present
             elif key := crew_oauth.routed_slug(
                 s.name,
-                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                crew_oauth.discovered_entry(
+                    s.url, s.headers, s.declared_type, runs_helper=s.runs_headers_helper
+                ),
                 provider_for_server,
             ):
                 s.auth_crew_held = True

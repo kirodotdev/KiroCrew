@@ -82,6 +82,12 @@ MAX_TRIGGER_SKILL_KEY_LEN = 200
 MAX_SESSIONS_FIND_QUERY = 200
 MAX_OPEN_IN_APP_TARGET = 290
 
+# The most items one ``screen_draw`` names, and the longest time a drawing stays. The
+# same numbers as ``computer_use.drawing_items`` (a test holds them equal), which a chat's
+# helper does not load.
+MAX_SCREEN_DRAW_ITEMS = 24
+MAX_SCREEN_DRAW_SECONDS = 300
+
 # Seconds ONE broadcast delivery may take before the loop stops waiting for it and
 # moves to the next target. Enforced per delivery, never over the fan-out: the
 # bound exists so a single unresponsive session cannot starve the ones behind it.

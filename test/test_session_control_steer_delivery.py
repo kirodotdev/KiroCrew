@@ -232,7 +232,8 @@ def test_a_steer_a_hard_kill_discarded_is_not_reported_as_delivered(tmp_path):
     """A hard kill discards the text, so no row may claim it was delivered.
 
     A hard kill drops the `_steer_delivery_ids` entry; a consume leaves it. Here
-    `STEER_UNAVAILABLE` falls through to the queue, which cannot duplicate anything.
+    `STEER_DISCARDED` falls through to the queue like `STEER_UNAVAILABLE`, which
+    cannot duplicate anything.
     """
     from kiro_crew.dashboard import chat_delivery
 
@@ -254,7 +255,7 @@ def test_a_steer_a_hard_kill_discarded_is_not_reported_as_delivered(tmp_path):
     result = asyncio.run(chat_delivery.steer_into_running_turn(state, slot, text))
 
     assert (
-        result == chat_delivery.STEER_UNAVAILABLE
+        result == chat_delivery.STEER_DISCARDED
     ), "a discarded steer must not be reported as delivered"
 
 

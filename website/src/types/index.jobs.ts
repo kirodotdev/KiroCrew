@@ -118,6 +118,9 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** A reminder: its message is delivered as written, with no agent session.
+   *  Absent on an older gateway. */
+  notify_only?: boolean
   /** What the job's own tab shows when a run reopens it after the person closed
    *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
    *  gateway. */

@@ -762,6 +762,21 @@ async def _handle_restart(
         )
         await respond("⛔ The gateway is still starting. Try again in a moment.")
         return
+    if relaunched:
+        # The in-place restart below asks this itself; the exit asks it here.
+        from kiro_crew.dashboard.handlers.updates_apply import _resolve_restart_target
+
+        unusable = (await _resolve_restart_target(policy_only=True))[2]
+        if unusable is not None:
+            sel().log_tool_invocation(
+                session_key="",
+                source="slack",
+                tool_name="/kirocrew restart",
+                outcome="denied",
+                resources=f"user={caller_id},reason={unusable[0]}",
+            )
+            await respond(f"⛔ {unusable[1]}")
+            return
 
     # The successor reaps every app backend, and the exit can land between a cutover's
     # writes: refused while a removal lease is live or a cutover is in flight, and
@@ -779,6 +794,7 @@ async def _handle_restart(
         return
     claim = object()
     restart_pending.hold(claim)
+    draining = False
     try:
         sel().log_tool_invocation(
             session_key="",
@@ -825,6 +841,13 @@ async def _handle_restart(
                 except Exception:
                     logger.debug("Restart refusal notification failed", exc_info=True)
                 return
+        from kiro_crew.dashboard import interrupted_job_turns, tab_restore
+
+        # A chat built after the records and the save below would miss them.
+        await tab_restore.stop(orch.dashboard_state)
+        # The exit skips the gateway's _shutdown, which records these: done here, before
+        # the save below, which keeps the notice rows it writes.
+        await interrupted_job_turns.record_stop(orch.dashboard_state, restart=True)
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
@@ -859,9 +882,10 @@ async def _handle_restart(
         # A planned restart: record the chats with a running turn that close_all() is
         # about to cut, so the next start tries to resume them, and wait for Owner
         # approval records still being written.
-        from kiro_crew.dashboard import restart_resume
+        from kiro_crew.dashboard import background_stop_notices, restart_resume
 
         await restart_resume.record_running_slots(orch.dashboard_state)
+        await background_stop_notices.threads_told(orch.dashboard_state)
         if orch.sessions:
             # Bound the cleanup: a session close can hang waiting on a remote peer
             # or on a task that outlives its cancel, and os._exit() below would
@@ -881,6 +905,12 @@ async def _handle_restart(
         from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
 
         await wait_for_unwinding_turns(orch.dashboard_state)
+        # The exit below skips the shutdown tail that drains worker-report
+        # persistence, so drain it here, after cut turns recorded their reports.
+        if orch.dashboard_state is not None:
+            from kiro_crew.dashboard.mate_thread_wakes import drain_pending_writes
+
+            await drain_pending_writes(orch.dashboard_state)
         # close_all() leaves a sub-agent run on its parent's shared runtime running:
         # its tenancy refuses the kill. Stopped the way the gateway's shutdown stops
         # it; one under an open chat is left for the next start to resume.
@@ -898,6 +928,7 @@ async def _handle_restart(
         # gateway.log tails, as the exit path orders them.
         from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        draining = True
         await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
@@ -913,6 +944,15 @@ async def _handle_restart(
             )
         except Exception:
             logger.debug("Skill-usage flush before restart failed", exc_info=True)
+        # Refused app token exchanges still being counted live only in memory, and
+        # os._exit() below skips the cleanup hook that writes their summaries. Written
+        # here, into the SEL queue the flush below drains, and nothing is counted after.
+        try:
+            from kiro_crew.dashboard import app_token_denials
+
+            app_token_denials.close()
+        except Exception:
+            logger.debug("App token refusal summaries before restart failed", exc_info=True)
         # Flush the SEL audit queue: logging is async (background writer thread +
         # atexit flush) and os._exit() runs neither atexit handlers nor finalizers,
         # so the approved-restart audit event above would be lost. The shared
@@ -928,7 +968,7 @@ async def _handle_restart(
         # through a QueueListener thread, so its queued tail -- the restart
         # decision and everything logged during the teardown above -- dies with
         # the os._exit below unless it is drained first.
-        from kiro_crew.cli import drain_log_queue_before_hard_exit
+        from kiro_crew.cli_logging import drain_log_queue_before_hard_exit
 
         await drain_log_queue_before_hard_exit()
         # An owner-asked restart is an orderly exit too: once its teardown is done,
@@ -949,6 +989,10 @@ async def _handle_restart(
         # Reached when the restart raised or was refused, or once the in-place restart
         # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
+        if draining:
+            from kiro_crew.pre_exec_stops import restart_called_off
+
+            restart_called_off()
 
 
 register_slash_command("restart", _handle_restart, "restart the gateway (owner-only)")

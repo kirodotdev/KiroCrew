@@ -137,10 +137,10 @@ class TestUnpoisonRejectedCheckout:
         stale = tmp_path / "demo.stale-0123abcd"
         stale.mkdir()
 
-        def _boom(self, target):
+        def _boom(src, dst):
             raise OSError("locked")
 
-        monkeypatch.setattr(Path, "rename", _boom)
+        monkeypatch.setattr(registry, "rename_with_retry", _boom)
         log: list[str] = []
         await registry._unpoison_rejected_checkout(
             "demo",

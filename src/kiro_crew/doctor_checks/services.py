@@ -531,10 +531,12 @@ def _running_gateway_version(port: int) -> str | None:
     ``no_proxy`` does not name ``127.0.0.1`` cannot divert the request.
     """
     # In-function: a family binds no project module at module scope (the facade rule).
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 
     try:
-        with loopback_urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as resp:
+        with loopback_urlopen(
+            f"http://{loopback_url_host(port)}:{port}/api/health", timeout=2
+        ) as resp:
             data = json.loads(resp.read())
     except Exception:
         return None
@@ -662,10 +664,8 @@ def _doctor_remote_access_hint(port: int) -> None:
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:
-        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
-
         print(
-            f"     or Session Manager: {_PORT_FORWARD_DOC} "
+            f"     or Session Manager: {urls.SSM_PORT_FORWARD_DOC} "
             f"(localPortNumber={port}, portNumber={port})"
         )
     print("     Then run: kirocrew token")
@@ -688,11 +688,13 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     if _port:
         # In-function: a family binds no project module at module scope (the facade rule).
         # ``loopback_urlopen`` ignores any configured proxy, as the ``running:`` row does.
-        from kiro_crew.loopback_http import loopback_urlopen
+        from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 
         gateway_up = False
         try:
-            with loopback_urlopen(f"http://127.0.0.1:{_port}/api/status", timeout=2) as resp:
+            with loopback_urlopen(
+                f"http://{loopback_url_host(_port)}:{_port}/api/status", timeout=2
+            ) as resp:
                 data = json.loads(resp.read())
             print(f"  gateway:     ✅ running (uptime {data.get('uptime', '?')})")
             gateway_up = True

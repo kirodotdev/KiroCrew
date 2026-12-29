@@ -342,7 +342,11 @@ def test_the_quiet_block_leaves_the_streams_and_their_descriptors_alone(binding)
 #: long-lived process is neither: it is how the ready line was lost. Add a row
 #: only for one of those two cases; otherwise silence the writer itself.
 _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
-    "_bootstrap.py": (2, "a stream whose writes fail anyway: it discards nothing; then exit 141"),
+    "_bootstrap.py": (
+        4,
+        "a stream whose writes fail anyway: it discards nothing. Two point one whose reader left"
+        " at the null device; two put a stand-in where a closed stdout is None, and take it back",
+    ),
     "_process_group_supervisor.py": (1, "a forked child, before it execs ps"),
     "_spawn_exec_shim.py": (3, "a forked group anchor, before it execs cat"),
     "_vendor/llama_cpp/_utils.py": (
@@ -354,6 +358,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
         1,
         "the venv's helper worker, its own process: one helper call's prints go to"
         " stderr so they cannot corrupt the JSON-line replies; never imported by the gateway",
+    ),
+    "cli_chat_headless.py": (
+        2,
+        "the hung-up terminal is already dead after the run stopped; rebound so shutdown can"
+        " flush and the exit code survives",
     ),
     "cli_logging.py": (
         1,

@@ -50,6 +50,13 @@ const POINT_PANEL_DRAWS = namedCeiling('POINT_PANEL_DRAWS', 5000)
  */
 const MAIN_SWITCH_FREE = namedCeiling('MAIN_SWITCH_FREE', 5000)
 
+/**
+ * Ceiling for the line that names who gets a text to say what the provider read answered. The
+ * read is a query of its own, so the switch can be on screen first; after a scope write it is
+ * the last of a chain: the save, the refetch of three reads, the render.
+ */
+const PROVIDER_READ_DRAWS = namedCeiling('PROVIDER_READ_DRAWS', 5000)
+
 /** The point that carries each scope, for a test that needs to reach its switch. */
 const SCOPE_POINT: Record<string, string> = {
   // A request scope rather than the point's own: drawn on the model-routing panel.
@@ -58,10 +65,11 @@ const SCOPE_POINT: Record<string, string> = {
   memory_text: 'Which recalled memories reach the prompt',
   nudge_evidence: 'Quiet check-ins: wake or skip',
   desktop_text: 'Voice: speech meant for Kiro Crew',
+  desktop_app_text: 'Desktop: short tasks done fast',
   browser: 'Browser steps: pick and check',
 }
 
-type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text' | 'browser'
+type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text' | 'desktop_app_text' | 'browser'
 
 /**
  * Open the panel that owns a scope and hand back its switch.
@@ -601,7 +609,7 @@ describe('a refused scope write says so', () => {
       .filter(row => row.needs_scope !== null)
       .map(row => row.needs_scope)
       .sort()
-    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence'])
+    expect(scoped).toEqual(['browser', 'compaction', 'desktop_app_text', 'desktop_text', 'memory_text', 'nudge_evidence'])
     // The browser point's switch is pinned by its own describe at the end of this file.
     for (const scope of scoped.filter(s => s !== 'browser') as ScopeName[]) {
       expect(await openScope(scope)).toBeInTheDocument()
@@ -764,6 +772,120 @@ describe("the desktop agent's addressee point on the card", () => {
   })
 })
 
+/** The second receiver, named beside the switch whatever the decision model is. */
+const AGENT = "The chat's agent may later get a short summary, which can quote the window."
+
+describe("the desktop agent's fast runs on the card", () => {
+  it('draws the switch off when only the speech scope is granted', async () => {
+    stubGateway(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('saves the switch as the desktop_app_text scope', async () => {
+    stubGateway(consentOf(true))
+    const save = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true, { desktop_app_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    toggle.click()
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith('desktop_app_text', true, ENDPOINT)
+    })
+  })
+
+  it('says on the switch what it does, under it what is sent and where it stops, and in its tip what it never does', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    expect(toggle).toHaveAccessibleName('Do short desktop tasks without asking at each step')
+    expect(screen.getByText('This needs your OK: turn on the switch below.')).toBeInTheDocument()
+    const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+    // What goes, what never, where it stops; the password guard; who gets it; the keys. Each said once.
+    await waitFor(() => expect([...(description?.querySelectorAll('span.block') ?? [])].map(block => block.textContent)).toEqual([
+      "Sends your request, the app's name and the text of the window it works in, names and web addresses included, to the decision model. Never a screenshot. Stops before sending, buying, deleting or signing in.",
+      'If Kiro Crew finds a password field in the window, the task stops before that text is sent.',
+      `This text goes to the decision model at ${ENDPOINT}. Where that model runs could not be read. ${AGENT}`,
+      `${SHARED_KEY} ${SHARED_LIMIT}`,
+    ]), PROVIDER_READ_DRAWS)
+    // The switch itself reads all of it out, both receivers included.
+    expect(toggle).toHaveAccessibleDescription(expect.stringContaining(AGENT))
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
+    expect(tip?.getAttribute('title')).toContain('If you ask to send, buy, delete or sign in, the agent does it as usual')
+    // Read out for a screen reader, and one tab stop for a keyboard.
+    expect(tip).toHaveAccessibleDescription(expect.stringContaining(`${COPY.decisions_desktop_app_text_hint_more} ${COPY.decisions_desktop_app_text_hint_password}`))
+    ;(tip as HTMLElement).focus()
+    expect(tip).toHaveFocus()
+  })
+})
+
+describe('who gets the text of a fast desktop task', () => {
+  const LOCAL = 'http://127.0.0.1:8745/v1/systemone'
+  const PRESET = { id: 'local-a', name: 'Plumb-4B' }
+  const TO = 'This text goes to the decision model chosen above: '
+  it.each([
+    ['the hosted model', ENDPOINT, { active: 'jev' }, `${TO}Jev, hosted by TypeSafe.`],
+    ['a SageMaker endpoint', 'sagemaker://us-west-2/mine', { active: 'sagemaker' }, `${TO}Your SageMaker endpoint.`],
+    ['a model an edition adds', 'edition://ours', { active: 'ours', entries: [{ id: 'ours', label: 'Ours, run by us' }] }, `${TO}Ours, run by us.`],
+    ['an address set by hand', 'https://models.example/v1', { active: 'custom' }, `${TO}https://models.example/v1.`],
+    ['a model the gateway runs here', LOCAL, { active: 'local-a', loopback: true }, "This text goes to the decision model chosen above: Plumb-4B, on the computer Kiro Crew runs on."],
+    // It may be a tunnel, so the line does not say that the text stays there.
+    ['a server here set by hand', LOCAL, { active: 'custom', loopback: true }, `Your own server at ${LOCAL} gets this text.`],
+  ])('%s', async (_case, endpoint, provider, said) => {
+    stubGateway(consentOf(true, { configured_endpoint: endpoint, endpoint, loopback: endpoint === LOCAL }))
+    stubHostedProvider({ presets: [PRESET], configured_endpoint: endpoint, ...provider })
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    await waitFor(() => {
+      const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+      expect(description?.querySelectorAll('span.block')[2]?.textContent).toBe(`${said} ${AGENT}`)
+    }, PROVIDER_READ_DRAWS)
+  })
+
+  it('says that the place could not be read when the provider read failed, and nothing of staying local', async () => {
+    stubGateway(consentOf(true, { configured_endpoint: LOCAL, endpoint: LOCAL, loopback: true }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    await waitFor(() => {
+      const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+      expect(description?.querySelectorAll('span.block')[2]?.textContent).toBe(`This text goes to the decision model at ${LOCAL}. Where that model runs could not be read. ${AGENT}`)
+    }, PROVIDER_READ_DRAWS)
+  })
+
+  it('forgets the name it had when a later read fails', async () => {
+    stubGateway(consentOf(true))
+    const read = stubHostedProvider()
+    vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    const who = () => document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.querySelectorAll('span.block')[2]?.textContent
+    await waitFor(() => expect(who()).toContain('Jev, hosted by TypeSafe'), PROVIDER_READ_DRAWS)
+    read.mockRejectedValue(new Error('unreachable'))
+    toggle.click()
+    await waitFor(() => expect(who()).toContain('could not be read'), PROVIDER_READ_DRAWS)
+    expect(who()).not.toContain('Jev')
+  })
+
+  it('asks for nothing while no model is chosen', async () => {
+    stubGateway(consentOf(true, { configured_endpoint: 'none', permits: false }))
+    stubHostedProvider({ active: 'none', configured_endpoint: 'none' })
+    renderSection()
+    expect(await scopeSwitchOnPanel('desktop_app_text')).toBeNull()
+  })
+})
+
+describe("the desktop point's switch with an older gateway", () => {
+  it('says nothing of keys, which that one can send whole, and still who gets the text', async () => {
+    stubGateway(consentOf(true, { browser_sends: undefined }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+    const blocks = [...(description?.querySelectorAll('span.block') ?? [])].map(block => block.textContent)
+    expect(blocks).toHaveLength(3)
+    expect(blocks[2]).toContain(ENDPOINT)
+  })
+})
+
 describe("the browser point's two switches", () => {
   const BROWSER_POINT = 'Browser steps: pick and check'
   async function openBrowserPanel() {
@@ -923,7 +1045,7 @@ const COPY = en.pages.developer.featurePreviewsTab as Record<string, string>
 
 /** Said word for word by every point switch that sends free text. */
 const SHARED_KEY = 'An API key or token in a known format is replaced, or its text is not sent.'
-const SHARED_LIMIT = 'One that is split or cut short, or a password in plain words, can still go.'
+const SHARED_LIMIT = 'One that is split or cut short, or a password in plain words, may still be sent.'
 const CATCH_ALL: Record<string, string> = {
   compaction: 'Anything in these texts can go, such as names and web addresses.',
   memory_text: 'Anything in these texts can go, such as names and web addresses.',

@@ -70,6 +70,7 @@
       "--disallow-temp-dir"
     ],
     "env_added": {
+      "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SESSION_KEY": "golden-session",
       "KIROCREW_SPAWNED": "1",
@@ -92,6 +93,7 @@
     "env_added": {
       "DSH_PERMISSION_MODE": "workspace-write",
       "KIROCREW_DSH_GATE_SESSION": "<nonce>",
+      "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SCRATCH": "<scratch>",
       "KIROCREW_SESSION_KEY": "golden-session",
@@ -118,6 +120,7 @@
     "env_added": {
       "GOOSE_MODE": "approve",
       "GOOSE_PATH_ROOT": "<goose-home>",
+      "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SCRATCH": "<scratch>",
       "KIROCREW_SESSION_KEY": "golden-session",
@@ -246,6 +249,7 @@
       "/opt/run/strands/agent.py"
     ],
     "env_added": {
+      "KIROCREW_MCP_RELAY_NOTES": "<scratch>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SCRATCH": "<scratch>",
       "KIROCREW_SESSION_KEY": "golden-session",

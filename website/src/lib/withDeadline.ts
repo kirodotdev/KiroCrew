@@ -10,7 +10,8 @@
  * consumers that render the raw message, and the long-poll endpoints and the streaming reader
  * must stay unbounded. A read opts in through `withDeadline` or the transport's
  * `withJournaledDeadline` (which also journals the expiry), with its budget justified where it
- * is declared; the file reads' budgets are in `api/client/files.ts`. Every bound MUST reject
+ * is declared; the file reads' budgets are in `api/client/files.ts`, the file peek's beside its
+ * read in `components/markdown/filePeekRead.ts`. Every bound MUST reject
  * with a `TimeoutError`-named `Error`: `isDeadlineError` and `searchErrorCause` key on that
  * name, so any other shape degrades every cause-keyed notice to the generic "failed" copy.
  *
@@ -27,6 +28,17 @@ function timeoutReason(): Error {
   const e = new Error('deadline exceeded')
   e.name = 'TimeoutError'
   return e
+}
+
+/** What stops and starts a running deadline, by the signal it aborts. */
+const deadlines = new WeakMap<AbortSignal, { stop: () => void; start: () => void }>()
+
+/** Stop the deadline behind *signal*, if there is one, for a read that is kept back
+ *  (`api/readGate`): a deadline measures a request that is out. The answer starts it, whole. */
+export function holdDeadline(signal: AbortSignal | null | undefined): () => void {
+  const deadline = signal ? deadlines.get(signal) : undefined
+  deadline?.stop()
+  return () => deadline?.start()
 }
 
 /** What a bound may keep of the attempt's own rejection. */
@@ -56,12 +68,17 @@ export function withDeadline<T>(
   // rejects with a plain AbortError and drops the reason, which a caller would
   // read as a cancellation.
   let expired: Error | null = null
-  const timer = setTimeout(() => {
-    // A request the caller already cancelled stays a cancellation.
-    if (ac.signal.aborted) return
-    expired = timeoutReason()
-    ac.abort(expired)
-  }, ms)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const start = () => {
+    timer = setTimeout(() => {
+      // A request the caller already cancelled stays a cancellation.
+      if (ac.signal.aborted) return
+      expired = timeoutReason()
+      ac.abort(expired)
+    }, ms)
+  }
+  start()
+  deadlines.set(ac.signal, { stop: () => clearTimeout(timer), start })
   const relay = () => ac.abort(outer?.reason)
   // A listener added to an already-aborted signal never fires, so we would
   // otherwise sit out the full deadline on an abandoned request.

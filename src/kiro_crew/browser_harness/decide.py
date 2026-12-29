@@ -46,6 +46,18 @@ from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness.frames import Scans, cut_text, shown_text
 from kiro_crew.credential_cut import cut_head, state_without_unread_keys
 
+# The per-call waits, the Noul bands and the pick bar are judgments about the
+# decision model, not about this loop: one module holds them for every caller.
+from kiro_crew.decision_thresholds import (
+    BOX_CONFIDENCE_MIN,
+    IMAGE_WAIT_S,
+    NO,
+    PICK_P_MIN,
+    REALTIME_LATENCY_MS,
+    TEXT_WAIT_S,
+    YES,
+)
+
 logger = logging.getLogger(__name__)
 
 POINT = "browser.step"
@@ -57,10 +69,6 @@ NOTES_SCOPE = "memory_text"
 #: The state key those notes ride under (``browser_harness.judge``).
 NOTES_KEY = "earlier_runs_on_this_site"
 
-#: Per-call ceilings. Measured p95 was 177-201 ms for text and 345-363 ms for an
-#: image request; each is also capped by ``provider.timeout_ms``.
-TEXT_WAIT_S = 0.5
-IMAGE_WAIT_S = 0.8
 #: Ceilings on the hook's own page work, separate from the op's budget: one frame
 #: capture, and the whole step check after the op ran. Past either, the op's own
 #: result is returned as it is.
@@ -75,12 +83,6 @@ PRE_OP_BUDGET_S = _budgets.DECISION_PRE_OP_S
 BOX_OPS = frozenset({"click", "hover"})
 VERIFY_OPS = frozenset({"click", "type", "navigate"})
 
-#: Noul bands: above YES is yes, below NO is no, between is unsure.
-YES = 0.7
-NO = 0.3
-#: The least probability a Choice pick and a Box confidence must carry to be used.
-PICK_P_MIN = 0.6
-BOX_CONFIDENCE_MIN = 0.6
 #: Choice options per request; the strictest local decision server takes at most 100.
 MAX_OPTIONS = 100
 #: Nodes scanned at a time until the outline is full.
@@ -120,7 +122,7 @@ def _answers_in_time() -> bool:
     ``reflex`` sizes its own wait from the same figure instead.
     """
     caps = capabilities()
-    return caps is None or caps.latency_ms <= TEXT_WAIT_S * 1000
+    return caps is None or caps.latency_ms <= REALTIME_LATENCY_MS
 
 
 def _band(value: Any) -> str:

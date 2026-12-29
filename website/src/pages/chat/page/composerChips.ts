@@ -104,6 +104,7 @@ export function useComposerChips({
       dispatch(addNotification({
         ts: uniqueNotificationTs(),
         kind: 'agent',
+        _local: true,
         priority: 'critical',
         title,
         body,

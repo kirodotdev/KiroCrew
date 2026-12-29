@@ -38,6 +38,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
+from kiro_crew.dashboard import chat_trust_restart, pending_modes
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.workflow_session_port import (
     WORKFLOW_OPENED_TAG,
@@ -46,6 +47,7 @@ from kiro_crew.dashboard.workflow_session_port import (
 )
 from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import await_until, until_parked
 from kiro_crew.workflow_memory import WorkflowScope
 from kiro_crew.workflows import BudgetExceeded
 from kiro_crew.workflows.runner import WorkflowRunner
@@ -120,6 +122,31 @@ def test_a_workflow_cannot_raise_a_session_above_its_launching_session(setup):
             )
         assert exc.value.code == "mode_raise_refused"
     assert child._trust is False and child._trust_reads is False
+
+
+def test_a_mode_waits_until_the_start_has_read_what_every_chat_kept(setup):
+    """Set before that it would end the kept mode of every other chat too."""
+    state, launcher, port = setup
+    launcher._trust_reads = True
+    child = _open_child(state, launcher, port)
+
+    async def _change() -> bool:
+        chat_trust_restart.expect_record(state)
+        change = asyncio.create_task(
+            port.set_session_mode(
+                run_id="wf_1",
+                caller_session_key=_key(launcher),
+                slot=child.key,
+                mode="normal",
+            )
+        )
+        await until_parked(getattr(state, pending_modes._READ_ATTR), describe=lambda: change)
+        waited = child._trust_reads is True
+        pending_modes.note_read(state)
+        await await_until(change, what="the change")
+        return waited
+
+    assert asyncio.run(_change()) and child._trust_reads is False
 
 
 def test_the_ceiling_is_the_launching_sessions_posture_now(setup):

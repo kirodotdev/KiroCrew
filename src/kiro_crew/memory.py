@@ -42,7 +42,7 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_spellings, recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms, rows_with_text
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.messaging.split import cut_head_fence_safe
@@ -266,6 +266,22 @@ def _normalize_newlines(text: str) -> str:
     same universal-newline shape ``read_text`` produces on every platform.
     """
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _unencodable_name(path: Path) -> str | None:
+    """*path* spelled in ASCII escapes when it cannot be bound to SQLite, else ``None``.
+
+    A file name whose bytes are not valid UTF-8 (``notes-caf\\xe9.md``) reaches Python
+    with a lone surrogate, and sqlite3 refuses to encode that as a bound parameter.
+    The escaped spelling (a quoted ``ascii()`` repr) is the only one safe to log: a raw
+    surrogate in a log record breaks the handler that writes it, and a newline in a
+    hand-made name would start a second log line.
+    """
+    try:
+        str(path).encode("utf-8")
+    except UnicodeEncodeError:
+        return ascii(str(path))
+    return None
 
 
 def memory_zone(*, refresh: bool = True) -> tzinfo | None:
@@ -1600,6 +1616,8 @@ class MemoryStore:
                 unread = True
                 logger.debug("FTS drift scan: history glob failed; fixed only", exc_info=True)
             for path in paths:
+                if _unencodable_name(path) is not None:
+                    continue  # rebuild_index skips it too, so it has no row to drift from
                 path_str = str(path)
                 if path_str in self._index_stale:
                     continue  # already queued; the read happens under the catch-up lock
@@ -1671,6 +1689,11 @@ class MemoryStore:
 
         def _indexable(path: Path, *, require_present: bool) -> None:
             nonlocal refused
+            if (bad_name := _unencodable_name(path)) is not None:
+                # The index path is bound as UTF-8 text, so one name that is not
+                # would fail the whole transaction below. Skip just that file.
+                logger.warning("memory file %s has a non-UTF-8 name; skipped", bad_name)
+                return
             try:
                 text = self._files.read_text(path)
             except UnicodeDecodeError:
@@ -1808,8 +1831,9 @@ class MemoryStore:
     ) -> list[dict]:
         """Search memory for the literal words in ``query``.
 
-        By default every literal token must match. ``match_any`` uses meaningful
-        task terms and a majority-coverage query over document content, including
+        By default every literal token must match; where none does, a question with
+        a letter or digit that is not ASCII is looked for inside the text. ``match_any`` uses
+        meaningful task terms and a majority-coverage query over document content, including
         CJK pairs. It does not change the default search or store binding.
         ``strict`` propagates query errors so agent callers distinguish an
         unavailable index from a genuine miss.
@@ -1954,7 +1978,7 @@ class MemoryStore:
                 )
                 results = [
                     {"path": row[0], "snippet": row[1], "rank": row[2]} for row in cursor.fetchall()
-                ]
+                ] or rows_with_text(conn, query, limit)
             return results
         except Exception:
             logger.debug("FTS search failed", exc_info=True)

@@ -413,7 +413,10 @@ class TestCIProgress(unittest.TestCase):
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         job = workflow["jobs"]["backend-test-windows"]
-        self.assertEqual(job["timeout-minutes"], 60)
+        self.assertEqual(
+            job["timeout-minutes"],
+            "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}",
+        )
         count = job["env"]["SHARD_COUNT"]
         self.assertEqual(count, 8)
         self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))

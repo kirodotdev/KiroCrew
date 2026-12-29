@@ -30,6 +30,7 @@ from kiro_crew.kiro_prerequisite_agent_specs import _default_spec_lister
 from kiro_crew.kiro_prerequisite_candidate import register_process_start_override_attestation
 from kiro_crew.kiro_prerequisite_identity import _AUTH_FINGERPRINT_ABSENT
 from kiro_crew.kiro_prerequisite_identity_store import (
+    RelocatedStoreProbe,
     _auth_store_mappings,
     _ensure_auth_staging_parent,
 )
@@ -67,15 +68,24 @@ def _holds_a_message(path: Path) -> bool:
     """Whether *path* is a transcript with a message row, not only its metadata line.
 
     An unreadable transcript counts, so a read error never demotes a returning
-    user to first-run setup.
+    user to first-run setup. So does one that gives no answer: the start goes on
+    without it after the time a pass gives a file.
     """
+    from kiro_crew import history_patience
     from kiro_crew.transcript_count import message_row
+
+    def _read(transcript: Path) -> bool:
+        with (
+            history_patience.asked(transcript) as ask,
+            transcript.open(encoding="utf-8", errors="replace") as lines,
+        ):
+            ask.heard_from(lines)
+            return any(message_row(line) is not None for line in lines)
 
     if path.suffix != ".jsonl":
         return False
     try:
-        with path.open(encoding="utf-8", errors="replace") as lines:
-            return any(message_row(line) is not None for line in lines)
+        return all(held for _path, held in history_patience.read_each(_read, [path]))
     except OSError:
         return True
 
@@ -84,8 +94,8 @@ def _established_installation(data_home: Path) -> bool:
     """Recognize an existing Kiro Crew home when migrating onto the setup marker.
 
     Under ``sessions`` only a transcript holding a message counts: a gateway start
-    writes the session index there, and opening the dashboard its empty default
-    chat, so neither tells a returning user from a first run.
+    writes its indexes there (``.index``), and opening the dashboard its empty
+    default chat, so neither tells a returning user from a first run.
     """
 
     marker = data_home / _SETUP_COMPLETE_FILENAME
@@ -98,6 +108,8 @@ def _established_installation(data_home: Path) -> bool:
                 return True
             if path.is_dir():
                 for child in path.rglob("*"):
+                    if child.parent == sessions / ".index":
+                        continue
                     if child.is_file() and child.stat().st_size > 0:
                         if path != sessions or _holds_a_message(child):
                             return True
@@ -330,6 +342,7 @@ class KiroPrerequisiteService:
         # on every identity poll, so the diagnostic logs once per service rather
         # than flooding; see current_identity_fingerprint.
         self._relocation_logged = False
+        self._relocated_store_probe = RelocatedStoreProbe()
         # Sticky: some fresh read observed a DIFFERENT signed-in account than
         # the recorded baseline. Forces the retirement sweep at the next turn
         # gate even after the store switches back (the A->B->A round trip a
@@ -550,7 +563,7 @@ class KiroPrerequisiteService:
             result["sandbox_backend_available"] = True
             return result
 
-        def sandbox_facts() -> tuple[bool, bool, list[str]]:
+        def sandbox_facts() -> tuple[bool, bool, list[str], str]:
             from kiro_crew.agent_sdk.backends import registered_backends
             from kiro_crew.agent_sdk.tool_gate import (
                 configured_harness_sandbox_mode,
@@ -558,6 +571,14 @@ class KiroPrerequisiteService:
             )
 
             available = sandbox.detect_backend() != "none"
+            # The detector's own remedy token, for a host with no Kiro candidate
+            # (whose probe never names one). Only a lasting "no_backend": a
+            # transient failure self-heals and must not show a fix to run.
+            remedy = (
+                sandbox.unavailable_remedy()
+                if not available and sandbox.unavailable_kind() == "no_backend"
+                else ""
+            )
             # Whether a session could START with no OS backend: the platform
             # default (native Windows) or an operator opt-in, the same verdict
             # wrap_argv gates a backend-less spawn on. A non-enforced harness
@@ -581,13 +602,28 @@ class KiroPrerequisiteService:
                     if sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
                 )
             )
-            return available, unsandboxed_permitted, blocked
+            return available, unsandboxed_permitted, blocked, remedy
 
         (
             result["sandbox_backend_available"],
             result["unsandboxed_exec_permitted"],
             result["sandbox_blocked_backends"],
+            remedy,
         ) = await asyncio.to_thread(sandbox_facts)
+        # Only where no Kiro CLI was found: an installed CLI's probe owns the
+        # remedy, and its empty answer (a timeout, an unnamed failure) stands.
+        if remedy and not result.get("installed") and not result.get("sandbox_remedy"):
+            result["sandbox_remedy"] = remedy
+        from kiro_crew.service.apparmor import bundled_cli, default_exec_path, userns_fix_command
+
+        # An AppImage puts no `kirocrew` on the user's PATH, and `service install`
+        # cannot unblock it: send the command that runs there, the AppArmor fix or
+        # else the bundled CLI's `doctor`.
+        if default_exec_path() is not None:
+            if result.get("sandbox_remedy") == sandbox.REMEDY_APPARMOR_USERNS:
+                result["sandbox_fix_command"] = await asyncio.to_thread(userns_fix_command)
+            else:
+                result["sandbox_fix_command"] = f"{await asyncio.to_thread(bundled_cli)} doctor"
         return result
 
     def warm_up(self) -> asyncio.Task[None] | None:

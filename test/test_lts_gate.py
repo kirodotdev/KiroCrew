@@ -397,7 +397,7 @@ async def test_closed_gate_denies_an_api_route_and_allows_login(lts: None) -> No
 
 
 @pytest.mark.asyncio
-async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape(lts: None) -> None:
+async def test_closed_gate_answers_every_v1_path_in_the_crew_api_shape(lts: None) -> None:
     client = await _client(_gated_app(FakeLogin()))
     try:
         for method, path in (
@@ -409,18 +409,30 @@ async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape
             ("POST", "/v1/crew/owner/bots/scout/avatar"),
             ("GET", "/v1/crew/chats"),
             ("POST", "/v1/crew/chats"),
+            ("GET", "/v1/crew/inbound-webhooks"),
+            ("POST", "/v1/crew/inbound-webhooks/wht_x/rotate"),
+            ("GET", "/v1/crew/owner/bots/scout/goals"),
+            ("GET", "/v1/crew/bots"),
+            ("POST", "/v1/responses"),
+            ("GET", "/v1/models"),
+            ("GET", "/v1/not-a-route"),
         ):
             resp = await client.request(method, path)
             assert resp.status == 403, path
             body = await resp.json()
+            assert isinstance(body["error"], dict), body
             assert body["error"]["code"] == "lts_gate_closed", body
             assert body["error"]["type"] == "permission_error"
             assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
             assert resp.headers["Crew-API-Version"]
-        # Every other route keeps the shape the gate gives it.
-        assert (await (await client.get("/v1/models")).json())["code"] == "lts_gate_closed"
-        goals = await client.get("/v1/crew/owner/bots/scout/goals")
-        assert (await goals.json())["code"] == "lts_gate_closed"
+        # The dashboard's own routes, and the one frozen path, keep the dashboard's shape.
+        for method, path in (("GET", "/api/members"), ("POST", "/v1/chat/completions")):
+            flat = await client.request(method, path)
+            assert flat.status == 403, path
+            body = await flat.json()
+            assert set(body) == {"error", "code", "reason"}, body
+            assert isinstance(body["error"], str) and body["code"] == "lts_gate_closed"
+            assert "X-Request-Id" not in flat.headers and "Crew-API-Version" not in flat.headers
     finally:
         await client.close()
 
@@ -429,7 +441,7 @@ async def test_closed_gate_answers_the_card_and_bot_routes_in_the_crew_api_shape
 async def test_closed_gate_denies_an_unknown_route(lts: None) -> None:
     client = await _client(_gated_app(FakeLogin()))
     try:
-        for path in ("/api/not-a-route", "/v1/models", "/feature-videos/x"):
+        for path in ("/api/not-a-route", "/feature-videos/x"):
             resp = await client.get(path)
             assert resp.status == 403, path
             assert (await resp.json())["code"] == "lts_gate_closed"

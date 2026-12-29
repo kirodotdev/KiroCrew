@@ -58,6 +58,36 @@ SkillScopeResolutionError.__module__ = "kiro_crew.agent_discovery"
 WHOLE_CATALOG_TEMPLATES = KIROCREW_DEFAULT_AGENT_NAMES | {Path(WORKER_AGENT_FILENAME).stem}
 
 
+def is_whole_catalog_template(agent: str | None) -> bool:
+    """Whether *agent* sees the whole catalog while it maps no skill.
+
+    A template in :data:`WHOLE_CATALOG_TEMPLATES`, or a crew's private copy of one:
+    the dashboard forks a template on a crew's first definition edit and names the
+    copy after the crew (``default.json``, ``default-2.json``), so the copy's name
+    says nothing and only its lineage (``agent_state``) says it is the default
+    agent. A copy that maps skills keeps its mapping like any agent, and a custom
+    agent with no lineage to one of these templates is not widened. The lineage is
+    read leniently: an unreadable sidecar answers ``False``, the narrower scope.
+    """
+    if not agent:
+        return False
+    if agent in WHOLE_CATALOG_TEMPLATES:
+        return True
+    from kiro_crew import agent_state
+
+    seen: set[str] = set()
+    name = agent
+    while name and name not in seen:
+        seen.add(name)
+        fork = agent_state.get_fork_info(name)
+        if fork is None:
+            return False
+        name = fork["forked_from"]
+        if name in WHOLE_CATALOG_TEMPLATES:
+            return True
+    return False
+
+
 def skill_search_refusal(spec: dict[str, Any]) -> str | None:
     """Why *spec* withholds Crew's ``skill_search``, or ``None`` when it allows it.
 
@@ -277,6 +307,8 @@ def agent_skill_globs(
             if fallback is not None:
                 data, path = fallback
     if path is None:
+        # By name alone: a built-in template may not be written yet, while a
+        # private copy whose file is gone has no scope to resolve.
         if strict and agent not in WHOLE_CATALOG_TEMPLATES:
             raise SkillScopeResolutionError(f"Cannot resolve skill scope for agent {agent!r}")
         return []
@@ -285,17 +317,20 @@ def agent_skill_globs(
         for uri in skill_resource_uris(data or {})
         if (g := expand_skill_uri(uri, path, project_dir=project_dir))
     ]
+    # An unmapped whole-catalog template, a private copy included, sees the whole
+    # catalog: it inherits no trees, and a named allow must not narrow it to one skill.
+    whole_catalog = not globs and is_whole_catalog_template(agent)
     if (
         not globs
         and inherit_defaults
-        and agent not in WHOLE_CATALOG_TEMPLATES
+        and not whole_catalog
         and data is not None
         and can_inherit_skills(data)
     ):
         globs = inherited_skill_globs(project_dir)
     else:
         globs = mate_conductor_scope(agent, data or {}, globs, project_dir)
-    if skills is not None and data is not None:
+    if skills is not None and data is not None and not whole_catalog:
         from kiro_crew.agent_sdk.named_skill_allows import with_named_skill_allows
 
         return with_named_skill_allows(agent, data, globs, project_dir, skills)
@@ -390,7 +425,7 @@ def session_skill_globs(
             skills=skills,
         )
     )
-    if template in WHOLE_CATALOG_TEMPLATES and not mapped:
+    if not mapped and is_whole_catalog_template(template):
         return None
     return with_companion_skills(mapped)
 
@@ -420,6 +455,6 @@ def child_skill_globs(
         member_id=member_id,
         skills=skills,
     )
-    if template in WHOLE_CATALOG_TEMPLATES and not mapped:
+    if not mapped and is_whole_catalog_template(template):
         return None
     return with_companion_skills(mapped)

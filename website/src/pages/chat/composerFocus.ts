@@ -306,7 +306,7 @@ export function revealComposerIn(root: HTMLElement | null): void {
   })
 }
 
-function revealComposerElement(ta: HTMLElement): void {
+export function revealComposerElement(ta: HTMLElement): void {
   if (isTouchDevice()) {
     if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
   } else {
