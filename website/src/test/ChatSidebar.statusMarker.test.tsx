@@ -93,7 +93,7 @@ import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
-function renderSidebar(slots: ChatSlot[], unread: string[] = [], chat: Record<string, unknown> = {}, folders: Array<Record<string, unknown>> = [], options: { preview?: boolean; mode?: 'list' | 'board'; fillsHost?: boolean } = {}) {
+function renderSidebar(slots: ChatSlot[], unread: string[] = [], chat: Record<string, unknown> = {}, folders: Array<Record<string, unknown>> = [], options: { preview?: boolean; mode?: 'list' | 'board'; fillsHost?: boolean; staticRows?: boolean } = {}) {
   boardPreference.enabled = options.mode === 'board'
   if (boardPreference.enabled) slots = slots.map(s => ({ ...s, tags: ['preview-tag'] }))
   const legacyFixtures = chat.goalLoops as Record<string, { cycle_count: number; max_cycles: number }> | undefined
@@ -129,7 +129,7 @@ function renderSidebar(slots: ChatSlot[], unread: string[] = [], chat: Record<st
         <ThemeProvider>
           <MemoryRouter>
             <ChatSidebar
-              slots={slots} activeSlot={null} unreadSlots={unread} fillsHost={options.fillsHost}
+              slots={slots} activeSlot={null} unreadSlots={unread} fillsHost={options.fillsHost} staticRows={options.staticRows}
               history={[]} historyHasMore={false} defaultAgent="" installedAgents={[]}
             />
           </MemoryRouter>
@@ -493,9 +493,11 @@ describe.each(['list', 'board'] as const)('message preview setting in %s view', 
 })
 
 describe('message preview recovery', () => {
-  it.each([[true, false], [false, false], [true, true]])('handles config failures with full-width host %s and mobile %s', async (fillsHost, mobile) => {
+  // The mobile drawer (`staticRows`) may cover a composer draft, so it offers no
+  // hand-off; the sessions-only embed has no composer and offers it at any width.
+  it.each([[true, false, false], [false, false, false], [true, true, true], [true, true, false]])('handles config failures with full-width host %s, mobile %s and drawer %s', async (fillsHost, mobile, staticRows) => {
     boardPreference.mobile = mobile
-    const { qc, queryByTestId, findByTestId, container } = renderSidebar([slot()], [], {}, [], { fillsHost })
+    const { qc, queryByTestId, findByTestId, container } = renderSidebar([slot()], [], {}, [], { fillsHost, staticRows })
     await act(async () => {
       await expect(qc.fetchQuery({
         queryKey: ['dashboardConfig'], staleTime: 0,
@@ -506,7 +508,7 @@ describe('message preview recovery', () => {
       const notice = await findByTestId('sidebar-config-error')
       expect(notice).toHaveTextContent('Config read unavailable')
       expect(notice.closest('.session-row')).toBeNull()
-      expect(!!within(notice).queryByRole('button', { name: 'Ask the agent' })).toBe(!mobile)
+      expect(!!within(notice).queryByRole('button', { name: 'Ask the agent' })).toBe(!(mobile && staticRows))
       fireEvent.doubleClick(container.querySelector('[data-session-title]')!)
       expect(container.querySelector('[data-session-title] textarea')).toBeTruthy()
       expect(within(queryByTestId('sidebar-config-error')!).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
@@ -525,5 +527,16 @@ describe('message preview recovery', () => {
     expect(title.querySelector('textarea')).toBeTruthy()
     expect(title.querySelector('[role="img"]')).toBeNull()
     expect(colOf(container).children[0].querySelector('[aria-label="Agent finished — your turn"]')).toBeTruthy()
+  })
+
+  it('keeps the approval label but drops its last-message text when previews are hidden', () => {
+    const { container } = renderSidebar([slot({ pending_approval: true, last_message: 'secret preview text' } as Partial<ChatSlot>)], [], {}, [], { preview: false })
+    expect(container.querySelector('.session-row')?.textContent).not.toContain('secret preview text')
+    expect(container.querySelector('.session-row')?.textContent).toContain('Needs approval')
+  })
+
+  it('draws one unread mark, in the trailing meta, when previews are hidden', () => {
+    const { container } = renderSidebar([slot({ last_message: 'hello' })], ['k1'], {}, [], { preview: false })
+    expect(container.querySelectorAll('.session-row [aria-label="Agent finished — your turn"]')).toHaveLength(1)
   })
 })

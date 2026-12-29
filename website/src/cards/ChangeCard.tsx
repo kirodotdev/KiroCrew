@@ -300,6 +300,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       if (card.kind.startsWith('workflow.')) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
       // A hook card creates or deletes a hook an open Hooks tab is listing.
       if (card.kind === 'hook.create') void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
+      // A setting card may write a dashboard preference an open sidebar or chat reads.
+      if (card.kind === 'setting.change') void queryClient.invalidateQueries({ queryKey: ['dashboardConfig'] })
     }
   }, [running, runAt, stranded, card, inputs, reload, store, refresh, queryClient, report])
 

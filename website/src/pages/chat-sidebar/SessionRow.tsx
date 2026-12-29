@@ -726,7 +726,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
-            : (s.last_message || '')
+            : (showMessagePreview ? s.last_message || '' : '')
     // The row's ONE status marker and the words beside it, resolved together: the
     // glyph is built INSIDE the branch's `subtitle`, immediately in front of the
     // label that names it, so a branch cannot ship a glyph without its phrase or a
@@ -772,7 +772,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         build: () => (
           <div className={ROW_STATUS_LINE_CLS}>
             {attentionGlyph('approval', ROW_ICON_PX)}
-            <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
+            <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{showMessagePreview && s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
           </div>
         ),
       },
@@ -1928,11 +1928,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             {!compactSessionCards && <SessionStatusLinksLine
               status={crewRoot
                 // A conductor mode row shows only what needs attention (counts in the tooltip), else the usual tail.
-                ? <CrewRootSummaryLine root={s.key} lineCls={ROW_STATUS_LINE_CLS} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={unreadDot}
+                ? <CrewRootSummaryLine root={s.key} lineCls={ROW_STATUS_LINE_CLS} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={showMessagePreview ? unreadDot : null} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={showMessagePreview ? unreadDot : null}
                     // What the main chat itself holds for the person: an approval, a question, a
                     // spawn approval, or an armed loop asking (a ledger item on the person is counted from `crew_work`).
                     rootOwes={s.pending_approval || s.needs_input || subagentAwaiting > 0 || (loopWaiting && !(crewWork?.person ?? 0)) ? 1 : 0} />
-                : <SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />}
+                : <SearchHitTail slot={s} preview={lastMessageLine} dot={showMessagePreview ? unreadDot : null} tail={rowState ?? lastMessageLine} />}
               // A session whose chips are turned off shows no linked-items count and no chips.
               slotKey={s.key} links={s.source_links_off ? undefined : s.source_links} total={s.source_links_total} defaultOpen={expandLinkedItems} connected={connected} isActive={isActive} onOpenSource={onOpenSource}
               onActivateSlot={() => { dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })); onSelectSlot?.(s.key) }} />}

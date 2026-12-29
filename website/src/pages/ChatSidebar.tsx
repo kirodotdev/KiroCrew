@@ -1261,14 +1261,15 @@ function ChatSidebarBody({
       {/* Outside the row list on purpose: a notice under a row adds a line every session
           pays for in above-fold density (AUTOSDE session-row-fixed-height). */}
       {/* The full-width host hides the chat pane's config notice. */}
-      {/* No hand-off: while a session/folder rename is open, or on mobile where the drawer
-          may cover an unsent composer draft. */}
+      {/* No hand-off: while a session/folder rename is open, or in the mobile drawer
+          (`staticRows`), which may cover an unsent composer draft. */}
       {fillsHost && dashboardConfigError && (
         <ErrorNotice
           title={i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config')}
           message={errMessage(dashboardConfigError) || i18nT('components.errorBoundary.something_went_wrong')}
           variant="inline"
-          askAgent={!isMobile && !renamingSlot && !editingId}
+          askAgent={!(isMobile && staticRows) && !renamingSlot && !editingId}
+          read
           testId="sidebar-config-error"
           className="mx-1 mt-1 mb-0 min-w-0 flex-wrap shrink-0"
           messageClassName="min-w-0 break-words"
