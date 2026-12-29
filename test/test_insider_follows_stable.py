@@ -12,6 +12,8 @@ to do:
 * ``publish-docker.yml`` "Mirror stable alias to insider" must move
   ``:insider`` to a stable release's digest, unless a newer insider release
   is already tagged.
+* ``publish-docker.yml`` "Update channel alias" must leave the channel's alias
+  alone when a newer release of that channel is already tagged.
 """
 
 from __future__ import annotations
@@ -128,8 +130,10 @@ def test_other_channels_write_only_their_own_index(tmp_path: Path, channel: str)
     assert all(key.startswith(f"feed/{channel}/simple/") for key in writes), sorted(writes)
 
 
-def _insider_alias_calls(tmp_path: Path, tags: list[str]) -> list[str]:
-    """Run the docker insider-mirror step for a stable release; return docker calls."""
+def _alias_calls(
+    tmp_path: Path, step: dict, tags: list[str], *, version: str, channel: str, ref: str
+) -> list[str]:
+    """Run one docker alias step against ``tags``; return its docker calls."""
     tags_file = tmp_path / "tags.txt"
     tags_file.write_text(
         "".join(f"{'0' * 40}\trefs/tags/{tag}\n" for tag in tags)
@@ -141,8 +145,6 @@ def _insider_alias_calls(tmp_path: Path, tags: list[str]) -> list[str]:
     work = tmp_path / "work" / "scripts"
     work.mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "check_feed_advance.py", work / "check_feed_advance.py")
-    step = _step("publish-docker.yml", "publish-docker", "Mirror stable alias to insider")
-    assert step["if"] == "env.CHANNEL == 'stable'"
     script = (
         step["run"]
         .replace("${{ steps.image.outputs.name }}", IMAGE)
@@ -152,10 +154,49 @@ def _insider_alias_calls(tmp_path: Path, tags: list[str]) -> list[str]:
     _run(
         script,
         tmp_path,
-        {"VERSION": WHEEL_VERSION, "CHANNEL": "stable", "GITHUB_REF_NAME": f"v{WHEEL_VERSION}"},
+        {
+            "VERSION": version,
+            "CHANNEL": channel,
+            "GITHUB_REF_NAME": ref,
+            "GITHUB_ENV": str(tmp_path / "github.env"),
+        },
     )
     log = tmp_path / "calls.log"
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def _insider_alias_calls(tmp_path: Path, tags: list[str]) -> list[str]:
+    """Run the docker insider-mirror step for a stable release; return docker calls."""
+    step = _step("publish-docker.yml", "publish-docker", "Mirror stable alias to insider")
+    assert step["if"] == "env.CHANNEL == 'stable'"
+    return _alias_calls(
+        tmp_path, step, tags, version=WHEEL_VERSION, channel="stable", ref=f"v{WHEEL_VERSION}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("channel", "version", "ref", "tags", "moved"),
+    [
+        ("insider", "0.17.1-rc.1", "v0.17.1-rc.1", ["v0.17.1-rc.1", "v0.18.0-rc.2"], []),
+        ("insider", "0.18.0-rc.3", "v0.18.0-rc.3", ["v0.18.0-rc.3", "v0.18.0-rc.2"], ["insider"]),
+        ("stable", "0.17.1", "v0.17.1", ["v0.17.1", "v0.18.0"], []),
+        ("stable", "0.17.1", "v0.17.1", ["v0.17.1", "v0.18.0-rc.2"], ["stable", "latest"]),
+        ("nightly", "0.18.0-nightly.20261229t010203", "main", ["v0.18.0"], ["nightly"]),
+    ],
+)
+def test_channel_alias_never_moves_to_an_older_release(
+    tmp_path: Path, channel: str, version: str, ref: str, tags: list[str], moved: list[str]
+) -> None:
+    step = _step(
+        "publish-docker.yml", "publish-docker", "Update channel alias (and latest for stable)"
+    )
+    calls = _alias_calls(tmp_path, step, tags, version=version, channel=channel, ref=ref)
+    assert calls == [
+        f"buildx imagetools create -t {IMAGE}:{alias} {IMAGE}@{DIGEST}" for alias in moved
+    ]
+    env = (tmp_path / "github.env").read_text(encoding="utf-8")
+    assert f"DIGEST={DIGEST}\n" in env
+    assert ("ALIAS_HELD=true\n" in env) is (not moved)
 
 
 def test_stable_release_moves_the_insider_image_alias(tmp_path: Path) -> None:

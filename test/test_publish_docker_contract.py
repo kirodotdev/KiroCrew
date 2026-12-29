@@ -210,6 +210,10 @@ def test_channel_alias_moves_only_for_new_version_tags() -> None:
     assert any(
         line.strip() == "if: steps.existing.outputs.exists == 'false'" for line in body
     ), "the channel alias must never move on the existing-tag re-run path"
+    # An rc of an older line is a fresh build too, so the feed guard decides
+    # before any alias write. test_insider_follows_stable.py runs the step.
+    text = "\n".join(body)
+    assert text.index("check_feed_advance.py") < text.index("imagetools create -t")
 
 
 def test_rerun_reconcile_only_converges_latest_toward_owned_stable() -> None:
