@@ -706,7 +706,8 @@ def _policy(args: argparse.Namespace) -> None:
         # reads as "no profiles" while every profile is dropped. Under a policy
         # ceiling the boot gate refuses that entry, so validate fails with it; a
         # standalone host runs policy-only on it, so validate only warns.
-        if any(name.startswith("<dir:") for name in _STORE.unrecoverable_files()):
+        unrecoverable = frozenset(_STORE.unrecoverable_files())
+        if any(name.startswith("<dir:") for name in unrecoverable):
             if ceiling is not None:
                 print(
                     f"   profiles directory {pdir}: INVALID (cannot be listed; "
@@ -728,7 +729,13 @@ def _policy(args: argparse.Namespace) -> None:
                     or prof.name.startswith("_deny")
                     or f.stem in fallback_profile_names()
                 )
-                status = "INVALID→deny-all" if failed else "OK"
+                if not failed:
+                    status = "OK"
+                elif f.name in unrecoverable:
+                    # No bind was recovered: the deny-all governs nothing.
+                    status = "INVALID, unbound (no bind recovered on this load)"
+                else:
+                    status = "INVALID→deny-all"
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
@@ -739,7 +746,7 @@ def _policy(args: argparse.Namespace) -> None:
             print("   (no profiles directory)")
         if not ok:
             # Exit non-zero so a config-management run can gate on it, like `policy fetch`.
-            print("⚠️  some profiles failed validation (fell back to deny-all)", file=sys.stderr)
+            print("⚠️  some profiles failed validation", file=sys.stderr)
             raise SystemExit(1)
         print("✅ valid")
 

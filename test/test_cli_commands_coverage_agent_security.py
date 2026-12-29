@@ -1575,9 +1575,9 @@ class TestPolicyCli:
         captured = capsys.readouterr()
         assert "Policy: v2 OK" in captured.out
         assert "good.json: OK" in captured.out
-        assert "bad.json: INVALID→deny-all" in captured.out
+        assert "bad.json: INVALID, unbound (no bind recovered on this load)" in captured.out
         assert "✅ valid" not in captured.out
-        assert "some profiles failed validation" in captured.err
+        assert captured.err.rstrip().endswith("some profiles failed validation")
 
     @pytest.mark.parametrize("declared_fallback", [False, True])
     def test_validate_flags_malformed_profile_file_from_real_store(
@@ -1621,9 +1621,9 @@ class TestPolicyCli:
             gp.reset_store()
         assert exc.value.code == 1
         captured = capsys.readouterr()
-        assert "broken.json: INVALID→deny-all" in captured.out
+        assert "broken.json: INVALID, unbound (no bind recovered on this load)" in captured.out
         assert "host.json: OK" in captured.out
-        assert "some profiles failed validation" in captured.err
+        assert captured.err.rstrip().endswith("some profiles failed validation")
 
     def test_validate_all_profiles_ok_exits_zero(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
