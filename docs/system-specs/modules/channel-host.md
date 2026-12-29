@@ -834,6 +834,14 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   the conversation and thread asked for. After that, or as soon as `files.info` fails,
   `message_id` is null and the upload still succeeds; it is never sent again. A
   returned id counts as the bot's own post, so a reply-only bot can edit it.
+- **An upload's comment renders like a message.** `files.completeUploadExternal` fails
+  with `internal_error` on a `markdown` block, so both Slack servers post the comment as
+  its mrkdwn `text` (`initial_comment`), then edit the post by its `message_id` into the
+  same `markdown` block `update_message` sends (`format_comment`). A null `message_id` or a comment past
+  12,000 characters leaves the text unchanged. Otherwise the upload waits at most 10 s
+  for the edit, including the grant and conversation policy checks and any retries.
+  If the edit is not confirmed, both servers log `file_comment_edit_unconfirmed` with
+  `error` and return the successful upload. Slack may have applied an unconfirmed edit.
 - **The account passes the policy's posture.** The host sets `CHANNEL_POSTURE_GATE`
   to `python -P -m kiro_crew.channel_host posture --member <channel_type>`
   (`channel_host/posture_gate.py`). Once the server knows which account its token
@@ -1242,9 +1250,12 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   own `owner_id` is a well-formed member id is the owner's own Slack, so the record
   is read against the workspace that entry's server proved; a connected built-in
   Slack keeps its own workspace. Such a sender reads `member` or `guest` with the name the
-  owner gave. Every other sender reads as a guest with no name, and the record is
-  not read: one heard only through `*`, a reaction, a button press or an app's post,
-  a message the server did not mark live or no longer vouches for, a test entry,
+  owner gave. A message the server did not mark live or no longer vouches for (one
+  read back after a restart), a reaction and a button press read `[role not checked]`:
+  the owner may have sent it, so the line claims no role for its sender. Its header
+  stays `untrusted` and its turn keeps its cards. Every other sender reads as a guest
+  with no name, and the record is
+  not read: one heard only through `*`, an app's post, a test entry,
   an entry bound to a `"session"` key by hand, a
   message from another workspace (or one the server proved none for), and every
   sender while the built-in Slack is not connected or is being validated again. So
@@ -1666,15 +1677,48 @@ it keeps; the time lives in cron instead of the inbox store.
   its jobs are not read or written, an older build never opens the new store, and its jobs are
   not on the Schedules page, in `cron_list` or on a Bot's Usage card. A job keeps its chat's
   inbox name in `target_session_key` and its signed grant in `header`.
-- **Fire.** At each fire the job sends one event to the chat's inbox and waits, inside the
-  run's own claim and deadline, until the chat took it and the turn it started ended. So the
-  engine keeps its rules: no overlap with the job's previous run, Stop, the time limit, a
-  one-shot parked after its run. A chat that does not take it within the deadline (less 30 s)
+- **Fire.** At each fire the job writes the event it sends as its pending one
+  (`scheduling/pending.py`, `pending.json` of the store, `{job: {pending, sent, delivery,
+  ended, outcome}}`), sends it to the chat's inbox and waits, inside the run's own claim and
+  deadline, until the Receiver reports the end of the turn it started
+  (`ChatWakes.ended(event_id, outcome)`). So the engine keeps its rules: no overlap with the
+  job's previous run, Stop, the time limit, a one-shot parked after its run. The pending id
+  is on disk before the send, so a failed send, or a restart between the write and the send,
+  sends that same id again. A chat that does not take it within the deadline (less 30 s)
   makes the run `run_skipped`, which keeps the previous outcome; the event stays and still
-  comes, and the next fire of that job waits for it instead of sending a second. Once the chat
-  took it, the next fire sends its own occurrence again. A send the store did not take after
-  two tries is a fire that never started, so a one-shot stays due and is tried again; a
-  reader still looks, as the store may have taken it. A schedule runs on its minute
+  comes, and the next fire of that job waits for it instead of sending a second, also after
+  a restart. Once its end came, the next fire sends its own occurrence again. A send the
+  store did not take after two tries is a fire that never started, so a one-shot stays due
+  and is tried again; a reader still looks, as the store may have taken it. A one-shot whose
+  fire's time limit ends first is consumed by that run, and its event still comes once.
+- **End.** `ChatWakes.ended` applies only when it names a job's pending event (a signed
+  event's id, else the delivery id the store answered for the send, which no outside sender
+  can choose): the pending id becomes the job's `ended` one, with the outcome. A second
+  report of it is the same outcome, an older event of a job still there is `stale`, an id
+  that names no job `not_found`. A job with no row, whose event an older build sent, takes
+  the end, also the row of a job that is gone (a consumed one-shot). Only a report by the signed id of a quiet-time job still live in its chat, whose
+  turn was not cut, counts a wake and moves its deadline. The Receiver writes the end it owes
+  (`channel_host/wake_owed.py`, `owed.json` of the store) before it acks a schedule's row
+  (`kiro.schedule.due`) whose turn started or that left with none, and reports it once the
+  turn ended. A report that fails stays and is tried again at each later report and at the
+  next start, before the engine fires. A turn a stop or a crash cut is reported at that start
+  as `cut`, so it counts no wake, as before. Both files are changed only by reading them
+  again under a lock beside each (`pending.update`), editing a copy and writing it before
+  it is used, so two gateways on one data home keep each other's rows, a write that fails
+  changes nothing, and a file that exists but cannot be read (or is not text) is never
+  written over. Each owed end names its owner, a Receiver that holds a lock file of its own
+  (`owed-owners/`) while it runs, so a gone owner is told by its lock, not by a PID. Each
+  retry (at start, after each report, and after a send's answer is kept) writes a `done`
+  that could not be written before, counts as cut the running turns of gone owners, then
+  reports the ended ones of this Receiver or of gone owners. A row handed over again owes
+  nothing new: the record there stands, and a retry runs, so a gone owner's turn of it is
+  settled. A start drops the finished rows of jobs that went;
+  a row that waits for an end stays. The end of a row dropped with no turn (a repeat, an
+  older event of a job) is owed before that row is acked. A fire whose occurrence ended
+  after its wait takes that end's outcome, with no policy check and no send. A `not_found`
+  end is dropped. An unsigned row's
+  delivery id answers `unavailable`, and stays owed, while a send's answer is not kept yet,
+  as it may name that send. An older build never opens either file. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
 - **Quiet time.** `schedule(idle_seconds=N)` (15 to 86,400, today's `idle_secs` clamp) repeats
@@ -1776,8 +1820,7 @@ it keeps; the time lives in cron instead of the inbox store.
   times and the sends, and knows the Receiver only as `ChatWakes.reader` (a `Reader`
   protocol), so it never imports it; `test/test_service_boundaries.py` holds what
   `scheduling/` and `events/` still import from the gateway's side to a list that only
-  shrinks. What a reader settles (a fire's wait, a quiet-time turn end) and the gone checks
-  stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
+  shrinks. The gone checks stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
   The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows

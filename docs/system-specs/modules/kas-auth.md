@@ -438,6 +438,21 @@ transport that can receive the result.** kiro-cli already does this with `is_rem
 ancestry (`dashboard.urls.is_remote_session`); `KIRO_AUTH_INSTALL_SHAPE` overrides it. The
 ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
 
+**The browser is asked too.** A service on a remote host has none of those signs, and an
+`ssh -L` forward puts its dashboard on `localhost`, so both the shape and the page's own
+address say "same machine" there. So `POST /api/kas-login/loopback` also answers
+`reach_check`, a random value made for that one question, and before it opens the
+sign-in page the dashboard GETs the begin's `reach_url`, `/reach-check` at the very host
+and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to different places)
+(`website/src/utils/browserReach.ts`). The listener answers the value once, and only to
+the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
+"Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
+PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
+released: Google and GitHub take the device code, with no "couldn't come back" line, and
+the organization sign-in says to sign in another way, and names a Kiro API key only while
+"Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
+A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
+
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is
 uncertain.
@@ -511,13 +526,14 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   exchange has succeeded, and a failed or timed-out exchange, or a sign-in cancelled
   mid-exchange, gets a fixed failure page sending the user back to the dashboard's
   code. A callback carrying
-  `error` (with this sign-in's `state`, or none) fails the sign-in at once, and the
+  `error` with this sign-in's `state` fails the sign-in at once, and the
   tab names the reason in fixed words for each RFC 6749 §4.1.2.1 code
   (`_PORTAL_ERROR_REASONS`); nothing the request carries, `error_description`
   included, reaches the page. Every page the tab can land on (signed in, failed,
   already finished, replaced, wrong address) is one titled HTML page, "Kiro Crew
   sign-in", whose line sends the user back to the Kiro Crew dashboard (`_page`); a
-  stray hit without this sign-in's `state` gets a plain-text "Not found.".
+  stray hit without this sign-in's `state` gets a plain-text "Not found.". A callback with no
+  `state`, or another's, never ends or changes a sign-in: any page in the browser can send one.
 - **Device code:** `POST {host}/oauth/device/authorization`
   `{clientId:"Kiro-CLI", loginProvider:"Google"|"Github"}` →
   `{deviceCode, userCode, verificationUri, verificationUriComplete,
@@ -572,7 +588,7 @@ other host in `us-east-1`. The company SSO form's Region is a list that also tak
 typed name. While no Region is chosen it shows the one the host names
 (`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
 against both), with a line saying it came from the URL, or, for
-`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+`start.us-gov-home.awsapps.com`, that it is a default and which one to try next. The shown Region
 is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
@@ -899,7 +915,8 @@ keep `LOOPBACK_TIMEOUT_SECS` (5 minutes), after which they show a code instead.
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a
 dashboard served from a loopback address), the begin answers 409
-`loopback_unavailable` elsewhere, and a timeout or failure ends on the problem screen
+`loopback_unavailable` elsewhere, a browser that cannot reach the listener is told so
+before any page opens (*Transport selection*), and a timeout or failure ends on the problem screen
 instead of restarting on the device flow. kiro-cli and the IDE have the same limit.
 
 ## Refresh
@@ -1009,11 +1026,22 @@ one sentence covers a dead sign-in, an account whose subscription is not active 
 a token refused before its expiry. Only an engine on Crew's sign-in is checked; a
 machine-mode, workload-identity or API-key engine keeps its error.
 
+A company sign-in's chosen profile can be deleted, and Kiro refuses that with the same
+sentence. So before any renewal `acp/kas_refused_profile.profile_gone` reads the sign-in's
+profile list, once per refused turn and for at most 10 s. A complete, non-empty list without
+the profile in use, read from Kiro's own hosts while the stored sign-in and profile stayed the
+same, ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
+beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
+the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
+row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume
+then sends the message again on the new profile. A profile an edition pins, a social sign-in
+and an LTS build are not checked: nothing can be chosen there.
+
 | After the one renewal | The turn |
 |---|---|
 | Refused, or nothing stored | Ends signed out, with the sign-in card |
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
-| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which never says to sign in |
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
@@ -1022,8 +1050,10 @@ When the engine did (`forceRefresh` above), the callback records the new token
 for a recorded token is answered with the stored one, so other engines refused with it,
 a chat title's included, make no renewal. Both read the vault, so a new sign-in is
 served at once. The error then carries
-`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
-that row sends the refused message again, attachments included
+`AcpError.signed_in_refused` and none of the sign-in tags. The text says to send
+the message again; a dashboard row with a Resume button says to press it instead
+(`RESUME_KEY` in `gatewayNotice.ts`). On the dashboard, Resume on that row sends the
+refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
 turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
@@ -1423,8 +1453,8 @@ started in a new process, runs on whatever account the vault holds then.
   pending sign-in and releases the loopback callback port at once instead of at its
   deadline. Start over re-binds that same port, so a tab of the replaced sign-in can
   come back to the new listener: a callback carrying another sign-in's `state` gets a
-  "replaced by a newer one" page and changes nothing (one with no `state` still fails
-  the sign-in). After a successful sign-in the listener keeps answering until the
+  "replaced by a newer one" page and changes nothing, and neither does one
+  with no `state`. After a successful sign-in the listener keeps answering until the
   attempt's deadline, so a second tab gets an "already finished" page rather than the
   browser's error for a closed port. A new sign-in inside that window retires it first,
   as it does an older pending one, so it can take the same port; a sign-out does not

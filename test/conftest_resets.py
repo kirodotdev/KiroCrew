@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_app_boot import _forget_app_boot_latch  # noqa: F401
 from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 

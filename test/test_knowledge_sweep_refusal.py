@@ -280,6 +280,9 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         "nothing was added. Add the document again once memory frees up (a watched-folder "
         "file: press Retry on the Knowledge page). Documents already in the library stay "
         "searchable.",
+        "Knowledge Library extraction couldn't renew your Kiro sign-in, so nothing was added. "
+        "You don't need to sign in again. Add the document again in a minute (a watched-folder "
+        "file is read again on its own). Documents already in the library stay searchable.",
     ],
     ids=[
         "lts",
@@ -291,6 +294,7 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         "spec",
         "legacy_kiro_cli",
         "legacy_memory",
+        "legacy_sign_in_not_renewed",
     ],
 )
 @pytest.mark.asyncio

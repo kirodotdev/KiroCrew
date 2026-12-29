@@ -179,8 +179,8 @@ def _transport_error_text(exc: BaseException) -> str:
     """User-facing reply for a failed transport turn.
 
     A classified backend ``AcpError`` (see ``is_user_worded_failure``) carries a
-    user-readable reason, for example a usage limit that retrying cannot fix, so
-    that reason is shown under the same ``❌`` prefix the native path uses. The
+    user-readable reason, for example a throttle or a spent usage limit, so that
+    reason is shown under the same ``❌`` prefix the native path uses. The
     message can still quote a host path or a credential from the backend, so it
     goes through the same redaction and length cap as the ``UnknownMemoryStore``
     refusal. Every other failure, including an unclassified ``AcpError``, keeps

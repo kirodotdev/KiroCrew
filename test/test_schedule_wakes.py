@@ -418,9 +418,9 @@ async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it
     wakes: ChatWakes
 
     async def end_removed(_cron: Any, _job_ids: Any) -> None:
-        ended_before_waiter.append(
-            bool(wakes._waiters) and all(not waiter.done() for waiter in wakes._waiters.values())
-        )
+        # The fire's wake has not ended yet: its pending event is still on disk.
+        assert wakes.pending is not None
+        ended_before_waiter.append(any(row.pending for row in wakes.pending.rows.values()))
 
     monkeypatch.setattr(removed_runs, "end_removed_runs", end_removed)
     chat.answer = NotNow(inbox_worker.NOT_OPEN)
@@ -632,7 +632,7 @@ async def test_another_kiro_event_reaches_the_same_receiver(
         # Signed, so no outside policy is asked; a third party's text stays untrusted.
         assert chat.taken[0]["signed"] is True and chat.taken[0]["crew"] is False
         await wakes.send(CHAT, event)  # again, as after a crash
-        await async_wait_until(lambda: "evt_sub_1_42" in wakes._done)
+        await async_wait_until(lambda: not wakes.reader.reading(CHAT))
         assert len(chat.taken) == 1
     finally:
         await wakes.stop()
@@ -950,7 +950,7 @@ async def test_an_ambiguous_send_keeps_its_occurrence_for_the_next_fire(
         real = wakes._open
         wakes._open = lambda: _Refusing()  # type: ignore[method-assign]
         await wakes._fire(job)
-        first = wakes._pending[job.id]
+        first = wakes.pending.row(job.id).pending
         wakes._open = real  # type: ignore[method-assign]
         job.last_run_ts = (job.last_run_ts or 0) - 600  # a later fire, in another minute
         await asyncio.wait_for(wakes._fire(job), default_timeout())
@@ -960,7 +960,7 @@ async def test_an_ambiguous_send_keeps_its_occurrence_for_the_next_fire(
 
 
 @pytest.mark.asyncio
-async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
+async def test_a_late_turn_ends_its_pending_occurrence(
     key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
@@ -971,11 +971,12 @@ async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
         job = wakes.cron.get_job(made["id"])
         job.timeout_secs = 1  # only this fire: the floor is all it waits
         await wakes._fire(job)
-        assert job.id in wakes._pending and wakes._waiters
+        assert wakes.pending.row(job.id).pending
         chat.answer = None
         wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
-        assert job.id not in wakes._pending and not wakes._waiters
+        await async_wait_until(lambda: not wakes.pending.row(job.id).pending)
+        assert wakes.pending.row(job.id).ended == chat.taken[0]["delivery_id"]
     finally:
         await wakes.stop()
 

@@ -16,7 +16,8 @@ tab ride the same per-turn settle, but their settle call goes to the turn that b
 never into a record here: another turn on the session cannot take it.
 
 The ``[AWS ACCESS]`` note's record (``aws_access``) and the ``[WORKER MCP]`` block's
-record (``worker_mcp``) are settled by the same two calls. So is the record of the
+record (``worker_mcp``) are settled by the same two calls, and so is the
+``[SCRATCH MOVED]`` note (``scratch_moved``). So is the record of the
 ``[SLACK SENDER]`` block each Slack sender was sent in a session
 (:func:`slack_sender_due`), which only a turn a Slack message opened writes.
 
@@ -36,6 +37,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import aws_access as _aws_access
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
@@ -283,6 +285,7 @@ def rollback_skill_bodies(self, session_key: str | None) -> None:
         return
     _aws_access.settle(self, session_key, landed=False)
     _worker_mcp.settle(self, session_key, landed=False)
+    _scratch_moved.settle(session_key, landed=False)
     _settle_slack_sender(self, session_key, landed=False)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:
@@ -319,6 +322,7 @@ def commit_skill_bodies(self, session_key: str | None) -> None:
         return
     _aws_access.settle(self, session_key, landed=True)
     _worker_mcp.settle(self, session_key, landed=True)
+    _scratch_moved.settle(session_key, landed=True)
     _settle_slack_sender(self, session_key, landed=True)
     key = self._cap_memo_key(session_key)
     with self._sent_skill_bodies_lock:

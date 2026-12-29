@@ -315,6 +315,7 @@ _CARRIED = frozenset(
         "model_unavailable",
         "credential_reload",
         "signed_in_refused",
+        "kiro_profile_gone",
         "session_unknown",
         "harness_failure_text",
         "auth_error_code",

@@ -403,15 +403,17 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         # No kind: a sign-in fixes nothing here, so no card offers one.
         from kiro_crew.dashboard import gateway_notice as gn
 
+        if getattr(exc, "kiro_profile_gone", False) is True:
+            return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_PROFILE_GONE)
         return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGNED_IN_REFUSED)
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
         # (the usage_limit_pause rule, a no-op while the reset is unknown).
-        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold, reset_from_usage
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
-            note_hold(reset_at)
+            note_hold(reset_at, from_usage=reset_from_usage(exc))
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
