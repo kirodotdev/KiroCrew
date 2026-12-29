@@ -347,6 +347,8 @@ async def test_cross_tier_model_refusal_is_not_retried(tmp_path, monkeypatch, lo
     assert recorder.histogram.call_args.kwargs["attrs"] == {
         "outcome": "model_unavailable",
         "spawned": True,
+        "channel": "unknown",
+        "backend": "copilot",
     }
     assert len(sent) == 1
     assert client._process is None

@@ -84,8 +84,8 @@ from kiro_crew.acp.stderr_tail import safe_stderr_tail
 from kiro_crew.acp.transport_errors import (
     AcpAuthRequired,
     AcpError,
-    AcpModelUnavailable,
     AcpHeldProjectConfig,
+    AcpModelUnavailable,
     AcpProcessDied,
     AcpTimeoutError,
     AcpToolGateUnroutable,
