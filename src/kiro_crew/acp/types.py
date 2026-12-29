@@ -1250,6 +1250,9 @@ class AcpEvent:
     #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
     #: False keeps the name-grant profile refusal.
     shell_loads_no_profile: bool = False
+    #: The HOME the session's own shell started with (``guest_paths.session_shell_home``),
+    #: against which a ``~/`` program is judged; None when unknown, which refuses it.
+    shell_home: str | None = None
     # Canonical, NON-model-authored tool identity from adapter-authored
     # ``_meta.kiro`` or ``_meta.goose`` (see ``_dispatch._kiro_tool_name``).
     # ``title`` is LLM-authored prose — for shell tools ``select_tool_title``

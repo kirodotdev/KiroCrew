@@ -31,6 +31,7 @@ evaluator loads before any feature package.
 
 from __future__ import annotations
 
+import os
 import posixpath
 from typing import Any, Mapping
 
@@ -113,6 +114,21 @@ def runs_in_session_shell(is_shell: bool, mcp_server_name: str, params: object) 
     remote workspace's, placed or not (the guest's shell runs it with the guest's).
     """
     return bool(is_shell) and not mcp_server_name and guest_root(params) is None
+
+
+def session_shell_home(extra_env: Mapping[str, str] | None) -> str | None:
+    """The HOME a session's own launched process starts with, or ``None`` when unknown.
+
+    That process inherits this gateway's environment with the runtime's
+    *extra_env* (a cron job's ``env``, for one) laid over it, so the overlay's
+    HOME wins. ``None`` in a pod, where a child's HOME is remapped for some
+    backends only (``acp.client_spawn_env._apply_pod_home_remap``), and for a
+    HOME that is not absolute.
+    """
+    if os.environ.get("KIROCREW_POD") == "1":
+        return None
+    home = (extra_env or {}).get("HOME") or os.environ.get("HOME") or ""
+    return home if os.path.isabs(home) else None
 
 
 def guest_posix_shell(params: object) -> bool:

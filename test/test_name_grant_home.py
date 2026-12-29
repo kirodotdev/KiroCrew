@@ -1,4 +1,4 @@
-"""A program named ``~/...`` is judged as the path the shell expands it to.
+"""A program named ``~/...`` is judged as the path the shell's HOME expands it to.
 
 Split from ``test_name_grant.py`` to keep that file under the line target; the
 resolution fixtures are shared from there.
@@ -7,11 +7,14 @@ resolution fixtures are shared from there.
 from __future__ import annotations
 
 import os
+import shlex
+from types import SimpleNamespace
 
 import pytest
 from test_name_grant import _clear_pins, _program, world  # noqa: F401
 
 from kiro_crew import name_grant, platform_compat
+from kiro_crew.platform.guest_paths import session_shell_home
 
 pytestmark = pytest.mark.skipif(
     platform_compat.IS_WINDOWS,
@@ -24,52 +27,81 @@ class TestHomeRelativePrograms:
     """A program named ``~/...`` is judged as the path the shell expands it to.
 
     ``~/`` never depends on the working directory: the shell replaces it with
-    ``HOME`` before it runs anything. So it is not a relative path, and an app
-    whose packaged agent spec can only spell its tool as ``~/...`` must get the
-    same answer as the absolute spelling -- every absolute-path rule included.
+    its ``HOME`` before it runs anything. So it is not a relative path, and an
+    app whose packaged agent spec can only spell its tool as ``~/...`` gets the
+    same answer as the absolute spelling, every absolute-path rule included,
+    when the shell's HOME is known and the line is that one plain command.
     """
 
     @pytest.fixture
-    def home(self, tmp_path, monkeypatch):
+    def home(self, tmp_path):
         home = tmp_path / "userhome"
         home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.delenv("KIROCREW_POD", raising=False)
-        monkeypatch.delenv("KIROCREW_OS_HOME", raising=False)
         return home
+
+    @staticmethod
+    def refusal(command: str, home) -> name_grant.Refusal | None:
+        return name_grant.name_grant_refusal(command, shell_home=str(home))
+
+    @staticmethod
+    def pin(command: str, home) -> None:
+        name_grant.pin_human_approval(command, shell_home=str(home))
 
     def test_a_home_program_outside_the_agent_trees_is_judged_like_its_absolute_path(self, home):
         tool = _program(home / ".local" / "share" / "app" / "bin", "tool")
-        refusal = name_grant.name_grant_refusal("~/.local/share/app/bin/tool --version")
+        refusal = self.refusal("~/.local/share/app/bin/tool --version", home)
         # Not the relative-path refusal: the same witness rule as `tool`'s
         # absolute spelling, which no human has approved yet.
         assert refusal is not None
         assert refusal.code == name_grant.UNWITNESSED
-        assert name_grant.name_grant_refusal(f"{tool} --version").code == name_grant.UNWITNESSED
+        absolute = shlex.quote(str(tool))
+        assert self.refusal(f"{absolute} --version", home).code == name_grant.UNWITNESSED
 
-        name_grant.pin_human_approval("~/.local/share/app/bin/tool --version")
-        assert name_grant.name_grant_refusal("~/.local/share/app/bin/tool --help") is None
+        self.pin("~/.local/share/app/bin/tool --version", home)
+        assert self.refusal("~/.local/share/app/bin/tool --help", home) is None
         # One file, one pin, whichever spelling the human approved.
-        assert name_grant.name_grant_refusal(f"{tool} --help") is None
+        assert self.refusal(f"{absolute} --help", home) is None
+
+    def test_an_unknown_shell_home_is_refused(self, home):
+        _program(home / "bin", "tool")
+        self.pin("~/bin/tool", home)
+        for shell_home in (None, "", "relative/home"):
+            refusal = name_grant.name_grant_refusal("~/bin/tool --help", shell_home=shell_home)
+            assert refusal is not None
+            assert refusal.code == name_grant.EXPANDED
+
+    def test_the_shell_home_decides_which_file_is_judged(self, home, tmp_path):
+        # A cron job's own HOME: the pin for the gateway user's copy does not
+        # vouch for the copy under the job's HOME, which is the file that runs.
+        _program(home / "bin", "tool")
+        other = tmp_path / "jobhome"
+        _program(other / "bin", "tool")
+        self.pin("~/bin/tool", home)
+        assert self.refusal("~/bin/tool", home) is None
+        refusal = self.refusal("~/bin/tool", other)
+        assert refusal is not None
+        assert refusal.code == name_grant.UNWITNESSED
+
+    def test_a_home_symlink_out_of_the_home_is_refused(self, home, tmp_path):
+        outside = _program(tmp_path / "elsewhere" / "bin", "tool")
+        (home / "bin").mkdir()
+        (home / "bin" / "tool").symlink_to(outside)
+        refusal = self.refusal("~/bin/tool --help", home)
+        assert refusal is not None
+        assert refusal.code == name_grant.EXPANDED
+
+    def test_a_dotdot_out_of_the_home_is_refused(self, home, tmp_path):
+        _program(tmp_path / "bin", "tool")
+        refusal = self.refusal("~/../bin/tool", home)
+        assert refusal is not None
+        assert refusal.code == name_grant.EXPANDED
 
     def test_a_home_program_inside_an_agent_tree_is_still_refused(self, home, monkeypatch):
         _program(home / "proj" / "bin", "payload")
         monkeypatch.setattr(
             name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(home / "proj")),)
         )
-        refusal = name_grant.name_grant_refusal("~/proj/bin/payload --help")
-        assert refusal is not None
-        assert refusal.code == name_grant.AGENT_TREE
-
-    def test_a_home_symlink_into_an_agent_tree_is_still_refused(self, home, tmp_path, monkeypatch):
-        checkout = tmp_path / "checkout"
-        planted = _program(checkout / "bin", "payload")
-        (home / "bin").mkdir()
-        (home / "bin" / "tool").symlink_to(planted)
-        monkeypatch.setattr(
-            name_grant, "_agent_writable_roots", lambda: (os.path.normcase(str(checkout)),)
-        )
-        refusal = name_grant.name_grant_refusal("~/bin/tool --help")
+        refusal = self.refusal("~/proj/bin/payload --help", home)
         assert refusal is not None
         assert refusal.code == name_grant.AGENT_TREE
 
@@ -85,68 +117,55 @@ class TestHomeRelativePrograms:
         ],
     )
     def test_other_tilde_prefixes_stay_relative(self, home, spelling):
-        refusal = name_grant.name_grant_refusal(f"{spelling} --help")
+        refusal = self.refusal(f"{spelling} --help", home)
         assert refusal is not None
         assert refusal.code == name_grant.RELATIVE_PATH
 
     @pytest.mark.parametrize(
         "command",
         [
-            # Its own statement: the shell expands the later `~/` against `/x`.
+            # Quoted or escaped: bash runs `<cwd>/~/bin/tool`, though `shlex`
+            # hands each back as the token `~/bin/tool`.
+            "'~/bin/tool' --help",
+            "\\~/bin/tool --help",
+            '"~/bin/tool" --help',
+            '~"/bin/tool" --help',
+            "\\ ~/bin/tool --help",
+            # Anything that runs or expands before the word, or after it.
             "HOME=/x; ~/bin/tool",
-            "HOME=/x && ~/bin/tool",
-            # A prefix: the tool itself reads the moved HOME (git's
-            # ~/.gitconfig names programs for git to run).
-            "HOME=/x git log",
+            "HOME=/x ~/bin/tool",
+            "echo $[HOME=0]; ~/bin/tool",
+            "A=$[HOME=0]; ~/bin/tool",
+            "~/bin/tool $[HOME=0]",
+            'test -v "a[HOME=0]"; ~/bin/tool',
+            "cd /tmp && ~/bin/tool",
+            "~/bin/tool | head",
+            "~/bin/tool > out",
+            "~/bin/tool {HOME}>/dev/null",
+            "~/bin/tool 'a b' c",
+            "~/bin/tool '>' ; rm -rf x",
+            "~/bin/tool a\r\nrm x",
+            "~/bin/tool\rrm x",
+            "~/bin/{tool,other}",
+            "~/bin/to*l",
+            "~/bin/tool # note",
+            "echo $[HOME=0]\n~/bin/tool",
         ],
     )
-    def test_assigning_home_is_a_change_to_what_runs(self, home, command):
-        assert name_grant.program_names(command) is None
-        assert name_grant.name_grant_refusal(command) is not None
-
-    @pytest.mark.parametrize(
-        "spelling",
-        # Bash expands only an UNQUOTED, unescaped `~` at the start of a word, so
-        # each of these runs `<cwd>/~/bin/tool` -- a file the agent can plant --
-        # though `shlex` hands every one of them back as the token `~/bin/tool`.
-        ["'~/bin/tool'", "\\~/bin/tool", '"~/bin/tool"', '~"/bin/tool"'],
-    )
-    def test_a_quoted_or_escaped_tilde_is_not_home(self, home, spelling):
+    def test_a_line_that_is_not_one_plain_command_does_not_vouch(self, home, command):
         _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        assert name_grant.name_grant_refusal("~/bin/tool --help") is None
-        assert name_grant.program_names(f"{spelling} --help") is None
-        assert name_grant.name_grant_refusal(f"{spelling} --help") is not None
-
-    def test_a_tilde_inside_an_ansi_c_string_is_not_home(self, home):
-        # In `$'...'` a backslash escapes the quote, so `;~/bin/tool` is still
-        # inside the string: data, never a HOME program.
-        line = "true $'\\';~/bin/tool'"
-        assert name_grant._mark_home_tildes(line) == line
-        assert name_grant._mark_home_tildes("true;~/bin/tool") == "true;\ue000/bin/tool"
-
-    def test_an_unquoted_tilde_after_an_operator_is_home(self, home):
-        _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        # Seen as a `~/` program after an operator, so it shares the line with
-        # another command and is refused rather than misread as an operand.
-        assert name_grant.program_names("cd /tmp && ~/bin/tool x|~/bin/tool") is None
-        refusal = name_grant.name_grant_refusal("cd /tmp && ~/bin/tool x|~/bin/tool")
+        self.pin("~/bin/tool", home)
+        assert self.refusal("~/bin/tool --help", home) is None
+        refusal = self.refusal(command, home)
         assert refusal is not None
-        assert refusal.code == name_grant.UNTOKENIZABLE
-        # An operand spelled `~/...` is data, never a program, and is left alone.
-        assert name_grant.program_names("head ~/notes.txt") == ["head"]
+        assert "=0" not in refusal.detail
 
-    def test_the_reserved_home_marker_in_a_command_refuses(self, home):
-        assert name_grant.program_names("head \ue000/x") is None
-
-    def test_a_tilde_after_an_escaped_space_is_mid_word(self, home):
-        # `\ ~/x` is ONE word, ` ~/x`, so bash does not expand its `~`.
+    def test_approving_a_line_that_is_not_one_plain_command_pins_nothing(self, home):
         _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        refusal = name_grant.name_grant_refusal("\\ ~/bin/tool --help")
+        self.pin("A=$[HOME=0]; ~/bin/tool", home)
+        refusal = self.refusal("~/bin/tool", home)
         assert refusal is not None
-        assert refusal.code == name_grant.RELATIVE_PATH
+        assert refusal.code == name_grant.UNWITNESSED
 
     def test_a_home_spelled_shebang_interpreter_stays_relative(self, home, request):
         # The kernel and `env` do not expand `~`: `#!/usr/bin/env ~/bin/python`
@@ -158,69 +177,10 @@ class TestHomeRelativePrograms:
         script = user_dir / "tool"
         script.write_text(f"#!{system_env} ~/bin/python\n")
         script.chmod(0o700)
-        name_grant.pin_human_approval("tool run")
-        refusal = name_grant.name_grant_refusal("tool run")
+        self.pin("tool run", home)
+        refusal = self.refusal("tool run", home)
         assert refusal is not None
         assert refusal.code == name_grant.RELATIVE_PATH
-
-    def test_a_pod_child_whose_home_may_be_remapped_is_refused(self, home, tmp_path, monkeypatch):
-        # A pod remaps a kiro-cli child's HOME to KIROCREW_OS_HOME, so the
-        # gateway's own HOME does not say what the child's shell expands `~/` to.
-        _program(home / "bin", "tool")
-        monkeypatch.setenv("KIROCREW_POD", "1")
-        monkeypatch.setenv("KIROCREW_OS_HOME", str(tmp_path / "pod-home"))
-        name_grant.pin_human_approval("~/bin/tool")
-        refusal = name_grant.name_grant_refusal("~/bin/tool --help")
-        assert refusal is not None
-        assert refusal.code == name_grant.EXPANDED
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            # Arithmetic and subscript expansion assign with no `HOME=` word.
-            "echo $[HOME=0]; ~/bin/tool",
-            "echo ${x[HOME=0]}; ~/bin/tool",
-            # A bare assignment statement names no other program, yet runs first.
-            "A=$[HOME=0]; ~/bin/tool",
-            "A=$[HOME=0] && ~/bin/tool",
-            "A=${a[$[HOME=0]]}; ~/bin/tool",
-            "x=$[HOME=0] ~/bin/tool",
-            "~/bin/tool $[HOME=0]",
-            # A literal assignment is harmless but still shares the line.
-            "A=0; ~/bin/tool",
-            # Another command on the line could move HOME too.
-            'test -v "a[HOME=0]"; ~/bin/tool',
-            "true {HOME}>/dev/null; ~/bin/tool",
-            "cd /tmp && ~/bin/tool",
-            "~/bin/tool | head",
-            # An earlier line moves HOME just as an earlier statement does.
-            "echo $[HOME=0]\n~/bin/tool",
-        ],
-    )
-    def test_a_line_that_is_not_a_lone_literal_command_does_not_vouch(self, home, command):
-        _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        assert name_grant.name_grant_refusal("~/bin/tool --help") is None
-        assert name_grant.program_names(command) is None
-        refusal = name_grant.name_grant_refusal(command)
-        assert refusal is not None
-        assert refusal.code == name_grant.UNTOKENIZABLE
-        assert "=0" not in refusal.detail
-
-    def test_approving_a_non_lone_line_pins_nothing(self, home):
-        _program(home / "bin", "tool")
-        name_grant.pin_human_approval("A=$[HOME=0]; ~/bin/tool")
-        refusal = name_grant.name_grant_refusal("~/bin/tool")
-        assert refusal is not None
-        assert refusal.code == name_grant.UNWITNESSED
-
-    def test_a_home_prefix_assignment_is_refused(self, home):
-        # `HOME=/x ~/bin/tool` is refused by _EXEC_ENV_VARS: the tool would read
-        # the moved HOME even though bash expands the word against the real one.
-        _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        refusal = name_grant.name_grant_refusal("HOME=/x ~/bin/tool")
-        assert refusal is not None
 
     @pytest.mark.parametrize(
         "command",
@@ -228,17 +188,21 @@ class TestHomeRelativePrograms:
             "~/bin/tool",
             "~/bin/tool --help",
             "~/bin/tool a b",
-            "~/bin/tool 'a b' c",
-            "~/bin/tool > out",
-            "~/bin/tool {HOME}>/dev/null",
+            "  ~/bin/tool\t--since=2026-01-01 ~/notes.txt  ",
         ],
     )
-    def test_a_lone_literal_home_program_is_honoured(self, home, command):
-        # A single command with no other command, no assignment and no `$`: bash
-        # expands its word against the inherited HOME before anything else runs.
+    def test_one_plain_home_command_is_honoured(self, home, command):
         _program(home / "bin", "tool")
-        name_grant.pin_human_approval("~/bin/tool")
-        assert name_grant.name_grant_refusal(command) is None
+        self.pin("~/bin/tool", home)
+        assert self.refusal(command, home) is None
+
+    def test_an_event_carries_its_shell_home_to_the_check(self, home):
+        _program(home / "bin", "tool")
+        self.pin("~/bin/tool", home)
+        known = SimpleNamespace(shell_home=str(home))
+        assert name_grant.shell_home_for_event(known) == str(home)
+        assert name_grant.shell_home_for_event(SimpleNamespace()) is None
+        assert name_grant.shell_home_for_event(SimpleNamespace(shell_home="")) is None
 
     @pytest.mark.parametrize(
         ("command", "names"),
@@ -246,8 +210,26 @@ class TestHomeRelativePrograms:
             ("echo $HOME", ["echo"]),
             ("echo $[HOME=0]; head x", ["echo", "head"]),
             ("A=$[HOME=0]; head x", ["head"]),
+            ("head ~/notes.txt", ["head"]),
+            ("HOME=/x git log", ["git"]),
         ],
     )
     def test_a_line_with_no_home_program_is_unaffected(self, home, command, names):
-        # No `~/` program, so the walk answers exactly as it does for any bare name.
+        # No `~/` program, so the walk answers exactly as it does on main.
         assert name_grant.program_names(command) == names
+
+
+class TestSessionShellHome:
+    """The HOME a session's own launched process starts with."""
+
+    def test_the_runtime_overlay_wins(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "gateway"))
+        assert session_shell_home(None) == str(tmp_path / "gateway")
+        assert session_shell_home({"HOME": str(tmp_path / "job")}) == str(tmp_path / "job")
+
+    def test_a_pod_or_a_relative_home_is_unknown(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert session_shell_home({"HOME": "relative"}) is None
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        assert session_shell_home(None) is None
