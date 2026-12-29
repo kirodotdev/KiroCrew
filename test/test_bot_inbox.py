@@ -130,6 +130,29 @@ async def test_a_bot_subscribes_only_to_servers_its_own_chat_has(
 
 
 @pytest.mark.asyncio
+async def test_a_bot_gets_the_owned_server_refusal_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound(monkeypatch)
+    source = _Source()
+
+    async def owned(state: Any, found: Any, session_key: str) -> frozenset[str]:
+        return frozenset({"kirocrew-watch"})
+
+    monkeypatch.setattr(mcp_event_sink, "gateway_owned", owned)
+    found = McpEvents(
+        source,  # type: ignore[arg-type]
+        None,
+        lambda: frozenset({"fake", "kirocrew-watch"}),
+        frozenset({"kirocrew-watch"}),
+    )
+    state = SimpleNamespace(_mcp_events=found, _slots={}, get_slot={"member-momo": _slot()}.get)
+    body = {"op": "subscribe", "server": "kirocrew-watch", "event": "a.b", "text": "Look."}
+    said = await answer(state, "s1", CHAT, {**body, "to": "bot"}, binding=BINDING)
+    # Refused before anything subscribes, as for the chat's own subscribe.
+    assert said == mcp_event_sink.OWNED_REFUSAL.format(server="kirocrew-watch")
+    assert source.subscribed == []
+
+
+@pytest.mark.asyncio
 async def test_list_and_cancel_reach_the_bots_rows_from_its_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

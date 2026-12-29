@@ -124,7 +124,10 @@ def _snapshot(jobs: list[CronJob], include_disabled: bool) -> list[CronJob]:
 
 
 def _synced_snapshot(
-    self: CronService, include_disabled: bool, strict: bool = False
+    self: CronService,
+    include_disabled: bool,
+    strict: bool = False,
+    wait_secs: float | None = None,
 ) -> list[CronJob]:
     """Refresh from disk under the store lock, then snapshot. WORKER-THREAD ONLY.
 
@@ -137,11 +140,15 @@ def _synced_snapshot(
     raises :class:`CronStoreUnreadable` when the store file could not be read.
     A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
     (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
-    so no caller-side drain is required.
+    so no caller-side drain is required. *wait_secs* bounds the wait for the store lock
+    and for a program that holds the store open, both together.
     """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    deadline = None if wait_secs is None else seams.time.monotonic() + wait_secs
     try:
-        with self._file_lock():
-            self._sync()
+        with self._file_lock() if wait_secs is None else self._file_lock(timeout=wait_secs):
+            self._sync() if deadline is None else self._sync(deadline)
             if strict and self._load_failed:
                 # The store could not be read, so _jobs is the cache: refuse.
                 raise self._unreadable_error()
@@ -162,7 +169,11 @@ def _synced_snapshot(
 
 
 async def list_jobs_async(
-    self: CronService, include_disabled: bool = False, *, strict: bool = False
+    self: CronService,
+    include_disabled: bool = False,
+    *,
+    strict: bool = False,
+    wait_secs: float | None = None,
 ) -> list[CronJob]:
     """Freshness-guaranteed :meth:`list_jobs`: offloads a locked sync to a worker.
 
@@ -175,8 +186,12 @@ async def list_jobs_async(
 
     *strict* raises :class:`CronStoreBusy` or :class:`CronStoreUnreadable` instead of
     answering from the cache, for a caller that decides, writes or deletes from the list.
+    *wait_secs* is the longest the read may wait for a busy store, for a caller a person
+    waits on; without it the lock and the read each wait their own full time.
     """
-    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled, strict)
+    # The plain read keeps its two-argument call, which tests patch.
+    extra = () if wait_secs is None else (wait_secs,)
+    jobs = await asyncio.to_thread(self._synced_snapshot, include_disabled, strict, *extra)
     return jobs
 
 
@@ -323,8 +338,11 @@ def _reset_fingerprint(self: CronService) -> None:
     self._last_digest = b""
 
 
-def _sync(self: CronService) -> None:
+def _sync(self: CronService, read_deadline: float | None = None) -> None:
     """Reload from disk if the file changed externally.
+
+    *read_deadline* (``time.monotonic``) ends the wait for a program that holds the store
+    open early; see :func:`_read_store_bytes`.
 
     Compares a content DIGEST rather than only ``(mtime_ns, size)``: an
     external atomic write can preserve both the coarse timestamp and the
@@ -350,7 +368,7 @@ def _sync(self: CronService) -> None:
         _forget_gone_store(self)
         return
     try:
-        raw = _read_store_bytes(self)
+        raw = _read_store_bytes(self, read_deadline)
     except CronStoreBusy:
         # Not the latch: the store is healthy. _read_held, set at the first hold
         # seen, makes raise_if_store_unreadable refuse until a read gets the bytes.
@@ -420,7 +438,7 @@ def _forget_gone_store(service: CronService) -> None:
     service._read_held = False
 
 
-def _read_store_bytes(service: CronService) -> bytes:
+def _read_store_bytes(service: CronService, deadline: float | None = None) -> bytes:
     """Read the store, waiting while another Windows program holds it open (GH-58955).
 
     On Windows a backup, sync or scan program that holds ``crons.json`` without read
@@ -432,14 +450,17 @@ def _read_store_bytes(service: CronService) -> bytes:
     as before. A hold that ended before the probe gets one more read at once, as
     :func:`_enter_lock_file` does; a refusal of that read is probed again, so a new
     hold keeps waiting under the same deadline and a second refusal with no hold seen
-    raises. The first hold seen sets ``_read_held``, so a reader on another thread
-    refuses the cache while this read waits, not only once it has given up.
+    raises. A *deadline* the caller gives replaces that timeout. The first hold seen
+    sets ``_read_held``, so a reader on another thread refuses the cache while this read
+    waits, not only once it has given up.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
     from kiro_crew.atomic_write import on_event_loop
 
     path = service._path
-    deadline = seams.time.monotonic() + _FILE_LOCK_TIMEOUT_SECS
+    started = seams.time.monotonic()
+    if deadline is None:
+        deadline = started + _FILE_LOCK_TIMEOUT_SECS
     rereading = False
     while True:
         try:
@@ -457,14 +478,14 @@ def _read_store_bytes(service: CronService) -> bytes:
             rereading = False
             service._read_held = True
             if seams.time.monotonic() >= deadline:
+                waited = round(seams.time.monotonic() - started, 1)
                 logger.warning(
                     "Cron store %s is still held open by another program after %gs",
                     path,
-                    _FILE_LOCK_TIMEOUT_SECS,
+                    waited,
                 )
                 raise CronStoreBusy(
-                    "cron store held open by another program for over "
-                    f"{_FILE_LOCK_TIMEOUT_SECS:g}s"
+                    f"cron store held open by another program for over {waited:g}s"
                 ) from exc
         seams.time.sleep(_FILE_LOCK_POLL_SECS)
 

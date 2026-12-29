@@ -693,6 +693,40 @@ async def test_a_sub_agent_whose_prompt_failed_reads_no_wake_and_stops_its_job(r
 
 
 @pytest.mark.asyncio
+async def test_a_sub_agents_failed_job_turn_is_gone_on_from_once(run_provider, monkeypatch):
+    # KAS starts no turn again for that end: the run sends one prompt, and ends on its answer.
+    provider, manager, events = await _subagent(run_provider, end_job=True)
+    monkeypatch.setattr(settle, "FAILED_WAKE_SETTLE_SECS", 0.0, raising=False)
+    first, prompts = provider.stream.side_effect, []
+
+    async def _main(prompt: object, *_a: object, **_kw: object):
+        prompts.append(str(prompt))
+        if len(prompts) == 1:
+            async for event in first():
+                yield event
+            return
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="the build passed.")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    async def _failed_wake(*_a: object, **_kw: object):
+        run_provider.pending = False
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="The build")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")
+
+    provider.stream = MagicMock(side_effect=_main)
+    provider.stream_unsolicited = MagicMock(side_effect=_failed_wake)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("build it", parent_session_key="dashboard:parent")
+        await asyncio.wait_for(manager._tasks[info.id], 30)
+    assert provider.stream_unsolicited.call_count == 1
+    assert len(prompts) == 2 and settle.FAILED_WAKE_PROMPT in prompts[1]
+    assert "started the build." in info.result
+    # The failed turn's text is not glued to the answer of the prompt that goes on.
+    assert info.result.endswith("The build\n\nthe build passed.")
+    assert events.count("subagent_done") == 1 and not info.error
+
+
+@pytest.mark.asyncio
 async def test_stopping_the_parent_stops_its_sub_agents_job(run_provider):
     provider, manager, events = await _subagent(run_provider, end_job=False)
     with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):

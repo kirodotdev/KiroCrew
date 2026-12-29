@@ -499,6 +499,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # where a teammate may stand behind it (`deny_override.others_may_steer`). In
     # memory only; a restored slot starts True.
     self._others_wrote = False
+    self._yolo_creator = None
     # Whether anyone but the owner and the chat's verified creator
     # (`background_tasks.creator_vouches`) wrote here: read only by a job's wake
     # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In

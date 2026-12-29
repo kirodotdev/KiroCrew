@@ -4711,7 +4711,7 @@ its own — `resolve_selected_backend` degrades a now-denied persisted value to 
 floor with a logged reason on the next load, and the `PATCH
 /api/config/kirocrew` allowlist, `GET /api/config/schema`, `GET /api/acp-backends`
 and the provider factory all read the one derivation
-(`handlers/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
+(`dashboard/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
 re-runs that SAME gate over the config instance it is holding — that instance was
 normalised before the narrowing — rather than adding a second gate anywhere.
 
@@ -5386,7 +5386,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  once it has one (`newly_listed`). The same check asks for a rebuild when a server
+  lists other tools than the spec was written from, as an edited server can, so its new
+  tools get their grant before the next chat starts. The list counts as written from
+  once the spec is on disk (`spec_written`), so a rebuild that failed is asked for
+  again; the KAS projection reads the rebuilt spec. Until
   then the user-server sync (`add_sibling_grants`, the only caller passing
   `remembered=True`) reads the tool names the server's last successful probe listed,
   kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written

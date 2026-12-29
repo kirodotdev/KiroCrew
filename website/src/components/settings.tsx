@@ -744,10 +744,13 @@ interface SettingsStepperProps {
   disabled?: boolean
   /**
    * Disables the − button alone, for a value at the floor of its range: a
-   * button that looks clickable and does nothing reads as broken. The + button
-   * and the readout follow `disabled` only.
+   * button that looks clickable and does nothing reads as broken. The readout
+   * follows `disabled` only; the + button also follows `incrementDisabled`.
    */
   decrementDisabled?: boolean
+  /** Disables only the + button, e.g. at the top of a ladder whose limit the
+   *  typed value's `max` does not reach. */
+  incrementDisabled?: boolean
   /**
    * The values the readout must fit, so its width, and the + button beside it,
    * stay put as the value changes: a localized "Default" and the largest
@@ -845,7 +848,7 @@ function StepperValueInput({ label, value, onSet, emptyValue, placeholder, min, 
   )
 }
 
-export function SettingsStepper({ label, description, hint, value, onIncrement, onDecrement, onReset, onSet, emptyValue, placeholder, min, max, suffix = '', disabled, decrementDisabled = false, reserveWidthFor, configKey }: SettingsStepperProps) {
+export function SettingsStepper({ label, description, hint, value, onIncrement, onDecrement, onReset, onSet, emptyValue, placeholder, min, max, suffix = '', disabled, decrementDisabled = false, incrementDisabled = false, reserveWidthFor, configKey }: SettingsStepperProps) {
   return (
     <SettingsField label={label} description={description} hint={hint} configKey={configKey} layout="inline-auto">
       <div className="flex items-center gap-2">
@@ -875,7 +878,7 @@ export function SettingsStepper({ label, description, hint, value, onIncrement, 
         )}
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || incrementDisabled}
           className="w-8 h-8 rounded-md border border-border bg-bg-elevated text-text text-sm font-bold cursor-pointer hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center"
           onClick={onIncrement}
           aria-label={i18nT('components.settings.increase')}
