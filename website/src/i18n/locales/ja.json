@@ -18418,7 +18418,7 @@
         "where_to_find_the_app_token": "アプリトークンの場所",
         "where_to_find_the_bot_token": "ボットトークンの場所",
         "manifest_unavailable": "Slack アプリのマニフェストを読み込めませんでした。セットアップガイドを参考にアプリを手動で作成してください。",
-        "private_channel_mentions": "プライベートチャンネルでは、ボットは自分へのメンションがあるメッセージにのみ返信します。すべてのメッセージを読み取らせるには、マニフェストで groups:history と message.groups のコメントを解除してください。",
+        "private_channel_mentions": "このマニフェストでは、プライベートチャンネルでボットが読み取るのは自分へのメンションがあるメッセージだけです。すべて読み取らせるには、マニフェストをコピーし、groups:history と message.groups のコメントを解除して、そのコピーでアプリを作成または更新してください。",
         "copy_manifest_failed": "マニフェストをクリップボードにコピーできませんでした。",
         "verified_and_saved": "Slack で確認され、保存されました。",
         "connect_error_invalid_auth": "Slack が保存されたトークンを拒否しました（invalid_auth）。以下のトークンを置き換えてから、「再接続」をクリックしてください。",

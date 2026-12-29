@@ -173,16 +173,10 @@ from kiro_crew.messaging.dispatch import (
     session_stop_generation,
     stop_reason_landed,
 )
-from kiro_crew.messaging.dispatch_recovery import (  # noqa: F401 - read by the owners
-    gateway_exiting,
-)
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.driver import _SteeringMarkerFilter  # noqa: F401 - read by the owners
 from kiro_crew.messaging.driver_quoted_markers import (  # noqa: F401 - read by the owners
     QuotedDirectiveFilter,
-)
-from kiro_crew.messaging.empty_turn_copy import (  # noqa: F401 - read by the owners
-    GATEWAY_EXIT_TURN_NOTICE,
 )
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute

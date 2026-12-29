@@ -1216,8 +1216,8 @@ class SlackRenderer(
             logger.warning("Slack: settling the thinking reply at teardown failed", exc_info=True)
         self._finalized = True
 
-    async def release_held_text(self) -> None:
-        """Send the text the turn was holding when it dies before ``on_done``.
+    async def release_held_text(self, notice: str = "") -> None:
+        """Send the text the turn was holding, then *notice*, when it dies before ``on_done``.
 
         The reply is held until the end of the turn (``on_text_chunk``), and a
         turn that DIES mid-stream never reaches it. Its last text is then the
@@ -1237,7 +1237,7 @@ class SlackRenderer(
             return  # ``on_done`` already delivered (some of) the reply
         raw = self._accumulated if self._accumulated.strip() else self._last_segment
         self._accumulated = self._last_segment = ""
-        if not raw.strip():
+        if not (raw := f"{raw}\n\n{notice}" if notice else raw).strip():
             return
         try:
             if self._stream_ts is None and (self.thread_ts or self._delivered_at_wait):
@@ -1247,10 +1247,12 @@ class SlackRenderer(
                 for piece in _append_pieces(shown):
                     await self._append_stream(piece)
             elif self._stream_ts and shown.strip():
-                first = (await self._split_for_slack(self._with_sent_at_wait(shown)))[0]
+                first, *cut = await self._split_for_slack(self._with_sent_at_wait(shown))
                 await self.slack.update_message(
                     self.channel, self._stream_ts, first, markdown_blocks(first)
                 )
+                if notice and cut:
+                    await self.slack.post_message(self.channel, notice, self.thread_ts)
         except Exception:
             logger.warning("Slack: releasing the held reply failed", exc_info=True)
 

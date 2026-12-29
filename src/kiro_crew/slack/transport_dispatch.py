@@ -59,7 +59,7 @@ from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE, UNFINI
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
-from kiro_crew.messaging.renderer import DONE, TEXT_CHUNK, OutputEvent
+from kiro_crew.messaging.renderer import DONE, OutputEvent
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
@@ -1728,13 +1728,9 @@ async def handle_message_transport(
         # (``!stop``) never reaches: release what the model wrote first, so the
         # thread shows it as it did when replies streamed live. Never raises.
         if renderer is not None:
-            if GATEWAY_EXIT_CANCEL in exc.args and not renderer.turn_finalized:
-                # The gateway is exiting, no person stopped it: say so after the text.
-                with contextlib.suppress(Exception):
-                    await renderer.dispatch(
-                        OutputEvent(kind=TEXT_CHUNK, text=f"\n\n{GATEWAY_EXIT_TURN_NOTICE}")
-                    )
-            await renderer.release_held_text()
+            # The gateway's exit cut it, no person stopped it: say so after the text.
+            by_exit = GATEWAY_EXIT_CANCEL in exc.args
+            await renderer.release_held_text(GATEWAY_EXIT_TURN_NOTICE if by_exit else "")
         if client and _acquired and renderer is not None and not renderer.turn_finalized:
             with contextlib.suppress(Exception):
                 await sessions.record_failure(session_key)

@@ -22,7 +22,11 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.messaging import TurnDriver
 from kiro_crew.messaging.driver import STOP_REASON_MAX_TURN_REQUESTS, empty_turn_notice
-from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE, UNFINISHED_TURN_NOTICE
+from kiro_crew.messaging.empty_turn_copy import (
+    GATEWAY_EXIT_TURN_NOTICE,
+    STEP_LIMIT_TURN_NOTICE,
+    UNFINISHED_TURN_NOTICE,
+)
 from kiro_crew.slack.renderer import _STATUS_WORKING, SlackRenderer
 
 
@@ -298,6 +302,30 @@ class TestNarrationFoldsIntoSteps:
         asyncio.run(renderer.release_held_text())
         streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
         assert streamed == ["All done."], rec.calls
+
+    @pytest.mark.parametrize("thread_ts", ["t1", ""], ids=["thread", "flat-dm"])
+    @pytest.mark.parametrize("length", [1, 400], ids=["short", "long"])
+    def test_an_exit_notice_follows_the_reply_a_tool_call_was_holding(self, thread_ts, length):
+        # A tool call closes the text segment before it. That text still goes out, and
+        # the notice stays in sight when the reply is longer than one message.
+        rec = _RecSlack()
+        renderer = SlackRenderer(rec, "C1", thread_ts, reactions_enabled=False)
+        text = "Two of three checks pass so far. " * length
+        events = [
+            AcpEvent(kind=EVENT_TEXT_CHUNK, text=text),
+            AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="pytest"),
+        ]
+        asyncio.run(TurnDriver(_Provider(events), renderer, approval_mode="auto").run("x"))
+        asyncio.run(renderer.release_held_text(GATEWAY_EXIT_TURN_NOTICE))
+        sent = [
+            kw["text"]
+            for m, kw in rec.calls
+            if m in ("append_stream", "update_message", "post_message")
+        ]
+        shown = "".join(sent)
+        assert "Two of three checks pass so far." in shown, rec.calls
+        assert shown.endswith(GATEWAY_EXIT_TURN_NOTICE), rec.calls
+        assert shown.count(GATEWAY_EXIT_TURN_NOTICE) == 1, rec.calls
 
     def test_a_long_narration_keeps_every_character_in_its_step(self):
         sentences = [f"Finding {n} of the review is written down here." for n in range(80)]

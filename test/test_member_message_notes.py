@@ -287,14 +287,24 @@ class TestChannel:
             ("[STEERING steer-1a2b3c: taking this into account]\nDone.", "Done."),
             ("<thinking>\nhm\n</thinking>\nDone.", "Done."),
             ("[OPTIONS: Tea | Coffee]", "[OPTIONS: Tea | Coffee]"),
+            ("Tea or coffee?\n[Option: Tea | Coffee]", "Tea or coffee?"),
+            (
+                "[OPTIONS: Tea | Coffee]\n<!-- option-action:note=Later -->",
+                "[OPTIONS: Tea | Coffee]",
+            ),
         ],
-        ids=["choices", "steering-ack", "thinking", "only-choices"],
+        ids=["choices", "steering-ack", "thinking", "only-choices", "one-pick", "note-chip"],
     )
     def test_the_body_is_what_the_thread_shows_as_text(self, monkeypatch, tmp_path, content, body):
         state = _make_state(monkeypatch, tmp_path)
         _land(state, _bind(), _row("assistant", content))
         [note] = _member_notes(state)
         assert note["body"] == body
+
+    def test_a_reply_of_hidden_thinking_alone_makes_no_note(self, monkeypatch, tmp_path):
+        state = _make_state(monkeypatch, tmp_path)
+        _land(state, _bind(), _row("assistant", "<thinking>\nhm\n</thinking>"))
+        assert _member_notes(state) == []
 
     @pytest.mark.asyncio
     async def test_settings_lists_the_channel_as_mutable(self, monkeypatch, tmp_path):

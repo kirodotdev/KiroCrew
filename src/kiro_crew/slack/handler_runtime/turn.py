@@ -40,7 +40,6 @@ if TYPE_CHECKING:
         EVENT_THINKING_CHUNK,
         EVENT_TOOL_CALL,
         EVENT_TOOL_CALL_UPDATE,
-        GATEWAY_EXIT_TURN_NOTICE,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         SESSION_NOT_FOUND_RETRY_NOTICE,
@@ -100,7 +99,6 @@ if TYPE_CHECKING:
         enter_turn,
         exit_turn,
         expire_slack_options,
-        gateway_exiting,
         get_dashboard_state,
         handle_message,
         is_slack_born,
@@ -1204,17 +1202,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         await answer.release_quoted_hold()
 
         if _stop_reason == STOP_REASON_CANCELLED:
-            logger.info("Turn cancelled for %s", session_key)
-            if (
-                gateway_exiting(sessions)
-                and session_stop_generation(sessions, session_key) == _stop_gen_at_entry
-            ):
-                # The gateway is going down and cut the turn; no person pressed Stop.
-                answer.accumulated = (
-                    f"{answer.accumulated}\n\n{GATEWAY_EXIT_TURN_NOTICE}"
-                    if answer.accumulated
-                    else GATEWAY_EXIT_TURN_NOTICE
-                )
+            logger.info("Turn cancelled by user for %s", session_key)
             task.complete()
         elif _stop_reason in _UNFINISHED_STOP_REASONS:
             # Booked like a raised AcpTimeoutError (failed task, a failure

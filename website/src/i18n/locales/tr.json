@@ -20871,7 +20871,7 @@
         "kirocrew": "kirocrew",
         "loading_slack_config": "Slack yapılandırması yükleniyor…",
         "manifest_unavailable": "Slack uygulama manifesti yüklenemedi. Uygulamayı kurulum kılavuzunu izleyerek elle oluşturun.",
-        "private_channel_mentions": "Özel bir kanalda bot yalnızca kendisinden bahseden mesajları yanıtlar. Oradaki her mesajı okuması için manifestte groups:history ve message.groups satırlarının yorum işaretini kaldırın.",
+        "private_channel_mentions": "Bu manifestle bot, özel bir kanalda yalnızca kendisinden bahseden mesajları okur. Hepsini okuması için manifesti kopyalayın, groups:history ve message.groups satırlarının yorum işaretini kaldırın ve uygulamayı oluşturmak veya güncellemek için kendi kopyanızı kullanın.",
         "needs_setup": "Kurulum gerekli",
         "none": "(yok)",
         "not_a_valid_id": "“{{name}}” geçerli bir kimlik değil",

@@ -42,11 +42,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Iterable
 from urllib.parse import quote, urlencode
 
 from kiro_crew.agent_files import member_label
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.constants import strip_control_comments
 from kiro_crew.dashboard.slot_row_memo import is_option_note_row
 from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.members import member_identity_for_session
@@ -55,6 +57,8 @@ from kiro_crew.notifications.bus import NotificationValidationError, payload_fro
 logger = logging.getLogger(__name__)
 
 MEMBER_CHANNEL = "system.member"
+
+_ANY_OPTIONS_HEAD_RE = re.compile(r"\[OPTIONS?:", re.IGNORECASE)
 
 # Strong references to in-flight publishes: the event loop keeps only weak ones,
 # so an unreferenced task can be collected before it runs.
@@ -126,8 +130,13 @@ def _publish(
         logger.debug("could not settle earlier Bot reply notes", exc_info=True)
     # What the thread shows as text: it draws the choices as buttons, and hides thinking and
     # steering acks. A reply that is only its choices keeps them, so the note says something.
-    spoken = strip_steering_acks(_strip_inline_thinking(text)).strip() or text
-    body = _OPTIONS_RE.sub("", spoken).strip() or spoken
+    spoken = strip_steering_acks(_strip_inline_thinking(strip_control_comments(text))).strip()
+    if not spoken:
+        return
+    # The thread reads the one-pick ``[Option: ...]`` too; the shared parser reads one spelling.
+    marked = _ANY_OPTIONS_HEAD_RE.sub("[OPTIONS:", spoken)
+    body = _OPTIONS_RE.sub("", marked).strip() if _OPTIONS_RE.search(marked) else spoken
+    body = body or spoken
     try:
         payload = payload_from_legacy(
             "agent",
