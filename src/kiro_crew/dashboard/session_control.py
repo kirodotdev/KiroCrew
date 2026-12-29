@@ -410,6 +410,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _lifecycle_is_closed,
         _pending_approval_fields,
         _summary_text,
+        _typed_by_person,
         created_session_status,
         process_state,
         read_messages,
