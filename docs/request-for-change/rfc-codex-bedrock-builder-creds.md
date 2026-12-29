@@ -123,19 +123,21 @@ cookie-based export cannot satisfy.
 2. A Codex spawn on a served host (5.5) gets the bearer and the override.
 3. A turn needs credentials. Codex runs the helper. The helper asks the
    listener with the bearer.
-4. The listener hands out only an identity that is already confirmed. For
-   this kind the confirm is the owner's stored yes (open point 7), not a record
-   in `aws_vend/state.py`. The listener itself asks nobody: with no confirm
-   on record it refuses at once (`not_confirmed` in `aws_vend/handout.py`), so
-   a scheduled run with no confirm gets nothing. For `aws_access`, a person's
-   yes counts for every chat of this gateway until it stops. A yes from a
-   chat's Trust or live YOLO counts for that chat only (`aws_vend/hold.py`).
-   The helper's request is not a tool call, so that hold never sees it, and no
-   approval mode can answer for this kind. Open point 7 proposes that its
-   first yes is given on the owner card itself.
+4. The listener hands out only an identity that is already confirmed. For this
+   kind the confirm is the owner's stored yes (open point 7), not a record in
+   `aws_vend/state.py`. It counts only while the command, the program file and
+   its file arguments match what the yes stored. The listener itself asks
+   nobody: with no confirm on record it refuses at once (`not_confirmed` in
+   `aws_vend/handout.py`), so a scheduled run with no confirm gets nothing. For
+   `aws_access`, a person's yes counts for every chat of this gateway until it
+   stops. A yes from a chat's Trust or live YOLO counts for that chat only
+   (`aws_vend/hold.py`). The helper's request is not a tool call, so that hold
+   never sees it, and no approval mode can answer for this kind. Open point 7
+   proposes that its first yes is given on the owner card itself.
 5. The listener asks the exporter. The exporter returns its cached credential,
-   or runs the command (outside the mask, with the gateway's own environment,
-   never the spawn's, and its own timeout).
+   unless a withdraw or a change dropped it (open point 7), or runs the
+   command (outside the mask, with the gateway's own environment, never the
+   spawn's, and its own timeout).
 6. The helper prints the credential. Codex signs the request.
 
 ### 5.3 Rules
@@ -233,13 +235,13 @@ above keep the command text and the folders 5.3 lists out of the child's reach;
 | Network | Not limited by the mask | Same |
 | An export command's own on-disk credential cache outside the hidden stores | Readable, so the same identity's credentials already reach Codex while that cache is fresh | Same |
 | `~/.midway` cookie, `~/.aws/credentials`, SSO caches | No | No |
-| Short-lived Bedrock credentials of the identity the owner's export returns | Only from a fresh cache, by luck of timing | Yes, once the owner allowed that command and identity (5.2 step 4, open point 7), until the owner withdraws it |
+| Short-lived Bedrock credentials of the identity the owner's export returns | Only from a fresh cache, by luck of timing | Yes, once the owner allowed that command, program and identity (5.2 step 4, open point 7), until the owner withdraws it. A credential already handed out stays valid until its own `Expiration` |
 
-Within the limits 6.2 states, the only new reach is short-lived AWS
-credentials of the same user's identity, the one the owner's own terminal Codex
-uses, behind the owner's stored yes for that command and identity (5.2 step 4,
-open point 7). The cookie, which is a bearer credential for every SSO-gated
-service, stays hidden.
+Within the limits 6.2 states, the only new reach is short-lived AWS credentials
+of the same user's identity, the one the owner's own terminal Codex uses, behind
+the owner's stored yes for that command, its program files and that identity
+(5.2 step 4, open point 7). The cookie, which is a bearer credential for every
+SSO-gated service, stays hidden.
 
 ### 6.2 Threats
 
@@ -271,26 +273,57 @@ service, stays hidden.
   would run the child's code unmasked. Stopped by 5.3 for those folders: the
   program is stored as its resolved full path, links are resolved, such a path
   is refused at Apply and before every run, and the run does not start there.
-- **Limit: the rest of the home folder.** On Linux and macOS the child can
-  also write other folders in the home at every tier, `~/.local/bin` among
-  them; `docs/system-specs/modules/security.md` lists `~/.local/bin` and
-  Python's user `site-packages` among the paths no seal covers. A program
-  installed there can be changed by the child. This limit exists today: the
-  same child can already change a program the person or the gateway runs
-  unmasked from those folders. This RFC does not widen what the child can
-  change; it lets the child cause the run, once the identity is confirmed. It seals
-  nothing new (open point 6). On Windows the child runs at Low integrity
-  (`_windows_mask_argv`), and Windows refuses a Low process a write to a file
-  at the default Medium label, so a program installed the usual way is out of
-  its reach.
-- **Limit: what the program loads.** Files the program loads by itself (its
-  own libraries, config or plugins) are not checked. The owner must name a
-  program they trust.
+- **Child changes a program in the rest of the home folder.** On Linux and macOS
+  the child can also write other folders in the home at every tier,
+  `~/.local/bin` among them. `docs/system-specs/modules/security.md` lists
+  `~/.local/bin` and Python's user `site-packages` among the paths no seal
+  covers. With point 6's "no seal" and a yes that outlives a restart, a child
+  could rewrite such a program and then cause the gateway to run it unmasked.
+  Narrowed, not stopped, by the fingerprint in the stored yes (open point 7).
+  The gateway hashes the program file and each file argument before every run,
+  and runs nothing when one changed. That covers only the files named on the
+  command line. Many tools in the home are a small entry file that runs code
+  from elsewhere: a shim that starts a binary in another folder, a
+  user-installed Python script that imports from user `site-packages` (where
+  Python also runs any `.pth` file at start), or an npm script that loads
+  `node_modules`. A script's `#!` interpreter, modules beside a script, and
+  config the program reads under `~/.config` or dotfiles are not hashed either.
+  A child that can write any of those still makes the gateway run its code
+  unmasked, with nobody asked. The fingerprint also shows only that a file is
+  unchanged since Apply, not that the owner wrote it: a child that changed it
+  before Apply gets its version approved. This RFC seals nothing new (open point
+  6). On Windows the child runs at Low integrity (`_windows_mask_argv`), and
+  Windows refuses a Low process a write to a file at the default Medium label,
+  so a program installed the usual way is out of its reach.
+- **Limit: what the program loads.** Files the program loads by itself (its own
+  libraries, config or plugins) are not checked, as the bullet above lists.
+  Trusting the program does not help when those files sit where the child can
+  write. On Linux and macOS, the safe case is a program whose files all sit
+  outside the home folder, for example under `/usr` or `/opt`.
+- **Limit: arguments the fingerprint does not see.** A folder argument (such as
+  `python3 ~/tool/` with a `__main__.py`), an argument that names no file at
+  Apply but gets one later (`--config ~/.config/x`), a module name (`python3 -m
+  pkg`) and a short form like `-c/path` are not hashed. One option for PR 1:
+  record "absent" for each argument that looks like a path, treat a file that
+  appears there later as a change, and refuse folder arguments in the home
+  folder. The run starts in a fixed working folder that the child cannot write,
+  so a relative argument cannot point at the child's files.
+- **Limit: a swap between the check and the start.** The gateway hashes a file,
+  then starts the program, which opens the file again by its path. A child that
+  swaps the file in between runs its own code. One option for PR 1 on Linux:
+  hash the program from an open file descriptor and start it from that same
+  descriptor (`fexecve`), so a later swap does not change what runs. For a
+  script, the kernel then hands the interpreter that same open file, but only if
+  the descriptor is not close-on-exec. The interpreter itself, and file
+  arguments, are still read again by path, so the window stays for those. macOS
+  has no `fexecve`.
 - **Child asks for a different identity.** The listener serves one identity
   per kind; the export kind has no argument.
 - **Another local process asks.** Refused by the bearer and the peer check.
-- **Credential outlives the need.** Bounded by the export's own `Expiration`;
-  the in-memory cache dies with the gateway.
+- **Credential outlives the need.** Bounded by the export's own `Expiration`.
+  The in-memory cache dies with the gateway. A withdraw, a changed command or
+  a changed program drops it. A credential already handed out stays valid
+  until its `Expiration`.
 
 ## 7. Open points
 
@@ -338,33 +371,55 @@ acceptance.
    limit: the masked spawn would get the approved program's folder as a
    read-only path, the way the mask already seals other paths, so the child
    could not change that program at any tier (files the program loads from
-   elsewhere stay as 6.2 states).
-   **Proposed default: do not seal the folder.** A launcher that updates
-   itself in place would break, and 6.2 already states the limit. The
+   elsewhere stay as 6.2 states). **Proposed default: do not seal the folder.**
+   A launcher that updates itself in place would break. Point 7's fingerprint
+   narrows the same gap without breaking it: such a launcher asks again after
+   each update instead. Neither covers the files the program loads from
+   elsewhere (6.2), and a seal would cover only the program's own folder. The
    maintainer may choose to seal it instead.
 7. **Where the first yes is asked.** Today a confirm is recorded only when the
    hold in `aws_vend/hold.py` sees an `aws_access` tool call. The helper's
-   request for this kind is not a tool call, and the export's identity is
-   known only once the command has run, so nothing asks for this kind yet.
-   **Proposed default: the owner card gives the first yes.** After the owner
-   applies the card, the gateway runs the command once, outside the mask. The
-   card then shows the account and role of that credential, which the gateway
-   reads with STS `GetCallerIdentity`. The owner presses Allow there. That
-   records a confirm for this kind and this identity only. It is kept apart
-   from `aws_access` confirms, so a yes on one card never serves the other.
-   There is no second place to give it, and nothing an agent can press. A
-   changed command, or a run that returns another identity, asks again on the
-   card. The owner can withdraw Allow on the same card.
+   request for this kind is not a tool call, and the export's identity is known
+   only once the command has run, so nothing asks for this kind yet. **Proposed
+   default: the owner card gives the first yes.** After the owner applies the
+   card, the gateway runs the command once, outside the mask. The card then
+   shows the account and role of that credential, which the gateway reads with
+   STS `GetCallerIdentity`. The owner presses Allow there. That records a
+   confirm for this kind and this identity only. It is kept apart from
+   `aws_access` confirms, so a yes on one card never serves the other. There is
+   no second place to give it, and nothing an agent can press. A changed
+   command, or a run that returns another identity, asks again on the card. The
+   owner can withdraw Allow on the same card. This first run starts only because
+   the owner applied the card. It never starts on its own.
 
    **The yes outlives a restart.** Crew restarts with every update. A yes kept
    in memory would stop every Codex chat after each update, until the owner
    finds the card again. So the gateway stores the yes, tied to the exact
-   command and to the account and role. Before it runs the command, the
-   gateway compares the command in the owner setting with the stored one. It
-   runs the command only when they match. On every run it then compares the
-   identity the credential belongs to. Same command and same identity: it goes
-   on, and nobody is asked. Either one changed: nothing is handed out and the
-   card asks.
+   command, its program files (below) and the account and role. Before it runs
+   the command, the gateway compares the command in the owner setting with the
+   stored one. It runs the command only when they match. On every run it then
+   compares the identity the credential belongs to. Same command and same
+   identity: it goes on, and nobody is asked. Either one changed: nothing is
+   handed out and the card asks.
+
+   **The yes is tied to the program file too.** The stored yes also holds the
+   SHA-256 of the resolved program file, with links followed. It also holds the
+   SHA-256 of each argument, or `--opt=value` value, that names an existing
+   file. For `python3 x.py` that is `x.py` as well as `python3`, because `x.py`
+   is what runs. The gateway takes these before the first run. It checks them
+   before every run, and before every hand-out from the cache. One changed:
+   nothing runs and no cached credential is handed out. The card then shows
+   which file changed and its new hash, and nothing runs until the owner presses
+   Allow for that new hash. Only after that Allow does the run that reads the
+   identity take place. A child that rewrites the program file in `~/.local/bin`
+   changes its hash, so the gateway does not run it. Files the program loads
+   from elsewhere are not covered (6.2). The cost: a tool that updates itself in
+   place asks again after each update. That is one Allow and no other prompt. It
+   also makes Allow a routine click, so the card names the changed file plainly.
+
+   A withdraw, a changed command or a changed program also drops the
+   exporter's cached credential. If `GetCallerIdentity` fails, nothing is
+   handed out, and the card says the identity could not be read.
 
    The closest store that exists is `aws_service_consent.json`
    (`aws_consent_path` in `config/loader_locations.py`). It holds the
@@ -377,19 +432,18 @@ acceptance.
    (`_CREW_SECRET_LEAVES` in `security/paths_lists.py`). On Windows the data
    home is never labelled Low, so a Low child cannot write it.
 
-   That file is not quite enough. The design rests on the child being unable
-   to write the yes: a child that could would copy the true command and
-   identity into it and skip Allow. On Linux the seal is a bind on the file
-   itself, and the gateway saves by renaming a new file over it, which
-   detaches that bind. 6.2 states the same limit for `config.json`, but
-   `config.json` has an endorsed copy and this file has none. `cron-store`
-   avoids the limit by sealing a directory instead (its note in
-   `sandbox_leaves.py`). So PR 1
-   would build a small store: one file in a new data-home directory. The
-   sandbox seals that directory as a directory and hides it from the masked
-   child. Only a route beside `/api/aws/consent`, with the same owner auth,
-   writes it, and there is no CLI verb. It holds one record per command,
-   account and role, and the card's withdraw removes it.
+   That file is not quite enough. The design rests on the child being unable to
+   write the yes: a child that could would copy the true command and identity
+   into it and skip Allow. On Linux the seal is a bind on the file itself, and
+   the gateway saves by renaming a new file over it, which detaches that bind.
+   6.2 states the same limit for `config.json`, but `config.json` has an
+   endorsed copy and this file has none. `cron-store` avoids the limit by
+   sealing a directory instead (its note in `sandbox_leaves.py`). So PR 1 would
+   build a small store: one file in a new data-home directory. The sandbox seals
+   that directory as a directory and hides it from the masked child. Only a
+   route beside `/api/aws/consent`, with the same owner auth, writes it, and
+   there is no CLI verb. It holds one record per command, account, role and the
+   fingerprints, and the card's withdraw removes it.
 
    Why this differs from `aws_access`: there the agent asks for access at run
    time. A yes that ends with the gateway is a fair limit there. Here the owner
@@ -422,6 +476,9 @@ RFC is agreed.
 
 1. PR 1: exporter, owner setting and card with its Allow (open point 7),
    listener kind, Codex override, the rest of the failure text, tests (POSIX).
+   The tests cover three cases. A changed program or file argument runs
+   nothing. A withdraw, a changed command or a changed program drops the
+   cache. A failed `GetCallerIdentity` hands out nothing.
 2. PR 2: Windows transport (open point 2), after a probe on a real host.
 3. Governed hosts: the new policy scope, off by default, and the check for
    this kind next to `host_is_served` (5.5), in PR 1 unless the maintainer
@@ -432,8 +489,8 @@ almost everything. Shared: the owner setting, the card and its Allow, the
 exporter and its cache, and the new identity kind in `aws_vend/handout.py`.
 The Codex override and the failure text are shared too. Only the transport is
 per platform. On POSIX it is today's `AF_UNIX` listener and helper. On
-Windows it is a new named pipe, the helper's client side, a peer check, and `wiring.apply`, which today returns
-early when `os.name != "posix"`.
+Windows it is a new named pipe, the helper's client side, a peer check, and
+`wiring.apply`, which today returns early when `os.name != "posix"`.
 
 Windows cannot come first on its own. A pipe with no exporter behind it serves
 nothing. Carrying today's `aws_access` kind over it would widen a different
