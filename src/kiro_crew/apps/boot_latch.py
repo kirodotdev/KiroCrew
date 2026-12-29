@@ -7,6 +7,8 @@ asks only what cannot change back during one boot:
   down once. Only these can be healed, and their strict internal paths are on;
 - *ran*: any "allowed" answer of the execution gate since, or app entries the boot
   could not remove. Never cleared;
+- *recorded*: the apps the backend pidfile named before this boot ended or reaped any
+  backend. A row an earlier gateway already dropped is not seen;
 - *claimed*: the app the heal is swapping now. The gate refuses it meanwhile.
 
 The mutex guards these sets only: never held across an await or any file work. All of it
@@ -23,22 +25,31 @@ _mutex = threading.Lock()
 _ran: set[str] = set()
 _claimed: set[str] = set()
 _held: frozenset[str] | None = None
+_recorded: frozenset[str] | None = None
 _settled = False
 
 
-def hold(names: Iterable[str]) -> None:
+def hold(names: Iterable[str], recorded: frozenset[str] | None) -> None:
     """Write down the boot's snapshot. Only the first call of a process counts."""
-    global _held
+    global _held, _recorded
     snapshot = frozenset(names)  # outside the mutex: asking the gate takes it
     with _mutex:
         if _held is None:
-            _held = snapshot
+            _held, _recorded = snapshot, recorded
 
 
 def held() -> frozenset[str] | None:
     """The boot's snapshot, or None before it is taken."""
     with _mutex:
         return _held
+
+
+def left_running(name: str) -> str:
+    """Why a backend of an earlier gateway may still run *name*, else ""."""
+    with _mutex:
+        if _recorded is None:
+            return "the app backend pidfile could not be read"
+        return "an earlier backend of it is on record" if name in _recorded else ""
 
 
 def settled() -> None:
@@ -80,8 +91,8 @@ def claim(name: str) -> Iterator[bool]:
 
 def reset() -> None:
     """Forget the boot (tests)."""
-    global _held, _settled
+    global _held, _recorded, _settled
     with _mutex:
-        _held, _settled = None, False
+        _held, _recorded, _settled = None, None, False
         _ran.clear()
         _claimed.clear()

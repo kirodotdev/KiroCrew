@@ -7,6 +7,8 @@ import errno
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ from builtin_adoption_helpers import (
 from trusted_apps_api_helpers import _client as trusted_apps_client
 
 from kiro_crew.apps import (
+    backend,
     boot_latch,
     bridges,
     bridges_mcp,
@@ -35,6 +38,7 @@ from kiro_crew.apps import (
     builtin_adoption_heal,
     builtin_host_grants,
     execution,
+    hooks_integration,
     manager,
     manager_adopt,
     manager_install,
@@ -536,19 +540,53 @@ async def test_an_app_that_was_allowed_once_this_boot_is_not_healed(world, asked
     assert _untouched(world)
 
 
-async def test_a_backend_left_on_record_waits_for_a_restart(world, monkeypatch, caplog):
-    await _lost(world)
-    monkeypatch.setattr(pidfile, "_read_pidfile_for_update", lambda: {NAME: {}})
+@pytest.mark.parametrize("unreadable", [False, True])
+async def test_a_backend_on_record_before_the_boot_waits_for_a_restart(world, caplog, unreadable):
+    """The row is read before anything can reap it, so the reap's outcome is not trusted."""
+    await _adopt()
+    (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+    path = pidfile._pidfile_path()
+    path.write_text("{" if unreadable else json.dumps({NAME: {"pid": 0}}), encoding="utf-8")
+    await _boot()
+    path.write_text("{}", encoding="utf-8")  # the reap drops the row
 
     with caplog.at_level("WARNING", logger=builtin_adoption_heal.__name__):
         assert await _stage() == {NAME: "skipped"}
-    assert _untouched(world)
+
+    reason = (
+        "the app backend pidfile could not be read"
+        if unreadable
+        else "an earlier backend of it is on record"
+    )
     assert [r.getMessage() for r in caplog.records if "waits for a restart" in r.getMessage()] == [
-        f"The adoption of {NAME} waits for a restart: a backend of it is still on record"
+        f"The adoption of {NAME} waits for a restart: {reason}"
     ]
-    monkeypatch.setattr(pidfile, "_read_pidfile_for_update", lambda: None)
-    assert await _stage() == {NAME: "skipped"}
     assert _untouched(world)
+    await _boot()
+    assert await _stage() == {NAME: "healed"}
+
+
+async def test_a_clean_gateway_stop_leaves_no_row(world):
+    """So the heal runs on the very next start after one."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    try:
+        started = pidfile._record_app_pid(NAME, child.pid, 1)
+        backend._processes[NAME] = backend.AppProcess(
+            app_name=NAME, port=1, pid=child.pid, proc=child, pid_start_time=started
+        )
+        assert NAME in pidfile._read_pidfile()
+
+        await hooks_integration._stop_spawned_backends()
+
+        assert pidfile._read_pidfile() == {} and child.poll() is not None
+    finally:
+        backend._processes.pop(NAME, None)
+        child.kill()
+        child.wait(timeout=30)
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -587,7 +625,7 @@ def test_the_latch_mutex_is_not_held_while_the_gate_is_asked(world):
     done = threading.Event()
 
     def _hold() -> None:
-        boot_latch.hold(n for n in [NAME] if boot_latch.admit(n))
+        boot_latch.hold((n for n in [NAME] if boot_latch.admit(n)), frozenset())
         done.set()
 
     threading.Thread(target=_hold, daemon=True).start()

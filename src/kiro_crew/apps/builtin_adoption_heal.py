@@ -94,16 +94,6 @@ def _recorded_elsewhere(pin: AdoptionPin) -> bool:
     return bool(current) and not _same_git_target(str(current), pin.repository)
 
 
-def _left_running(name: str) -> str:
-    """Why a backend of an earlier gateway may still run *name*, else "". Blocking."""
-    from kiro_crew.apps.backend_runtime.pidfile import _read_pidfile_for_update
-
-    rows = _read_pidfile_for_update()
-    if rows is None:
-        return "the app backend pidfile cannot be read"
-    return "a backend of it is still on record" if name in rows else ""
-
-
 def _backup_path(name: str) -> Path:
     """Where the swap moves *name*'s old app files. ``data/`` and ``.app_secret`` stay."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -151,6 +141,10 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         return "skipped"  # it could run at boot, or this process took no snapshot
     if not await asyncio.to_thread(heal_candidate, pin):
         return "skipped"
+    left = boot_latch.left_running(name)
+    if left:
+        logger.warning("The adoption of %s waits for a restart: %s", name, left)
+        return "skipped"
 
     def _failed(code: str) -> str:
         audit(name, pin.commit, "heal_failed", code=code)
@@ -174,10 +168,6 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         try:
             with boot_latch.claim(name) as mine:
                 if not mine:  # something of it may have run since the boot
-                    return "skipped"
-                left = await asyncio.to_thread(_left_running, name)
-                if left:
-                    logger.warning("The adoption of %s waits for a restart: %s", name, left)
                     return "skipped"
                 # Policy, permissions, a conflicting grant: every refusal APPLY has.
                 refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
