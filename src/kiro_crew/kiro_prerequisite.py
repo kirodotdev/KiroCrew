@@ -151,6 +151,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AUTH_STATE_TABLE,
         _AUTH_STORE_READ_ERROR,
         _MAX_AUTH_STORE_FILE_BYTES,
+        _PROBE_WAIT_SECS,
+        RelocatedStoreProbe,
         _atomic_write_secret_bytes,
         _auth_store_mappings,
         _AuthStoreMapping,
@@ -311,6 +313,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         Mapping,
         MutableMapping,
     )
+    from concurrent.futures import Future  # noqa: F401
+    from concurrent.futures import TimeoutError as FutureTimeoutError  # noqa: F401
     from dataclasses import (  # noqa: F401
         asdict,
         dataclass,

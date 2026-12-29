@@ -1889,11 +1889,14 @@ component is withheld and the fingerprint is exactly what it was before the key
 was counted, because a child can authenticate from the store rather than the
 key, and a key-only baseline would let a store account switch compare equal. A relocated host
 where no kiro-cli store file exists at all (`relocated_store_is_absent`: every
-configured data folder is there, and neither they nor the fixed anchors hold the
+moved data folder is there, and neither they nor the fixed anchors hold the
 file) has no such store, so its key counts too: a profile with a redirected Roaming
 folder and only an API key otherwise lost its chats' background work on every turn.
 The relocated file is looked for and never read, and such a host still proves no
-sign-out.
+sign-out. A file that appears there later withholds the key again. The look runs only
+when there is a key, on its own thread (`RelocatedStoreProbe`): a turn waits one second
+for it at most, and while a look at a share that does not answer is stuck, no other one
+starts and the key stays withheld.
 With each value the service also records whether that read proved nobody is
 signed in (`identity_absence_is_definitive`): the value is empty, the store's
 answer definitive and from the only store the host can have (every anchor the

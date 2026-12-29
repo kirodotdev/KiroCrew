@@ -2,7 +2,7 @@
 
 Bound into :class:`KiroPrerequisiteService`. Reads ``self._assume_ready``,
 ``self._has_probed``, ``self._platform``, ``self._home``, ``self._environ``,
-``self._data_home`` and ``self._probe_identity``; reads and writes
+``self._data_home``, ``self._relocated_store_probe`` and ``self._probe_identity``; reads and writes
 ``self._identity_cache``, ``self._identity_cache_at``, ``self._identity_shared_read``,
 ``self._identity_cache_absence_definitive``, ``self._identity_absence_run``,
 ``self._identity_absence_run_swept``, ``self._relocation_logged``,
@@ -31,7 +31,6 @@ from kiro_crew.kiro_prerequisite_identity import (
 from kiro_crew.kiro_prerequisite_identity_store import (
     identity_store_is_relocated,
     kiro_identity_store_path,
-    relocated_store_is_absent,
 )
 
 if TYPE_CHECKING:
@@ -127,18 +126,12 @@ async def _read_identity_fingerprint(
                 # probe's failures undiagnosable without reading source.
                 self._relocation_logged = True
                 logger.info(
-                    "Kiro identity store is env-relocated on %s; reporting the "
-                    "identity as absent instead of reading the fixed anchor",
+                    "Kiro identity store is env-relocated on %s; no kiro-cli login is read, "
+                    "neither there nor at the fixed anchor",
                     self._platform,
                 )
             store = _AUTH_FINGERPRINT_ABSENT
         store_definitive: list[bool] = []
-        # No store anywhere is an answer about a relocated host too, and it lets the
-        # API key below count: without it a key-only host with a redirected profile
-        # folder read as signed out, and lost its background work, on every turn.
-        no_store_anywhere = relocated and relocated_store_is_absent(
-            self._platform, self._home, self._environ
-        )
         if not relocated:
             store = store_identity_fingerprint(
                 kiro_identity_store_path(self._platform, self._home, self._environ),
@@ -159,10 +152,19 @@ async def _read_identity_fingerprint(
         api_key = _AUTH_FINGERPRINT_ABSENT
         store_is_definitive = bool(store_definitive) and store_definitive[-1]
         key_definitive: list[bool] = []
-        if store_is_definitive or no_store_anywhere:
+        if store_is_definitive or relocated:
             api_key = _api_key_identity_claim(
                 self._environ, self._data_home / ".env", definitive=key_definitive
             )
+        # No store anywhere is an answer about a relocated host too: without it a
+        # key-only host with a redirected profile folder read as signed out, and lost
+        # its background work, on every turn. Asked only when there is a key to count.
+        if (
+            relocated
+            and api_key
+            and not self._relocated_store_probe.absent(self._platform, self._home, self._environ)
+        ):
+            api_key = _AUTH_FINGERPRINT_ABSENT
         # The latch judges every component from the combined string (see
         # _identity_components), so only the combined value is returned.
         fingerprint = _combine_identity_fingerprints(store, _crew_vault_fingerprint(), api_key)

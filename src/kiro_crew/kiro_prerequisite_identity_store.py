@@ -12,8 +12,12 @@ import os
 import shutil
 import stat
 import tempfile
+import threading
+import time
 import urllib.request
 from collections.abc import MutableMapping
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -61,6 +65,10 @@ _AUTH_SQLITE_FILES = (_AUTH_SQLITE_DB,)
 # Short: the projection is a handful of small reads against a local file, and a
 # stuck open must not hold up sign-in.
 _AUTH_SQLITE_TIMEOUT_SECS = 5.0
+
+#: Longest a turn waits for :class:`RelocatedStoreProbe`: a healthy share answers in
+#: milliseconds, and no answer in this time only withholds the API key.
+_PROBE_WAIT_SECS = 1.0
 
 
 @dataclass(frozen=True)
@@ -361,21 +369,21 @@ def relocated_store_is_absent(
     be proved: a file that appears later, from a login or from an agent, only ends this
     answer, and the identity is "cannot tell" again.
 
-    Every place the CLI may use must report its file missing: the configured folders and
-    the fixed anchors. A configured data folder that is not there, such as a redirected
+    Every place the CLI may use must report its file missing: the fixed anchors and the
+    folders the environment moved them to. A moved data folder that is not there, such as
     one on a share that is offline, proves nothing.
     """
-    configured = [
-        row.source
+    anchors = identity_stores.kiro_cli_store_candidates(platform_name, home)
+    moved = [
+        row.source / _AUTH_SQLITE_DB
         for row in identity_stores.store_mappings(platform_name, home, environ)
         if row.product is identity_stores.Product.KIRO_CLI
+        and row.source / _AUTH_SQLITE_DB not in anchors
     ]
-    stores = [folder / _AUTH_SQLITE_DB for folder in configured]
-    stores.extend(identity_stores.kiro_cli_store_candidates(platform_name, home))
     try:
-        if not all(stat.S_ISDIR(os.stat(folder.parent).st_mode) for folder in configured):
+        if not all(stat.S_ISDIR(os.stat(store.parent.parent).st_mode) for store in moved):
             return False
-        for store in stores:
+        for store in (*moved, *anchors):
             try:
                 os.lstat(store)
             except FileNotFoundError:
@@ -384,6 +392,47 @@ def relocated_store_is_absent(
     except (OSError, ValueError):
         return False
     return True
+
+
+class RelocatedStoreProbe:
+    """:func:`relocated_store_is_absent` for a turn that waits for the answer.
+
+    A moved folder can be on a share that does not answer, and a turn asks before it
+    starts. So a look runs on its own thread, a caller waits :data:`_PROBE_WAIT_SECS` for
+    it at most, and one that is stuck stands for every later question: nothing is proved.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._look: Future[bool] | None = None
+        self._wait_until = 0.0
+
+    def absent(self, platform_name: str, home: Path, environ: MutableMapping[str, str]) -> bool:
+        with self._lock:
+            look = self._look
+            if look is None or look.done():
+                look = self._look = Future()
+                self._wait_until = time.monotonic() + _PROBE_WAIT_SECS
+                threading.Thread(
+                    target=self._run,
+                    args=(look, platform_name, home, environ),
+                    name="kiro-store-probe",
+                    daemon=True,
+                ).start()
+            left = self._wait_until - time.monotonic()
+        try:
+            return look.result(timeout=max(0.0, left))
+        except FutureTimeoutError:
+            return False
+
+    @staticmethod
+    def _run(
+        look: Future[bool], platform_name: str, home: Path, environ: MutableMapping[str, str]
+    ) -> None:
+        try:
+            look.set_result(relocated_store_is_absent(platform_name, home, environ))
+        except Exception as exc:  # handed to the caller, which reads it as no answer
+            look.set_exception(exc)
 
 
 def _auth_store_mappings(

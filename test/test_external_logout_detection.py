@@ -15,6 +15,7 @@ import errno
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -798,7 +799,6 @@ class TestApiKeyIdentity:
         on every turn, and each message ended the chat's background work."""
 
         (tmp_path / "Roaming").mkdir()
-        (tmp_path / "AppData" / "Local").mkdir(parents=True)
         env = {"APPDATA": str(tmp_path / "Roaming")}
         keyed = kp.KiroPrerequisiteService(
             environ={**env, "KIRO_API_KEY": self._KEY_1}, platform_name="win32", home=tmp_path
@@ -810,6 +810,37 @@ class TestApiKeyIdentity:
         keyless = kp.KiroPrerequisiteService(environ=env, platform_name="win32", home=tmp_path)
         assert await keyless.current_identity_fingerprint(allow_cached=False) == ""
         assert keyless.identity_absence_is_definitive is False
+
+    @pytest.mark.asyncio
+    async def test_a_share_that_does_not_answer_holds_no_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One stuck look withholds the key and stands for every later turn; with no key
+        the share is not asked at all."""
+
+        looks: list[int] = []
+        asked, answered = threading.Event(), threading.Event()
+
+        def stuck(*_args: object) -> bool:
+            looks.append(1)
+            asked.set()
+            answered.wait()  # set in the finally below
+            return True
+
+        monkeypatch.setattr(kp, "relocated_store_is_absent", stuck)
+        monkeypatch.setattr(kp, "_PROBE_WAIT_SECS", 0.0)
+        env = {"XDG_DATA_HOME": str(tmp_path)}
+        try:
+            keyless = self._service(tmp_path, env)
+            assert await keyless.current_identity_fingerprint(allow_cached=False) == ""
+            assert looks == []
+            keyed = self._service(tmp_path, {**env, "KIRO_API_KEY": self._KEY_1})
+            assert await keyed.current_identity_fingerprint(allow_cached=False) == ""
+            assert asked.wait(30)
+            assert await keyed.current_identity_fingerprint(allow_cached=False) == ""
+            assert looks == [1]
+        finally:
+            answered.set()
 
     @pytest.mark.asyncio
     async def test_an_empty_store_proves_nobody_is_signed_in(self, tmp_path: Path) -> None:
