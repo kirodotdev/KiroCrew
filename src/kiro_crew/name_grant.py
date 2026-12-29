@@ -560,7 +560,10 @@ def _home_expansion(name: str, shell_home: str | None) -> str | None:
 
     if not shell_home or not os.path.isabs(shell_home):
         return None
-    expanded = os.path.join(shell_home, name[2:])
+    # `~` is replaced by HOME as text: `~//x` is `$HOME//x`, never the root `/x`
+    # that `os.path.join` would make of it. Repeated slashes name one path, so
+    # they are folded to keep one pin for both spellings.
+    expanded = shell_home.rstrip("/") + re.sub(r"/+", "/", name[1:])
     real_home = os.path.realpath(shell_home)
     if not sandbox_plan.path_within(os.path.realpath(expanded), real_home):
         return None

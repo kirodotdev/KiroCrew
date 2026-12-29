@@ -90,6 +90,14 @@ class TestHomeRelativePrograms:
         assert refusal is not None
         assert refusal.code == name_grant.EXPANDED
 
+    def test_a_doubled_slash_stays_under_the_home(self, home):
+        # Bash makes `~//bin/tool` into `$HOME//bin/tool`, never `/bin/tool`, so
+        # the pin for the home file holds and a system file is never consulted.
+        _program(home / "bin", "tool")
+        self.pin("~/bin/tool", home)
+        assert self.refusal("~//bin/tool --help", home) is None
+        assert name_grant._home_expansion("~//bin/tool", str(home)) == f"{home}/bin/tool"
+
     def test_a_dotdot_out_of_the_home_is_refused(self, home, tmp_path):
         _program(tmp_path / "bin", "tool")
         refusal = self.refusal("~/../bin/tool", home)
@@ -240,6 +248,18 @@ class TestSessionShellHome:
         monkeypatch.setenv("HOME", str(tmp_path / "gateway"))
         assert session_shell_home(None) == str(tmp_path / "gateway")
         assert session_shell_home({"HOME": str(tmp_path / "job")}) == str(tmp_path / "job")
+
+    def test_an_empty_overlay_home_is_unknown(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "gateway"))
+        assert session_shell_home({"HOME": ""}) is None
+
+    def test_the_provider_event_keeps_the_shell_home(self):
+        from kiro_crew.acp.types import AcpEvent
+        from kiro_crew.providers.acp_turns import _to_llm_event
+
+        event = _to_llm_event(AcpEvent(kind="permission_request", shell_home="/home/u"))
+        assert event.shell_home == "/home/u"
 
     def test_a_pod_or_a_relative_home_is_unknown(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HOME", str(tmp_path))

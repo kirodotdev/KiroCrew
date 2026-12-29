@@ -127,7 +127,9 @@ def session_shell_home(extra_env: Mapping[str, str] | None) -> str | None:
     """
     if os.environ.get("KIROCREW_POD") == "1":
         return None
-    home = (extra_env or {}).get("HOME") or os.environ.get("HOME") or ""
+    overlay = extra_env or {}
+    # An overlay HOME wins even when empty: the shell then has no usable HOME.
+    home = overlay["HOME"] if "HOME" in overlay else os.environ.get("HOME", "")
     return home if os.path.isabs(home) else None
 
 
