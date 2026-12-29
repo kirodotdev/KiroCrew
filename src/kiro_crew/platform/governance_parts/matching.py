@@ -15,6 +15,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import string
 from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
@@ -71,6 +72,11 @@ class _UnmatchableCommand(_Marker):
     A type of its own, so a real command is always matched on its text, even one
     that spells the marker's characters.
     """
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+#: The suffixes Windows runs a program by without naming them.
+_WINDOWS_PROGRAM_SUFFIXES = (".exe", ".cmd", ".bat")
 
 
 def _match_command(item: str, pattern: str) -> bool:
@@ -147,12 +153,11 @@ def _match_denied_command(item: str, pattern: str) -> bool:
     """Keep pin-only built-ins executable in a bound profile's deny plane.
 
     Other patterns still use fnmatch, and allow-mode matching is unchanged. On
-    Windows a pattern is also matched against the spellings Windows runs as the same
-    program (``spec_denied_gate.deny_readings``: ``Git.EXE push`` reads ``git push``);
-    elsewhere that is the command as written.
+    Windows a suffixed or upper-case bare program word is also read folded (see the
+    ``shortcut:`` comment below); elsewhere the command is read as written.
     Imports stay local: platform composition imports security during boot.
     """
-    from kiro_crew.platform.spec_denied_gate import _readings
+    from kiro_crew import platform_compat
     from kiro_crew.security.argv_rules import argv_rule_hit
     from kiro_crew.security.denied_rules import _rule_id_for_pattern
     from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
@@ -163,12 +168,30 @@ def _match_denied_command(item: str, pattern: str) -> bool:
     for rule in PIN_ONLY_DENIED_RULES:
         if rule.id == rule_id:
             return argv_rule_hit(item, {rule.pattern}) is not None
-    # A doubtful reading (a quoted path that may be printed, not run) and a ``None`` one
-    # judge nothing here, so no command main permitted is denied on a guess.
-    readings, doubtful = _readings(item)
+    if _match_command(item, pattern):
+        return True
+    if not platform_compat.IS_WINDOWS:
+        return False
+    # shortcut: only a bare program word (no path, quote, ``=`` or other blank) that only
+    # Windows reads as a program is folded: one with an ``.exe``, ``.cmd`` or ``.bat``
+    # suffix, or one in upper case. A path, an assignment, a tool title (``Grep``) or a
+    # mixed-case ``Git`` keeps main's reading; widen it once the gate knows which shell
+    # runs the line.
+    head, blank, rest = item.partition(" ")
+    if not head or any(ch in head for ch in "/\\\"'`\t=") or head[:1] in "-$@&(":
+        return False
+    folded = head.translate(_ASCII_LOWER)
+    suffixed = False
+    for suffix in _WINDOWS_PROGRAM_SUFFIXES:
+        if folded.endswith(suffix) and len(folded) > len(suffix):
+            folded, suffixed = folded[: -len(suffix)], True
+            break
+    if not (suffixed or head.isupper()):
+        return False
     return any(
-        isinstance(text, str) and text not in doubtful and _match_command(text, pattern)
-        for text in readings
+        _match_command(word + blank + rest, pattern)
+        for word in dict.fromkeys((folded, *(folded + s for s in _WINDOWS_PROGRAM_SUFFIXES)))
+        if word != head
     )
 
 

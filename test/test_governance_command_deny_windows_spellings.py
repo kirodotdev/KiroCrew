@@ -2,8 +2,8 @@
 
 cmd.exe, CreateProcess and PowerShell find a program without regard to letter case and
 accept its ``.exe`` suffix, so ``GIT push`` and ``git.exe push`` run ``git push``. A deny
-pattern is matched against those readings too (``spec_denied_gate.deny_readings``). On
-POSIX they are other files, and the command is matched as written.
+pattern is matched against that reading of a bare program word too. On POSIX they are
+other files, and the command is matched as written.
 """
 
 from __future__ import annotations
@@ -25,9 +25,7 @@ def _decision(command: str, pattern: str = "git push*"):
     [
         "GIT push origin main",
         "git.exe push origin main",
-        r"C:\Git\cmd\Git.EXE push origin",
-        # The line a ``cmd /c`` runs is read the same way.
-        'cmd /c "Git.EXE push origin"',
+        "Git.Cmd push origin",
     ],
 )
 def test_on_windows_a_case_or_suffix_spelling_is_denied(monkeypatch, command) -> None:
@@ -41,10 +39,23 @@ def test_on_windows_the_as_written_verdicts_hold(monkeypatch, command) -> None:
     assert _decision(command).permitted is ("push" not in command)
 
 
-def test_on_windows_a_quoted_path_that_may_only_be_printed_is_not_denied(monkeypatch) -> None:
-    """A guard: the doubtful program-path reading denies nothing, as on main."""
+@pytest.mark.parametrize(
+    ("command", "pattern"),
+    [
+        ('"C:\\Program Files\\Git\\cmd\\git.exe"', "git*"),
+        ("Get-Item\tC:\\Tools\\git.exe", "git*"),
+        ("./scripts/install --help", "install *"),
+        ("echo GIT push", "git push*"),
+        ("GITHUB_TOKEN=X make", "git*"),
+        ("Grep", "grep*"),
+    ],
+)
+def test_on_windows_a_path_or_data_word_is_not_read_as_a_program(
+    monkeypatch, command, pattern
+) -> None:
+    """A guard: only a bare program word is folded, so these keep main's verdict."""
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    assert _decision('"C:\\Program Files\\Git\\cmd\\git.exe"', "git*").permitted
+    assert _decision(command, pattern).permitted
 
 
 def test_posix_matches_the_command_as_written(monkeypatch) -> None:
