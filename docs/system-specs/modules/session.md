@@ -5886,7 +5886,8 @@ flush wait for it in a worker. Once the loop acquires the lock without blocking,
 checks session ownership and clears the matching binding in one critical section. The
 link is kept when the entry holds another binding than the claim read, the generation
 moved, a turn is running or starting on the key, a live slot owns it, or the entry's
-session still has a transcript (a Slack thread can have a canonical and a bare file). A
+session still has a transcript (a Slack thread can have a canonical and a bare file) or
+that cannot be checked. A
 session that merely exists is no proof of a successor: a channel chat's session outlives
 its tab. Closing a chat never releases its link.
 

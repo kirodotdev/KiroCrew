@@ -9,7 +9,9 @@ Real ``SessionManager`` and session map; only the transport and the provider are
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import shutil
 import threading
 from types import SimpleNamespace
@@ -257,6 +259,39 @@ async def test_a_slack_chat_with_two_files_keeps_its_link_until_both_are_gone(en
 
         await _ok(await client.delete(f"/api/sessions/{order[1]}"))
         assert await _connect_new_bot(client) == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["bare", "canonical"])
+async def test_a_slack_chat_whose_other_file_cannot_be_checked_keeps_its_link(
+    env, monkeypatch, first
+) -> None:
+    """``Path.exists`` answers ``False`` for an I/O error on newer Pythons."""
+    ts, log = "1700000000.123456", env.state.conversation_log
+    await asyncio.to_thread(log.append, ts, "user", "hello")
+    bare = await asyncio.to_thread(log._path, ts)
+    canonical = bare.with_name(f"slack_{ts}.jsonl")
+    await asyncio.to_thread(shutil.copy, bare, canonical)
+    env.sessions.set_mirror_link(f"slack:{ts}", LINK, accepts_inbound=True)
+    deleted, kept = (bare, canonical) if first == "bare" else (canonical, bare)
+    release, stat, refused = slot_teardown._release_channel_links, os.stat, []
+
+    def refuse_the_other_file(path, *args, **kwargs):
+        if str(path) == str(kept):
+            refused.append(path)
+            raise OSError(errno.EIO, "injected")
+        return stat(path, *args, **kwargs)
+
+    async def release_on_a_bad_disk(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "stat", refuse_the_other_file)
+            await release(*args)
+
+    monkeypatch.setattr(slot_teardown, "_release_channel_links", release_on_a_bad_disk)
+    async with TestClient(TestServer(env.app)) as client:
+        await _ok(await client.delete(f"/api/sessions/{deleted.stem}"))
+    assert refused
+    assert env.sessions.get_mirror_link(f"slack:{ts}") == LINK
 
 
 @pytest.mark.asyncio

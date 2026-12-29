@@ -26,6 +26,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import transcript_stem, transcript_stems
+from kiro_crew.history_files import transcript_present
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -343,9 +344,10 @@ async def _release_channel_links(
     starting on it, when its generation moved after the claim, or when the row holds another
     binding than the claim read: a successor holds it then. It is also kept while the row's
     session still has a transcript, as a Slack thread with both a canonical and a bare file
-    does after one of them went. A session this delete tore down took its row, link
-    included, along, so a link on that key is a successor's. The ownership checks and the
-    clear have no ``await`` between them. Only the link goes; the row's settings stay.
+    does after one of them went, or while that cannot be told. A session this delete tore
+    down took its row, link included, along, so a link on that key is a successor's. The
+    ownership checks and the clear have no ``await`` between them. Only the link goes; the
+    row's settings stay.
 
     The map waits for competing writers off-loop, then checks ownership on the loop
     under the same lock as the clear. The routes await the deferred save.
@@ -366,7 +368,9 @@ async def _release_channel_links(
 
         try:
             log = state.conversation_log
-            if log is not None and await asyncio.to_thread(log.has_log, link.row_key):
+            if log is not None and await asyncio.to_thread(
+                transcript_present, log._dir, link.row_key
+            ):
                 continue
             if await state.sessions.clear_mirror_row_if(
                 link.row_key,
