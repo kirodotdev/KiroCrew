@@ -487,19 +487,12 @@ async def test_workflows_turned_on_during_the_search_still_hold(crew: Crew) -> N
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("launch_grant", [False, True])
-async def test_a_listed_senders_wake_starts_a_turn_like_that_senders(
-    crew: Crew, launch_grant: bool
-) -> None:
+async def test_a_listed_senders_wake_starts_a_turn_like_that_senders(crew: Crew) -> None:
     """Under Trust it does not wait for the grant to end while Kiro Workflows can run, and its
-    turn carries the sender's marks. Under ``--approval yolo`` it is untrusted and waits, as
-    the sender's own message does."""
-    from kiro_crew.safety_override_grant import SafetyOverride
-
+    turn carries the sender's marks."""
     slot = crew.open()
     slot._trust = True
     crew.patch.setattr("kiro_crew.channel_host.boot.workflows_on", lambda orch: True)
-    crew.patch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: launch_grant))
     ran: list[dict[str, Any]] = []
 
     async def turn(_state: Any, _slot: Any, _prompt: str, **kwargs: Any) -> None:
@@ -510,10 +503,6 @@ async def test_a_listed_senders_wake_starts_a_turn_like_that_senders(
     left = await inbox_worker._receive(
         crew.orch, "wake", KEY, {}, message, own_text="check", signed=True, listed=True
     )
-    if launch_grant:
-        assert left is not None and "Trust or YOLO is on" in left.reason
-        assert ran == []
-        return
     assert left is None
     await slot.task
     assert (ran[0]["_outside_text"], ran[0]["_listed_sender"]) == (True, True)

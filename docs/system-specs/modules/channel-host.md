@@ -1756,7 +1756,9 @@ it keeps; the time lives in cron instead of the inbox store.
 that turn may pass on (`setter_follows`, and the running turn has the
 call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
 `LISTED` when it was a listed sender's own turn (Whose message, above;
-`deny_override.turn_is_listed_senders`), else nothing. At each fire `grant_follows` reads it
+`deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
+is signed, for a schedule and for a resource subscription: text of someone else that entered
+the turn meanwhile leaves the row with no right (`wake_rights.NO_GRANT`). At each fire `grant_follows` reads it
 back from the job, and the event is signed with no more than that (`signed_event`). An older
 build reads `LISTED` as a no, in the job and in the event.
 

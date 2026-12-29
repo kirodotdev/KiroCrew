@@ -129,10 +129,7 @@ async def _receive(
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
     from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-    from kiro_crew.safety_override import safety_override
 
-    # Under ``gateway --approval yolo`` a listed sender's own turn is untrusted as well.
-    listed = listed and safety_override().is_cli_launch is not True
     # Off the loop: an over-long event is redacted whole.
     text = (
         own_text if own_text is not None else await asyncio.to_thread(_message_text, name, message)

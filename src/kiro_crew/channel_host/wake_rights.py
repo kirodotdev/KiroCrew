@@ -40,6 +40,8 @@ _JOB_LABEL = b"kirocrew/schedule-wakes/job/v1"
 _SIGNED = {"text": str, "follows": bool, "own": bool}
 #: How a schedule's signature is kept in the job's ``header``: ``<version>:<follows>:<mac>``.
 _HEADER_VERSION = "w1"
+#: The grant that says no: with no key, and for a turn that lost its right before the row was made.
+NO_GRANT = f"{_HEADER_VERSION}:0:"
 
 #: The answer of a turn that a listed channel sender's proven live message started: ordinary
 #: tool calls take the chat's Trust, YOLO and saved patterns, and nothing else follows its mode.
@@ -110,7 +112,7 @@ def sign_grant(inbox: str, subject: str, said: list[Any], *, follows: Follows) -
     """
     key = _key(_JOB_LABEL)
     if key is None:
-        return f"{_HEADER_VERSION}:0:"
+        return NO_GRANT
     code = "1" if follows is True else "2" if follows == LISTED else "0"
     mac = _digest(key, _row_said(inbox, subject, said, _FOLLOWS_CODES[code]))
     return f"{_HEADER_VERSION}:{code}:{mac}"
@@ -203,7 +205,12 @@ def _listed_mac(mac: str) -> str:
 def runs_as_listed(inbox: str, event: dict[str, Any]) -> bool:
     """Whether *event* starts a turn like the listed sender's one that set it
     (:data:`LISTED`): signed here as such, and everything the turn reads from it is the
-    setter's own signed text, as :func:`runs_in_chat_mode` asks. Blocking."""
+    setter's own signed text, as :func:`runs_in_chat_mode` asks. Never under
+    ``gateway --approval yolo``, where a listed sender's own turn is untrusted too. Blocking."""
+    from kiro_crew.safety_override import safety_override
+
+    if safety_override().is_cli_launch is True:
+        return False
     data = event.get("data")
     if not isinstance(data, dict) or data.get("own") is not True or "payload" in data:
         return False

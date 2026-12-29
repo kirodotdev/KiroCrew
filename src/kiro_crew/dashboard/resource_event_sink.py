@@ -296,8 +296,12 @@ async def bind_for_call(
         follows = False
 
     async def bind(sub_id: str) -> tuple[str, str]:
-        # Under the holder's lock: a turn stopped before the commit lends no right.
-        if not follows or not running():
+        # Under the holder's lock: a turn stopped before the commit lends no right, and one
+        # that text of someone else entered meanwhile lends none either.
+        def lends() -> bool:
+            return bool(follows) and running() and wake_rights.setter_follows(slot) == follows
+
+        if not lends():
             return inbox, ""
         said = _said(server, sub_id, uri, instruction)
         try:
@@ -307,7 +311,7 @@ async def bind_for_call(
         except Exception:  # noqa: BLE001 - the subscribe stands, with no right
             logger.warning("events: could not sign the grant of %s", sub_id, exc_info=True)
             return inbox, ""
-        return inbox, grant if running() else ""
+        return inbox, grant if lends() else ""
 
     return bind, ""
 

@@ -217,6 +217,38 @@ async def test_a_listed_senders_schedule_reaches_the_chat_as_listed(
         await wakes.stop()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("follows", [True, wake_rights.LISTED])
+@pytest.mark.parametrize("still", [True, False])
+async def test_a_turn_that_loses_its_right_while_the_schedule_is_made_passes_on_none(
+    key: None, home: Path, chat: Chat, follows: wake_rights.Follows, still: bool
+) -> None:
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(
+            CHAT, "check", {"at_ts": 4e9}, follows=follows, lends=lambda: still
+        )
+        assert wakes.cron is not None
+        (job,) = [job for job in wakes.cron.list_jobs() if job.id == made["id"]]
+        said = [job.message, chat_wakes.time_rule(job)]
+        kept = wake_rights.grant_follows(job.header, CHAT.inbox, job.name, said)
+        assert kept == (follows if still else False)
+    finally:
+        await wakes.stop()
+
+
+def test_under_the_launch_grant_no_wake_is_a_listed_one(
+    key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one answer both the line the model reads and the turn's rights come from."""
+    from kiro_crew.safety_override_grant import SafetyOverride
+
+    event = wake_rights.wake_event(CHAT.inbox, "s", 60.0, "check", follows=wake_rights.LISTED)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is True
+    monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
 def test_a_match_event_is_signed_and_its_type_is_covered(key: None) -> None:
     event = wake_rights.signed_event(
         CHAT.inbox, "evt_s_1", 60.0, "pr changed", follows=True, kind=MATCH
@@ -273,7 +305,7 @@ def test_the_time_rule_is_read_or_refused(body: dict[str, Any], want: str) -> No
 
 @pytest.mark.asyncio
 async def test_to_names_only_this_chat() -> None:
-    said = await handler._answer(None, CHAT, True, "schedule", {"to": "tab-2", "text": "x"})  # type: ignore[arg-type]
+    said = await handler._answer(None, CHAT, True, "schedule", {"to": "tab-2", "text": "x"}, lends=lambda: True)  # type: ignore[arg-type]
     assert "only be self" in said
 
 
@@ -832,12 +864,14 @@ async def test_the_route_acts_on_the_copy_it_checked(key: None) -> None:
         def __init__(self) -> None:
             self.made: list[str] = []
 
-        async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool) -> dict:
+        async def schedule(
+            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any
+        ) -> dict:
             self.made.append(text)
             return {"id": "j", "next": time.time() + 60}
 
     wakes = Wakes()
-    said = await handler._answer(wakes, CHAT, True, "schedule", {"text": "checked", "in_seconds": 60})  # type: ignore[arg-type]
+    said = await handler._answer(wakes, CHAT, True, "schedule", {"text": "checked", "in_seconds": 60}, lends=lambda: True)  # type: ignore[arg-type]
     assert said.startswith("Set.") and wakes.made == ["checked"]
 
 

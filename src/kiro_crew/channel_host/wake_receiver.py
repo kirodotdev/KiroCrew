@@ -268,9 +268,7 @@ class WakeReceiver:
             message = replace(message, delivery_id=str(message.event["id"]))
         # An outside sender's event is shown by the inbox's own formatter, whole.
         line = (
-            wake_line(message, crew=crew or listed, now=time.time())
-            if signed is not None
-            else None
+            wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
         )
         left = await inbox_worker._receive(
             self._wakes._orch,

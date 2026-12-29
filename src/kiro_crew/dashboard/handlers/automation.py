@@ -115,9 +115,11 @@ async def _answer(
     follows: Follows,
     op: object,
     args: dict[str, Any],
+    *,
+    lends: Callable[[], bool],
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
-    call was checked."""
+    call was checked. *lends* says whether the turn that calls still has the right *follows*."""
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX, utc
 
     body = args
@@ -135,7 +137,7 @@ async def _answer(
         if chat is None:
             return _NOT_SAVED
         try:
-            made = await wakes.schedule(chat, text, when, follows=follows)
+            made = await wakes.schedule(chat, text, when, follows=follows, lends=lends)
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
@@ -290,10 +292,13 @@ async def api_automation(request: web.Request) -> web.Response:
 
                 text = await answer(state, session_key, chat, call, binding=binding_of(slot))
             else:
-                # Text of someone else may have entered the turn meanwhile: no more than both.
-                if wake_rights.setter_follows(slot) != follows:
-                    follows = False
-                text = await _answer(wakes, chat, follows, op, args)
+                caller = slot
+
+                def lends() -> bool:
+                    # Text of someone else may enter the turn while the schedule is made.
+                    return caller.task is turn and wake_rights.setter_follows(caller) == follows
+
+                text = await _answer(wakes, chat, follows, op, args, lends=lends)
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)
