@@ -55,8 +55,8 @@ export type KasLoginFellBack =
   | 'loopback_failed'
 
 /** Poll codes a device code cannot help with: the gateway cannot save any sign-in,
- *  or Kiro blocked the account itself. They end on the problem screen. */
-export const NO_CODE_FALLBACK: ReadonlySet<string | undefined> = new Set(['token_store_failed', 'account_blocked'])
+ *  or Kiro refused the account itself. They end on the problem screen. */
+export const NO_CODE_FALLBACK: ReadonlySet<string | undefined> = new Set(['token_store_failed', 'account_refused'])
 
 // `extra` keeps Company SSO's start URL and region, so Start over can begin the
 // same sign-in again without the form.

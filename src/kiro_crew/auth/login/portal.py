@@ -69,9 +69,9 @@ _EXCHANGE_FAILED_PAGE = (
     "Sign-in could not finish: the sign-in service did not complete it. Go back to "
     "the Kiro Crew dashboard and finish signing in with the code shown there."
 )
-#: Where Kiro sends a person whose account it blocked.
+#: Where Kiro sends a person whose account it refused.
 SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
-_BLOCKED_PAGE = f"Kiro blocked this account. Contact Support: {SUPPORT_URL}"
+_REFUSED_PAGE = f"Kiro couldn't sign in with this account. Contact Support for help: {SUPPORT_URL}"
 # A hit after the first outcome, and a tab of a sign-in a newer one replaced.
 _FINISHED_PAGE = (
     "This sign-in has already finished. Go back to the Kiro Crew dashboard to see the result."
@@ -109,7 +109,7 @@ class PortalAuthError(Exception):
     """Loopback portal login failed."""
 
 
-class AccountBlockedError(PortalAuthError):
+class AccountRefusedError(PortalAuthError):
     """The service refused the account itself and sent the person to Support.
 
     Distinct so the caller does not offer a device code, which this account fails too.
@@ -327,7 +327,7 @@ async def exchange_code(
         if resp.status != 200:
             body = await resp.text()
             if resp.status == 401 and _names_support(body):
-                raise AccountBlockedError(f"account blocked: HTTP {resp.status} {body}")
+                raise AccountRefusedError(f"account refused: HTTP {resp.status} {body}")
             raise PortalAuthError(f"token exchange failed: HTTP {resp.status} {body}")
         try:
             data = await resp.json(content_type=None)
@@ -418,8 +418,8 @@ async def wait_for_callback(
             if not exchange.cancelled():
                 raise
             text = _EXCHANGE_FAILED_PAGE
-        except AccountBlockedError:
-            text = _BLOCKED_PAGE
+        except AccountRefusedError:
+            text = _REFUSED_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = _EXCHANGE_FAILED_PAGE
         else:

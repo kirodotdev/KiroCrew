@@ -60,7 +60,7 @@ const FELL_BACK_LINE = {
   loopback_exchange_failed: 'components.kasLogin.loopback_fell_back_exchange_failed',
   loopback_failed: 'components.kasLogin.loopback_fell_back_failed',
 } as const
-// Where Kiro sends a person whose account it blocked.
+// Where Kiro sends a person whose account it refused.
 const KIRO_SUPPORT_URL = 'https://support.aws.amazon.com/#/contacts/kiro'
 // The begin error's DOM id, so the SSO field it names can point at it.
 const SSO_ERROR_ID = 'kas-sso-begin-error'
@@ -1103,7 +1103,7 @@ function SignInProblem({
   // Kiro answered "too many requests": the account is fine and a later try
   // works, so the body says that and the button is a plain retry.
   const throttled = answered && code === 'profile_lookup_throttled'
-  const blocked = answered && code === 'account_blocked'
+  const accountRefused = answered && code === 'account_refused'
   const lookupAnswer = answered && refusal && code?.startsWith('profile_lookup_') ? refusal : undefined
   const coded = expired
     ? ''
@@ -1117,8 +1117,8 @@ function SignInProblem({
             ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
             : code === 'profile_lookup_failed'
               ? i18nT('components.kasLogin.profile_lookup_failed_body')
-              : blocked
-                ? i18nT('components.kasLogin.account_blocked_body')
+              : accountRefused
+                ? i18nT('components.kasLogin.account_refused_body')
                 : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
@@ -1180,7 +1180,7 @@ function SignInProblem({
             <span className="font-mono text-[12px]" data-testid="kas-login-problem-refusal">
               {refusalLine(lookupAnswer)}
             </span>
-          ) : blocked ? (
+          ) : accountRefused ? (
             <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
           ) : undefined
         }

@@ -1,4 +1,4 @@
-"""Google and GitHub sign-ins: the real lifetime, a blocked account.
+"""Google and GitHub sign-ins: the real lifetime, a refused account.
 
 The sign-in service is a loopback server, so the wire calls, the status rules, the
 store and the refresh lock run as in production. No test reaches Kiro.
@@ -26,10 +26,7 @@ from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import resolve_signed_in
 
 _ARN = "arn:aws:codewhisperer:us-east-1:1:profile/x"
-_SUPPORT = (
-    "There was an error signing in. Please contact Support "
-    "(https://support.aws.amazon.com/#/contacts/kiro) for assistance. Reference: ref-1"
-)
+_SUPPORT = "Refused, see https://support.aws.amazon.com/#/contacts/kiro (ref-1)"
 
 
 class _Service:
@@ -180,7 +177,7 @@ async def test_a_sign_in_refused_at_its_usual_renewal_is_still_recorded(tmp_path
     assert resolve_signed_in(store) is None
 
 
-# ── a blocked account ──
+# ── a refused account ──
 
 
 async def _browser_sign_in(store: TokenStore) -> tuple[str, dict]:
@@ -197,15 +194,15 @@ async def _browser_sign_in(store: TokenStore) -> tuple[str, dict]:
 
 
 @pytest.mark.asyncio
-async def test_a_blocked_account_is_told_so_and_gets_no_code(
+async def test_a_refused_account_gets_a_support_link_and_no_code(
     tmp_path, social, loopback_shape  # noqa: F811
 ):
     social.exchange = (401, {"message": _SUPPORT})
     store = TokenStore(tmp_path)
     page, result = await _browser_sign_in(store)
-    assert result == {"status": "error", "code": "account_blocked"}
+    assert result == {"status": "error", "code": "account_refused"}
     # The tab says the same, and sends nobody to a code that would fail too.
-    assert "Kiro blocked this account" in page
+    assert "Kiro couldn&#x27;t sign in with this account" in page
     assert "https://support.aws.amazon.com/#/contacts/kiro" in page
     assert "code shown there" not in page
     assert "ref-1" not in page

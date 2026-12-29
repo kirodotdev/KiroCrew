@@ -1740,7 +1740,7 @@ class KasLoginService:
                 return await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
-            except portal.AccountBlockedError:
+            except portal.AccountRefusedError:
                 raise
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
@@ -1787,9 +1787,9 @@ class KasLoginService:
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
-        if isinstance(err, portal.AccountBlockedError):
+        if isinstance(err, portal.AccountRefusedError):
             # A code would fail for this account too, so the dashboard offers none.
-            return {"status": "error", "code": "account_blocked"}
+            return {"status": "error", "code": "account_refused"}
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"
         elif isinstance(err, _LoopbackExchangeError):
