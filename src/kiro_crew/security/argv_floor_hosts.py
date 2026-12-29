@@ -17,6 +17,7 @@ module imports no other part of the argv floor.
 
 from __future__ import annotations
 
+import contextvars
 import fnmatch
 import ipaddress
 import logging
@@ -868,6 +869,14 @@ _NETLINK_ADDRS_PUBLISHED: bool = not (
 _SKIP_MDNS_LOOKUPS = not sys.platform.startswith("linux")
 
 
+#: True while a carried command value gets its literal prefilter read: every word of
+#: it is read there, so none is pending-refused; the ssh destination it dials is, on
+#: re-entry (``_own_fqdn_window_open``).
+_FQDN_PENDING_OFF: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "own_fqdn_pending_off", default=False
+)
+
+
 def _own_fqdn_candidates() -> "frozenset[str]":
     """This machine's fully qualified name candidates, read with no lookup.
 
@@ -971,6 +980,11 @@ def _netlink_publish_waited() -> bool:
         return _NETLINK_ADDRS_PUBLISHED
 
 
+def _own_fqdn_window_open() -> bool:
+    """True off Linux until an own-name pass has published the canonical name."""
+    return _SKIP_MDNS_LOOKUPS and not (_OWN_FQDN_PASS_ENDED or _OWN_HOST_RESOLVE_DONE)
+
+
 def _own_fqdn_pending(host: str, done: bool) -> bool:
     """Off Linux, before the first own-name pass ends: whether dotted *host* may be self.
 
@@ -987,7 +1001,7 @@ def _own_fqdn_pending(host: str, done: bool) -> bool:
     ssh floor uses (``_resolved_host_verdict``): refused on the event loop, waited
     for off it, and judged by where it resolves.
     """
-    if not _SKIP_MDNS_LOOKUPS or done or "." not in host:
+    if not _SKIP_MDNS_LOOKUPS or done or "." not in host or _FQDN_PENDING_OFF.get():
         return False
     try:
         ipaddress.ip_address(host)

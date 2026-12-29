@@ -676,6 +676,21 @@ class TestSandboxEscapeSshSelfOwnHost:
             ("git clone 198.51.100.9:x", False, None, None),  # a literal keeps its answer
             ("git clone far.example.test:x", True, None, None),
             ("git clone git@github.com:org/repo", True, None, None),
+            # A carried ssh value's destination gets the same pending check...
+            (
+                "GIT_SSH_COMMAND='ssh far.example.test' git fetch origin",
+                False,
+                None,
+                "sandbox-escape-ssh-self",
+            ),
+            ("GIT_SSH_COMMAND='ssh far.example.test' git fetch origin", True, None, None),
+            # ...but a jump host it names is no destination, and stays allowed.
+            (
+                "GIT_SSH_COMMAND='ssh -J deploy@far.example.test:2222' git fetch origin",
+                False,
+                None,
+                None,
+            ),
         ],
     )
     def test_off_linux_dotted_remote_waits_for_the_first_own_name_pass(

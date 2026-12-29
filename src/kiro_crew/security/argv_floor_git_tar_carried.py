@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from .argv_floor_git_grammar import _config_entries, _git_remote_targets_self
 from .argv_floor_git_tar_parallel import _GIT_TAR_WORD_CAP
+from .argv_floor_hosts import _FQDN_PENDING_OFF
 from .argv_floor_ssh import (
     _FUNCTION_BIND_CAP,
     _LITERAL_HOSTS,
@@ -114,7 +115,12 @@ def _value_names_literal_self(value: str) -> "bool | None":
     words = text.split()
     verdict: "bool | None" = None
     if len(words) <= _GIT_TAR_WORD_CAP:
-        verdict = any(_value_word_names_literal_self(word) for word in words)
+        # Literal only: a jump host or forward spec is no pending-refused dial.
+        pending_off = _FQDN_PENDING_OFF.set(True)
+        try:
+            verdict = any(_value_word_names_literal_self(word) for word in words)
+        finally:
+            _FQDN_PENDING_OFF.reset(pending_off)
     if memo is not None:
         memo[key] = verdict
     return verdict
