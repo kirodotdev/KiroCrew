@@ -339,10 +339,12 @@ export const REASON_LABEL_KEY: Record<string, string> = {
 }
 
 /**
- * The row as the table draws it. A remote server the gateway shares as one session
- * has no stdio pipe to stub (`can_stub` is false), yet it has the same per-server
- * opt-out, written to the same setting; it is drawn as a row that can be switched off.
- * The bulk actions read the raw row, so none of them turns a remote server on.
+ * A server row as every view reads it. A remote server the gateway shares as one session
+ * has no stdio pipe to stub (`can_stub` is false), yet it has the same per-server switch,
+ * written to the same setting (an opt-out; switching on drops it, with no launch to
+ * approve). It is drawn as a switchable row, on while the gateway reports `remote_shared`.
+ * Applied once where the rows are read, so the Servers and Assessment views, the counts
+ * and the bulk actions all see the same state.
  */
 export function remoteShareView(s: McpManagedServer): McpManagedServer {
   if (s.remote_share !== true || s.can_stub) return s
@@ -464,6 +466,7 @@ export function autoShareCandidates(
   return servers.filter(
     s =>
       s.can_stub &&
+      s.remote_share !== true &&
       !s.denylisted &&
       !s.stub &&
       s.declined !== true &&
@@ -630,13 +633,19 @@ export type ShareManyOutcome = {
  * and open chats reset once for the whole gesture, not once per server. A failed
  * apply counts every server it would have applied as failed, as a failed write does.
  */
-export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string; remote?: boolean }>): Promise<ShareManyOutcome> {
   const written: string[] = []
   const skipped: string[] = []
   const failed: string[] = []
   let sharingOn: boolean | undefined
-  for (const { name, expected } of plan) {
+  for (const { name, expected, remote } of plan) {
     try {
+      if (remote) {
+        // No launch to approve: the write only drops the operator's opt-out.
+        await api.mcpGatewaySetStub(name, true)
+        written.push(name)
+        continue
+      }
       const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
       if (w.stubbed?.includes(name)) written.push(name)
       else skipped.push(name)

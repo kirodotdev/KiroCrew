@@ -674,6 +674,11 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
+    # The tier the running process was wrapped at, for a KAS session's share scope: only
+    # KAS takes it, so every other host's call is unchanged.
+    tier: dict[str, Any] = (
+        {"sandbox_tier": confinement_mode(self)} if self.acp_backend == ACP_BACKEND_KAS else {}
+    )
     extras = await self._harness.session_extras(
         agent,
         work_dir=getattr(self, "_work_dir", None),
@@ -689,6 +694,7 @@ async def _kas_custom_agents(
         governance_app=governance_app,
         **worker,
         **remote,
+        **tier,
     )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:

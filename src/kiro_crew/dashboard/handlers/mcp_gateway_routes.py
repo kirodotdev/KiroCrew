@@ -790,12 +790,7 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
         # A remote server the gateway shares as one upstream session is a different
         # thing from a stdio stub: ``can_stub`` stays false for it, and these two say
         # that it is shareable (the opt-out is offered) and whether it is shared now.
-        remote_eligible = (
-            not is_stdio
-            and not denylisted
-            and name not in edition_kept
-            and row.get("share_candidate") is True
-        )
+        remote_eligible = remote_share.row_shareable(name, row, edition_kept)
         result.append(
             {
                 "name": name,

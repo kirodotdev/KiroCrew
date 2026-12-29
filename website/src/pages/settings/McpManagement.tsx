@@ -186,7 +186,9 @@ export function McpManagement() {
   })
 
   const status = statusQ.data
-  const servers = useMemo(() => serversQ.data?.servers ?? [], [serversQ.data])
+  // One read of the rows for every view, count and bulk action below: a remote server
+  // the gateway shares is drawn as a switchable row once, here.
+  const servers = useMemo(() => (serversQ.data?.servers ?? []).map(remoteShareView), [serversQ.data])
   const stubCount = useMemo(() => servers.filter(s => s.stub).length, [servers])
   // Marked servers the assessment argues against: they start the moment
   // page-wide sharing turns on, so the page names them before that press.
@@ -214,7 +216,7 @@ export function McpManagement() {
   // new command, or one paused because sharing is off, is not counted.
   const switchedOnCount = useMemo(
     () =>
-      servers.filter(s => rowState(remoteShareView(s), !!status?.enabled, status?.launch_refused) === 'shared').length,
+      servers.filter(s => rowState(s, !!status?.enabled, status?.launch_refused) === 'shared').length,
     [servers, status],
   )
   const supported = status?.supported ?? true
@@ -549,7 +551,7 @@ export function McpManagement() {
   // and list the candidates by name. Nothing is shared until the person presses
   // the button under the list, and each share is pinned to the launch read for
   // it here. No command is shown.
-  const [allPlan, setAllPlan] = useState<Array<{ name: string; expected: string }> | null>(null)
+  const [allPlan, setAllPlan] = useState<Array<{ name: string; expected: string; remote?: boolean }> | null>(null)
   // Candidates whose launch could not be approved: named inside the list, so a
   // server left out does not just vanish from it.
   const [allSkipped, setAllSkipped] = useState<string[]>([])
@@ -568,10 +570,13 @@ export function McpManagement() {
       // server's `_stub_eligibility` decides and reports what it skipped.
       // A server waiting for the working-folder answer is asked one at a time
       // from its own row, never shared in bulk.
-      const candidates = (fresh?.servers ?? [])
-        .filter(s => s.can_stub && !s.stub && !needsCwdAnswer(s))
+      const rows = (fresh?.servers ?? []).map(remoteShareView)
+      const candidates = rows
+        .filter(s => s.can_stub && !s.stub && !needsCwdAnswer(s) && s.remote_share !== true)
         .map(s => s.name)
-      const plan: Array<{ name: string; expected: string }> = []
+      const plan: Array<{ name: string; expected: string; remote?: boolean }> = []
+      // A remote server has no launch to read: its opt-out is dropped as it is.
+      for (const s of rows) if (s.remote_share === true && s.declined === true) plan.push({ name: s.name, expected: '', remote: true })
       const unreadable: string[] = []
       const failed: string[] = []
       for (const { name, preview } of await readLaunchPreviews(candidates)) {
@@ -606,7 +611,7 @@ export function McpManagement() {
     onError: () => setError(i18nT('pages.mcpManagement.stub_failed')),
   })
   const enableAll = useMutation({
-    mutationFn: async (plan: Array<{ name: string; expected: string }>) => {
+    mutationFn: async (plan: Array<{ name: string; expected: string; remote?: boolean }>) => {
       const out = await shareMany(plan)
       // What the writes themselves report, not the status read before them:
       // another tab may have turned sharing on in between.
@@ -867,8 +872,7 @@ export function McpManagement() {
             </tr>
           </thead>
           <tbody className="block md:table-row-group">
-            {servers.map(row => {
-              const s = remoteShareView(row)
+            {servers.map(s => {
               const state = rowState(s, !!status?.enabled, status?.launch_refused)
               const waiting = state === 'needs_reapproval'
               const stored = waiting ? status?.launch_refused?.[s.name] : undefined
@@ -949,15 +953,16 @@ export function McpManagement() {
                         refusal={refusal}
                         busy={busy}
                         reading={previewLaunch.isPending && previewLaunch.variables?.name === s.name}
-                        // shortcut: a remote server opted out here is turned back on by
-                        // editing mcp_gateway.stub_overrides; only the opt-out is offered.
-                        supported={supported && row.can_stub}
+                        supported={supported}
                         describedBy={describedBy}
                         onShare={() => {
                           setError(null)
                           setRestartNotice(null)
                           setLaunchMovedFor(null)
-                          if (needsCwdAnswer(s)) setCwdAsk({ name: s.name, routed: false })
+                          // A remote server has no launch to read or approve: its switch only
+                          // drops the opt-out.
+                          if (s.remote_share === true) setStub.mutate({ name: s.name, stub: true })
+                          else if (needsCwdAnswer(s)) setCwdAsk({ name: s.name, routed: false })
                           else previewLaunch.mutate({ name: s.name })
                         }}
                         onConfirm={expectedLaunch => {

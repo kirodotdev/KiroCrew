@@ -610,6 +610,7 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
+        sandbox_tier: str = "",
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
 
@@ -672,7 +673,9 @@ class KasHarness(MembershipHarness):
             from kiro_crew.acp import kas_env_launch
             from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
 
-            mode = self.spawn_sandbox_mode
+            # The tier the RUNNING process was wrapped at (the runtime's, as
+            # ``uses_shared_backends`` judges the live session), not the one asked for.
+            mode = sandbox_tier or self.spawn_sandbox_mode
             allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
             with kas_env_launch.share_scope(allowed):
                 return _build_projection()

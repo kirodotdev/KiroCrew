@@ -24,6 +24,7 @@ from __future__ import annotations
 import http.client
 import json
 import sys
+import threading
 import urllib.error
 from typing import Any
 
@@ -35,6 +36,7 @@ SHARE_PATH = "/api/remote-mcp-share"
 SHARE_HEADER = "X-Crew-Share"
 SHARE_TOKEN_HEADER = "X-Crew-Share-Token"
 REFUSAL_HEADER = "X-Crew-Share-Refusal"
+ACCOUNT_CHANGED_CODE = "account_changed"
 
 _GATEWAY_REFUSED = "was refused by Kiro Crew"
 
@@ -44,6 +46,19 @@ class ShareBridge(Bridge):
 
     #: The gateway speaks Streamable HTTP only, so its answer is the one to relay.
     falls_back_to_sse = False
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._answered = threading.local()
+
+    @property
+    def resends_after_renewal(self) -> bool:  # type: ignore[override]
+        """Whether the request just answered 404 is sent again on the new session.
+
+        Not when the gateway ended its session because the signed-in account changed:
+        the new session is the new account's, and a call made under the old one is never
+        replayed there. Read right after the answer, on the thread that got it."""
+        return not getattr(self._answered, "account_changed", False)
 
     def _signed_headers(self) -> dict[str, str]:
         # Name this runtime's session, behind its own session token, as a Connection
@@ -63,10 +78,13 @@ class ShareBridge(Bridge):
     def _http_error_reason(self, exc: urllib.error.HTTPError, sent: bytes | None = None) -> str:
         # Only an answer the gateway marked as its own is Kiro Crew's; any other
         # status is the remote server's, reported as the direct bridge reports it.
+        self._answered.account_changed = False
         if not (exc.headers and exc.headers.get(REFUSAL_HEADER)):
             return super()._http_error_reason(exc, sent)
         try:
-            detail = json.loads(exc.read() or b"{}").get("error")
+            body = json.loads(exc.read() or b"{}")
+            detail = body.get("error")
+            self._answered.account_changed = body.get("code") == ACCOUNT_CHANGED_CODE
         except (ValueError, AttributeError, OSError, RecursionError, http.client.HTTPException):
             detail = None
         if isinstance(detail, str) and detail:

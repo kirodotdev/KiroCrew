@@ -1018,7 +1018,9 @@ def test_the_gateway_ends_every_shared_session_at_shutdown(servers, monkeypatch)
     s = servers()
     bridge, _out, _err = _runtime(s.share_url)
     _start(bridge)
-    monkeypatch.setattr(remote_share, "_SHARES", {"x": remote_share._Share(s.share, b"")})
+    entry = remote_share._Share(b"", s.share.url, "edition:x", lambda account: s.share)
+    entry.sessions["account-a"] = s.share
+    monkeypatch.setattr(remote_share, "_SHARES", {"x": entry})
     monkeypatch.setattr(remote_share, "_KEYS", {})
     app = web.Application()
     server._register_mcp_routes(app)  # the one MCP table both entrypoints mount
@@ -1066,18 +1068,18 @@ def test_windows_admits_only_a_loopback_peer_of_the_gateway_owner(monkeypatch):
 
 def test_a_share_is_looked_up_made_and_published_under_one_lock(monkeypatch):
     """Projections run on several threads: two that both missed the key would each make
-    a share, and a session each against the cap. The lookup, the making and the
-    publication are one critical section."""
+    a share entry, and so two bridge credentials for one server. The lookup, the making
+    and the publication are one critical section."""
     monkeypatch.setattr(remote_share, "_SHARES", {})
     monkeypatch.setattr(remote_share, "_KEYS", {})
-    made = remote_share.SharedRemoteSession
+    made = remote_share._Share
     held: list[bool] = []
 
     def watched(*args, **kwargs):
         held.append(remote_share._REGISTER_LOCK.locked())
         return made(*args, **kwargs)
 
-    monkeypatch.setattr(remote_share, "SharedRemoteSession", watched)
+    monkeypatch.setattr(remote_share, "_Share", watched)
 
     def register():
         return remote_share.register(

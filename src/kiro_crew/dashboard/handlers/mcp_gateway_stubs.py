@@ -724,6 +724,17 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             {"error": "invalid expected_entry", "code": "expected_entry_invalid"}, status=400
         )
 
+    # A remote server the gateway shares has no launch: its switch back on needs no approval.
+    if stub is True and not batch and cwd_answer is None:
+        from kiro_crew.mcp_gateway import remote_share
+
+        remote_rows = await asyncio.to_thread(_collect_server_rows)
+        kept = await asyncio.to_thread(folder_use.edition_per_chat, names)
+        if name in remote_rows and remote_share.row_shareable(name, remote_rows[name], kept):
+            from kiro_crew.dashboard.handlers.mcp_remote_share_switch import drop_remote_opt_out
+
+            return await drop_remote_opt_out(request, name)
+
     # The toggle approves a NAME; what that name launches is approved by content
     # (``mcp_gateway.launch_approval``). Resolve it NOW, from the inputs the
     # gateway's own rewrite reads, and approve exactly that: the rewrite that
