@@ -892,7 +892,7 @@ export default function App() {
           <KeptAppPagesProvider>
           <MainRoutes />
           <LazyWrappedHost />
-          <WrappedBanner />
+          <WrappedBanner held={lookPreviewFrame || !onboarded || firstRun.showAgentImport || firstRun.showOnboarding} />
           </KeptAppPagesProvider>
           </GuideProvider>
           </MobileRosterBarContext.Provider>

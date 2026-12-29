@@ -637,6 +637,16 @@ def test_a_restore_passes_the_bot_loss_refusal_and_can_be_undone(sealed, capsys)
     assert _on_disk() == _doc(bots=3)
 
 
+def test_a_restore_counts_one_bot_and_several_in_words(capsys) -> None:
+    _save(_doc(bots=1))
+    _save(_doc(bots=2))
+    two, one = config_history.copies()
+    _restore(one.digest)
+    assert ": 1 Bot, " in capsys.readouterr().out
+    _restore(two.digest)
+    assert ": 2 Bots, " in capsys.readouterr().out
+
+
 def test_a_restore_works_when_the_file_no_longer_parses(monkeypatch) -> None:
     monkeypatch.setattr(lp, "enforcement_active", lambda: False)
     _save(_doc(bots=3))

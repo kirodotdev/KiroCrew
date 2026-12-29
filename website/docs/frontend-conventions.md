@@ -766,7 +766,9 @@ prose enters its tree only through `rehype-raw`. In the chain
 the two passes between `rehype-raw` and `rehypeSanitize` only mark and restructure
 the tree; they add no attribute the sanitizer would not judge. Every pass that injects
 elements of its own (the streaming effects, the redaction markers, the stable
-root keys) is appended after sanitize. Two fences take other paths: a widget
+root keys) is appended after sanitize. In a person's own message (`renderUserContent`) no raw
+HTML reaches that chain: `remarkLiteralHtml` turns it into the text that was
+typed. Two fences take other paths: a widget
 renders in `WidgetFrame`'s sandboxed iframe, and `MermaidBlock` inserts the SVG
 mermaid drew under `securityLevel: 'strict'`. The allowlist and the verbatim pass
 below live in `components/markdown/sanitize.ts`; the facade re-exports both, so a
