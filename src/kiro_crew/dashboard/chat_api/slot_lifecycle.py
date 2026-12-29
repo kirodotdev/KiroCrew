@@ -50,6 +50,13 @@ if TYPE_CHECKING:
         time,
     )
 
+from kiro_crew.dashboard.slot_close_handoff import (
+    _begin_teardown,
+    _hand_off_cards_when_the_turn_ends,
+    _notify_unsaved_messages,
+    _reopen_after_failed_close,
+)
+
 _T = TypeVar("_T")
 
 
@@ -530,7 +537,7 @@ async def close_slot(
                 )
             finally:
                 if state.get_slot(name) is slot:
-                    slot.cancel_close()
+                    _reopen_after_failed_close(state, slot)
         if state.get_slot(name) is not slot:
             # Before the hand-back, so an untaken ready worker is closed, not handed up.
             from kiro_crew.dashboard import ready_worker
@@ -622,32 +629,6 @@ def _emit_archived_rows(slot: "_ChatSlot", appended: int) -> None:
     for msg in slot.messages[-appended:]:
         if msg.get("role") not in ("chunk", "done", "user"):
             slot._on_message(slot.key, msg)  # type: ignore[operator]
-
-
-def _hand_off_cards_when_the_turn_ends(
-    state: DashboardState, closed: "_ChatSlot", task: asyncio.Task
-) -> None:
-    """Hand *closed*'s merge cards to an open twin again once its turn *task* ends.
-
-    The close waits for the cancelled turn only so long, and a turn that outlives
-    the wait can put a card it took back on the popped slot when it ends
-    (``_restore_consumed_merge_contexts``). Nothing visits a popped slot again, so
-    that card would wait for a hydration an open twin never gets. Nothing is done
-    when the turn already ended, or when a failed archive save put the slot back
-    in the table, where its own next turn takes the card.
-    """
-    if task.done():
-        return
-    from kiro_crew.dashboard.chat_runner import hand_merge_cards_to_open_twin
-
-    def after_the_turn(_finished: asyncio.Task) -> None:
-        if state._slots.get(closed.key) is closed:
-            return
-        follow_up = asyncio.create_task(hand_merge_cards_to_open_twin(state, closed))
-        state._background_tasks.add(follow_up)
-        follow_up.add_done_callback(state._background_tasks.discard)
-
-    task.add_done_callback(after_the_turn)
 
 
 async def _close_slot(
@@ -893,9 +874,14 @@ async def _close_slot(
     # rewrite-shaped write (``_pending_rewrite``) lose to that takeover no
     # matter which of those writes ends up carrying it. Closed in the
     # ``finally``, on every exit.
-    _teardown_basis = SlotRegistry.open_takeover_basis(state, name)
+    _teardown_basis = _begin_teardown(state, name)
     try:
-        state._slots.pop(name, None)
+        if state._slots.pop(name, None) is slot:
+            # Only now has the close become real: a refusal above leaves the chat open
+            # with its waiting owner wakes.
+            from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+            chat_closed(state, name)
         # Release any blocking wait before cancelling the task: a question pending on
         # the blocking POST /api/ask-question path holds an MCP worker on an open
         # HTTP request, and the slot is going away, so nobody will answer its card.
@@ -1325,6 +1311,7 @@ async def _close_slot(
             state.push_slot_removed(name)
     finally:
         SlotRegistry.close_takeover_basis(state, _teardown_basis)
+        await _notify_unsaved_messages(state, slot)
     # The app was already told, and compensated if the persist above failed — see
     # the notify block before the pop and the rollback in the except branch.
     # Kill the per-tab session to free resources. Re-check identity ONE more
@@ -1597,12 +1584,15 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         if not removed:
             candidate.cancel_close()
             continue
+        from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+        chat_closed(state, name)
         # Same teardown takeover watch as the single-tab close, for the same
         # window: opened before any teardown await so a resume beginning while
         # this pass cancels the task or waits on the archive is observed by
         # every save this iteration dispatches. Closed on every exit of the
         # iteration, ``continue`` included.
-        _teardown_basis = SlotRegistry.open_takeover_basis(state, name)
+        _teardown_basis = _begin_teardown(state, name)
         _close_registration = contextlib.ExitStack()
         try:
             _close_registration.enter_context(close_in_flight(state, name, removed))
@@ -1761,7 +1751,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                     # The slot is live under its own name again, so its close is
                     # over: release the admission fence or the restored tab refuses
                     # every regenerate, edit-resend and rewind for good.
-                    removed.cancel_close()
+                    _reopen_after_failed_close(state, removed)
                 else:
                     # The restore is what this arm's own comment relies on to keep the
                     # flushed notes reachable ("restores the slot with its notes still
@@ -1858,7 +1848,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                         if _slot_still_ours(state, name, removed):
                             state._slots[name] = removed
                             _emit_archived_rows(removed, removed.total_messages - rows_before)
-                            removed.cancel_close()
+                            _reopen_after_failed_close(state, removed)
                         _resettle_restricted_key(state, name)
                         failed.append(name)
                         continue
@@ -1907,7 +1897,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                         _emit_archived_rows(removed, removed.total_messages - rows_before)
                         # Live under its own name again, so its close is over:
                         # release the admission fence, as the raised arm does.
-                        removed.cancel_close()
+                        _reopen_after_failed_close(state, removed)
                     else:
                         await _persist_handover_tail(
                             state,
@@ -1928,6 +1918,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         finally:
             SlotRegistry.close_takeover_basis(state, _teardown_basis)
             _close_registration.close()
+            await _notify_unsaved_messages(state, removed)
         # Re-check identity ONE more time, and KEY-scoped here rather than
         # transcript-scoped: `_history_key_for(name)` is the session an unbound
         # replacement runs on, so a recreate landing between the save above and here

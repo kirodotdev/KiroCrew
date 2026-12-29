@@ -339,7 +339,7 @@ pull request.
 ### The markdown renderer
 
 `components/MarkdownRenderer.tsx` is the renderer's only import path. Its default
-export (the memoized component), its named exports and its module id are what
+export (the memoized component, wrapped by `withPeerMarkdown`), its named exports and its module id are what
 the consumers import and what more than 250 specs mock, so all three stay there. It
 is also the composition root: what has to be decided in one place lives in it,
 and every other concern has one owner under `components/markdown/`.
@@ -366,6 +366,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/ImgWithFallback.tsx`, `markdown/remoteMedia.tsx` | images and local video and audio players (local-path routing, the layout reserve for an image or a video, the broken-image chip) and the click-to-load gate for remote images, video and audio |
 | `markdown/MermaidBlock.tsx` | lazily loaded mermaid, its `initialize` config (`securityLevel: 'strict'`), and the diagram's box and font gates, source view and downloads |
 | `markdown/Lightbox.tsx` | the image viewer and `dispatchLightbox` |
+| `markdown/PeerMarkdown.tsx` | another machine's text (`PeerContentCtx`, a connected crew's room message): `withPeerMarkdown` hands it from the default export to `PeerMarkdown`, which draws an allowed list of node types and shows every other node as the text it was written as |
 
 Prose blocks resolve their own direction with the browser's native first-strong
 algorithm; an explicitly authored direction on a block or container takes
@@ -548,7 +549,7 @@ component moved whole, so each one registers its hooks in its BASE order.
 | `SecurityPanelLayers.tsx` | the defense-in-depth layer registry (`FEATURES` and its catalog keys) and its section |
 | `SecurityPanelGovernance.tsx` | the governance-policy viewer, its scope labels and planes, the central-distribution block |
 | `RemoteCrewPanel.tsx` | the panel component: both tabs, every query and mutation, the launch form |
-| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers, the sign-in failure sentences |
+| `remoteCrewPanelModel.ts` | launch-job predicates, the remembered launch-form keys, the size tiers (re-exported from `utils/crewSizeTiers.ts`), the sign-in failure sentences |
 | `RemoteCrewPanelLaunch.tsx` | the setup tab's size, provisioner and prerequisite cards, the launch progress card, the sign-in block |
 | `RemoteCrewPanelCrewRow.tsx` | one crew row (badges, lifecycle actions, inline edit) and the fargate turn-API URL field |
 | `RemoteCrewPanelRestartBanner.tsx` | the "on, but not active yet" banner and its gateway restart button |
@@ -563,7 +564,7 @@ owners keep their own Settings* primitives and settings-search anchors: each `.t
 owner is mapped to its facade's tab in `PANEL_TAB_MAP`
 (`website/scripts/settingsExtract.ts`), so the extractor and the manual-anchor check
 read them where they are. The size tiers `test/test_cloud_sizes_ui_parity.py` pins
-live in `remoteCrewPanelModel.ts`.
+live in `website/src/utils/crewSizeTiers.ts`.
 
 ## Accessibility
 
@@ -921,6 +922,35 @@ updates through `queryClient.setQueryData`.
 Query keys are arrays whose first element names the resource, kebab-case:
 `['mcp-servers']`, `['agents-installed']`, `['agent-detail', name]`. Append the
 parameters a fetch varies on, so a stale entry cannot serve a different subject.
+
+Reads take turns at the read gate (`src/api/readGate.ts`), so they cannot hold every
+connection a send needs. The read that fills what a person just opened goes ahead of
+the background re-reads: write the `queryFn` of a page's or a panel's own list as
+`ctx => frontUntilRead(ctx, () => api.things())`, which fronts the read until the query
+holds data and puts every re-read under it in the ordinary line. A list drawn in
+folders fronts its folder read too, or the rows are drawn flat and then regrouped. A
+read that only decorates rows already on screen waits for them instead
+(`pages/chat/page/transcriptPainted.ts`). A module that calls the browser's own `fetch`
+for a `GET` takes no place at the gate: use the transport, or `gatedRead`.
+
+A load of the chat page puts the session list and the open chat on screen before
+anything else is asked (`src/lib/firstScreen.ts`): meanwhile the gate keeps back every read
+that is not marked `asFirstScreenRead`. While the gateway is still starting no other read would
+be answered, and it would take the connection of a chat the person opens. Mark one only if that
+screen is wrong without it. A `withDeadline` around a read that is kept back starts when the read
+goes out.
+A layer nobody can use before then mounts inside `AfterFirstScreen`.
+
+A request about a chat that a starting gateway has not brought back yet is answered
+`409 session_loading`. The transport asks again for up to a minute, a read by itself and the
+changes to one chat in the order they were made (`src/api/sessionLoading.ts`; session.md
+"Requests naming a tab the startup restore still owes"), so a caller keeps its skeleton or its
+optimistic row, does not retry, and takes a rejection as final. An approval and an approval
+mode are asked once; a caller whose address does not say it carries one sends it inside
+`askedOnce`, and so does a read whose caller would rather go on without the answer. A query
+that reads a chat, or every chat, hands its `signal` to the read
+(`queryFn: ({ signal }) => api.sessionSummary(slot, signal)`): without it the read is asked
+again after the last reader has left, and holds back the reads of the page they are on.
 
 Real-time updates arrive on a single WebSocket at `/api/ws`, read through
 `useWebSocket`, which reconnects with capped exponential backoff (1s doubling to a

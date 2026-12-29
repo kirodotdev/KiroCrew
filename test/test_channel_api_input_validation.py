@@ -20,6 +20,7 @@ from kiro_crew.dashboard.handlers_channel import (
 
 def _request(manager: ChannelManager, body: object, **match_info: str) -> MagicMock:
     request = MagicMock()
+    request.get = {}.get  # no claims: a caller with no app claim
     request.app = {
         "state": SimpleNamespace(channel_manager=manager, sessions=MagicMock(reset=AsyncMock()))
     }
@@ -122,6 +123,19 @@ async def test_clear_context_rejects_non_object_json(manager):
     )
 
     assert response.status == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id", [["a1"], {"id": "a1"}, 5], ids=repr)
+async def test_clear_context_refuses_an_agent_id_that_is_not_a_string(manager, agent_id):
+    channel = manager.create("incident")
+    response = await _invoke(
+        api_channel_clear_context,
+        _request(manager, {"scope": "agent", "agent_id": agent_id}, id=channel.id),
+    )
+
+    assert response.status == 400
+    assert json.loads(response.text)["code"] == "invalid_field_type"
 
 
 def _non_json_request(manager: ChannelManager, body: object, **match_info: str) -> MagicMock:

@@ -302,16 +302,15 @@ def _materialize_live_target_mask_target(
             "mask target through it"
         )
     if _publish_empty_ceiling(target, staging, content=_LIVE_TARGET_PRECREATE_CONTENT):
-        # ``os.link`` publishes by adding a second name to the temp's inode, and the
-        # temp is unlinked right after — so a link count above one here means someone
-        # else linked the inode in the window, and a mask over THIS name would not
-        # cover THEIR path to the bytes the gateway executes.
+        # The publish leaves the file one name, so a link count above one here means
+        # someone else linked the inode in the window, and a mask over THIS name would
+        # not cover THEIR path to the bytes the gateway executes.
         _refuse_unless_sole_regular_link(target)
         _note_established(established, target)
         return target
-    # A lost publish race is benign only if the winner cleared the same bar. Publishing is
-    # ``os.link``, which fails EEXIST rather than clobbering, so the ordinary loser finds a
-    # regular, singly-linked file here; anything else means the name is not maskable.
+    # A lost publish race is benign only if the winner cleared the same bar. A publish
+    # fails with EEXIST rather than clobbering, so the ordinary loser finds a regular,
+    # singly-linked file here; anything else means the name is not maskable.
     try:
         _refuse_unless_sole_regular_link(target)
         # Validated on the winner's own terms, so established -- see the ceiling loop's
@@ -1192,9 +1191,9 @@ def _sweep_one_md_notebook_state_dir(root: str) -> list[str]:
             if not name.endswith(".tmp") or name in protected:
                 continue
             # ``_publish_empty_ceiling`` stages ITS temp in the target's parent — this
-            # very directory — under this prefix, and publishes with ``os.link``. Two
+            # very directory — under this prefix, before it publishes it. Two
             # concurrent spawns would otherwise let one's sweep unlink the other's
-            # in-flight temp between its ``mkstemp`` and its ``link``, failing that spawn
+            # in-flight temp between its ``mkstemp`` and its publish, failing that spawn
             # for no reason. These are gateway-owned and short-lived, never the legacy
             # orphans this sweep is for.
             if name.startswith(_CEILING_TEMP_PREFIX):

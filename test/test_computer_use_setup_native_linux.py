@@ -1,8 +1,8 @@
-"""The setup document for ``driver: native`` on Linux, fed by ``linux_session``.
+"""The setup document for the built-in Linux driver, fed by ``linux_session``.
 
 ``setup.build_status`` reads the session the built-in Linux driver reports
-(``linux_session.setup_session_info``), and ``get_setup_status`` asks for it only
-when the native driver is the effective one. The X server here is the fake one
+(``linux_session.setup_session_info``), and ``get_setup_status`` asks for it on
+every Linux read. The X server here is the fake one
 over ``socket.socketpair()`` with a frozen clock; the AT-SPI bus is a stub answer.
 
 The route matrix runs every kind of session the classifier tells apart against a
@@ -34,9 +34,6 @@ from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import check_record, desktop_check, desktop_session, enable_state
 from kiro_crew.computer_use import linux_session as ls
 from kiro_crew.computer_use import setup
-from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
-from kiro_crew.computer_use.driver_runtime import install as install_mod
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.types import (
     PLATFORM_LINUX,
     PLATFORM_WINDOWS,
@@ -52,7 +49,6 @@ OWN_PID = 4242
 X11_ENV = {"DISPLAY": ":97"}
 REACHABLE = atspi_bus.BusState(atspi_bus.BUS_REACHABLE, True, "running")
 MISSING = atspi_bus.BusState(atspi_bus.BUS_NOT_RUNNING, None, "not running")
-VERIFIED = {"verify": {"ok": True, "binary_sha256": ""}}
 #: A passed desktop check, as ``get_setup_status`` hands ``build_status`` the one it found.
 PASSED = check_record.CheckEntry(
     identity=(("route", "x"),), version="0", passed=True, at=0.0, detail="read 2 controls"
@@ -100,13 +96,9 @@ def _info(
 def _status(session: desktop_session.SessionInfo, **kw: Any) -> dict[str, Any]:
     args: dict[str, Any] = dict(
         platform=PLATFORM_LINUX,
-        choice="native",
         keystone_enabled=True,
         locked=False,
-        install_state=install_mod.InstallState(installed=False, detail="not installed"),
-        install_progress={},
         session=session,
-        progress=dict(VERIFIED),
         check=PASSED,
     )
     args.update(kw)
@@ -388,11 +380,8 @@ def test_only_plain_x11_names_its_foreground_input_in_setup(tmp_path: Path, case
     assert (ls.LIMIT_FOREGROUND_INPUT in _status(info)["limitations"]) == listed
 
 
-@pytest.mark.parametrize(
-    ("choice", "native"), [("native", True), ("auto", True), ("upstream", False)]
-)
-def test_get_setup_status_asks_the_native_driver_only_when_it_is_chosen(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, choice: str, native: bool
+def test_get_setup_status_reads_the_session_the_built_in_driver_reports(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     asked: list[str] = []
     native_info = desktop_session.SessionInfo(
@@ -402,27 +391,17 @@ def test_get_setup_status_asks_the_native_driver_only_when_it_is_chosen(
         capabilities=dict(desktop_session.NO_CAPS),
         limitations=(ls.R_WAYLAND,),
     )
-    plain = session_mod.detect_linux(
-        {"DISPLAY": ":1", "DBUS_SESSION_BUS_ADDRESS": "x"}, uinput=False
-    )
 
     def from_native(*args: Any, **kwargs: Any) -> desktop_session.SessionInfo:
         asked.append("native")
         return native_info
 
-    def detect(*args: Any, **kwargs: Any) -> desktop_session.SessionInfo:
-        asked.append("detect")
-        return plain
-
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(enable_state, "driver_choice", lambda state=None: choice)
     monkeypatch.setattr(ls, "setup_session_info", from_native)
-    monkeypatch.setattr(upstream_backend, "detect_session", detect)
     doc = setup.get_setup_status(tmp_path)
-    assert asked == (["native"] if native else ["detect"])
-    if native:
-        assert doc["state"] == setup.UNSUPPORTED
-        assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
+    assert asked == ["native"]
+    assert doc["state"] == setup.UNSUPPORTED
+    assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
 
 
 # ---------------------------------------------------------------------------
@@ -671,7 +650,7 @@ def test_ready_waits_for_the_check_then_follows_it(tmp_path: Path) -> None:
     assert passed["state"] == setup.READY
     assert _steps(passed) == {"verify": setup.STEP_DONE, "ready": setup.STEP_DONE}
 
-    # The check runs before the keystone, as on the downloaded driver.
+    # The check runs before the keystone.
     off = _status(info, keystone_enabled=False)
     assert off["state"] == setup.DISABLED
     assert _steps(off) == {"verify": setup.STEP_DONE, "ready": setup.STEP_CURRENT}
@@ -792,7 +771,7 @@ def host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Host:
     )
     made = Host(home=home, backend=StubBackend(), session=session, policy=PolicyConfig())
     monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True, "driver": "native"})
+    monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True})
     monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
     monkeypatch.setattr(enable_state, "load_policy_config", lambda state=None: made.policy)
     monkeypatch.setattr(ls, "setup_session_info", lambda *a, **kw: made.session)
@@ -809,12 +788,13 @@ def test_a_passed_check_is_recorded_and_makes_setup_ready(host: Host) -> None:
     assert _steps(doc) == {"verify": setup.STEP_DONE, "ready": setup.STEP_DONE}
     assert host.backend.calls == ["list_apps", "snapshot:gedit"]
     # The record is the only file the check writes: no capture, no setup progress.
-    leaf = install_mod.runtime_root(host.home).relative_to(host.home).as_posix()
+    leaf = check_record.leaf_dir(host.home).relative_to(host.home).as_posix()
+    assert leaf == check_record.LEAF
     assert sorted(set(host.listing()) - set(before)) == [
         leaf,
         f"{leaf}/{check_record.RECORD_FILE}",
     ]
-    found = check_record.lookup(install_mod.runtime_root(host.home), DESKTOP_IDENTITY, "0.16.0")
+    found = check_record.lookup(check_record.leaf_dir(host.home), DESKTOP_IDENTITY, "0.16.0")
     assert found is not None and found.passed
     assert found.detail == "read 2 controls of 'org.gnome.gedit' and measured a 320x200 capture"
     # A later read finds it again, with nothing running.
@@ -832,7 +812,7 @@ def test_a_wayland_session_is_checked_on_its_tree_alone(host: Host) -> None:
     assert setup.run_setup_action("verify", host.home)["state"] == setup.READY
     assert [req.want_image for req in host.backend.requests] == [False]
     found = check_record.lookup(
-        install_mod.runtime_root(host.home), host.session.check_identity, "0.16.0"
+        check_record.leaf_dir(host.home), host.session.check_identity, "0.16.0"
     )
     assert found is not None and found.passed and "no capture was taken" in found.detail
 
@@ -901,10 +881,14 @@ def test_a_desktop_that_names_no_identity_keeps_no_check(host: Host) -> None:
     assert host.backend.calls == [] and host.listing() == before
 
 
-def test_restart_driver_runs_no_check(host: Host) -> None:
+def test_a_removed_driver_action_runs_no_check(host: Host) -> None:
+    # ``restart_driver`` was the downloaded driver's: the document comes back as it
+    # was, with the reason, and nothing is read or written.
     before = host.listing()
     doc = setup.run_setup_action("restart_driver", host.home)
     assert doc["state"] == setup.NOT_CONFIGURED
+    assert doc["problem"]["code"] == setup.PROBLEM_ACTION_FAILED
+    assert "unknown setup action" in doc["problem"]["message"]
     assert host.backend.calls == [] and host.listing() == before
 
 

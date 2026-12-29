@@ -175,7 +175,7 @@ export function ThinkingTipRow({ statusRow, tip, loadError, onShown, onDismiss, 
       {tip && <ThinkingTip tip={tip} onShown={onShown} onDismiss={onDismiss} dismissError={dismissError} />}
       {/* No hand-off: this row sits above the chat composer, whose draft is
           unsaved local state the hand-off's navigation would discard. */}
-      <ErrorNotice variant="inline" impact="minor" message={loadError} testId="thinking-tip-load-error" />
+      <ErrorNotice variant="inline" impact="minor" message={loadError} read testId="thinking-tip-load-error" />
     </div>
   )
 }

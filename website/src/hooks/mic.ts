@@ -1,5 +1,6 @@
 import { safeSetItem } from '../utils/safeStorage'
 import { i18nT } from '../i18n/t'
+import { closeContext } from '../lib/audioContext'
 
 // Shared microphone helpers for voice input.
 //
@@ -57,6 +58,10 @@ function isDeviceUnavailable(name: string): boolean {
   }
 }
 
+/** The processing every capture asks for: the reply the speakers play is taken
+ *  out of what the microphone hears, and so is steady noise. */
+export const CAPTURE_PROCESSING = { echoCancellation: true, noiseSuppression: true, autoGainControl: true } as const
+
 /**
  * Acquire the microphone stream, honoring the device choice with `exact`
  * semantics so a chosen device is either truly opened or the failure is
@@ -83,17 +88,22 @@ function isDeviceUnavailable(name: string): boolean {
  *
  * Permission errors (NotAllowedError/SecurityError) always propagate — a
  * denial must never be retried into a different constraint.
+ *
+ * Every capture asks for the echo canceller, noise suppression and automatic
+ * gain ({@link CAPTURE_PROCESSING}) by name. They are the browser's defaults,
+ * so dictation hears what it always heard; naming them keeps them on for the
+ * desktop agent's hands-free session, which listens while a reply plays.
  */
 export async function acquireMicStream(exactId?: string): Promise<MediaStream> {
   const explicit = exactId !== undefined
   const id = explicit ? exactId : getPreferredMicId()
-  if (!id) return navigator.mediaDevices.getUserMedia({ audio: true })
+  if (!id) return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: id } } })
+    return await navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING, deviceId: { exact: id } } })
   } catch (e) {
     if (explicit) throw e
     if (isDeviceUnavailable((e as { name?: string } | null)?.name || '')) {
-      return navigator.mediaDevices.getUserMedia({ audio: true })
+      return navigator.mediaDevices.getUserMedia({ audio: { ...CAPTURE_PROCESSING } })
     }
     throw e
   }
@@ -283,11 +293,7 @@ export function createLevelMeter(
   return () => {
     stopped = true
     if (raf) cancelAnimationFrame(raf)
-    try {
-      ctx?.close()
-    } catch {
-      /* already closed */
-    }
+    closeContext(ctx)
     if (sampleRef) {
       sampleRef.current.level = 0
       sampleRef.current.onset = 0

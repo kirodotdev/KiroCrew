@@ -1,4 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { usePaneOnline } from '../lib/offlineReading'
+import { useOutageFailure } from '../hooks/useOutageFailure'
 import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
@@ -27,18 +29,22 @@ import { mergePaneSends, paneRestoreText, parsePaneSent, type PaneSentRestore } 
 import { busySteerFlag } from './chat-input/busySend'
 import { stagedProjectTurnKey } from './chat-input/stagedProject'
 import { withQueuedAsBubbles } from './chat/crewmateBubbles'
-import { filterCrewmateChatWithBrowser } from './chat/crewmateBrowserLive'
+import { filterCrewmateChatWithLiveCards, withAgentCardRows } from './chat/crewmateLiveCards'
+import { useDrivingRuns, useForgetGoneRuns } from '../pages/chat/turnLiveCards'
+import { useShowingVersion } from '../hooks/useComputerUseFrame'
 import { crewmateFollowUps } from './chat/crewmateChips'
 import { AWAITING_REPLY_ACTIVITY, useCrewmateAwaitingReply } from './chat/useCrewmateAwaitingReply'
 import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption'
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
 import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
-import { useUnreadLanding } from './chat/useUnreadLanding'
+import { deliveredByOthers, useUnreadLanding } from './chat/useUnreadLanding'
+import { useSenderTest } from '../pages/chat/shared-crew/MessageByline'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useRedactionHostsReload } from './chat/useRedactionHostsReload'
 import ErrorNotice from './ErrorNotice'
+import { useNoticeHidden } from '../hooks/useOutageStand'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import VoicePlaybackNotice from './VoicePlaybackNotice'
 import StatusNotice from './StatusNotice'
@@ -50,9 +56,10 @@ import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from './Queue
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton'
 import SubagentProgressBar from '../pages/chat/SubagentProgressBar'
+import ActivityDock from '../pages/chat/backgroundTasks/ActivityDock'
 import ChatFooter, { allToolCallsReturned, transcriptActivityKey, turnSentHere } from '../pages/chat/ChatFooter'
-import { useChatProjectDir, useEnvironmentStartLabel, useSlotRunsHere } from './sessionEnvironmentHooks'
-import { ChatProjectDirCtx } from './markdown/contexts'
+import { useChatProjectDir, useChatRunsHere, useEnvironmentStartLabel, useSlotRunsHere } from './sessionEnvironmentHooks'
+import { ChatProjectDirCtx, ChatRunsHereCtx } from './markdown/contexts'
 import PinnedPrompt from '../pages/chat/PinnedPrompt'
 import SessionTitleControl from '../pages/chat/SessionTitleControl'
 import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
@@ -124,9 +131,11 @@ import { slotRowByKey } from '../store/slotIndex'
 import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
+import { useFirstChatShown } from '../lib/firstScreen'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
+import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 
 export type { PaneLeading } from './ChatPaneProps'
 // Side Chat runs the same upload flow under a key of its own.
@@ -176,11 +185,14 @@ export default function ChatPane({
   onFileOpen,
   onFolderOpen,
   onOpenCrewTab,
+  onOpenCapabilities,
   onArtifactOpen,
   busyMode = 'split',
   crewmate,
   crewmateShown = true,
   onOpenCrewWorkLog,
+  appInPanel,
+  onOpenApp,
   historyKnown = false,
   threads,
   onSessionOpen,
@@ -295,6 +307,7 @@ export default function ChatPane({
   const paneQueued = useAppSelector((s) => (s.chat.subagentQueued?.[slotKey] ?? 0) > 0)
   const paneRunsHere = useSlotRunsHere(paneSlot && paneSlot.executor !== 'remote' ? paneSlot.key : null)
   const paneProjectDir = useChatProjectDir(paneSlot)
+  const paneChatRunsHere = useChatRunsHere(paneSlot)
   // A Split View pane holding a Crew Mode worker follows the main pane's rule:
   // its approval is decided only on the conductor's card (no band here), and a
   // closed conductor turns its composer off. A pane holding the conductor keeps
@@ -353,14 +366,20 @@ export default function ChatPane({
   // covers the chat. The pane's steer-not-queue rule
   // (#8852) stays on `canSteer` below until the Send atom exists.
   const composerRef = useRef<ComposerHandle>(null)
+  // In split view the grid's focused pane answers the move-to-background chord:
+  // the main chat's composer, its owner elsewhere, is not mounted there.
+  useMoveToBackgroundShortcut(focused ? slotKey : null)
   const autoSubmitRef = useRef<(() => void) | null>(null)
+  // Offline, no capture starts (mic or push-to-talk key); a running one still stops.
+  const voicePaneOnline = usePaneOnline()
   const composerVoiceOptions = useMemo<ComposerVoiceOptions>(() => ({
     onAutoSubmit: () => { autoSubmitRef.current?.() },
     pushToTalk,
     // The pane's draft is its own, apart from the main chat's for the same
     // session, so its dictation record is too.
     dictationScope: PANE_DICTATION_SCOPE,
-  }), [pushToTalk])
+    startBlocked: !voicePaneOnline,
+  }), [pushToTalk, voicePaneOnline])
   // Shared composer-busy rule (chatSlice.selectComposerBusy): main turn
   // streaming OR sub-agents running (dual signal). Drives the queue affordance
   // and skips the optimistic user bubble (the backend returns a "queued"
@@ -439,9 +458,16 @@ export default function ChatPane({
   const crewmateBubbleQueue = useMemo(() => queuedMessages.filter(m => !crewmateHeldQueue.includes(m)), [queuedMessages, crewmateHeldQueue])
   // Queued rows are drawn in place from the slot's full row list, so a parked
   // message sits where it was sent (`withQueuedAsBubbles`).
+  // A crewmate's sub-agents get their card rows before the filter drops the rows that
+  // started them.
+  const drivingRuns = useDrivingRuns(slotKey)
+  useForgetGoneRuns(slotKey, drivingRuns, allMessages)
+  const showing = useShowingVersion()
   const messages = useMemo(
-    () => (crewmate ? filterCrewmateChatWithBrowser(withQueuedAsBubbles(allMessages, crewmateBubbleQueue)) : paneMessages),
-    [crewmate, allMessages, paneMessages, crewmateBubbleQueue],
+    () => (crewmate ? filterCrewmateChatWithLiveCards(withAgentCardRows(withQueuedAsBubbles(allMessages, crewmateBubbleQueue), drivingRuns)) : paneMessages),
+    // `showing` moves when a card's picture comes or goes, which `withAgentCardRows` reads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [crewmate, allMessages, paneMessages, crewmateBubbleQueue, drivingRuns, showing],
   )
   // A queued turn opens without the composer going idle (#20350).
   const projectTurnKey = useMemo(() => stagedProjectTurnKey(messages), [messages])
@@ -458,6 +484,7 @@ export default function ChatPane({
     load: pagesActiveSlot ? loadOlder : pagesPane ? loadOlderPane : null,
   }), [pagesActiveSlot, activeHasMore, warmHasMore, loadingOlder, paneLoadingOlder, loadOlder, pagesPane, loadOlderPane])
   const showSectionMarkers = useChatSetting('showSectionMarkers')
+  const sender = useSenderTest()
   const { unreadRun, unreadCount } = useUnreadLanding({
     enabled: !!crewmate,
     slotKey,
@@ -476,6 +503,10 @@ export default function ChatPane({
     mountIndex: mountRowIndex,
     restoreOwned: transcriptRestoreOwned,
     undrawn: showSectionMarkers ? undefined : isSectionMarkerRow,
+    // App and cross-session deliveries never count as the reader's typing.
+    // For other user rows, wait on the bubble's sender rule if it changes the run.
+    ownRow: (m) => !deliveredByOthers(m) && sender(m.meta) === 'own',
+    ownHeld: (m) => !deliveredByOthers(m) && sender(m.meta) === 'held',
   })
   // What the crewmate is doing right now, for the status line above the
   // working indicator: read through the SAME seam the DM header's identity
@@ -664,6 +695,9 @@ export default function ChatPane({
     jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
     chipDefault, modelMarker,
   } = pickerModels
+  // A read that failed during an outage stays quiet: the offline state already
+  // says the link is down, and the read is asked again once it is back.
+  const offlineQuiet = useOutageFailure(selectionCapabilitiesQ.isError, selectionCapabilitiesQ.errorUpdatedAt, selectionCapabilitiesQ.refetch)
   const appControls = useChatPaneSessionControls(slotKey, paneSlot, appSessionControls, installedAgents)
   // The pane header carries the same session colour as the sidebar row, read
   // from the display roster so a scope switch does not blank it.
@@ -731,7 +765,7 @@ export default function ChatPane({
   const heldWarm = useHeldWindowWarm(slotKey, paneIsActive)
   const { data: slotDetail, isLoading: slotDetailLoading, isError: slotDetailQueryFailed, refetch: refetchSlotDetailQuery } = useQuery({
     queryKey: slotMessagesQueryKey(slotKey, hydrateLimit),
-    queryFn: () => api.chatSlotDetail(slotKey, hydrateLimit),
+    queryFn: ({ signal }) => api.chatSlotDetail(slotKey, hydrateLimit, undefined, signal),
     staleTime: Infinity,
     enabled: !heldWarm.warm,
   })
@@ -745,7 +779,7 @@ export default function ChatPane({
   // load: only while this slot's first page is in flight and nothing of it is
   // in the store yet. A cached revisit has its page at once, so it never shows
   // on a later refresh; a host that cannot vouch for history never sees it.
-  const firstPageSkeleton = historyKnown && slotDetailLoading && allMessages.length === 0
+  const firstPageLoading = historyKnown && slotDetailLoading && allMessages.length === 0
   useEffect(() => {
     if (slotDetail?.messages) {
       dispatch(hydrateSlotMessages({ slot: slotKey, messages: slotDetail.messages, queue: slotDetail.queue, hasMore: slotDetail.has_more, bounded: hydrateLimit !== undefined, total: slotDetail.total, running: slotDetail.running, nextBefore: slotDetail.next_before }))
@@ -762,10 +796,14 @@ export default function ChatPane({
   // transcript, so the watch does not drop when the active slot moves away.
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
+  useFirstChatShown(transcriptLoaded)
   // A page that landed by another read (the reconnect or return catch-up warms every
   // mounted pane) answers the failed hydrate, as it clears the chat page's own load notice.
   // On the warm path the warm stands in for the hydrate read: its failure shows the same notice.
   const slotDetailFailed = heldWarm.warm ? heldWarm.failed : slotDetailQueryFailed && !transcriptLoaded
+  // While the ConnectionBanner stands for that notice, the pane still reads as loading.
+  const historyAway = useNoticeHidden(slotDetailFailed ? 'history' : null, true)
+  const firstPageSkeleton = firstPageLoading || (historyAway && allMessages.length === 0)
   // That page also sets the hydrated latch, which only a later successful hydrate (the hidden Retry) would otherwise set.
   const failedHydrateAnswered = !heldWarm.warm && slotDetailQueryFailed && transcriptLoaded
   useEffect(() => {
@@ -958,7 +996,7 @@ export default function ChatPane({
     }),
     [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
   )
-  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
+  const { listMessages, renderers, unfold, liveSessionKey } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1018,6 +1056,23 @@ export default function ChatPane({
   // layout, shared measurement): `dockH` is what the scroller pays below its
   // last row, `inputAreaRef` the quote flight's landing box.
   const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
+  // The Bot dock's capped scroll box catches input only while it overflows
+  // (`data-overflowing`, the `.dock-inert` rule in liquid-glass.css), as the chat
+  // page's band does (useChatPageTranscriptController.tsx).
+  const botDockObserverRef = useRef<ResizeObserver | null>(null)
+  const markOverflowing = useCallback((el: HTMLDivElement | null) => {
+    botDockObserverRef.current?.disconnect()
+    botDockObserverRef.current = null
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const measure = () => { el.dataset.overflowing = el.scrollHeight > el.clientHeight ? 'true' : 'false' }
+    const ro = new ResizeObserver(measure)
+    // The bar's entrance slides it up without a resize, so measure once it lands.
+    el.addEventListener('animationend', measure)
+    ro.observe(el)
+    // The list inside too: at the cap the box keeps its size while the list grows.
+    if (el.firstElementChild) ro.observe(el.firstElementChild)
+    botDockObserverRef.current = ro
+  }, [])
   // Quote / Ask on selected assistant text — the same chat-core seam the main
   // chat uses (chat-core/composer/selectionActions), bound to THIS pane's
   // composer and slot. Before this the pane's selection toolbar offered Copy
@@ -1090,7 +1145,7 @@ export default function ChatPane({
         } as React.CSSProperties}
       >
         {!frameless && (
-        <div data-pane-title-row style={headerColorStyle} className={`@container/panehead group/header relative z-50 flex items-center gap-2 pr-3 py-2 border-b border-border bg-card shrink-0 ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[49px]' : 'pl-3'}`}>
+        <div data-pane-title-row style={headerColorStyle} className={`@container/panehead group/header relative z-50 flex items-center gap-2 pr-3 py-2 group-data-[split-top-right]/split-pane:pr-rail-offset-3 border-b border-border bg-card shrink-0 ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[49px]' : 'pl-3 group-data-[split-top-left]/split-pane:pl-rail-offset-3'}`}>
           {/* Leading edge (#10585): in split view this pane may stand in for
               the single-chat title row at the surface's top-left. `inset`
               clears the shell's stationary sidebar toggle: the pane starts at
@@ -1245,7 +1300,8 @@ export default function ChatPane({
             sentinels/spacers) is ChatMessageList's virtualized mount — see
             TranscriptScrollShell for the style contract it enforces. */}
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
-          <RunInTerminalOriginSlot.Provider value={crewmate ? slotKey : null}>
+          <ChatRunsHereCtx.Provider value={paneChatRunsHere}>
+          <RunInTerminalOriginSlot.Provider value={slotKey}>
           <JumpRevealContext.Provider value={quoteJump.reveal}>
           <SearchHighlightContext.Provider value={historyHighlight}>
           <ChatMessageList
@@ -1255,7 +1311,7 @@ export default function ChatPane({
             // The slot's own liveness too, not only this session's stream: a
             // DM/member pane observing a turn driven elsewhere still follows.
             running={running || !!paneSlot?.running}
-            renderers={renderers}
+            renderers={renderers} liveSessionKey={liveSessionKey} drivingRuns={crewmate ? undefined : drivingRuns}
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
             // away and unmounts the pane. Its composer text, files and pastes are
@@ -1379,6 +1435,7 @@ export default function ChatPane({
           </SearchHighlightContext.Provider>
           </JumpRevealContext.Provider>
           </RunInTerminalOriginSlot.Provider>
+          </ChatRunsHereCtx.Provider>
         </ChatProjectDirCtx.Provider>
         {/* Between the host band and the dock, so the header and the composer
             stay usable while the first page loads. */}
@@ -1415,7 +1472,22 @@ export default function ChatPane({
             (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md),
             and the Bot says in its own words when a server it needs is not up. */}
         {!crewmate && <McpLoadingBar slot={slotKey} />}
-        {!crewmate && <SubagentProgressBar slot={slotKey} />}
+        {/* A Bot's chat draws no sub-agent chip, but it draws the Background
+            tasks bar: the person's own Stop for a job the Bot runs. The Members
+            page's side panel does not follow the chat page's open request, so
+            the bar leaves out its links into that panel. */}
+        {crewmate
+          // Keyed by the chat: a Stop's state stays with the Bot it was pressed for.
+          // Capped and scrolled as the chat page's stack (ComposerDockView), so a
+          // long list on a short screen keeps Stop all reachable.
+          ? (
+            // `dock-inert` too, marked while it overflows, as the chat page's band:
+            // the empty strip beside a short bar passes the wheel to the transcript.
+            <div ref={markOverflowing} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
+              <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
+            </div>
+          )
+          : <SubagentProgressBar slot={slotKey} />}
 
         {!crewmate && <SubagentDeliveryProgress count={systemDeliveryCount} />}
         {/* Rendered on server state only. A `steer-only` host never ASKS for a
@@ -1507,8 +1579,9 @@ export default function ChatPane({
           variant="inline"
           className="mx-4 mt-2"
           testId="chat-pane-effort-capabilities-error"
-          message={provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
+          message={!offlineQuiet && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
             ? i18nT('pages.chatPage.effort_options_unavailable') : ''}
+          read
         />
         {/* No hand-off: this pane holds an unsent draft; the reads retry in place. */}
         <ErrorNotice
@@ -1516,6 +1589,7 @@ export default function ChatPane({
           className="mx-4 mt-2"
           testId="chat-pane-model-default-error"
           message={chipDefault.failed ? i18nT('pages.settings.chatPanel.failed_to_load_config') : ''}
+          read
         />
         {/* No hand-off: the composer draft is untouched by a failed stop; the
             turn is still running, so the Stop button stays for a retry. */}
@@ -1611,6 +1685,7 @@ export default function ChatPane({
           value={input}
           onChange={handleUserInput}
           onSend={paneCrewRootClosed ? noSend : doSend}
+          connected={connected}
           aboveComposer={deliveryStrip.show ? (
             <DeliveryWarningStrip
               noteId={`pane-delivery-note-${slotKey}`}

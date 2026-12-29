@@ -701,6 +701,19 @@ async def test_the_reconciler_rescues_a_held_loop_with_no_timer(svc, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_held_loop_is_rescued_while_its_slot_runs_a_turn(svc, monkeypatch) -> None:
+    """A held read settles a merge without a turn, so a running turn does not hold it."""
+    loop, armed = await _held(svc, monkeypatch)
+    svc._slot_running_resolver = lambda key: key == loop.slot_key
+
+    svc._reconcile_once()
+    svc._reconcile_once()
+
+    assert armed == [SUBJECT_READ_SECS], "rescued during the turn, one read interval out"
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
 async def test_a_refused_settlement_write_leaves_the_loop_held(svc, monkeypatch) -> None:
     loop, armed = await _held(svc, monkeypatch)
     monkeypatch.setattr(

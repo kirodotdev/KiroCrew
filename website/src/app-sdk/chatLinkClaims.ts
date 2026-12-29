@@ -1,14 +1,17 @@
 /**
  * `useClaimChatLinks`: an app's routed page, while it is on screen, handles a
- * dashboard chat link a hover card opens (`/chat?sid=<key>`) itself, for example
- * by showing that chat in its own `ChatEmbed`, instead of the window moving to
- * `/chat`.
+ * dashboard chat link (`/chat?sid=<key>`) a hover card opens or a chat message
+ * shows itself, for example by showing that chat in its own `ChatEmbed`,
+ * instead of the window moving to `/chat`.
  *
- * The card's link bridge (`useFrameLinkBridge` in `LinkPreviewLayer`) runs its
- * gesture and tie checks first and skips every claim for a click that asks for a
- * new tab. Only then does `claimChatLink` parse the URL the way the in-app
- * navigator does (`chatLinkSessionKey`) and hand a claimant the session key,
- * never the URL.
+ * Two callers offer links. The card's link bridge (`useFrameLinkBridge` in
+ * `LinkPreviewLayer`) runs its gesture and tie checks first and skips every
+ * claim for a click that asks for a new tab. `MarkdownRenderer`, where a chat
+ * message's text sets `claimChatLinks`, offers a plain click before its session
+ * switcher or `openInternalLink` opens the link; other markdown surfaces, such
+ * as a notification body, never offer one. Only then does `claimChatLink` parse the URL the way the
+ * in-app navigator does (`chatLinkSessionKey`) and hand a claimant the session
+ * key, never the URL.
  */
 import { createContext, useContext, useEffect, useState } from 'react'
 
@@ -24,7 +27,7 @@ export const ChatLinkClaimContext = createContext<boolean>(false)
 const claimants: Array<{ current: ChatLinkClaim | null | undefined }> = []
 
 /**
- * Handle chat links opened from a hover card while this page is on screen.
+ * Handle chat links opened from a hover card or a chat message while this page is on screen.
  * Pass `null` to stop. Returns whether the claim is registered: false on a
  * side-panel tab, a desktop window, a startup module or a hidden page.
  */
@@ -47,12 +50,20 @@ export function useClaimChatLinks(claim: ChatLinkClaim | null | undefined): bool
 /**
  * Offer `url` to the registered claimants, newest first. True when one took it.
  * A URL that is not an in-app chat link, a claimant that throws and a claimant
- * that returns anything but `true` all leave the link to the bridge's next step.
+ * that returns anything but `true` all leave the link to the caller's next step.
  */
 export function claimChatLink(url: string): boolean {
   if (claimants.length === 0) return false
   const sessionKey = chatLinkSessionKey(url)
-  if (!sessionKey) return false
+  return sessionKey ? claimChatKey(sessionKey) : false
+}
+
+/**
+ * Offer a session key the caller already resolved against the open roster, so
+ * a key `chatLinkSessionKey` does not parse (a cron chat's own name) still reaches
+ * claimants. Same order and fallback as `claimChatLink`.
+ */
+export function claimChatKey(sessionKey: string): boolean {
   for (const holder of [...claimants].reverse()) {
     const claim = holder.current
     if (typeof claim !== 'function') continue

@@ -11,15 +11,14 @@ assistant service, with Bots, chats and memory. This package holds:
 - the host-local helpers (`kirocrew_client.host_local`), standard-library copies
   of the Backend SDK helpers an app's own process can run without importing
   `kiro_crew`: process-tree kills, pid liveness, link-safe opens, fixed-folder
-  tool lookup, a thread pool and git hook disabling. They call no gateway. They
-  are not in `1.0.0a1`.
+  tool lookup, a thread pool and git hook disabling. They call no gateway.
 
 ## Preview
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -28,7 +27,7 @@ Releases are pre-releases. Pin the version, so pip takes the pre-release of
 this package only:
 
 ```bash
-pip install kirocrew-client==1.0.0a1
+pip install kirocrew-client==1.0.0a2
 ```
 
 Python 3.10 or newer.
@@ -237,6 +236,63 @@ except CrewApiError as err:
     # Forget both tokens. To go on, ask for a new grant (step 1).
 ```
 
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```python
+import time
+
+from kirocrew_client import Crew, CrewApiError, api
+
+crew = Crew(base_url, token=owner_token)
+
+
+def waiting_questions():
+    found, after = [], None
+    while True:
+        try:
+            page = api.list_owner_questions(crew, after=after, limit=100)
+        except CrewApiError as err:
+            if after is None or err.code != "invalid_request":
+                raise
+            found, after = [], None  # the question in `after` ended: start again
+            continue
+        found += page.data
+        if not page.has_more:
+            return found
+        after = page.data[-1].id
+
+
+def answer(question, answers):  # your UI calls this when the person chooses
+    api.answer_owner_question(crew, question.id, {"action": "accept", "answers": answers})
+
+
+while True:
+    for question in waiting_questions():
+        show(question)  # your UI; it returns at once, so the reads go on
+    time.sleep(25)
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`:
+`{"q1": "Yes"}`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`, and the loop reads again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
+
 ## Errors
 
 A generated function returns the parsed model and raises `CrewApiError` on a
@@ -259,7 +315,13 @@ the status.
   errors.
 - `AsyncCrew` with `aio` (one coroutine per operation) and `astream_response`
   is the asyncio form. `models` holds the request and response types.
-- `stream_events` follows `GET /v1/crew/events`; `resume_response` picks a
-  turn's stream up again after a dropped connection.
+- `stream_events` follows `GET /v1/crew/events`, for one conversation with
+  `conversation=` or, for the machine owner, one dashboard chat with `chat=`;
+  `resume_response` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `api.create_chat_message` sends a message
+  to an existing dashboard chat, `stream_chat` follows its turn and
+  `api.cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+  stop a turn when `features.chat_cancel` is true in the answer of
+  `api.get_capabilities`.
 - The source and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/kirocrew-client-py).

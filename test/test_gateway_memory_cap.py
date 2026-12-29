@@ -12,12 +12,24 @@ read 122 GB. Each test fabricates that tree under ``tmp_path``.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import io
 import sys
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from test_acp_launch_goldens import (
+    _FakeHost,
+    _launch_env,
+    _launch_tools,
+    _Recording,
+    _request,
+    _run_launch,
+    _Scratch,
+)
 
 import kiro_crew.resource_status as rs
 import kiro_crew.sandbox as sb
@@ -44,9 +56,6 @@ SLICE_FILE = (50_680_266_342, 38_225_208_934)  # active_file 47.2 GiB, inactive_
 
 #: This instance's own child of the shared slice, where a pod puts its agents' ceiling.
 INSTANCE_SLICE = "kirocrew-agents-0123456789ab.slice"
-
-#: The deferred finding the unscoped-child pin below stands for.
-UNSCOPED_CHILD_ISSUE = "https://github.com/kirodotdev/KiroCrew/issues/55051"
 
 POD_HEADROOM_GB = (POD_MAX - (POD_CURRENT - sum(POD_FILE))) / GIB
 SLICE_HEADROOM_GB = (SLICE_HIGH - (SLICE_CURRENT - sum(SLICE_FILE))) / GIB
@@ -337,21 +346,121 @@ def test_wrapped_spawns_place_the_slice_before_its_directory_exists(host):
     assert limit == POD_MAX
 
 
-def test_scopes_back_after_an_unscoped_spawn_counts_by_the_wrap_check_alone(host, monkeypatch):
-    """Pins today's behaviour for an unscoped child still running in the gateway's cgroup.
+#: A pid no real process holds: the start ids below come from a stand-in process table.
+AGENT_PID = 99_999_999_999
 
-    After ``cgroup_scope_argv`` returned a bare argv, the next reading with scopes
-    back leaves the pod cap out of the agent figure even if that child still runs
-    under it. :data:`UNSCOPED_CHILD_ISSUE` replaces this with a live-PID check at
-    the spawn sites.
+
+def _process_table(monkeypatch) -> dict[int, str]:
+    """pid -> start id of the processes that run; a test removes or replaces an entry."""
+    running: dict[int, str] = {}
+    monkeypatch.setattr(sa.platform_compat, "get_process_start_id", running.get)
+    return running
+
+
+def test_an_agent_launched_unscoped_keeps_the_pod_cap_in_the_agent_figure_until_it_exits(
+    host, monkeypatch, tmp_path
+):
+    """Scopes were away at its launch, so the agent runs under the pod unit's cap.
+
+    The fixture's wrap check says scopes are back. While that agent runs, the pod cap
+    stays in the agent figure and is not reported apart; once it exits, it leaves.
     """
+    _launch_env(monkeypatch)
+    running = _process_table(monkeypatch)
+    running[AGENT_PID] = "start-1"
+
+    async def _spawn(*_argv, **_kwargs):
+        return SimpleNamespace(pid=AGENT_PID)
+
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=_Scratch(None), scoped=False),
+        create_subprocess_limited=_spawn,
+    )
+    _run_launch(_FakeHost(tmp_path), _request(), tools)
+    assert sa._available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
+    assert sa.gateway_cgroup_levels() == []
+    assert _probe().gateway_cap is None
+    del running[AGENT_PID]
+    assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
+    [(limit, _headroom)] = sa.gateway_cgroup_levels()
+    assert limit == POD_MAX
+
+
+def test_a_reused_pid_does_not_keep_the_pod_cap(host, monkeypatch, tmp_path):
+    """Another process that took the exited agent's pid is not that agent."""
+    _launch_env(monkeypatch)
+    running = _process_table(monkeypatch)
+    running[AGENT_PID] = "start-1"
+
+    async def _spawn(*_argv, **_kwargs):
+        return SimpleNamespace(pid=AGENT_PID)
+
+    tools = dataclasses.replace(
+        _launch_tools(_Recording(), scratch=_Scratch(None), scoped=False),
+        create_subprocess_limited=_spawn,
+    )
+    _run_launch(_FakeHost(tmp_path), _request(), tools)
+    assert sa._available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
+    running[AGENT_PID] = "start-2"
+    assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
+
+
+def test_a_knowledge_worker_started_unscoped_keeps_the_pod_cap_until_it_stops(host, monkeypatch):
+    """The knowledge pool starts its CLI worker itself, not through the ACP launch.
+
+    Started with scopes away, that agent pins the pod cap in the figure as a launched one
+    does, until the worker stops it.
+    """
+    from kiro_crew.knowledge import llm_pool
+
+    running = _process_table(monkeypatch)
+    running[AGENT_PID] = "start-1"
+
+    class _Quiet:
+        async def readline(self) -> bytes:
+            await asyncio.get_running_loop().create_future()  # nothing arrives; the stop cancels
+            return b""
+
+    async def _sandboxed(cmd, **_kwargs):
+        return cmd, None
+
+    async def _spawn(*_argv, **_kwargs):
+        return SimpleNamespace(pid=AGENT_PID, returncode=None, stdout=_Quiet())
+
+    async def _reap(proc, **_kwargs):
+        proc.returncode = -9
+        del running[proc.pid]
+
+    monkeypatch.setattr(llm_pool, "wrap_argv_async", _sandboxed)
+    monkeypatch.setattr(llm_pool, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(llm_pool, "create_subprocess_limited", _spawn)
+    monkeypatch.setattr(llm_pool.platform_compat, "kill_and_reap", _reap)
+    worker = llm_pool.CCWorker(sandbox_mode="off")
+    worker._claude_bin = "claude"
+
+    async def _scenario():
+        try:
+            await worker._spawn_process()
+            assert sa._available_memory_gb() == pytest.approx(POD_HEADROOM_GB, abs=0.01)
+        finally:
+            await worker.shutdown()
+        assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)
+
+    asyncio.run(_scenario())
+
+
+def test_a_tool_child_spawned_unscoped_never_pins_the_pod_cap(host, monkeypatch):
+    """A file search with scopes away is not an agent: nothing records it, so it pins nothing."""
+    running = _process_table(monkeypatch)
     monkeypatch.setattr(sb, "_CGROUP_WARNED", True)  # the one-time warning is spent
     monkeypatch.setattr(sb, "_probe_cgroup_scope", lambda: (False, "user bus unreachable"))
-    assert sb.cgroup_scope_argv(["agent"]) == ["agent"]
+    argv = ["grep", "-r", "needle", "."]
+    assert sb.cgroup_scope_argv(argv) == argv
+    running[AGENT_PID] = "start-1"  # the tool child still runs
     # The fixture stands the wrap check in; the real one reads the facade's globals.
     real_wrap_check = host_memory._agent_spawns_wrapped
     monkeypatch.setattr(sa, "_agent_spawns_wrapped", real_wrap_check)
     monkeypatch.setattr(sa, "_probe_cgroup_scope", lambda: (True, "ok"))
     monkeypatch.setattr(sa.platform_compat, "trusted_system_bin_quiet", lambda name: "/x/" + name)
-    assert real_wrap_check() is True, UNSCOPED_CHILD_ISSUE
+    assert real_wrap_check() is True
     assert sa._available_memory_gb() == pytest.approx(SLICE_HEADROOM_GB, abs=0.01)

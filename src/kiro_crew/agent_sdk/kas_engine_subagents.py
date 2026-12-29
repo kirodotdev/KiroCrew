@@ -13,6 +13,7 @@ from kiro_crew.acp.kas_engine_subagents import (
     SPAWN_SUB_AGENTS_SENTENCE,
     contract_engine_subagent_mode,
     contract_names_engine_subagents,
+    sub_agents_sentence,
     with_engine_sentence,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "SPAWN_SUB_AGENTS_SENTENCE",
     "contract_engine_subagent_mode",
     "contract_names_engine_subagents",
+    "sub_agents_sentence",
     "with_engine_sentence",
 ]

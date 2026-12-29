@@ -38,7 +38,7 @@ import { useAppSelector, useAppStore, type RootState } from '../store'
 // Shared with the tab-title attention count rather than kept file-local: two
 // attention surfaces that spell this rule separately can drift apart, and the
 // backend states it once for all of them.
-import { isSilencedNote } from '../store/notificationsSlice'
+import { isSilencedNote, noteShown, smartNotificationOn } from '../store/notificationsSlice'
 import type { Notification } from '../types'
 // A note's `body` is MARKDOWN by contract -- the detail panel renders it as
 // markdown and producers write `**name** -- description`, `_italics_`,
@@ -53,13 +53,23 @@ import { isWindowAway } from './windowAway'
 // Posts the toast, or relays it to the parent frame when this dashboard is an
 // embedded instance pane (where Notification.permission is denied by design).
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
+import { approvalBannerKey, coordinatorTarget } from '../types/approvalTarget'
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
- *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
-const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet
+ *  a keyed note moving along its lifecycle, which lands in the bell unannounced.
+ *  So is a note the gateway held while Smart notification was on: listed again once
+ *  the setting is off, it is history, not news. */
+/** The banner key of an approval note's request, or undefined for any other note. */
+function approvalCloseKey(note: Notification | undefined): string | undefined {
+  const target = note?.kind === 'approval' ? coordinatorTarget(note.approval_id, '', note.approval_instance) : null
+  return target ? approvalBannerKey(target) : undefined
+}
+
+const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet && n.inbox !== 'held'
 
 // Memoized on the items array rather than filtered in the selector body: the
 // root calls this hook, so the selector runs on every store notification and
@@ -93,8 +103,13 @@ export function useNativeNotification(botName: string, avatar: string) {
     // seen: the worker's row can leave the slot list later, and a note judged
     // again then would toast as new.
     const slots = store.getState().dashboard.slots
-    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts))
+    // A note the bell does not list while Smart notification is on is seen here all the
+    // same, so turning the setting off never announces it as new.
+    const smart = smartNotificationOn()
+    const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts) && noteShown(note, smart))
       .filter((note) => !quietsWorkerNote(slots, note))
+      // In a crew pane the hub's Do Not Disturb holds a routine toast, judged at the same moment.
+      .filter((note) => !hostDndQuietsNote(note))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {
       // Store order runs oldest to newest, so the last unseen note is the
@@ -147,6 +162,8 @@ export function useNativeNotification(botName: string, avatar: string) {
           // The same click target the push banner carries in `data.url`, so
           // whichever of the two same-tag banners is on screen opens the note.
           data: { url: latestNotif?.url || '/' },
+          // An approval's banner is closed once the request is decided (`approvals.ts`).
+          closeKey: approvalCloseKey(latestNotif),
         })
       } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         // Best-effort only: browsers refuse a prompt with no user gesture

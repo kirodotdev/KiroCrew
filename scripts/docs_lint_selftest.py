@@ -76,6 +76,12 @@ def _self_test() -> int:
         (root / "docs" / "ok.md").write_text("# Ok\n\nSee [gone](nope.md).\n", encoding="utf-8")
         return "broken_links"
 
+    def plant_broken_reference_link(root: Path) -> str:
+        (root / "docs" / "ok.md").write_text(
+            "# Ok\n\nSee [gone][missing].\n\n[missing]: nope.md\n", encoding="utf-8"
+        )
+        return "broken_links"
+
     def plant_broken_html_link(root: Path) -> str:
         # GitHub renders inline HTML, and the repo README uses <a href> badges for
         # its most prominent links, so these must be checked too.
@@ -675,6 +681,7 @@ def _self_test() -> int:
     print("Running docs-lint self-test...")
     clean_probe()
     probe("broken link", plant_broken_link)
+    probe("broken reference-style link", plant_broken_reference_link)
     probe("broken HTML anchor", plant_broken_html_link)
     probe("unreachable doc", plant_unreachable)
     probe("missing directory index", plant_missing_index)

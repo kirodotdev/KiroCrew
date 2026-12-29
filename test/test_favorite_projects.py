@@ -36,6 +36,7 @@ from windows_sim import (
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
 from kiro_crew.dashboard import chat_handlers as ch
+from kiro_crew.testing.links import make_dir_link
 
 MOD = "kiro_crew.dashboard.chat_handlers"
 
@@ -374,7 +375,7 @@ class TestFavoriteProjectsStore:
         real = _home / "real"
         real.mkdir()
         link = _home / "link"
-        link.symlink_to(real)
+        make_dir_link(link, real)
         ch._add_favorite_project(str(os.path.realpath(link)))
         assert ch._load_favorite_projects() == [str(real)]
         ch._remove_favorite_project(str(link))
@@ -450,7 +451,7 @@ class TestFavoriteProjectsEndpoints:
         real = _home / "real"
         real.mkdir()
         link = _home / "link"
-        link.symlink_to(real)
+        make_dir_link(link, real)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.post("/api/favorite-projects", json={"path": str(link)})
             assert (await resp.json())["dirs"] == [str(real)]

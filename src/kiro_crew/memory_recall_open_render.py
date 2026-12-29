@@ -31,6 +31,13 @@ OMITTED: Final = "… {} turns omitted …"
 INDENT: Final = "  "
 
 
+def _version(memory: dict) -> str:
+    """``@<version>`` when the memory carries the version of the value shown."""
+    from kiro_crew.memory_recall import version_suffix
+
+    return version_suffix(memory)
+
+
 def _one_line(value: object) -> str:
     return " ".join(str(value if value is not None else "").split())
 
@@ -76,7 +83,7 @@ def render_open(result: Any) -> str:
     lines = [
         MEMORY_OPEN,
         _block(
-            MEMORY_REF.format(_one_line(memory.get("id"))),
+            MEMORY_REF.format(_one_line(memory.get("id")) + _version(memory)),
             neutralize_memory_frame(str(memory.get("text", ""))),
         ),
     ]

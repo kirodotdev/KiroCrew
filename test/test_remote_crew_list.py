@@ -7,7 +7,9 @@ headroom is re-typed and carries the peer's ``open_workers``; no registry field
 beyond id and name reaches a row; one crew's failure leaves the others listed;
 the crew's skill and MCP server names are kept only as the peer-text redactor
 leaves them, and MCP states only when asked for; no peer name that is not
-printable on one line reaches the text.
+printable on one line reaches the text; the crew's default model settings are
+shown as the crew sent them, a crew that sends none shows no such line, and one
+too long to show whole is named in ``unread``, never cut.
 """
 
 from __future__ import annotations
@@ -500,6 +502,44 @@ def test_the_tool_renders_each_crew():
     assert "mem 12.5 GB free" in out and "open_workers 2, bound_here 3" in out
     assert "agents: kirocrew-worker, default (default default)" in out
     assert "models: claude-opus" in out
+
+
+def test_the_crews_default_model_settings_reach_the_row_and_the_tool():
+    agents = {"agents": [{"name": "default"}], "default_agent": "default"}
+    shown, cut = "p-" * 100, "q-" * 150  # 200 and 300 characters: the bound is 256
+    crews = Crews()
+    crews.add("a", agents={**agents, "default_model": "auto", "fallback_model": "m2"})
+    crews.add("b", agents={**agents, "default_model": "", "fallback_model": ""})
+    crews.add("old")  # a crew too old to send them
+    crews.add("long", agents={**agents, "default_model": shown}, models=[{"model_name": shown}])
+    crews.add("over", agents={**agents, "default_model": cut, "fallback_model": "m2"})
+    # What a crew of this build sends for a default it could not read or send whole.
+    crews.add("null", agents={**agents, "default_model": None, "fallback_model": "m2"})
+    rows = _list(crews)
+    a, old, over, null = rows["a"], rows["old"], rows["over"], rows["null"]
+    assert (a.get("default_model"), a.get("fallback_model")) == ("auto", "m2")
+    assert "default_template_model" not in a
+    assert old.get("default_model", "absent") is None
+    assert old.get("fallback_model", "absent") is None
+    assert {"default_model", "fallback_model"}.isdisjoint(old.get("unavailable") or [])
+    assert rows["long"].get("default_model") == shown
+    assert rows["long"].get("models") == [shown]  # the catalog row, as whole as the setting
+    # Too long to show whole: left out and named, never cut.
+    assert over.get("default_model", "absent") is None and over.get("fallback_model") == "m2"
+    assert "default_model" in (over.get("unavailable") or [])
+    assert null.get("default_model", "absent") is None and null.get("fallback_model") == "m2"
+    assert "default_model" in (null.get("unavailable") or [])
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": list(rows.values())})))
+    lines = out.splitlines()
+    assert "  default model: auto (fallback m2)" in lines
+    assert "  default model: auto (the backend picks) (fallback off)" in lines
+    assert f"  default model: {shown}" in lines
+    # The fallback the hub did read still shows beside the default it left out.
+    assert "  default model: unread (fallback m2)" in lines
+    assert "  unread: default_model" in lines
+    assert "q-q" not in out
+    # The older crew reads as before: no default model line; ``over`` and ``null`` read unread.
+    assert sum(line.startswith("  default model:") for line in lines) == 5
 
 
 def test_a_mismatch_shows_without_the_version_text():

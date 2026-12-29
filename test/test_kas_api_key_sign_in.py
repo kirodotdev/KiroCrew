@@ -44,15 +44,17 @@ def inputs(monkeypatch, tmp_path):
     return state
 
 
-def test_off_by_default_and_a_stored_true_is_loaded(monkeypatch, tmp_path):
-    assert AgentConfig().kas_api_key_sign_in is False
+@pytest.mark.parametrize("stored", [True, False])
+def test_on_by_default_and_a_stored_value_is_loaded(monkeypatch, tmp_path, stored):
+    assert AgentConfig().kas_api_key_sign_in is True
     home = tmp_path / "crew"
     home.mkdir()
     (home / "config.json").write_text(
-        json.dumps({"agent": {"kas_api_key_sign_in": True}}), encoding="utf-8"
+        json.dumps({"agent": {"kas_api_key_sign_in": stored}}), encoding="utf-8"
     )
     monkeypatch.setenv("KIROCREW_HOME", str(home))
-    assert loader_mod.KiroCrewConfig.load().agent.kas_api_key_sign_in is True
+    loader_mod._invalidate_config_cache()
+    assert loader_mod.KiroCrewConfig.load().agent.kas_api_key_sign_in is stored
 
 
 def test_on_with_an_empty_vault_and_an_inherited_key(inputs):

@@ -168,11 +168,13 @@ jobs:
             fi
             if [ -s "$AGENT_SIGNOFF" ]; then
               # The body is read from the event file on stdin: a comment can be
-              # larger than one environment entry may be.
-              present="$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH" \
+              # larger than one environment entry may be. Only a well-formed
+              # marker gets this guidance: the fresh run would name a malformed
+              # one instead, so a fresh run is the wrong fix for it.
+              well_formed="$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH" \
                 | env AUTHOR="${AUTHOR:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}" \
-                  python3 "$AGENT_SIGNOFF" marker | jq -r '.present')" || present="unknown"
-              if [ "$present" = "true" ]; then
+                  python3 "$AGENT_SIGNOFF" marker | jq -r '.ok')" || well_formed="unknown"
+              if [ "$well_formed" = "true" ]; then
                 age="$(env CREATED_AT="${created_at:-}" python3 "$AGENT_SIGNOFF" run-age)" || age="old"
                 if [ "$age" != "current" ]; then
                   old_signoff=1

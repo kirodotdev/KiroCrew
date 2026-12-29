@@ -1,7 +1,7 @@
 """The dashboard's size cards must agree with ``cloud/sizes.py``.
 
 ``RemoteCrewPanel.tsx`` renders the size picker from its own literal ``SIZE_TIERS`` /
-``X86_TIERS`` tables (defined in ``remoteCrewPanelModel.ts``) while the gateway
+``X86_TIERS`` tables (defined in ``utils/crewSizeTiers.ts``) while the gateway
 actually launches from ``cloud/sizes.py``. That
 is two sources of truth for the same facts, and the re-ladder that introduced these
 tiers is itself proof they move: a shape edited on one side only would show the user
@@ -26,14 +26,7 @@ import pytest
 
 from kiro_crew.cloud import sizes
 
-PANEL = (
-    Path(__file__).resolve().parent.parent
-    / "website"
-    / "src"
-    / "pages"
-    / "settings"
-    / "remoteCrewPanelModel.ts"
-)
+PANEL = Path(__file__).resolve().parent.parent / "website" / "src" / "utils" / "crewSizeTiers.ts"
 
 # One object literal per tier, e.g.
 #   { key: 'light', family: 'light', arch: 'arm64', instanceType: 't4g.xlarge',

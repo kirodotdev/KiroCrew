@@ -219,7 +219,7 @@ def test_bundle_carries_memory_txt_and_the_critical_snapshots(
     monkeypatch.setattr(diagnostics, "config_dir", lambda: home)
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_scratch_kiro_chat_logs", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 0.0.0")
     monkeypatch.setattr(ms, "render", lambda *a, **k: "host memory: now\n")
@@ -298,7 +298,7 @@ def test_doctor_bundle_finds_the_gateway_and_the_dashboard_bundle_does_not(
     monkeypatch.setattr(diagnostics, "config_dir", lambda: home)
     monkeypatch.setattr(diagnostics, "_macos_crash_reports", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_chat_log", lambda: None)
-    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda: [])
+    monkeypatch.setattr(diagnostics, "_kiro_cli_extra_logs", lambda **_kw: [])
     monkeypatch.setattr(diagnostics, "_scratch_kiro_chat_logs", lambda: [])
     monkeypatch.setattr(diagnostics, "_kiro_cli_version", lambda: "kiro-cli 0.0.0")
     finders: list[object] = []

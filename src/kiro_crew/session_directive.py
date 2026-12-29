@@ -261,6 +261,18 @@ def _tail_cut(text: str, over: int) -> int | None:
     return None
 
 
+_SENTINEL_RES = (re.compile(re.escape(_SENTINEL)), re.compile(re.escape(_REFUSAL_SENTINEL)))
+
+
+def _sentinel_spans(text: str, patterns: tuple[re.Pattern[str], ...]) -> list[tuple[int, int]]:
+    """Spans of *patterns* in *text* read without control and format characters."""
+    # Imported here: the MCP servers import this module to list their tools, and
+    # the marker tables stay out of that import budget.
+    from kiro_crew.context_assembly.markers import _marker_spans
+
+    return _marker_spans(text, patterns, drop_controls=True)
+
+
 def neutralize_markers(text: str) -> str:
     """Defang any directive/refusal sentinel bytes in *text*.
 
@@ -277,10 +289,14 @@ def neutralize_markers(text: str) -> str:
     applied centrally to every tool result: doing that would defang the genuine
     marker too. Substitution rather than deletion so the operator reading a
     transcript still sees that something marker-shaped was submitted.
+
+    A sentinel is found on the view the shared marker scrubs read, without control
+    and format characters: the MCP reply sanitizer deletes those after this runs,
+    so a sentinel split by one would otherwise come back whole in the answer.
     """
-    for sentinel in (_SENTINEL, _REFUSAL_SENTINEL):
-        text = text.replace(sentinel, _DEFANGED)
-    return text
+    from kiro_crew.context_assembly.markers import _apply_marker_spans
+
+    return _apply_marker_spans(text, _sentinel_spans(text, _SENTINEL_RES), _DEFANGED)
 
 
 def tag_refusal(text: str) -> str:
@@ -523,6 +539,10 @@ def refuse_if_markerless(tool_name: str, text: str) -> str:
         # Marker-shaped but unvouched: this process did not emit it, so it came
         # in as content. Defang, then treat it as the decline it really is.
         text = neutralize_markers(text)
+    elif _sentinel_spans(text, _SENTINEL_RES[:1]):
+        # A sentinel split by a character the reply sanitizer deletes: it reads
+        # whole once the answer is framed, so it is defanged the same way.
+        text = neutralize_markers(text)
     return tag_refusal(text)
 
 
@@ -594,6 +614,15 @@ def deferred_call_arguments(raw_args: Any) -> dict | None:
     return None
 
 
+def deferred_tool_ids(server: str, tool: str) -> tuple[str, str]:
+    """The ``tool_id`` spellings a deferred-call envelope uses for *server*/*tool*.
+
+    ``<server>::<tool>``, and the resource-v2 loader's ``tool::<server>::<tool>``.
+    """
+    call = f"{server}::{tool}"
+    return call, f"tool::{call}"
+
+
 def event_input_digest(tool: str, raw_args: Any, server: str, name: str) -> str:
     """Select call arguments from an attributed ACP MCP envelope.
 
@@ -623,8 +652,7 @@ def event_input_digest(tool: str, raw_args: Any, server: str, name: str) -> str:
         raw_args = raw_args["arguments"]
     else:
         inner = deferred_call_arguments(raw_args)
-        core_id = f"{CORE_MCP_SERVER}::{tool}"
-        if inner is not None and raw_args["tool_id"] in (core_id, f"tool::{core_id}"):
+        if inner is not None and raw_args["tool_id"] in deferred_tool_ids(CORE_MCP_SERVER, tool):
             raw_args = inner
     return call_input_digest(tool, raw_args)
 
@@ -872,19 +900,68 @@ def strip_quoted_markers(text: str) -> str:
     effect was applied from the tool row. :func:`strip_marker` cuts from the
     marker to the end, which here would drop the reply's own text after it, so
     this drops just the lines that hold nothing else: a marker that reads as a
-    directive (:func:`_reads_as_marker`), or the refusal tag, wherever it sits, a
-    code block included. Sentinel bytes inside a sentence, a marker the model
-    rewrote, or code showing the constant, stay as written.
+    directive (:func:`_reads_as_marker`), several such markers side by side, or
+    the refusal tag, wherever it sits, a code block included. Whitespace and the
+    invisible format characters in :data:`_INVISIBLE` around them count as
+    nothing. Sentinel bytes inside a sentence, a marker the model rewrote, or code
+    showing the constant, stay as written.
     """
     if _SENTINEL not in text and _REFUSAL_SENTINEL not in text:
         return text
-    kept: list[str] = []
-    for line in text.split("\n"):
-        bare = line.strip()
-        if bare == _REFUSAL_SENTINEL or (bare.startswith(_SENTINEL) and _reads_as_marker(bare)):
-            continue
-        kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(line for line in text.split("\n") if not _drops(line))
+
+
+def _drops(line: str) -> bool:
+    """True iff :func:`strip_quoted_markers` drops *line*.
+
+    A line past :data:`MAX_TOOL_RESULT_CHARS` is kept, as the stream keeps it
+    (:func:`may_be_quoted_marker` stops holding there), so both paths agree and
+    the marker walk stays bounded.
+    """
+    return len(line) <= MAX_TOOL_RESULT_CHARS and _holds_only_markers(_bare(line))
+
+
+# Format characters that render as nothing (BOM, zero-width space, non-joiner,
+# joiner, word joiner), so a line that holds them plus a marker shows the person
+# only the marker. ``str.strip`` keeps them.
+_INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060"
+
+
+def _bare(line: str, *, trailing: bool = True) -> str:
+    """*line* without the whitespace and :data:`_INVISIBLE` characters before it,
+    and after it unless *trailing* is false."""
+    start, end = 0, len(line)
+    while start < end and (line[start].isspace() or line[start] in _INVISIBLE):
+        start += 1
+    while trailing and end > start and (line[end - 1].isspace() or line[end - 1] in _INVISIBLE):
+        end -= 1
+    return line[start:end]
+
+
+def _skip_space(text: str, i: int) -> int:
+    """The first index at or after *i* that is not whitespace."""
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _holds_only_markers(bare: str) -> bool:
+    """True iff *bare* is the refusal tag, or one or more directive markers that
+    each read as one (:func:`_reads_as_marker`), with only whitespace between."""
+    if bare == _REFUSAL_SENTINEL:
+        return True
+    pos = 0
+    while pos < len(bare):
+        if not bare.startswith(_SENTINEL, pos):
+            return False
+        brace = _skip_space(bare, pos + len(_SENTINEL))
+        if bare[brace : brace + 1] != "{":
+            return False
+        end = _payload_end(bare, brace)
+        if not _reads_as_marker(bare[pos:end]):
+            return False
+        pos = _skip_space(bare, end)
+    return pos > 0
 
 
 def may_be_quoted_marker(line_start: str) -> bool:
@@ -893,10 +970,14 @@ def may_be_quoted_marker(line_start: str) -> bool:
 
     A line past :data:`MAX_TOOL_RESULT_CHARS` is not held any longer: no real
     marker is that long (:func:`encode` caps one far below it), so the bound only
-    caps how much text waits.
+    caps how much text waits, and how many markers one dropped line may chain.
     """
-    bare = line_start.lstrip()
-    return len(line_start) <= MAX_TOOL_RESULT_CHARS and any(
+    if len(line_start) > MAX_TOOL_RESULT_CHARS:
+        return False
+    # Only the leading side: a line that is still arriving can end in a space that
+    # already rules a sentinel out (``[ -f file ]``).
+    bare = _bare(line_start, trailing=False)
+    return any(
         sentinel.startswith(bare) or bare.startswith(sentinel)
         for sentinel in (_SENTINEL, _REFUSAL_SENTINEL)
     )

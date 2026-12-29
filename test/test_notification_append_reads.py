@@ -7,6 +7,8 @@ the file again whenever it is not as this process left it.
 from __future__ import annotations
 
 import json
+import os
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -166,6 +168,28 @@ def test_a_row_another_writer_appends_mid_append_is_read_again(path):
             notification_log._persist_notification(_note(10))
     assert interleaved
     assert reads.call_count == 1
+    _assert_count_matches_the_file(path)
+
+
+@pytest.mark.parametrize("left", [b"", b'{"title":"cut', b'{"title":"whole"}\n'])
+def test_a_file_shortened_while_its_tail_is_checked_still_takes_the_row(path, left):
+    notification_log._persist_notification(_note(0))
+    shortened = []
+
+    def shorten_after_the_first_seek(fd, *args):
+        position = os.lseek(fd, *args)
+        if not shortened and os.path.samestat(os.fstat(fd), path.stat()):
+            shortened.append(True)
+            path.write_bytes(left)
+        return position
+
+    # The family's own ``os`` name, through the facade: the shared module is untouched.
+    hooked_os = SimpleNamespace(**{**vars(os), "lseek": shorten_after_the_first_seek})
+    with patch.object(state_facade, "os", hooked_os):
+        assert notification_log._persist_notification(_note(1))
+    assert shortened
+    row = json.dumps(_note(1)).encode()
+    assert path.read_bytes().splitlines() == left.splitlines() + [row]
     _assert_count_matches_the_file(path)
 
 

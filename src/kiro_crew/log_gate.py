@@ -10,11 +10,19 @@ the rest.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 
-def info_past_default_gate(logger: logging.Logger, msg: str, *args: object) -> None:
-    """Write one INFO record on *logger* while its level gate is at WARNING or below."""
+def info_past_default_gate(
+    logger: logging.Logger, msg: str, *args: object, extra: Mapping[str, object] | None = None
+) -> None:
+    """Write one INFO record on *logger* while its level gate is at WARNING or below.
+
+    *extra* sets attributes on the record, as it does for ``Logger.info``.
+    """
     if logger.isEnabledFor(logging.WARNING) and logger.manager.disable < logging.INFO:
         # ``Logger.info`` would drop it at the default gate; ``handle`` skips only
         # that level test, so the logger's filters and handlers still apply.
-        logger.handle(logger.makeRecord(logger.name, logging.INFO, __file__, 0, msg, args, None))
+        logger.handle(
+            logger.makeRecord(logger.name, logging.INFO, __file__, 0, msg, args, None, extra=extra)
+        )

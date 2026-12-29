@@ -767,8 +767,9 @@ def _probe_unshare_once() -> tuple[bool, bool, str, str]:
 #: interpreter -- ``wrap_argv`` returns ``[<interpreter>, launcher_path, ...]`` --
 #: which then forks and unshares. So the fork-based probe was strictly MORE
 #: pessimistic than the spawn it predicts, and this makes the two agree. It starts the
-#: launcher's interpreter too (``supervised_tree.running_interpreter_path``): on Linux
-#: the program the gateway runs, never a virtual environment's ``bin/python``.
+#: launcher's interpreter too (``supervised_tree.running_interpreter_prefix``): on Linux
+#: the program the gateway runs, never a virtual environment's ``bin/python``, and under
+#: a dynamic loader that loader with its library options, as the launcher starts.
 #:
 #: Kept deliberately free of ``kiro_crew`` imports and run under ``-I -S``, like
 #: ``_SPAWN_SHIM_CODE``: no site directory, no ``PYTHON*`` environment influence,
@@ -873,7 +874,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
     become a sandbox verdict.
     """
     global _probe_spawn_unavailable_logged
-    if not sys.executable:
+    if not all(supervised_tree._started_from()):
         if not _probe_spawn_unavailable_logged:
             _probe_spawn_unavailable_logged = True
             logger.warning(
@@ -889,7 +890,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
         # by hand: the child gets only its standard streams, so an orphaned probe
         # cannot hold the gateway lock fd or the dashboard listen socket open.
         proc = subprocess.Popen(
-            [supervised_tree.running_interpreter_path(), "-I", "-S", "-c", _PROBE_SHIM_CODE],
+            [*supervised_tree.running_interpreter_prefix(), "-I", "-S", "-c", _PROBE_SHIM_CODE],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

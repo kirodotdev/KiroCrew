@@ -476,6 +476,16 @@ class TestGetAlias:
 
         assert _get_alias() == "testuser"
 
+    def test_a_domain_qualified_user_gives_the_plain_account_name(self, monkeypatch):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        from kiro_crew.cli_setup import _get_alias
+
+        assert _get_alias() == "tester"
+
     def test_falls_back_to_getlogin(self, monkeypatch):
         monkeypatch.delenv("USER", raising=False)
         with patch("os.getlogin", return_value="loginuser"):
@@ -546,7 +556,6 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
@@ -555,21 +564,10 @@ class TestManifest:
                 "users:read",
                 "users:read.email",
             ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
-            ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok
@@ -600,6 +598,19 @@ class TestManifest:
             _manifest(alias="bob", output=str(out_file))
         assert out_file.exists()
         assert "KiroCrew-bob" in out_file.read_text(encoding="utf-8")  # brand-ok
+
+    def test_no_alias_names_the_app_for_a_domain_qualified_user(self, monkeypatch, tmp_path):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        out_file = tmp_path / "out.yaml"
+        with self._patch_template("name: KiroCrew-{{ALIAS}}\n"):  # brand-ok
+            from kiro_crew.cli_setup import _manifest
+
+            _manifest(output=str(out_file))
+        assert "KiroCrew-tester" in out_file.read_text(encoding="utf-8")  # brand-ok
 
     def test_creates_parent_dirs(self, tmp_path):
         out_file = tmp_path / "deep" / "nested" / "out.yaml"

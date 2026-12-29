@@ -340,6 +340,9 @@ with no row here.
    * - ``ACP_BACKENDS_REPORT_USAGE``
      - semantic question (whether a turn that reports no usage billed nothing,
        read through the provider's ``reports_turn_usage``)
+   * - ``ACP_BACKENDS_BILL_CREDITS``
+     - pre-session registry query (whether a turn may be given a credit cap: a
+       backend that bills in anything else would never reach it)
    * - ``ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL``
      - driver-internal (whether a kindless permission frame takes the preceding
        tool_call's ``kind``; read per frame by the session handle's wire accessor)
@@ -413,6 +416,10 @@ with no row here.
    * - ``ACP_BACKENDS_FORK_AT_MESSAGE``
      - driver-internal (whether ``session/fork`` honours a fork point, so a
        rewind keeps the retained native history)
+   * - ``ACP_BACKENDS_CREW_NAMES_SESSION``
+     - driver-internal (whether each session Crew creates carries Crew's name
+       for it, so the harness spends no model request titling it; read only by
+       the claude client and harness)
    * - ``ACP_BACKENDS_RELOAD_DISPOSED_SESSION``
      - driver-internal (whether a session whose backend the harness disposed in a
        live process is answered as cancelled or failed once, then reloaded in a
@@ -434,6 +441,17 @@ with no row here.
    * - ``ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP``
      - driver-internal (whether a ``session/new`` stdio element whose command
        cannot be found is left out and reported as failed before the request)
+   * - ``ACP_BACKENDS_MCP_SSE_RELAY``
+     - driver-internal (whether a server that speaks only the older ``sse`` transport
+       starts through Crew's relay)
+   * - ``ACP_BACKENDS_MCP_SSE_BY_TYPE``
+     - driver-internal (whether Crew types the element of such a server ``sse``)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_START``
+     - driver-internal (whether every server starts through Crew's relay, because one
+       that does not come up would refuse the whole session)
+   * - ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because a silent one would hold the start of the chat)
    * - ``ACP_BACKENDS_NO_MCP_INIT_FRAMES``
      - driver-internal (whether the drain after ``session/new`` folds only the
        frames already buffered, because the harness sends no MCP init frame over
@@ -493,7 +511,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.62.x (1.62.0 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.63.x (1.63.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -1345,7 +1363,11 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_HONOR_ZERO_TOOL_BAN,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
+    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
+    ACP_BACKENDS_MCP_SSE_BY_TYPE,
+    ACP_BACKENDS_MCP_SSE_RELAY,
     ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_NO_MCP_INIT_FRAMES,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
@@ -1444,7 +1466,9 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     KnownLimitation,
     Readback,
     Routing,
+    _way_out,
     codex_external_sandbox_enabled,
+    config_option_value,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,
@@ -1461,6 +1485,7 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_CLIENT_NEW_CONVERSATION,
+    ACP_BACKENDS_CREW_NAMES_SESSION,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_FORK_AT_MESSAGE,
     ACP_BACKENDS_HARNESS_OWNED_SESSIONS,
@@ -1478,6 +1503,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
+    ACP_BACKENDS_BILL_CREDITS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,
@@ -1516,6 +1542,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     PROMPT_CACHE_LONG_FIRE_FRACTION,
     PROMPT_CACHE_SHORT_LIFETIME_SECS,
     PROMPT_CACHE_SHORT_MARGIN_SECS,
+    advertises_prompt,
     claude_prompt_cache_lifetime,
     escape_user_message_markup,
     idle_compaction_delay_secs,

@@ -86,7 +86,11 @@ _LINE_COULD_NOT_CONFIRM = EFFECT_PREFIX + COULD_NOT_CONFIRM + " ({reason}); {nex
 _NEXT: dict[str, str] = {
     REASON_NO_READBACK: "check the refreshed state below",
     REASON_UNREADABLE: "check the refreshed state below",
-    REASON_DOCUMENT_EDIT: "the refreshed state below can show a change the app does not save",
+    REASON_DOCUMENT_EDIT: (
+        "the refreshed state below can show a value the app does not take or save, so type it "
+        "with computer_type_text instead; select the old text first if yours replaces it. A font "
+        "or size box changes only text you selected first"
+    ),
     REASON_TIMED_OUT: "check the refreshed state below before you repeat it",
     REASON_WEB_ECHO: (
         "the page can show a value it did not take, so look for its response in a screenshot"

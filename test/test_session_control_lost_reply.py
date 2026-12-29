@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.error
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -34,7 +35,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _slot,
 )
 
-from kiro_crew import mcp_session_once
+from kiro_crew import mcp_core, mcp_session_once
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
@@ -127,6 +128,60 @@ def test_a_slow_create_is_resent_under_one_id_and_reports_the_session() -> None:
     assert first.body == second.body
     assert "Opened `chat-9`" in out
     assert "second session" not in out
+
+
+def _never_sent() -> dict[str, Any]:
+    return mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+
+
+def test_a_send_that_was_never_sent_is_sent_again() -> None:
+    delivered = {"ok": True, "target": "chat-2", "started": True, "steered": False}
+    answers = iter([_never_sent(), delivered])
+    out, dash = _call(
+        "session_send", {"target": "chat-2", "message": "go"}, {_SEND: lambda _req: next(answers)}
+    )
+    assert len(dash.sent(_SEND)) == 2
+    assert "Delivered to `chat-2`" in out
+
+
+def test_sends_that_were_all_never_sent_say_nothing_was_delivered() -> None:
+    out, dash = _call(
+        "session_send", {"target": "chat-2", "message": "go"}, {_SEND: lambda _req: _never_sent()}
+    )
+    assert len(dash.sent(_SEND)) == mcp_session_once.LOST_REPLY_ATTEMPTS
+    assert "may still have been delivered" not in out
+
+
+def test_a_replay_of_the_first_send_that_was_sent_is_no_double() -> None:
+    delivered = {"ok": True, "target": "chat-2", "started": True, "steered": False}
+    answers = iter([_never_sent(), _LOST])
+
+    def _answer(req: DashboardRequest) -> dict[str, Any]:
+        reply = next(answers, None)
+        if reply is not None:
+            return reply
+        return {
+            **delivered,
+            "request_id": req.body["request_id"],
+            "replay": "replayed",
+            "replay_attempt": 1,
+        }
+
+    out, dash = _call("session_send", {"target": "chat-2", "message": "go"}, {_SEND: _answer})
+    assert len(dash.sent(_SEND)) == 3
+    assert "Delivered to `chat-2`" in out
+    assert "twice" not in out
+
+
+def test_a_resend_that_was_never_sent_keeps_the_send_unknown() -> None:
+    answers = iter([_LOST] + [_never_sent()] * (mcp_session_once.LOST_REPLY_ATTEMPTS - 1))
+    out, dash = _call(
+        "session_send", {"target": "chat-2", "message": "go"}, {_SEND: lambda _req: next(answers)}
+    )
+    assert len(dash.sent(_SEND)) == mcp_session_once.LOST_REPLY_ATTEMPTS
+    assert "may still have been delivered" in out
 
 
 def test_a_send_lost_on_every_try_says_not_to_send_again() -> None:

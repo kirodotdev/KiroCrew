@@ -60,6 +60,7 @@ async def test_a_client_with_no_idle_session_is_refused(monkeypatch, tmp_path):
 async def test_the_old_session_is_ended_and_its_transcript_deleted(monkeypatch, tmp_path):
     client = _idle_client(monkeypatch, tmp_path)
     client._between_turn_credits = 3.0
+    client.prompt_unanswered = True
     deleted: list[str] = []
     monkeypatch.setattr(
         "kiro_crew.acp.session_handle_lifecycle.cleanup_transcript_files", deleted.append
@@ -70,6 +71,7 @@ async def test_the_old_session_is_ended_and_its_transcript_deleted(monkeypatch, 
     client._send_request.assert_awaited_once_with(teardown.method, {"sessionId": "old-sid"})
     client._wait_for_response.assert_awaited_once()
     assert deleted == ["old-sid"]
+    assert not client.prompt_unanswered
     assert client._between_turn_credits == 0.0
     client._forget_sent_images.assert_called_once_with()
     client._cleanup_failed_live_spawn.assert_not_awaited()

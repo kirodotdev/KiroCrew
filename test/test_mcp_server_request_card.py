@@ -40,6 +40,7 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 ENTRY = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": {"CITY": "Paris"}}
+STAMPED = {**ENTRY, mcp_custom.MOUNT_ONLY_KEY: True}
 
 # Exercise the real resolver and approval store rather than the suite's launch stub.
 ENFORCE_LAUNCH_APPROVAL = True
@@ -145,6 +146,11 @@ def _app(store: CardStore, seen: dict[str, Any]) -> web.Application:
     app.router.add_post("/api/sessions/restart", restart)
 
     async def launch(request: web.Request) -> web.Response:
+        # What every owner view had been sent by the time the launch check ran.
+        frames = request.app["state"].frames
+        seen["told_in_launch"] = [p["card"] for k, p in frames if k == "card_update"]
+        if seen.get("launch_raises"):
+            raise web.HTTPBadGateway(text='{"error": "no launch"}', content_type="application/json")
         if seen.get("real_launch"):
             return await mcp_mod.api_mcp_gateway_server_launch(request)
         if "launches" in seen:
@@ -248,7 +254,7 @@ def test_add_raises_a_card_and_apply_writes_the_entry_it_showed(env, tmp_path):
     assert card["params"]["use_now"] is True
     assert rows["Sharing"] == {"label": "Sharing", "after": "Off"}
     assert statuses == [200, 200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     # The folder claim keeps it per chat, recorded so auto-share does not share it.
     assert env["stubs"] == [{"name": "weather", "stub": False, "cwd_use": "uses_cwd"}]
     assert env["restarts"] == 1
@@ -535,7 +541,7 @@ def test_use_in_open_chats_now_unchecked_drops_the_restart(env, tmp_path):
         "/api/mcp-gateway/servers/stub",
     ]
     assert statuses == [200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     assert env["restarts"] == 0
 
 
@@ -579,6 +585,21 @@ def test_a_request_that_cannot_apply_is_refused_with_its_reason(env, tmp_path, b
     status, out = _run(store, env, go)
     assert status in (400, 404, 409), out
     assert out["code"] == code
+
+
+def test_a_plan_step_the_hook_does_not_record_raises_no_card(env, tmp_path, monkeypatch):
+    # With the restart step unhooked, the card would run that step, record nothing
+    # and stay applying.
+    unhooked = catalog.HOOKED_ROUTES - {("POST", "/api/sessions/restart")}
+    monkeypatch.setattr(catalog, "HOOKED_ROUTES", unhooked)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _ask(c, ADD)
+
+    status, out = _run(store, env, go)
+    assert (status, out.get("code")) == (400, "step_not_recorded"), out
+    assert store.pending(None) == []
 
 
 @pytest.mark.parametrize(
@@ -745,7 +766,7 @@ def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
         ("POST", "/api/sessions/restart"),
     ]
     assert statuses == [200, 200, 200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     assert env["stubs"] == [
         {
             "name": "weather",
@@ -756,6 +777,27 @@ def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
         }
     ]
     assert env["enabled"] == []
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_every_view_hears_the_launch_check_run_and_end(env, tmp_path, raises):
+    env["sharing"]["sharing_on"] = True
+    env["launch_raises"] = raises
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        statuses = await _apply(c, (await _ask_shared(c, ADD))[1])
+        return statuses, [p["card"] for k, p in c.server.app["state"].frames if k == "card_update"]
+
+    statuses, frames = _run(store, env, go)
+    assert statuses == ([200, 502] if raises else [200, 200, 200, 200])
+    told = env["told_in_launch"]
+    # While the check runs, no other view reads the card as stopped partway.
+    assert (told[-1]["status"], told[-1].get("step_running")) == ("applying", True)
+    # Its answer, or its withdrawal when it raised, reaches every view.
+    ended = frames[len(told)]
+    assert (ended["status"], ended.get("step_running")) == ("applying", None)
+    assert ended["resume"]["step"] == (1 if raises else 2)
 
 
 @pytest.mark.parametrize(
@@ -1398,7 +1440,7 @@ def test_apply_approves_only_the_entry_on_the_card(env, tmp_path, monkeypatch, d
         return statuses
 
     statuses = _run(store, env, go)
-    assert _stored(env)["weather"] == entry
+    assert _stored(env)["weather"] == {**entry, mcp_custom.MOUNT_ONLY_KEY: True}
     if difference == "none":
         assert statuses == [200, 200, 200, 200]
         assert approved == [{"weather": env["launches"]}]
@@ -1464,7 +1506,7 @@ def test_apply_shares_the_emitted_entry(env, tmp_path, monkeypatch, expansion):
         return await _apply(c, card)
 
     assert _run(store, env, go) == [200, 200, 200, 200], env.get("stub_response")
-    assert _stored(env)["weather"] == entry
+    assert _stored(env)["weather"] == {**entry, mcp_custom.MOUNT_ONLY_KEY: True}
     assert approved == [{"weather": env["launches"]}]
     assert env["restarts"] == 1
 
@@ -1653,7 +1695,7 @@ def test_whitespace_command_is_normalized_before_the_card_binds_its_launch(
     assert statuses == [200, 200, 200, 200], env.get("stub_response")
     stub = next(s for s in card["plan"]["apply"] if s["path"].endswith("/stub"))
     assert stub["body"]["expected_entry"] == normalized
-    assert _stored(env)["weather"] == normalized
+    assert _stored(env)["weather"] == (STAMPED if action == "add" else normalized)
     assert approved == [{"weather": env["launches"]}]
     assert env["restarts"] == 1
 
@@ -1667,8 +1709,8 @@ def test_remove_unshares_a_gone_server_and_restarts_chats(env, tmp_path, monkeyp
         json.dumps({"mcp_gateway": {"enabled": True, "stub_servers": ["weather"]}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(loader, "config_path", lambda: config)
-    monkeypatch.setattr(mcp_mod, "_local_overlay_section", lambda: {})
+    # The data home, so the background history line's config write takes the lock too.
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     _write_store(env, {"weather": dict(ENTRY)})
     env["sharing"] = {"sharing_on": True, "shared": True, "cwd_use": "not_used"}
     env["real_stub"] = True
@@ -1856,8 +1898,8 @@ def test_an_add_for_kiro_cli_names_its_file_and_writes_both_stores(env, tmp_path
     assert rows["Also written to"]["after"] == "~/.kiro/settings/mcp.json"
     assert card["params"]["target"] == "kiro-cli"
     assert all(s == 200 for s in statuses), statuses
-    assert _stored(env)["weather"] == ENTRY
-    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
+    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == STAMPED
 
 
 @pytest.mark.parametrize(
@@ -1923,9 +1965,9 @@ def test_a_typed_mcp_add_raises_the_same_card_and_apply_writes_both_files(env, t
     assert card["kind"] == catalog.KIND_MCP_SERVER and card["params"]["target"] == "kiro-cli"
     assert _offer(card) is None
     assert all(s == 200 for s in statuses), statuses
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     kiro_file = tmp_path / "kiro.mcp.json"
-    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == STAMPED
 
 
 @pytest.mark.parametrize(

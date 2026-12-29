@@ -110,6 +110,36 @@ def test_projection_carries_the_first_use_aws_mark_from_either_registry() -> Non
     assert info["aws_first_use"] == "1"
 
 
+def test_projection_carries_an_override_cards_fields_from_either_registry() -> None:
+    # The Crew Mode conductor's card draws the override from these alone; a plain
+    # approve never answers one, so every other form reads ``deny_override``.
+    marks = {
+        "deny_override_rule": "aws-destructive-ec2-terminate",
+        "deny_override_family": "cloud",
+        "deny_override_detail": "Terminates instances.",
+        "deny_override_command": "aws ec2 terminate-instances",
+        "deny_override_irreversible": "The instances are gone.",
+        "deny_override_session_only": "1\naws ec2",
+        "deny_override_once_only": "1",
+    }
+    slot = _ChatSlot("parent")
+    slot._coordinator_approvals = lambda key: [{**_record("req-9", key), **marks, "instance": "a9"}]
+    own = _ChatSlot("own")
+    row = own.append("permission", "Shell", json.dumps({"request_id": "r1", **marks}))
+    loop = asyncio.new_event_loop()
+    try:
+        own.register_approval("r1", loop.create_future(), row)
+        infos = [chat.to_dict()["pending_approval_info"] for chat in (slot, own)]
+    finally:
+        loop.close()
+    assert [info["origin"] for info in infos] == ["coordinator", "native"]
+    for info in infos:
+        assert {k: v for k, v in info.items() if k.startswith("deny_override")} == {
+            "deny_override": "1",
+            **marks,
+        }
+
+
 def test_projection_names_the_coordinator_request_instance() -> None:
     # The id is the caller's and recurs; a client decides through the slot and
     # this instance, so a stale card cannot decide a later request under the id.

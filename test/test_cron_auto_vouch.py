@@ -32,6 +32,7 @@ def _outside_sandbox(_floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False, raising=False)
     _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {}, raising=False)
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked_jobs", {}, raising=False)
     _floor_monkeypatch.setattr(auto_vouch, "_PENDING_WAIT_SECS", 0, raising=False)
 
 
@@ -177,6 +178,28 @@ def test_the_first_start_of_this_build_keeps_existing_auto_jobs(tmp_path):
     svc = CronService(base_dir=tmp_path)
     assert _job(svc, "old1").approval_mode == "auto"
     assert _job(svc, "new1").approval_mode == ""
+
+
+def test_the_first_start_never_vouches_a_reads_job_no_older_build_could_write(tmp_path):
+    _write_store(
+        tmp_path,
+        {"version": 3, "jobs": [_planted("old1"), _planted("reads1", approval_mode="trust_reads")]},
+    )
+    svc = CronService(base_dir=tmp_path)
+    assert _job(svc, "old1").approval_mode == "auto"
+    assert _job(svc, "reads1").approval_mode == ""
+    assert _job(CronService(base_dir=tmp_path), "reads1").approval_mode == ""
+
+
+def test_a_planted_reads_job_loads_without_reads(tmp_path):
+    svc = CronService(base_dir=tmp_path)
+    owner = svc.add_job(name="o", message="m", every_secs=3600, approval_mode="trust_reads")
+    data = _store(tmp_path)
+    data["jobs"].append(_planted("planted1", approval_mode="trust_reads"))
+    _write_store(tmp_path, data)
+    reloaded = CronService(base_dir=tmp_path)
+    assert _job(reloaded, owner.id).approval_mode == "trust_reads"
+    assert _job(reloaded, "planted1").approval_mode == ""
 
 
 def test_a_sandboxed_writer_neither_strips_nor_vouches(tmp_path, monkeypatch):
@@ -367,6 +390,7 @@ def _restart(monkeypatch) -> None:
     """Cold process state, as after a gateway restart."""
     monkeypatch.setattr(auto_vouch, "_auto_withheld", False)
     monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    monkeypatch.setattr(auto_vouch, "_unchecked_jobs", {}, raising=False)
 
 
 def test_an_unreadable_vouch_on_the_host_fires_without_auto_and_keeps_the_setting(
@@ -385,6 +409,7 @@ def test_an_unreadable_vouch_on_the_host_fires_without_auto_and_keeps_the_settin
         assert job.approval_mode == "auto"  # the owner's setting is not lost
         assert effective_job_approval_mode(job.approval_mode) == ""  # but it does not fire
         svc.add_job(name="other", message="hi", every_secs=3600)  # a save keeps it too
+        assert svc._last_digest  # that save changed no record, so no reload is forced
     finally:
         vouch.chmod(0o600)
     _restart(_floor_monkeypatch)
@@ -489,8 +514,7 @@ def test_a_lock_the_host_cannot_open_never_writes_the_record(tmp_path, _floor_mo
         assert auto_vouch.auto_withheld()
     finally:
         lock.chmod(0o600)
-    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # a restart
-    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    _restart(_floor_monkeypatch)
     svc = CronService(base_dir=tmp_path)
     assert _job(svc, job_id).approval_mode == ""  # the unvouched edit lost auto
     svc.update_job(job_id, approval_mode="auto")  # the re-enable sticks
@@ -640,7 +664,7 @@ def test_a_skipped_start_up_baseline_is_retried_by_the_next_sync(tmp_path):
 
 def test_the_stripped_note_names_the_one_step_re_enable():
     assert "Approval field" in auto_vouch.STRIPPED_NOTE
-    assert "--approval-mode auto" in auto_vouch.STRIPPED_NOTE
+    assert "--approval-mode trust" in auto_vouch.STRIPPED_NOTE
 
 
 #: What a sandbox started by a build from before the ``cron-store`` seal hides from the
@@ -758,15 +782,13 @@ def test_a_failed_prune_withholds_auto_across_a_restart(tmp_path, _floor_monkeyp
     assert len(calls) == 2
     assert auto_vouch.auto_withheld()
 
-    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # a restart
-    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    _restart(_floor_monkeypatch)
     (tmp_path / _CRONS_FILE).write_bytes(old_raw)  # the replaced record put back
     restarted = CronService(base_dir=tmp_path)
     assert auto_vouch.auto_withheld()  # it neither fires with auto nor is signed again
     restarted.update_job(job_id, message="next save")  # prunes the pending mark
 
-    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)  # another restart
-    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+    _restart(_floor_monkeypatch)  # another restart
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
     assert not auto_vouch.auto_withheld()
 
@@ -778,9 +800,44 @@ def test_a_pending_record_does_not_vouch_its_loaded_form(tmp_path, _floor_monkey
     raw = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
     raw_mac = auto_vouch._mac(auto_vouch._mac_key(), raw, auto_vouch._context_of(_store(tmp_path)))
     auto_vouch._write_vouched(tmp_path, {raw_mac}, {raw_mac})
-    CronService(base_dir=tmp_path)  # host load: pins the job to UTC in memory
+    svc = CronService(base_dir=tmp_path)  # host load: pins the job to UTC in memory
     assert auto_vouch.auto_withheld()
+    assert _job(svc, job_id).approval_mode == "auto"  # kept as loaded, not trusted
     assert auto_vouch._read_record(tmp_path) == ({raw_mac}, {raw_mac})
+
+
+def test_auto_resumes_without_a_restart_once_a_save_drops_a_stale_pending_mark(tmp_path):
+    """A disk-full save whose record restore also failed leaves a job's MAC pending.
+    Auto pauses; once a save drops the mark, the next sync checks the record again
+    with no restart: a vouched job fires with auto, the pending one stays off. A run
+    that started while paused keeps auto paused until it ends, and its job's next save
+    after the check is signed."""
+    import gc
+
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+
+    kept = _owner_auto_job(tmp_path)
+    svc = CronService(base_dir=tmp_path)
+    stale = svc.add_job(name="stale", message="hi", every_secs=3600, approval_mode="auto").id
+    data = _store(tmp_path)
+    record = next(r for r in data["jobs"] if r["id"] == stale)
+    mac = auto_vouch._mac(auto_vouch._mac_key(), record, auto_vouch._context_of(data))
+    macs, _pending = auto_vouch._read_record(tmp_path)
+    auto_vouch._write_vouched(tmp_path, macs, {mac})  # the failed restore's mark
+    gateway = CronService(base_dir=tmp_path)
+    running = _job(gateway, kept)  # the job object a run that starts now holds
+    assert auto_vouch.auto_withheld()
+    gateway.add_job(name="other", message="hi", every_secs=3600)  # the disk has room again
+    gateway._sync()
+    assert auto_vouch.auto_withheld()  # the run that started while paused still asks
+    assert effective_job_approval_mode(_job(gateway, stale).approval_mode) == ""
+    gateway.update_job(kept, message="edited")  # a save of that job after the check
+    del running  # the run ends
+    gc.collect()
+    assert not auto_vouch.auto_withheld()
+    assert effective_job_approval_mode(_job(gateway, kept).approval_mode) == "auto"
+    assert _job(gateway, stale).approval_mode == ""
+    assert _job(CronService(base_dir=tmp_path), kept).approval_mode == "auto"
 
 
 def test_a_withheld_raw_migration_does_not_sign_a_planted_grant(tmp_path):
@@ -798,6 +855,123 @@ def test_a_withheld_raw_migration_does_not_sign_a_planted_grant(tmp_path):
     auto_vouch.publish_store(tmp_path, path, json.dumps(data))
     macs, _pending = auto_vouch._read_record(tmp_path)
     assert auto_vouch._mac(auto_vouch._mac_key(), planted, auto_vouch._context_of(data)) not in macs
+
+
+def _mark_pending(tmp_path: Path, job_id: str) -> None:
+    """Leave the record as a failed save's restore leaves it: *job_id*'s MAC pending."""
+    data = _store(tmp_path)
+    record = next(r for r in data["jobs"] if r["id"] == job_id)
+    mac = auto_vouch._mac(auto_vouch._mac_key(), record, auto_vouch._context_of(data))
+    macs, pending = auto_vouch._read_record(tmp_path)
+    auto_vouch._write_vouched(tmp_path, macs, {*pending, mac})
+
+
+def test_a_re_enable_after_the_pause_sticks_without_a_restart(tmp_path):
+    """A job saved while auto was paused loses auto once: its changed record was never
+    signed. The owner's re-enable after the check sticks through the gateway's next save
+    of that job, with no restart."""
+    job_id = _owner_auto_job(tmp_path)
+    _mark_pending(tmp_path, job_id)
+    gateway = CronService(base_dir=tmp_path)
+    gateway.update_job(job_id, message="ran while paused")  # unsigned; drops the mark
+    gateway._sync()
+    assert _job(gateway, job_id).approval_mode == ""  # turned off once
+    CronService(base_dir=tmp_path).update_job(job_id, approval_mode="auto")  # the owner's CLI
+    gateway._sync()
+    gateway.update_job(job_id, message="ran again")  # the gateway's next save of that job
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+    assert not auto_vouch.auto_withheld()
+
+
+def test_a_list_replaced_during_a_save_does_not_let_it_sign(tmp_path, _floor_monkeypatch):
+    """A load without the store lock may replace a service's job list while that service
+    saves the list it held: the save still signs none of the jobs it wrote unchecked."""
+    import copy
+
+    from kiro_crew.cron_service.service import store_sync
+
+    job_id = _owner_auto_job(tmp_path)
+    data = _store(tmp_path)
+    data["jobs"].append(_planted())
+    _write_store(tmp_path, data)
+    _mark_pending(tmp_path, job_id)
+    svc = CronService(base_dir=tmp_path)  # cannot check: the planted grant is kept as loaded
+    real = store_sync.encode_store
+
+    def encode_then_replace(*args, **kwargs):
+        document = real(*args, **kwargs)
+        svc._jobs = [copy.copy(job) for job in svc._jobs]  # objects no unchecked load made
+        return document
+
+    _floor_monkeypatch.setattr(store_sync, "encode_store", encode_then_replace)
+    svc.add_job(name="other", message="hi", every_secs=3600)
+    _floor_monkeypatch.setattr(store_sync, "encode_store", real)
+    saved = _store(tmp_path)
+    planted = next(r for r in saved["jobs"] if r["id"] == "planted1")
+    assert planted["approval_mode"] == "auto"
+    macs, _pending = auto_vouch._read_record(tmp_path)
+    assert (
+        auto_vouch._mac(auto_vouch._mac_key(), planted, auto_vouch._context_of(saved)) not in macs
+    )
+
+
+def test_a_held_run_record_save_signs_no_copy_of_an_unchecked_job(tmp_path, _floor_monkeypatch):
+    """The held-run-record save writes copies of the jobs it lands records on. A copy of a
+    job loaded while the record could not be checked is not signed either, even when a
+    lock-free load replaced the list (and its old jobs are gone) before the save."""
+    import copy
+    import gc
+
+    job_id = _owner_auto_job(tmp_path)
+    data = _store(tmp_path)
+    data["jobs"].insert(0, _planted())  # listed first: the copy loop keeps no hold on it
+    _write_store(tmp_path, data)
+    _mark_pending(tmp_path, job_id)
+    svc = CronService(base_dir=tmp_path)  # cannot check: the planted grant is kept as loaded
+    for held_id in ("planted1", job_id):
+        record = copy.copy(_job(svc, held_id))
+        record.last_status = "ok"
+        svc._held_run_records[held_id] = record  # a run's record no merge could save
+    real = svc._save
+
+    def replace_then_save(jobs=None):
+        svc._jobs = [copy.copy(job) for job in svc._jobs]  # objects no unchecked load made
+        gc.collect()
+        real(jobs)
+
+    _floor_monkeypatch.setattr(svc, "_save", replace_then_save)
+    with svc._file_lock():
+        svc._save_held_run_records_locked()
+    saved = _store(tmp_path)
+    planted = next(r for r in saved["jobs"] if r["id"] == "planted1")
+    assert planted["approval_mode"] == "auto"
+    assert planted["last_status"] == "ok"  # the held record landed in this save
+    macs, _pending = auto_vouch._read_record(tmp_path)
+    assert (
+        auto_vouch._mac(auto_vouch._mac_key(), planted, auto_vouch._context_of(saved)) not in macs
+    )
+
+
+def test_a_load_inside_a_raw_writers_save_does_not_let_it_sign(tmp_path):
+    """A load that can check the record, between a raw-record writer's check and its
+    save, must not let that save sign the grants the writer could not check."""
+    job_id = _owner_auto_job(tmp_path)
+    raw = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+    raw_mac = auto_vouch._mac(auto_vouch._mac_key(), raw, auto_vouch._context_of(_store(tmp_path)))
+    auto_vouch._write_vouched(tmp_path, {raw_mac}, {raw_mac})  # an interrupted save
+    data = _store(tmp_path)
+    planted = dict(raw, id="planted", name="planted")
+    data["jobs"].append(planted)
+    unchecked: set[str] = set()
+    assert auto_vouch.strip_unvouched_records(tmp_path, data, unchecked) == []
+    assert unchecked == {job_id, "planted"}
+    auto_vouch._write_vouched(tmp_path, {raw_mac})  # that save finished meanwhile
+    CronService(base_dir=tmp_path)  # a load that takes no store lock checks the record
+    path = tmp_path / _CRONS_FILE
+    auto_vouch.publish_store(tmp_path, path, json.dumps(data), unchecked=unchecked)
+    macs, _pending = auto_vouch._read_record(tmp_path)
+    assert auto_vouch._mac(auto_vouch._mac_key(), planted, auto_vouch._context_of(data)) not in macs
+    assert raw_mac in macs  # the grant the record already vouched stays signed
 
 
 def test_a_load_during_another_save_waits_for_its_pending_mark(tmp_path, _floor_monkeypatch):
@@ -893,3 +1067,45 @@ def test_an_older_stores_unzoned_interval_auto_job_keeps_auto_after_an_in_sandbo
     _in_sandbox_add(tmp_path, monkeypatch)  # before any host save: writes version 3
     assert _store(tmp_path)["version"] == 3
     assert _job(CronService(base_dir=tmp_path), job.id).approval_mode == "auto"
+
+
+def test_a_grant_saved_while_the_record_is_unreadable_waits_for_a_check(
+    tmp_path, _floor_monkeypatch
+):
+    """A load that held no grant, then a save that turns one on while the record cannot
+    be read: that save signs nothing, so the grant waits for a load that checks the
+    record, as it would after a restart."""
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+
+    _needs_chmod()
+    job_id = _owner_auto_job(tmp_path)
+    CronService(base_dir=tmp_path).update_job(job_id, approval_mode="")  # an ask-only list
+    _restart(_floor_monkeypatch)
+    vouch = auto_vouch.vouch_dir(tmp_path) / "auto.json"
+    vouch.chmod(0)
+    try:
+        svc = CronService(base_dir=tmp_path)  # cannot check, but holds no grant
+        assert not auto_vouch.auto_withheld()
+        svc.update_job(job_id, approval_mode="auto")  # saved unsigned
+        assert _job(svc, job_id).approval_mode == "auto"
+        assert auto_vouch.auto_withheld()
+        assert effective_job_approval_mode("auto") == ""
+    finally:
+        vouch.chmod(0o600)
+    svc._sync()  # readable again: the reload checks every record
+    assert _job(svc, job_id).approval_mode == ""  # never signed, so turned off
+    assert not auto_vouch.auto_withheld()
+
+
+def test_a_second_save_before_the_recheck_keeps_the_reload_owed(tmp_path):
+    """The save that drops a stale pending mark owes a reload; another save in the same
+    store transaction (one scheduler tick), one that changes no record, must not cancel
+    it."""
+    job_id = _owner_auto_job(tmp_path)
+    _mark_pending(tmp_path, job_id)
+    gateway = CronService(base_dir=tmp_path)
+    assert auto_vouch.auto_withheld()
+    gateway._save()  # drops the mark
+    gateway._save()  # the tick's next save, with no sync between
+    gateway._sync()
+    assert not auto_vouch.auto_withheld()

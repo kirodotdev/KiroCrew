@@ -52,7 +52,7 @@ def test_a_path_with_no_expansion_is_still_matched_as_given(home_with_link) -> N
 def test_a_caller_that_follows_no_link_keeps_the_lexical_match(home_with_link, monkeypatch) -> None:
     from kiro_crew.security import paths
 
-    def _refuse(expanded: str):
+    def _refuse(expanded: str, **_kwargs: bool):
         raise AssertionError("resolved " + expanded)
 
     monkeypatch.setattr(paths, "_resolved_spellings_inline", _refuse)
@@ -63,7 +63,7 @@ def test_the_two_no_follow_callers_do_not_resolve_an_expansion(home_with_link, m
     from kiro_crew.dashboard.handlers import taskrunner
     from kiro_crew.security import paths
 
-    def _refuse(expanded: str):
+    def _refuse(expanded: str, **_kwargs: bool):
         raise AssertionError("resolved " + expanded)
 
     monkeypatch.setattr(paths, "_resolved_spellings_inline", _refuse)

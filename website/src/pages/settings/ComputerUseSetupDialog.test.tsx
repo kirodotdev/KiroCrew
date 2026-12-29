@@ -22,7 +22,6 @@ import {
   GRANT_POLL_MAX_MS,
   GRANT_POLL_MS,
   PANE_URL,
-  SETUP_INSTALL_POLL_MAX_MS,
   SETUP_POLL_MAX_MS,
   SETUP_POLL_MS,
   SETUP_STATES,
@@ -86,9 +85,7 @@ async function tick(ms = 50) {
 /** Expected view for each contract state, per platform. The mapping is total. */
 const EXPECTED: Record<ComputerUseSetupState, SetupView> = {
   disabled: 'intro',
-  not_configured: 'install',
-  installing: 'installing',
-  install_failed: 'install_failed',
+  not_configured: 'verify',
   validating: 'verify',
   ready: 'ready',
   temporarily_unavailable: 'unavailable',
@@ -97,11 +94,9 @@ const EXPECTED: Record<ComputerUseSetupState, SetupView> = {
 }
 
 const PLATFORM_DOC: Record<'macos' | 'windows' | 'linux', Parameters<typeof setupDoc>[1]> = {
-  // macOS has the built-in driver only: the open-source one is not offered there.
   macos: {
     platform: 'macos',
     session: { kind: 'aqua' },
-    driver: { kind: 'native', version: '' },
   },
   windows: {
     platform: 'windows',
@@ -143,41 +138,18 @@ describe('ComputerUseSetupDialog', () => {
       await view()
       const rail = screen.getByTestId('cu-setup-steps')
       const ids = Array.from(rail.querySelectorAll('li')).map(li => li.getAttribute('data-step'))
-      if (platform === 'macos') expect(ids).toEqual(['verify', 'ready'])
-      else expect(ids).toEqual(['install', 'session', 'verify', 'ready'])
+      // The built-in Windows driver runs no desktop check yet.
+      if (platform === 'windows') expect(ids).toEqual(['ready'])
+      else expect(ids).toEqual(['verify', 'ready'])
     })
   })
 
-  it('explains on a Mac that the open-source driver is not offered and offers the built-in one', async () => {
-    runAction.mockResolvedValue(setupDoc('ready', { ...PLATFORM_DOC.macos }))
-    renderDialog(
-      setupDoc('unsupported', {
-        platform: 'macos',
-        session: { kind: 'aqua' },
-        driver: { kind: 'upstream', version: '', installed: false, healthy: false },
-        problem: { code: 'unsupported_platform', message: 'not offered on macOS', recoverable: false },
-        steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
-      }),
-    )
-    expect(await view()).toBe('unsupported')
-    const dialog = screen.getByTestId('cu-setup-dialog')
-    expect(within(dialog).getByText('The open-source driver is not offered on macOS.')).toBeInTheDocument()
-    // The heading says what to do; it never says Computer Use is unavailable.
-    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Switch to the built-in driver')
-    expect(within(dialog).queryByText(/not available here/i)).not.toBeInTheDocument()
-    // Said once, in the body: the backend's sentence is not repeated as a notice.
-    expect(within(dialog).queryByTestId('cu-setup-problem')).not.toBeInTheDocument()
-    // No install step anywhere on a Mac.
-    const ids = Array.from(screen.getByTestId('cu-setup-steps').querySelectorAll('li')).map(li => li.getAttribute('data-step'))
-    expect(ids).toEqual(['verify', 'ready'])
-    fireEvent.click(screen.getByTestId('cu-use-builtin'))
-    await waitFor(() => expect(runAction).toHaveBeenCalledWith('use_builtin_driver'))
-  })
-
-  it('offers no built-in driver switch on an unsupported Linux desktop', async () => {
+  it('offers Close alone on an unsupported desktop, with its reason once', async () => {
     renderDialog(setupDoc('unsupported', { ...PLATFORM_DOC.linux, problem: { code: 'unsupported_session', message: 'x', recoverable: false } }))
-    expect(await view()).not.toBe('install')
-    expect(screen.queryByTestId('cu-use-builtin')).not.toBeInTheDocument()
+    expect(await view()).toBe('unsupported')
+    const buttons = within(screen.getByTestId('cu-setup-actions')).getAllByRole('button')
+    expect(buttons.map(b => b.textContent)).toEqual([i18nT('pages.settings.computerUseSetup.close')])
+    expect(within(screen.getByTestId('cu-setup-problem')).getByText('x')).toBeInTheDocument()
   })
 
   it.each(['macos', 'windows', 'linux'] as const)('never labels the %s driver a preview', async platform => {
@@ -206,30 +178,15 @@ describe('ComputerUseSetupDialog', () => {
     expect(getSetup.mock.calls.length).toBe(atBound)
   })
 
-  it('bounds the install wait too, then offers to retry', async () => {
-    vi.useFakeTimers()
-    renderDialog(setupDoc('installing', { driver: { installed: false, healthy: false } }))
-    await tick()
-    expect(screen.queryByRole('button', { name: /try the install again/i })).not.toBeInTheDocument()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(SETUP_INSTALL_POLL_MAX_MS + 100)
-    })
-    expect(screen.getByText(/taking longer than expected/i)).toBeInTheDocument()
-    runAction.mockResolvedValue(setupDoc('installing'))
-    fireEvent.click(screen.getByRole('button', { name: /try the install again/i }))
-    await tick()
-    expect(runAction).toHaveBeenCalledWith('install')
-  })
-
   it('resumes where it was after being closed', async () => {
-    getSetup.mockResolvedValue(setupDoc('install_failed'))
+    getSetup.mockResolvedValue(setupDoc('error', { problem: { code: 'action_failed', message: 'x', recoverable: true } }))
     const { rerender } = renderWithProviders(<ComputerUseSetupDialog open onOpenChange={() => {}} config={config()} />)
-    expect(await view()).toBe('install_failed')
+    expect(await view()).toBe('error')
     rerender(<ComputerUseSetupDialog open={false} onOpenChange={() => {}} config={config()} />)
     await waitFor(() => expect(screen.queryByTestId('cu-setup-dialog')).not.toBeInTheDocument())
     rerender(<ComputerUseSetupDialog open onOpenChange={() => {}} config={config()} />)
-    expect(await view()).toBe('install_failed')
-    // Reopening re-ran nothing: no install, no reset.
+    expect(await view()).toBe('error')
+    // Reopening re-ran nothing: no check, no reset.
     expect(runAction).not.toHaveBeenCalled()
   })
 
@@ -246,11 +203,11 @@ describe('ComputerUseSetupDialog', () => {
     expect(await view()).toBe('ready')
     rerender(unmount ? <></> : dialog(false))
     await waitFor(() => expect(screen.queryByTestId('cu-setup-dialog')).not.toBeInTheDocument())
-    // The driver stopped answering after that read.
-    getSetup.mockResolvedValue(setupDoc('temporarily_unavailable', { problem: { code: 'crash_loop', message: 'x', recoverable: true } }))
+    // The status read timed out after that read.
+    getSetup.mockResolvedValue(setupDoc('temporarily_unavailable', { problem: { code: 'status_unreadable', message: 'x', recoverable: true } }))
     rerender(dialog(true))
     await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'unavailable'))
-    expect(screen.getByRole('button', { name: /restart driver/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /check again/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^done$/i })).not.toBeInTheDocument()
     expect(runAction).not.toHaveBeenCalled()
   })
@@ -260,7 +217,7 @@ describe('ComputerUseSetupDialog', () => {
     // without it a stale write would sit in the cache, unrendered, and pass.
     vi.useFakeTimers()
     const dialog = (open: boolean) => <ComputerUseSetupDialog open={open} onOpenChange={() => {}} config={config()} />
-    const failed = setupDoc('error', { problem: { code: 'verify_failed', message: 'x', recoverable: true } })
+    const failed = setupDoc('error', { driver: { kind: 'none', installed: false }, problem: { code: 'status_unreadable', message: 'x', recoverable: true } })
     getSetup.mockResolvedValue(failed)
     const { rerender } = renderWithProviders(dialog(true), { queryDefaults: { staleTime: Infinity } })
     await tick()
@@ -275,15 +232,15 @@ describe('ComputerUseSetupDialog', () => {
     await tick()
     expect(getSetup).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'error')
-    runAction.mockResolvedValue(setupDoc('not_configured', { driver: { installed: false, healthy: false } }))
+    runAction.mockResolvedValue(setupDoc('not_configured', { platform: 'linux' }))
     fireEvent.click(screen.getByRole('button', { name: /reset setup/i }))
     await tick()
-    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'install')
+    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'verify')
     await act(async () => {
       releaseStale(failed)
     })
     await tick()
-    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'install')
+    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'verify')
     expect(runAction).toHaveBeenCalledTimes(1)
     expect(runAction).toHaveBeenCalledWith('reset')
   })
@@ -292,13 +249,13 @@ describe('ComputerUseSetupDialog', () => {
     saveConfig.mockResolvedValue(config({ enabled: true, sessions_reset: 1 }))
     renderDialog(setupDoc('disabled'))
     await view()
-    getSetup.mockResolvedValue(setupDoc('not_configured', { driver: { installed: false, healthy: false } }))
+    getSetup.mockResolvedValue(setupDoc('not_configured'))
     // What the click costs, before it: open chats restart.
     expect(screen.getByText('Turning it on restarts your open chats. Your messages stay.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Turn on Computer Use' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: /turn on computer use/i }))
     await waitFor(() => expect(saveConfig).toHaveBeenCalledWith({ enabled: true }))
-    await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'install'))
+    await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'verify'))
     expect(runAction).not.toHaveBeenCalled()
   })
 
@@ -306,7 +263,7 @@ describe('ComputerUseSetupDialog', () => {
     saveConfig.mockResolvedValue(config({ enabled: true, agent_spec_rewritten: false } as Partial<ComputerUseConfigData>))
     renderDialog(setupDoc('disabled'))
     await view()
-    getSetup.mockResolvedValue(setupDoc('not_configured', { driver: { installed: false, healthy: false } }))
+    getSetup.mockResolvedValue(setupDoc('not_configured'))
     fireEvent.click(screen.getByRole('button', { name: /turn on computer use/i }))
     const notice = await screen.findByTestId('agent-spec-not-rewritten')
     expect(within(notice).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
@@ -329,14 +286,12 @@ describe('ComputerUseSetupDialog', () => {
   })
 
   it.each([
-    ['not_configured', /install driver/i, 'install'],
-    ['install_failed', /try the install again/i, 'install'],
-    ['validating', /run check/i, 'verify'],
-    ['temporarily_unavailable', /restart driver/i, 'restart_driver'],
-    ['error', /reset setup/i, 'reset'],
-  ] as const)('%s posts its one action', async (state, name, action) => {
+    ['not_configured', setupDoc('not_configured'), /run check/i, 'verify'],
+    ['validating', setupDoc('validating'), /run check/i, 'verify'],
+    ['error', setupDoc('error', { driver: { kind: 'none', installed: false } }), /reset setup/i, 'reset'],
+  ] as const)('%s posts its one action', async (_state, doc, name, action) => {
     runAction.mockResolvedValue(setupDoc('ready'))
-    renderDialog(setupDoc(state))
+    renderDialog(doc)
     await view()
     fireEvent.click(screen.getByRole('button', { name }))
     await waitFor(() => expect(runAction).toHaveBeenCalledWith(action))
@@ -347,38 +302,16 @@ describe('ComputerUseSetupDialog', () => {
     runAction.mockRejectedValue(new Error('network'))
     renderDialog(setupDoc('not_configured'))
     await view()
-    fireEvent.click(screen.getByRole('button', { name: /install driver/i }))
+    fireEvent.click(screen.getByRole('button', { name: /run check/i }))
     expect(await screen.findByText('Make sure Kiro Crew is running, then try again.')).toBeInTheDocument()
-    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'install')
+    expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'verify')
   })
 
-  it('names endpoint security software, not a version, when the driver was stopped at launch', async () => {
-    renderDialog(setupDoc('install_failed', { blocked: 'signal 9', user_action: 'English only' }))
-    expect(await view()).toBe('install_failed')
-    expect(screen.getByText('The driver was stopped (signal 9). Ask your IT team to allow it.')).toBeInTheDocument()
-    // The way forward without IT is the built-in driver, one click away.
-    expect(screen.getByTestId('cu-use-builtin')).toBeInTheDocument()
-    expect(screen.queryByText('English only')).not.toBeInTheDocument()
-    expect(screen.queryByText(/version/i)).not.toBeInTheDocument()
-  })
-
-  it('says the built-in driver is in use when the upstream one was blocked', async () => {
-    getSetup.mockResolvedValue(setupDoc('ready', { platform: 'windows', blocked: 'access denied', driver: { kind: 'native' } }))
-    renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="summary" />)
-    const notice = await screen.findByTestId('cu-status-blocked')
-    expect(notice).toHaveTextContent('The open-source driver was stopped (access denied). Computer Use uses the built-in driver.')
-    expect(notice).toHaveAttribute('role', 'status')
-    expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
-  })
-
-  it('offers Restart driver and Run check with no line explaining them', async () => {
-    getSetup.mockResolvedValue(setupDoc('ready', { driver: { kind: 'upstream', installed: true, healthy: true } }))
+  it('offers Run check alone on the card, with no line explaining it', async () => {
+    getSetup.mockResolvedValue(setupDoc('ready', { platform: 'linux' }))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
-    const restart = await screen.findByRole('button', { name: /restart driver/i })
-    const check = screen.getByRole('button', { name: /run check/i })
-    // The two buttons share one row, with nothing between or under them.
-    expect(restart.parentElement).toBe(check.parentElement)
-    expect(restart.parentElement?.children).toHaveLength(2)
+    const check = await screen.findByRole('button', { name: /run check/i })
+    expect(check.parentElement?.children).toHaveLength(1)
   })
 
   it('shows the setup problem through an error notice in the card, never as a limitation', async () => {
@@ -405,14 +338,14 @@ describe('ComputerUseSetupDialog', () => {
   it("shows no line of the backend's next step on the card", async () => {
     getSetup.mockResolvedValue(
       setupDoc('not_configured', {
-        driver: { installed: false },
-        user_action: 'Install the open-source driver (downloaded from its official release).',
-        steps: [{ id: 'install', status: 'current' }],
+        platform: 'linux',
+        user_action: 'Run the desktop check.',
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     )
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="summary" />)
     expect(await screen.findByTestId('cu-open-setup')).toHaveTextContent('Continue setup')
-    expect(screen.queryByText(/open-source driver/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Run the desktop check/)).not.toBeInTheDocument()
   })
 
   it('shows the problem in the dialog once, as an error notice', async () => {
@@ -432,28 +365,8 @@ describe('ComputerUseSetupDialog', () => {
   })
 
   it.each([
-    ['The download was blocked before it finished.', 'The download was blocked before it finished.'],
-    // A driver or OS reason with no stop gets one, so two sentences never run together.
-    ['download failed: HTTP 403', 'download failed: HTTP 403.'],
-  ])('merges the install failure reason %j and the hosts to allow into one notice', async (reason, shown) => {
-    renderDialog(
-      setupDoc('install_failed', {
-        problem: { code: 'install_failed', message: reason, recoverable: true },
-        user_action: 'Try the install again.',
-      }),
-    )
-    expect(await view()).toBe('install_failed')
-    const alerts = screen.getAllByRole('alert')
-    expect(alerts).toHaveLength(1)
-    // The Try the install again button says the next step; the notice does not repeat it.
-    expect(alerts[0]).toHaveTextContent(`${shown} If your network blocks GitHub, allow github.com and objects.githubusercontent.com.`)
-    expect(alerts[0]).not.toHaveTextContent('Try the install again')
-    expect(screen.getByRole('button', { name: 'Try the install again' })).toBeInTheDocument()
-  })
-
-  it.each([
     ['verify_failed', 'no on-screen window was found to read', 'Fix the reason above, then check again.'],
-    ['driver_check_failed', 'the driver did not answer its health check', 'Reset setup, then install the driver again; your permissions stay.'],
+    ['driver_check_failed', 'the driver did not answer its health check', 'Check again in a moment.'],
   ])("shows a %s error's reason without the backend's next step", async (code, reason, next) => {
     renderDialog(setupDoc('error', { platform: 'linux', problem: { code, message: reason, recoverable: true }, user_action: next }))
     expect(await view()).toBe('error')
@@ -461,65 +374,35 @@ describe('ComputerUseSetupDialog', () => {
     expect(screen.getByTestId('cu-setup-dialog')).not.toHaveTextContent(next)
   })
 
-  it.each([
-    ['install', setupDoc('not_configured', { driver: { installed: false }, user_action: 'Install the open-source driver (downloaded from its official release).' })],
-    [
-      'verify',
-      setupDoc('not_configured', {
-        user_action: 'Run the desktop check.',
-        steps: [{ id: 'install', status: 'done' }, { id: 'session', status: 'done' }, { id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
-      }),
-    ],
-  ] as const)("shows the %s view as its heading and button, with no line of the backend's next step", async (expected, doc) => {
+  it("shows the verify view as its heading and button, with no line of the backend's next step", async () => {
+    const doc = setupDoc('not_configured', {
+      platform: 'linux',
+      user_action: 'Run the desktop check.',
+      steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+    })
     renderDialog(doc)
-    expect(await view()).toBe(expected)
+    expect(await view()).toBe('verify')
     expect(screen.queryByText(doc.user_action)).not.toBeInTheDocument()
     const section = screen.getByRole('heading', { level: 3 }).parentElement as HTMLElement
     // The section holds the heading alone: no body, no notice, no desktop facts.
     expect(section.children).toHaveLength(1)
   })
 
-  it('offers the built-in driver when the upstream one was blocked at launch', async () => {
-    runAction.mockResolvedValue(setupDoc('ready', { driver: { kind: 'native' } }))
-    renderDialog(setupDoc('install_failed', { blocked: 'signal 9', problem: { code: 'install_blocked', message: 'x', recoverable: true } }))
-    expect(await view()).toBe('install_failed')
-    fireEvent.click(screen.getByTestId('cu-use-builtin'))
-    await waitFor(() => expect(runAction).toHaveBeenCalledWith('use_builtin_driver'))
-  })
-
-  it('offers the built-in driver on Linux too, where it is the default', async () => {
-    runAction.mockResolvedValue(setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }))
+  it('offers Check again alone when the status read did not answer in time', async () => {
     renderDialog(
       setupDoc('temporarily_unavailable', {
-        platform: 'linux',
-        blocked: 'signal 9',
-        problem: { code: 'launch_blocked', message: 'x', recoverable: true },
+        platform: 'unknown',
+        session: { kind: 'none' },
+        driver: { kind: 'none', installed: false },
+        problem: { code: 'driver_check_failed', message: 'The computer-use driver did not answer in time. Check again in a moment.', recoverable: true },
       }),
     )
     expect(await view()).toBe('unavailable')
-    expect(screen.getByText('The driver was stopped (signal 9). Ask your IT team to allow it.')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('cu-use-builtin'))
-    await waitFor(() => expect(runAction).toHaveBeenCalledWith('use_builtin_driver'))
-  })
-
-  it('names a blocked launch in the heading', async () => {
-    renderDialog(setupDoc('temporarily_unavailable', { blocked: 'signal 9', problem: { code: 'launch_blocked', message: 'x', recoverable: true } }))
-    expect(await view()).toBe('unavailable')
-    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Allow the open-source driver')
-  })
-
-  it('asks for a driver restart when nothing blocked the driver', async () => {
-    renderDialog(setupDoc('temporarily_unavailable', { problem: { code: 'crash_loop', message: 'x', recoverable: true } }))
-    expect(await view()).toBe('unavailable')
-    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Restart the driver')
-  })
-
-  it('keeps the blocked-driver view to two actions: retry, and the built-in driver', async () => {
-    renderDialog(setupDoc('temporarily_unavailable', { blocked: 'signal 9', problem: { code: 'launch_blocked', message: 'x', recoverable: true } }))
-    expect(await view()).toBe('unavailable')
-    const footer = screen.getByTestId('cu-use-builtin').parentElement as HTMLElement
-    expect(within(footer).getAllByRole('button')).toHaveLength(2)
-    expect(within(footer).queryByRole('button', { name: /check again/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(i18nT('pages.settings.computerUseSetup.error_title'))
+    const buttons = within(screen.getByTestId('cu-setup-actions')).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toHaveAccessibleName(/check again/i)
+    expect(screen.getByTestId('cu-setup-problem')).toHaveTextContent('did not answer in time')
   })
 
   it.each(['verify_failed', 'verify_waiting'])('reruns the desktop check from Run check after a %s check', async code => {
@@ -571,18 +454,11 @@ describe('ComputerUseSetupDialog', () => {
     expect(await screen.findByRole('button', { name: /run check/i })).toBeInTheDocument()
   })
 
-  it('shows the install as one status line, with nothing to click while it runs', async () => {
-    renderDialog(setupDoc('installing', { driver: { installed: false } }))
-    expect(await view()).toBe('installing')
-    expect(screen.getByRole('status')).toHaveTextContent('Downloading and checking the driver…')
-    expect(screen.queryByRole('button', { name: /try the install again|check again/i })).not.toBeInTheDocument()
-  })
-
-  it('shows a failed Restart driver under More, where the button is', async () => {
-    getSetup.mockResolvedValue(setupDoc('ready', { driver: { kind: 'upstream', installed: true, healthy: true } }))
+  it('shows a failed Run check under More, where the button is', async () => {
+    getSetup.mockResolvedValue(setupDoc('ready', { platform: 'linux' }))
     runAction.mockRejectedValue(new Error('network'))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
-    fireEvent.click(await screen.findByRole('button', { name: /restart driver/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /run check/i }))
     expect(await screen.findByText('Make sure Kiro Crew is running, then try again.')).toBeInTheDocument()
   })
 
@@ -638,27 +514,9 @@ describe('ComputerUseSetupDialog', () => {
   it('asks to start from the desktop session when Linux has none', async () => {
     renderDialog(setupDoc('temporarily_unavailable', { platform: 'linux', session: { kind: 'none' } }))
     expect(await view()).toBe('no_desktop')
-    expect(screen.getByTestId('cu-no-desktop-body')).toHaveTextContent('Start Kiro Crew from inside your desktop session.')
-    // Starting from a desktop session is the fix, not restarting the driver.
+    // Starting from a desktop session is the fix, and Check again sees it.
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('No desktop session found')
-    expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
-  })
-
-  it('asks an open-source driver user on Linux to start from the desktop in its own words, not the server sentence', async () => {
-    // The open-source driver's one no-desktop reason (driver_runtime/session.py) names no cause.
-    const generic = 'start Kiro Crew from inside a desktop session to use computer use'
-    renderDialog(
-      setupDoc('temporarily_unavailable', {
-        platform: 'linux',
-        session: { kind: 'none', detail: 'no graphical session (neither DISPLAY nor WAYLAND_DISPLAY is set)' },
-        problem: { code: 'no_desktop_session', message: generic, recoverable: true },
-        user_action: generic,
-      }),
-    )
-    expect(await view()).toBe('no_desktop')
-    expect(screen.getByTestId('cu-no-desktop-body')).toHaveTextContent('Start Kiro Crew from inside your desktop session.')
-    expect(screen.queryByTestId('cu-setup-problem')).not.toBeInTheDocument()
-    expect(screen.queryByText(generic)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /check again/i })).toBeInTheDocument()
   })
 
   it("shows the built-in Linux driver's cause alone, not the generic line over it", async () => {
@@ -667,7 +525,7 @@ describe('ComputerUseSetupDialog', () => {
     renderDialog(
       setupDoc('temporarily_unavailable', {
         platform: 'linux',
-        driver: { kind: 'native', version: '', healthy: false },
+        driver: { kind: 'native' },
         session: { kind: 'none' },
         problem: { code: 'no_desktop_session', message: cause, recoverable: true },
         user_action: cause,
@@ -675,7 +533,7 @@ describe('ComputerUseSetupDialog', () => {
     )
     expect(await view()).toBe('no_desktop')
     expect(screen.getByTestId('cu-setup-problem')).toHaveTextContent(cause)
-    expect(screen.queryByText('Start Kiro Crew from inside your desktop session.')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cu-no-desktop-body')).not.toBeInTheDocument()
     expect(screen.getAllByText(cause, { exact: false })).toHaveLength(1)
   })
 
@@ -684,7 +542,7 @@ describe('ComputerUseSetupDialog', () => {
     const macNoDesktop = (cause: ComputerUseSetupDoc['session']['cause']) =>
       setupDoc('temporarily_unavailable', {
         platform: 'macos',
-        driver: { kind: 'native', version: '' },
+        driver: { kind: 'native' },
         session: { kind: 'none', cause },
         problem: { code: 'no_desktop_session', message: SERVER_SENTENCE, recoverable: true },
       })
@@ -700,11 +558,9 @@ describe('ComputerUseSetupDialog', () => {
       expect(screen.getByTestId('cu-no-desktop-body')).toHaveTextContent(words)
       expect(screen.queryByTestId('cu-setup-problem')).not.toBeInTheDocument()
       expect(screen.queryByText(SERVER_SENTENCE)).not.toBeInTheDocument()
-      // A session, not a driver restart: Restart driver does nothing for the built-in driver.
+      // A session is the fix, and Check again sees it.
       expect(screen.getByRole('button', { name: /check again/i })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
-      // The other bodies name another OS.
-      expect(screen.queryByText('Start Kiro Crew from inside your desktop session.')).not.toBeInTheDocument()
+      // The Windows body names another OS.
       expect(screen.queryByText('Sign in to Windows and start Kiro Crew there.')).not.toBeInTheDocument()
     })
 
@@ -717,7 +573,7 @@ describe('ComputerUseSetupDialog', () => {
   })
 
   describe('on the built-in Windows driver, which runs no desktop check yet', () => {
-    const NATIVE_DOC = (platform: 'macos' | 'windows') => ({ ...PLATFORM_DOC[platform], driver: { kind: 'native' as const, version: '', healthy: false } })
+    const NATIVE_DOC = (platform: 'macos' | 'windows') => ({ ...PLATFORM_DOC[platform], driver: { kind: 'native' as const } })
     const railOf = () =>
       Array.from(screen.getByTestId('cu-setup-steps').querySelectorAll('li')).map(li => [li.getAttribute('data-step'), li.getAttribute('data-status')])
 
@@ -752,7 +608,7 @@ describe('ComputerUseSetupDialog', () => {
       expect(runAction).not.toHaveBeenCalled()
     })
 
-    it('offers neither Run check nor Restart driver on the card', async () => {
+    it('offers no Run check on the card', async () => {
       getSetup.mockResolvedValue(
         setupDoc('ready', {
           ...NATIVE_DOC('windows'),
@@ -762,12 +618,11 @@ describe('ComputerUseSetupDialog', () => {
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
       expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /run check/i })).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
     })
   })
 
   describe('on the built-in macOS driver, which runs a desktop check', () => {
-    const MAC_NATIVE = { ...PLATFORM_DOC.macos, driver: { kind: 'native' as const, version: '', healthy: false } }
+    const MAC_NATIVE = { ...PLATFORM_DOC.macos, driver: { kind: 'native' as const } }
     const VERIFY_FAILED = { code: 'verify_failed' as const, message: "the capture of 'TextEdit' brought no image: the capture failed", recoverable: true }
 
     it('asks to stay at the Mac for the questions macOS may ask, and runs the check', async () => {
@@ -824,7 +679,7 @@ describe('ComputerUseSetupDialog', () => {
 
     it.each([
       ['another problem on a Mac', { ...MAC_NATIVE, problem: { code: 'action_failed' as const, message: 'verify failed: x', recoverable: true } }],
-      ['a failed check on Linux', { ...PLATFORM_DOC.linux, driver: { kind: 'native' as const, version: '', healthy: false }, problem: VERIFY_FAILED }],
+      ['a failed check on Linux', { ...PLATFORM_DOC.linux, driver: { kind: 'native' as const }, problem: VERIFY_FAILED }],
     ])('says nothing about a macOS question for %s', async (_label, overrides) => {
       renderDialog(setupDoc('error', overrides))
       expect(await view()).toBe('error')
@@ -839,12 +694,11 @@ describe('ComputerUseSetupDialog', () => {
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
       fireEvent.click(await screen.findByRole('button', { name: /run check/i }))
       await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
-      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
     })
   })
 
   describe('on the built-in macOS driver, the permission steps', () => {
-    const MAC_NATIVE = { ...PLATFORM_DOC.macos, driver: { kind: 'native' as const, version: '', healthy: false } }
+    const MAC_NATIVE = { ...PLATFORM_DOC.macos, driver: { kind: 'native' as const } }
     const AT_CHECK = setupDoc('not_configured', {
       ...MAC_NATIVE,
       user_action: 'Run the desktop check.',
@@ -1383,7 +1237,7 @@ describe('ComputerUseSetupDialog', () => {
   })
 
   describe('on the built-in Linux driver, which runs a desktop check', () => {
-    const LINUX_NATIVE = { ...PLATFORM_DOC.linux, driver: { kind: 'native' as const, version: '', healthy: false } }
+    const LINUX_NATIVE = { ...PLATFORM_DOC.linux, driver: { kind: 'native' as const } }
     const VERIFY_FAILED = { code: 'verify_failed' as const, message: "the accessibility tree of 'gedit' could not be read", recoverable: true }
 
     it('asks for the check with its title and button alone, and runs it', async () => {
@@ -1402,22 +1256,6 @@ describe('ComputerUseSetupDialog', () => {
       await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'ready'))
     })
 
-    it('says nothing about macOS for the open-source driver', async () => {
-      renderDialog(
-        setupDoc('not_configured', {
-          ...PLATFORM_DOC.linux,
-          steps: [
-            { id: 'install', status: 'done' },
-            { id: 'session', status: 'done' },
-            { id: 'verify', status: 'current' },
-            { id: 'ready', status: 'pending' },
-          ],
-        }),
-      )
-      expect(await view()).toBe('verify')
-      expect(screen.queryByTestId('cu-verify-allow-macos')).not.toBeInTheDocument()
-    })
-
     it('offers Run check and no Reset after a failed check', async () => {
       renderDialog(
         setupDoc('error', {
@@ -1428,14 +1266,14 @@ describe('ComputerUseSetupDialog', () => {
       )
       expect(await view()).toBe('error')
       expect(screen.getByText(/could not be read/)).toBeInTheDocument()
-      // Reset removes the open-source driver's install, which the built-in driver has none of.
+      // The next check replaces a failed one, so there is nothing to reset.
       expect(screen.queryByTestId('cu-reset')).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: /run check/i }))
       await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
     })
 
-    it('still offers Reset on the open-source driver', async () => {
-      renderDialog(setupDoc('error', { ...PLATFORM_DOC.linux, problem: VERIFY_FAILED }))
+    it('offers Reset on an error that names no driver', async () => {
+      renderDialog(setupDoc('error', { ...PLATFORM_DOC.linux, driver: { kind: 'none', installed: false }, problem: { code: 'status_unreadable', message: 'x', recoverable: true } }))
       expect(await view()).toBe('error')
       expect(screen.getByTestId('cu-reset')).toBeInTheDocument()
     })
@@ -1481,46 +1319,31 @@ describe('ComputerUseSetupDialog', () => {
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
       fireEvent.click(await screen.findByRole('button', { name: /run check/i }))
       await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
-      // The built-in driver has nothing to restart.
-      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
     })
   })
 
-  it('asks a Wayland user of the open-source driver to allow screen sharing at the check, and lists no limitation', async () => {
-    const limit = 'background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead'
-    renderDialog(
-      setupDoc('validating', {
-        platform: 'linux',
-        session: { kind: 'wayland', detail: 'GNOME Shell' },
-        limitations: [limit],
-      }),
-    )
-    expect(await view()).toBe('verify')
-    expect(screen.getByTestId('cu-verify-allow-wayland')).toHaveTextContent('Choose Allow if your desktop asks to share the screen.')
-    // Limitations and the session detail are reference for the card's diagnostics and the agent.
-    expect(screen.queryByText(limit)).not.toBeInTheDocument()
-    expect(screen.queryByText(/GNOME Shell/)).not.toBeInTheDocument()
-    expect(screen.queryByText('What works differently here')).not.toBeInTheDocument()
-  })
-
   it.each([
-    ['ready on the open-source driver', setupDoc('ready', { platform: 'linux', session: { kind: 'wayland', detail: 'GNOME Shell' } })],
+    ['ready', setupDoc('ready', { platform: 'linux', session: { kind: 'wayland', detail: 'GNOME Shell' } })],
+    ['the check underway', setupDoc('validating', { platform: 'linux', session: { kind: 'wayland', detail: 'GNOME Shell' } })],
     [
-      'the check on the built-in driver, which captures nothing on Wayland',
+      'the check, which captures nothing on Wayland',
       setupDoc('not_configured', {
         platform: 'linux',
-        driver: { kind: 'native', version: '', healthy: false },
+        driver: { kind: 'native' },
         session: { kind: 'wayland', detail: 'Wayland session' },
         capabilities: { screenshot: false, background_input: false, foreground_input: false, window_capture: false },
         limitations: ["On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window."],
         steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
       }),
     ],
-  ] as const)('says nothing about screen sharing for %s', async (_label, doc) => {
+  ] as const)('says nothing about screen sharing on Wayland for %s, and lists no limitation', async (_label, doc) => {
     renderDialog(doc)
     await view()
     expect(screen.queryByText(/share the screen/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/never captures a window/i)).not.toBeInTheDocument()
+    // Limitations and the session detail are reference for the card's diagnostics and the agent.
+    expect(screen.queryByText(/GNOME Shell/)).not.toBeInTheDocument()
+    expect(screen.queryByText('What works differently here')).not.toBeInTheDocument()
   })
 
   it('marks the current step for assistive technology', async () => {
@@ -1528,8 +1351,6 @@ describe('ComputerUseSetupDialog', () => {
       setupDoc('not_configured', {
         platform: 'linux',
         steps: [
-          { id: 'install', status: 'done' },
-          { id: 'session', status: 'done' },
           { id: 'verify', status: 'current' },
           { id: 'ready', status: 'pending' },
         ],
@@ -1541,11 +1362,104 @@ describe('ComputerUseSetupDialog', () => {
   })
 
   it('moves focus to the new step heading when the view changes', async () => {
-    runAction.mockResolvedValue(setupDoc('install_failed'))
+    runAction.mockResolvedValue(setupDoc('error', { problem: { code: 'action_failed', message: 'x', recoverable: true } }))
     renderDialog(setupDoc('not_configured'))
     await view()
-    fireEvent.click(screen.getByRole('button', { name: /install driver/i }))
-    await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'install_failed'))
+    fireEvent.click(screen.getByRole('button', { name: /run check/i }))
+    await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'error'))
     await waitFor(() => expect(document.activeElement?.id).toBe('cu-setup-view-title'))
+  })
+
+  // An older gateway can still answer with the downloaded driver's document: its
+  // states, its steps and its driver kind. The page reads it as an error, never as
+  // a step to take, and offers no control for that driver anywhere.
+  describe('offers no control for the downloaded driver', () => {
+    const DRIVER_CONTROL = /install|restart driver|built-in driver/i
+    const stale = (state: string) =>
+      setupDoc(state as ComputerUseSetupState, {
+        platform: 'linux',
+        session: { kind: 'x11' },
+        driver: { kind: 'upstream', installed: true } as unknown as ComputerUseSetupDoc['driver'],
+        steps: [
+          { id: 'install', status: 'done' },
+          { id: 'session', status: 'done' },
+          { id: 'verify', status: 'failed' },
+          { id: 'ready', status: 'pending' },
+        ] as unknown as ComputerUseSetupDoc['steps'],
+        problem: { code: 'launch_blocked', message: 'the driver was stopped', recoverable: true },
+        ...({ blocked: 'signal 9', progress: { last_step: 'install' } } as object),
+      })
+    const docs: Array<[string, ComputerUseSetupDoc]> = [
+      ...(['macos', 'windows', 'linux'] as const).flatMap(platform =>
+        SETUP_STATES.map(state => [`${state} on ${platform}`, setupDoc(state, PLATFORM_DOC[platform])] as [string, ComputerUseSetupDoc]),
+      ),
+      ...['installing', 'install_failed', 'not_configured', 'temporarily_unavailable', 'ready'].map(
+        state => [`an older gateway's ${state}`, stale(state)] as [string, ComputerUseSetupDoc],
+      ),
+    ]
+
+    it.each(docs)('in the dialog or on the card for %s', async (_label, doc) => {
+      const { unmount } = renderDialog(doc)
+      await view()
+      const dialog = screen.getByTestId('cu-setup-dialog')
+      expect(within(dialog).queryAllByRole('button', { name: DRIVER_CONTROL })).toEqual([])
+      // The intro shows no rail.
+      const rail = Array.from(within(dialog).queryByTestId('cu-setup-steps')?.querySelectorAll('li') ?? []).map(li => li.getAttribute('data-step'))
+      for (const id of rail) expect(['verify', 'ready']).toContain(id)
+      unmount()
+      cleanup()
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
+      expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
+      expect(screen.queryAllByRole('button', { name: DRIVER_CONTROL })).toEqual([])
+    })
+
+    it.each(['not_configured', 'ready', 'error', 'install_failed'])("offers Check again alone for an older gateway's %s", async state => {
+      renderDialog(stale(state))
+      expect(await view()).toBe('error')
+      const dialog = screen.getByTestId('cu-setup-dialog')
+      expect(within(dialog).getByRole('button', { name: i18nT('pages.settings.computerUseSetup.check_again') })).toBeInTheDocument()
+      expect(within(dialog).queryByTestId('cu-reset')).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: i18nT('pages.settings.computerUseSetup.verify_action') })).toBeNull()
+    })
+
+    it.each([
+      ['whose state file it cannot read', { ...setupDoc('error', { driver: { kind: 'none', installed: false }, problem: { code: 'status_unreadable', message: 'unreadable', recoverable: true } }), progress: { last_step: '' } }],
+      ['that is off', { ...stale('disabled'), problem: null }],
+    ] as Array<[string, ComputerUseSetupDoc]>)('offers Check again alone for an older gateway %s', async (_label, doc) => {
+      renderDialog(doc)
+      expect(await view()).toBe('error')
+      const dialog = screen.getByTestId('cu-setup-dialog')
+      expect(within(dialog).getByRole('button', { name: i18nT('pages.settings.computerUseSetup.check_again') })).toBeInTheDocument()
+      expect(within(dialog).queryByTestId('cu-reset')).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: i18nT('pages.settings.computerUseSetup.turn_on') })).toBeNull()
+      expect(screen.getByRole('alert')).toHaveTextContent(doc.problem?.message ?? i18nT('desktopAgent.permissions.restart_app'))
+    })
+
+    it("never posts a check to an older gateway whose own check failed, and says nothing of its install", async () => {
+      const failed = { ...stale('error'), problem: { code: 'verify_failed', message: 'no window', recoverable: true } } as ComputerUseSetupDoc
+      const { unmount } = renderDialog(failed)
+      expect(await view()).toBe('error')
+      const dialog = screen.getByTestId('cu-setup-dialog')
+      expect(within(dialog).queryByRole('button', { name: i18nT('pages.settings.computerUseSetup.verify_action') })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: i18nT('pages.settings.computerUseSetup.check_again') }))
+      expect(api.runComputerUseSetupAction).not.toHaveBeenCalled()
+      unmount()
+      cleanup()
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
+      expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
+      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
+    })
+
+    it.each(['installing', 'install_failed'])("reads an older gateway's %s as an error, and the card says nothing of its install", async state => {
+      renderDialog(stale(state))
+      expect(await view()).toBe('error')
+      expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(i18nT('pages.settings.computerUseSetup.error_title'))
+      expect(screen.getByRole('alert')).toHaveTextContent('the driver was stopped')
+      cleanup()
+      getSetup.mockResolvedValue(stale(state))
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
+      expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
+      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
+    })
   })
 })

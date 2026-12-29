@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -52,13 +54,32 @@ _locks_guard = LoopBoundLock()
 
 
 def _acquire_flock(fd: int) -> None:
-    """Blocking cross-process lock acquire — call only via asyncio.to_thread."""
+    """Blocking cross-process lock acquire — call only in a worker thread."""
     acquire_lock(fd, exclusive=True)
 
 
 def _release_flock(fd: int) -> None:
     """Cross-process lock release — call only via asyncio.to_thread."""
     release_lock(fd)
+
+
+def _release_and_close(fd: int, taken: bool) -> None:
+    """Release the refresh lock fd if it was taken, then close it — call only in a worker thread."""
+    try:
+        if taken:
+            release_lock(fd)
+    finally:
+        os.close(fd)
+
+
+def _close_after_acquire(fd: int, acquire: asyncio.Future[None]) -> None:
+    """Release and close the fd of an acquire that did not enter, in a thread off the loop."""
+    taken = not acquire.cancelled() and acquire.exception() is None
+    # A plain thread, not the loop's executor: that one refuses work once asyncio.run
+    # shuts it down, which would leave the lock held.
+    threading.Thread(
+        target=_release_and_close, args=(fd, taken), name="refresh-lock-close", daemon=True
+    ).start()
 
 
 async def _identity_lock(identity: str) -> LoopBoundLock:
@@ -108,11 +129,25 @@ class RefreshBlocked(RefreshError):
 # The issuer statuses that mean "this grant is refused" rather than "try later".
 _REJECTED_STATUSES = frozenset({400, 401, 403})
 
+# OAuth error codes an issuer sends with a 400 that mean "try later", not "refused"
+# (RFC 8628 3.5 ``slow_down``, RFC 6749 4.1.2.1 ``temporarily_unavailable``).
+_TRANSIENT_ERROR_CODES = frozenset({"slow_down", "temporarily_unavailable"})
+
+
+def _oauth_error_code(body: str) -> str:
+    """The ``error`` field of a JSON error body, or ``""``."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return ""
+    code = parsed.get("error") if isinstance(parsed, dict) else None
+    return code if isinstance(code, str) else ""
+
 
 def _http_failure(what: str, status: int, body: str) -> RefreshError:
     """Build the right RefreshError subclass for a non-200 issuer answer."""
     message = f"{what} refresh failed: HTTP {status} {body}"
-    if status in _REJECTED_STATUSES:
+    if status in _REJECTED_STATUSES and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES:
         return RefreshRejected(message)
     return RefreshError(message)
 
@@ -157,8 +192,8 @@ async def ensure_fresh(
     #  1. a per-identity asyncio.Lock cooperatively serializes coroutines in THIS
     #     process, so same-process callers await rather than racing the flock;
     #  2. the cross-process flock — whose acquire blocks on ANOTHER process's HTTP
-    #     refresh — is taken and released in a worker thread via asyncio.to_thread,
-    #     so a peer process holding it parks the thread, not the loop.
+    #     refresh — is waited for in a worker thread, so a peer process holding
+    #     it parks the thread, not the loop.
     identity_lock = await _identity_lock(token.identity)
     async with identity_lock:
         # Re-check after awaiting the in-process lock: a sibling coroutine may have
@@ -179,9 +214,15 @@ async def ensure_fresh(
             return open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
 
         fd = await asyncio.to_thread(_open_refresh_lock)
+        # Blocking flock acquire runs off-loop. A cancel cannot stop that worker and a closed
+        # fd's number is reused, so a wait that does not enter closes it when the worker returns.
+        acquire = asyncio.get_running_loop().run_in_executor(None, _acquire_flock, fd)
         try:
-            # Blocking flock acquire runs off-loop.
-            await asyncio.to_thread(_acquire_flock, fd)
+            await asyncio.shield(acquire)
+        except BaseException:
+            acquire.add_done_callback(functools.partial(_close_after_acquire, fd))
+            raise
+        try:
             try:
                 # Re-read inside the cross-process lock: a peer process may have
                 # refreshed while we waited on the flock -- or a logout may have

@@ -72,8 +72,8 @@ CHILD_PERMISSION_ROUTED = "kirocrew.acp.child_permission.routed"
 #: Unroutable ACP frames per method class. ``method_class=permission`` is the
 #: hang signature and MUST stay ~0 — any nonzero
 #: value is a routing regression alarm. ``method_class=replay`` counts the
-#: turns replayed for a ``session/load`` that asked for its replay (the KAS
-#: resume) before its session is registered, which
+#: turns replayed for a ``session/load`` (the KAS resume, the MCP re-injection
+#: reload) before its session is registered, which
 #: it drops by design, so they stay out of ``update``.
 DROPPED_FRAMES = "kirocrew.acp.dropped_frames"
 
@@ -327,6 +327,10 @@ APPROVAL_DECISIONS = "kirocrew.approval.decisions"
 #: cap values themselves grow with the host and belong in the state snapshot,
 #: never in a series key.
 ADAPTIVE_DECISIONS = "kirocrew.adaptive.decisions"
+
+#: One per Start now attempt, granted or refused; every attribute is a closed set
+#: (``admission_start_now.record_attempt``).
+SHARED_CREW_START_NOW = "kirocrew.shared_crew.start_now"
 
 
 # ---------------------------------------------------------------------------

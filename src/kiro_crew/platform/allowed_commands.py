@@ -57,7 +57,8 @@ inside a group (``(a|b) .*``) reads alike in both and is read.
 Matching is a Thompson automaton walked one character at a time: linear in the
 command's length times the pattern's size, with a hard step budget on top, so no
 pattern can stall the gateway. A literal-plus-``.*`` entry (the shape kiro-cli's
-own documentation shows: ``git status``, ``npm run .*``) keeps a faster direct match.
+own documentation shows: ``git status``, ``npm run .*``) keeps a faster direct match,
+whose ``.*`` crosses no newline, as Rust's does not.
 
 A LEAF on purpose: stdlib only, so both the KAS projection and the gate import it.
 """
@@ -1167,6 +1168,10 @@ def _match(
         return False
     stop = len(command) if end is None else end
     if pattern.segments is not None:
+        # No segment holds a newline and ``.*`` crosses none, as Rust's ``.`` and
+        # :data:`_ANY` do not, so a text with one before *stop* never matches.
+        if command.find("\n", 0, stop) >= 0:
+            return False
         # Lowering that changes neither the word nor the entry leaves the exact test.
         if folded is not None and (
             folded is not command or pattern.lowered_segments is not pattern.segments
@@ -1411,6 +1416,7 @@ def denied_text_match(
     text: object,
     *,
     word_bounded: bool = False,
+    whole_only: bool = False,
     budget: list[int] | None = None,
     fold_first_word: bool = False,
 ) -> bool | None:
@@ -1419,8 +1425,13 @@ def denied_text_match(
     :func:`plain_command` check, and ``None`` past :data:`MAX_COMMAND_LENGTH`. A
     ``False`` says only that no entry names the text as written, never what a chain
     or a substitution in it runs, so it is read only beside a judge that splits the
-    command (``kas_tool_view.unjudged_denies_for_command``). *budget* and
-    *fold_first_word* as for :func:`denied_match`."""
+    command (``spec_denied_gate.shell_denies_match``,
+    ``kas_tool_view.unjudged_denies_for_command``).
+
+    *whole_only* reads the whole text alone, each entry anchored at both ends, as
+    kiro-cli matches an entry against a command line (``\\A{entry}\\z``): one walk
+    per entry, so its cost is linear in the text. *budget* and *fold_first_word*
+    as for :func:`denied_match`."""
     entries = list(raw_patterns) if isinstance(raw_patterns, (list, tuple)) else None
     if not isinstance(text, str) or not text or len(text) > MAX_COMMAND_LENGTH:
         return None
@@ -1430,7 +1441,7 @@ def denied_text_match(
     judging = [p for p in parsed if p is not None and (text.isascii() or not p.ascii_only)]
     budget = match_budget() if budget is None else budget
     folded = _lower_first_word(text) if fold_first_word else None
-    for end in range(len(text), 0, -1):
+    for end in (len(text),) if whole_only else range(len(text), 0, -1):
         if word_bounded and end < len(text) and text[end] != " ":
             continue
         for pattern in judging:

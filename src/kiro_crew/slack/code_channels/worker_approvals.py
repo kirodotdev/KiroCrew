@@ -306,10 +306,12 @@ def _blocks(
     tool_name: str = "",
     mcp_identity_trusted: bool = False,
     thread: bool = False,
+    trust: bool = True,
 ) -> list[dict[str, Any]]:
     """The approval card the channel's own session posts, re-headed and re-wired.
 
     *thread*: a Conductor thread's card, whose Trust button says "this thread".
+    *trust* False: a card whose yes covers the session, which has no Trust button.
 
     Carries the permission event's MCP identity as the linked card does, so the
     card names the proven server/tool rather than only the model-written title.
@@ -324,7 +326,9 @@ def _blocks(
         tool_name=tool_name,
         mcp_identity_trusted=mcp_identity_trusted,
     )
-    blocks = _build_approval_blocks(event, is_dm=False, channel_trust=True)  # type: ignore[arg-type]
+    blocks = _build_approval_blocks(
+        event, is_dm=False, channel_trust=True, offer_trust=trust  # type: ignore[arg-type]
+    )
     remap = {
         "approve_tool": APPROVE_ACTION_ID,
         "reject_tool": REJECT_ACTION_ID,
@@ -389,6 +393,8 @@ def start(
         return None
     if getattr(slot, "_slack_linked", False) or not getattr(slot, "_created_by", ""):
         return None
+    from kiro_crew.dashboard.session_approvals import CARD_META_KEY
+
     return asyncio.ensure_future(
         relay(
             state,
@@ -401,6 +407,7 @@ def start(
             mcp_server_name=mcp_server_name,
             tool_name=tool_name,
             mcp_identity_trusted=mcp_identity_trusted,
+            trust=CARD_META_KEY not in (perm_meta or {}),
         )
     )
 
@@ -417,6 +424,7 @@ async def relay(
     mcp_server_name: str = "",
     tool_name: str = "",
     mcp_identity_trusted: bool = False,
+    trust: bool = True,
 ) -> WorkerCard | None:
     """Post *slot*'s approval prompt in its code channel; None when not relayed.
 
@@ -468,6 +476,7 @@ async def relay(
                 tool_name=tool_name,
                 mcp_identity_trusted=mcp_identity_trusted,
                 thread=thread,
+                trust=trust,
             ),
             thread_runtime.say(binding, FALLBACK.format(title=worker_title)),
             # Where the conductor's own replies go: into the thread, never the channel.
@@ -739,6 +748,11 @@ async def handle_click(orch: Any, payload: dict[str, Any]) -> bool:
     try:
         if not resolved:
             card.clicked = True  # a Trust sweep's settle leaves it to this click
+            if action_id == APPROVE_ACTION_ID:
+                # The card says what a yes covers for the session; a Trust press is no such yes.
+                from kiro_crew.dashboard.session_approvals import note_session_yes
+
+                note_session_yes(card.future)
             resolved = bool(
                 state.resolve_slot_approval(
                     worker, card.request_id, approved, expected_future=card.future

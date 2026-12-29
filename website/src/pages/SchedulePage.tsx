@@ -7,6 +7,8 @@ import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
 import { List, CalendarDays, CalendarClock, Plus, ClipboardList, ChevronRight, Globe, History, Trash2, FolderPlus, MoreHorizontal, Pencil, Folder, LayoutGrid, GitPullRequestArrow, Download, KeyRound, Info, X, Loader2, Clock, FileCode2, SquareTerminal } from 'lucide-react'
 import { api, type MemberRosterRow } from '../api/client'
+import { asFrontRead, frontUntilRead } from '../api/readGate'
+import { cronJobsQuery } from '../api/cronJobsQuery'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useArmedDelete } from '../hooks/useArmedDelete'
@@ -17,13 +19,16 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
+import { JobApprovalsError } from '../components/JobApproval'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
 import SimpleSelect from '../components/SimpleSelect'
 import InfoTip from '../components/InfoTip'
+import PageIntro from '../components/PageIntro'
 import type { CronJob } from '../types'
+import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -33,6 +38,8 @@ import { triggerRefresh } from '../store/dashboardSlice'
 import { SaveCreateLabel, scheduleMinutes } from '../utils/cronUtils'
 import { fmtListSchedule } from '../cards/scheduleText'
 import { runWaitingUntil } from '../utils/cronRunWait'
+import { isAutoPaused } from '../appRunState'
+import { isPausedOneShot } from '../utils/cronOneShot'
 import { useSortableTable } from '../hooks/useSortableTable'
 import { SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
@@ -49,11 +56,12 @@ import ScheduleHostSignInHeld from './ScheduleHostSignInHeld'
 import { useIsMobile } from '../hooks/useIsMobile'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
-import { JobWhen, jobStatePill, jobWhenTitle } from './ScheduleJobWhen'
+import { JobWhenCell, PausedOneShotNote, jobStatePill } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
+import RunBackgroundJobs from '../components/RunBackgroundJobs'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -76,6 +84,7 @@ import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
 import { useHeldReadError } from '../utils/queryReadFailed'
+import type { ErrorReport } from '../utils/errorReport'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -306,6 +315,7 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
+  const intro = usePageIntro('schedule')
   // A held job's note sits in its Next Run cell, or on a phone (that column off
   // screen) on its own row under the job.
   const isMobile = useIsMobile()
@@ -414,7 +424,8 @@ export default function SchedulePage() {
   const queryClient = useQueryClient()
   const { data: cronFolders = [], isError: foldersFailed, error: foldersError } = useQuery({
     queryKey: ['cronFolders'],
-    queryFn: async () => ((await api.cronFolders()) as CronFolder[]) || [],
+    // Fronted with the jobs' first read (`load`), or the rows would be drawn flat and then regrouped.
+    queryFn: async ctx => ((await frontUntilRead(ctx, () => api.cronFolders())) as CronFolder[]) || [],
   })
   const refreshFolders = useCallback(
     () => queryClient.invalidateQueries({ queryKey: ['cronFolders'] }),
@@ -463,9 +474,12 @@ export default function SchedulePage() {
       // before the successful response would let the ?job= effect consume the
       // deep link against the stale list.
       // Jobs are primary -- folders failure must not break the page.
-      const d = await api.crons()
+      // A person waits on the first read, so it goes to the front of the read line. It joins the
+      // one the rail has in flight for the same list; every later load is a read of its own.
+      const fresh: CronJob[] = seq === 1
+        ? await asFrontRead(() => queryClient.fetchQuery({ ...cronJobsQuery, staleTime: 0, retry: false }))
+        : (await api.crons()).jobs || []
       if (seq !== loadSeq.current) return // stale response
-      const fresh: CronJob[] = d.jobs || []
       setLoadError(null)
       setJobs(fresh)
       setSelected(prev => prev ? fresh.find((j: CronJob) => j.id === prev.id) ?? null : null)
@@ -482,7 +496,7 @@ export default function SchedulePage() {
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [])
+  }, [queryClient])
   useEffect(() => { load() }, [load])
 
   // Auto-reload when the cron caches go stale: a 'crons' or 'cron_history'
@@ -493,7 +507,7 @@ export default function SchedulePage() {
   const cronRefreshTrigger = useAppSelector(s => s.dashboard.cronRefreshTrigger)
   useEffect(() => { if (cronRefreshTrigger > 0) { load(); refreshFolders() } }, [cronRefreshTrigger, load, refreshFolders])
 
-  const { running, actionError, setActionError, runNow, openInChat, cancelling, cancelRun } = useCronActions(load)
+  const { running, actionError, setActionError, runNow, toggleEnabled, openInChat, cancelling, cancelRun } = useCronActions(load)
   // Measured overflow state for the jobs table's scroller — drives the fade cue
   // at the pinned Actions column's edge. Measured, not breakpoint-inferred: the
   // table overflows whenever the CONTAINER is narrower than its min-width,
@@ -775,7 +789,8 @@ export default function SchedulePage() {
             />
           }
         />
-        <div className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${showEmptyState ? 'pb-2' : 'pb-8'}`}>
+        <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${intro.focusable ? 'outline-none' : ''} ${showEmptyState ? 'pb-2' : 'pb-8'} ${showEmptyState && intro.shown ? 'sm:flex sm:flex-col' : ''}`}>
+          {intro.shown && <PageIntro page="schedule" className="-ml-3 sm:-ml-6 pl-rail-offset-4 md:pl-rail-offset-6" onClose={intro.close} onTurnOff={intro.turnOff} />}
           {/* Read failures that used to be silent on the list page: a failed
               agent roster was only forwarded into the job dialog, and a failed
               folder or default-agent fetch fell back to a flat list / the
@@ -809,6 +824,8 @@ export default function SchedulePage() {
               className="mb-3"
               title={f.confirmed ? i18nT('pages.schedulePage.late_save_failed', { job: f.name }) : i18nT('pages.schedulePage.late_save_unconfirmed', { job: f.name })}
               message={f.message}
+              report={f.report}
+              footer={f.report && f.report.message !== f.message && <span className="text-muted">{f.report.message}</span>}
               askAgent
               onDismiss={() => setLateFailures(prev => prev.filter(x => x.id !== f.id))}
               testId="schedule-late-save-error"
@@ -828,7 +845,8 @@ export default function SchedulePage() {
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
           ) : jobs.length === 0 && !creating ? (
-            <div className="flex flex-col sm:h-full min-h-0">
+            // Under a page guide this shrinks to the room left, never below its content.
+            <div className="flex flex-col sm:h-full">
               {cronFolders.length > 0 && (
                 <div className="mb-4">
                   {cronFolders.map(f => (
@@ -980,6 +998,8 @@ export default function SchedulePage() {
                 view switcher next to it says which of the three views is on —
                 a "Jobs" heading between them would restate both. */}
             <Card className="p-3 mb-0 overflow-x-auto">
+            {/* Not behind the job dialog: its Logs tab shows the same notice, and its Details tab may hold a draft. */}
+            <JobApprovalsError running={!detailDialogOpen && jobs.some(j => j.is_running && runWaitingUntil(j) === null)} />
             {/* askAgent on: the jobs a batch move touches are already persisted,
                 and the failed ids stay selected across the hand-off's return. */}
             {actionError?.id === 'batch-move' && (
@@ -1194,8 +1214,8 @@ export default function SchedulePage() {
                       <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
                   : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
-                <TableCell className="text-muted" title={jobWhenTitle(j)}><JobWhen job={j} pillInRow={isMobile} />{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</TableCell>
-                {/* Run (or Cancel) plus the overflow menu, which holds Delete.
+                <JobWhenCell job={j} pillInRow={isMobile} onOpenLog={() => openDetail(j, 'logs')}>{!isMobile && <PausedOneShotNote job={j} />}{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
+                {/* Run (Cancel while it runs, Resume once it paused itself after failing, unless it is a one-shot) plus the overflow menu, which holds Delete.
                     Anything wider than this is what pushed the column off
                     screen; see CronRowActions.
                     Pinned like the header cell above, on an OPAQUE `bg-card`.
@@ -1217,7 +1237,8 @@ export default function SchedulePage() {
                   <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
-                      : <span title={j.enabled ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
+                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
+                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled && !isPausedOneShot(j)} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
                       folders={cronFolders}
@@ -1226,7 +1247,7 @@ export default function SchedulePage() {
                       onRun={() => runNow(j.id)}
                       onCancelRun={() => cancelRun(j.id)}
                       onOpenInChat={() => openInChat(j.id)}
-                      onToggleEnabled={async () => { try { await api.toggleCron(j.id, !j.enabled); load() } catch (e: unknown) { setActionError({ id: j.id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.failed') }) } }}
+                      onToggleEnabled={() => void toggleEnabled(j.id, !j.enabled)}
                       onToggleStrict={async () => { try { await api.updateCron(j.id, { strict_schedule: !j.strict_schedule }); load() } catch (e: unknown) { setActionError({ id: j.id, msg: e instanceof Error ? e.message : i18nT('pages.schedulePage.failed') }) } }}
                       onMove={fid => handleMoveJob(j.id, fid)}
                       onNewFolder={handleNewFolder}
@@ -1236,7 +1257,7 @@ export default function SchedulePage() {
                   </div>
                 </TableCell>
               </TableRow>
-              {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j)} />}
+              {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j) && <>{jobStatePill(j)}<PausedOneShotNote job={j} /></>} />}
               {/* Own full-width row, sticky and wrapping at the scroller's width (100cqw of the @container above). askAgent: job is persisted. */}
               {actionError?.id === j.id && (
                 <TableRow>
@@ -1746,7 +1767,7 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 }
 
 /** `confirmed`: the server refused the save, so it was not saved. */
-type LateSaveFailure = { name: string; message: string; confirmed: boolean }
+type LateSaveFailure = { name: string; message: string; confirmed: boolean; report?: ErrorReport }
 
 export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
   job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
@@ -1765,7 +1786,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const onSaved = () => { onChanged(); if (live.current) onClose() }
   // A live form shows its own error; a closed one hands it to the page.
-  const onSubmitError = (message: string, confirmed: boolean, name = '') => { if (!live.current) onLateFailure({ name, message, confirmed }) }
+  const onSubmitError = (message: string, confirmed: boolean, name = '', report?: ErrorReport) => { if (!live.current) onLateFailure({ name, message, confirmed, report }) }
 
   return (
     <DialogContent maxWidth={720} className="max-h-[86vh]">
@@ -1787,7 +1808,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
               layoutId="panel-tab"
             />
             <div className="flex gap-2">
-              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { await api.toggleCron(job.id, !job.enabled); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
+              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
               {job.is_running
                 ? <Btn danger {...uiLocation('schedule.cancel-run')} onClick={async () => { try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
                 : <SendBtn {...uiLocation('schedule.run-now')} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
@@ -1799,6 +1820,9 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             <Badge variant="ok">{i18nT('pages.schedulePage.new')}</Badge>
           </div>
         )}
+        {/* A running run's KAS background jobs, each with its Stop.
+            Hand-off on Logs only: Details holds JobForm's unsaved edits. */}
+        {job?.is_running && <RunBackgroundJobs source="cron" id={job.id} askAgent={detailTab === 'logs'} />}
         {detailTab === 'logs' && job ? (
           <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} waitingUntil={runWaitingUntil(job)} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
         ) : (

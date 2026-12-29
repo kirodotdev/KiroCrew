@@ -57,6 +57,11 @@ _lite_rewrites = {"begun": 0, "running": 0}
 #: Repairs in flight, held so a cancelled turn cannot drop one before it finishes.
 _lite_rewrite_tasks: set[asyncio.Task[None]] = set()
 
+#: ``_consolidate`` -> the session generation a background turn started there and the
+#: model it named. Every claim of the session moves the generation, so the record serves
+#: that turn's check after its start and the next job on that session's check before it.
+_lite_start_models: dict[str, tuple[int, str]] = {}
+
 #: Session key -> the lite provider no reset has taken out since it went unvouched; the
 #: clean file does not vouch for it, and only a reset that returns forgets it.
 _lite_resets_failed: dict[str, Any] = {}
@@ -90,10 +95,12 @@ def begin_member_consolidation_pass() -> Token[_MemberPassRuntime | None]:
     then the kind labels or the lesson quotes). Outside a pass each call starts
     its own engine process and retires it. Inside one, the first call keeps its
     ``memory-consolidation:<store>:<id>`` key, each later call on the same store
-    starts on a fresh conversation of that runtime (``new_conversation``), and
-    :func:`end_member_consolidation_pass` retires it the way one call's end did.
-    A call that cannot reuse it (another store, a failure, a provider without
-    ``new_conversation``) takes the one-call path.
+    first empties the conversation the call before it left (``new_conversation``),
+    and :func:`end_member_consolidation_pass` retires it the way one call's end did.
+    A call on another store, or one that fails before its turn, takes the one-call
+    path. When the conversation cannot be emptied (a provider without
+    ``new_conversation``, or one that fails), the next call retires that runtime
+    and starts its own.
     """
     return _member_pass.set(_MemberPassRuntime())
 
@@ -141,7 +148,7 @@ async def _fresh_member_conversation(client: Any, key: str) -> bool:
     return True
 
 
-def _raise_if_unfinished(event: object, text: str) -> None:
+def _raise_if_unfinished(event: object, text: str, *, limits_fail: bool = False) -> None:
     """Raise when the backend never finished the turn, so its text is cut off.
 
     The session handle ends a turn its backend did not finish within the turn
@@ -150,16 +157,20 @@ def _raise_if_unfinished(event: object, text: str) -> None:
     a one-liner would return the partial text as its answer. Raising runs the
     caller's failure path instead. The error is the prompt-timeout error, carrying
     the partial text, and it is not transient: a retry would wait out the same
-    stalled backend again.
+    stalled backend again. With *limits_fail*, a turn cut at its token or request cap
+    raises too.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        LIMIT_STOP_REASONS,
         STOP_REASON_STALE_RECOVER,
         STOP_REASON_TIMEOUT,
         AcpTimeoutError,
     )
 
     stop_reason = str(getattr(event, "stop_reason", "") or "")
-    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER):
+    if stop_reason not in (STOP_REASON_TIMEOUT, STOP_REASON_STALE_RECOVER) and not (
+        limits_fail and stop_reason in LIMIT_STOP_REASONS
+    ):
         return
     error = AcpTimeoutError(
         text,
@@ -234,6 +245,7 @@ async def run_bg_oneliner(
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
     prompt_gate: Callable[[], None] | None = None,
+    limits_fail: bool = False,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -282,6 +294,10 @@ async def run_bg_oneliner(
     ``retry_rejected_model=False`` disables the extra reactive model call for a
     caller that accounts each attempt against a hard call budget. Neither changes
     the configured-model resolution or the default behavior of other callers.
+
+    ``limits_fail=True`` raises for a turn cut at its token or request cap instead
+    of returning the cut text: for a caller whose JSON parser could take a record
+    nested in the cut object for the answer.
     """
     # Pinned before the acquisition, which is itself a suspension point: a slot
     # reset, switch or compaction meanwhile gives the successor a new ACP session
@@ -399,7 +415,7 @@ async def run_bg_oneliner(
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:
-                _raise_if_unfinished(event, text)
+                _raise_if_unfinished(event, text, limits_fail=limits_fail)
                 break
         # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
         from kiro_crew.messaging.driver import strip_steering_markers
@@ -788,6 +804,28 @@ def _background_backend_override(sessions: Any) -> str | None:
     return override if isinstance(override, str) else None
 
 
+def background_session_model() -> str:
+    """The model a ``kirocrew-lite`` background start names, from the settings in force.
+
+    The session ladder reads the spec's ``"auto"`` as inherit and would start on the
+    Default Model, so these starts name their model: ``templates.kirocrew-lite.model``
+    when it is set, the tier that outranks the template's own pin in the ladder, else
+    the Background Model the spec is written with, Auto included
+    (``agent._background_agent_model``). BLOCKING: reads the config files.
+    """
+    from kiro_crew.agent import _background_agent_model
+    from kiro_crew.config import live
+    from kiro_crew.config.loader_config import template_model_pin
+    from kiro_crew.session import BACKGROUND_AGENT  # circular import
+
+    try:
+        pin = template_model_pin(live.load_last_valid(live.snapshot()), BACKGROUND_AGENT)
+    except Exception:
+        logger.debug("templates.%s.model unreadable", BACKGROUND_AGENT, exc_info=True)
+        pin = ""
+    return pin or _background_agent_model()
+
+
 async def _lite_spec_unconfirmed(
     sessions: Any,
     key: str,
@@ -872,7 +910,15 @@ async def background_turn(
 
     ``agent`` is forwarded to ``get_or_create`` ONLY when supplied: it decides
     what the session is created AS, so a default here would change that for
-    callers that pass none. The recorded row still names the background agent.
+    callers that pass none. The recorded row still names the background agent. A
+    caller that names the background agent also names :func:`background_session_model`
+    for the session it starts; ``_bg`` takes it only when the shared start path
+    (``_ensure_background``) did not start that session first. When a save changes that
+    model after this function started a ``_consolidate`` session on it, the next job on
+    that session asks for a reset before it starts, and this job asks for one after its
+    start when the save landed during it. A reset waits for the turn that holds the
+    session, so a job queued behind that turn can still run once on the old model
+    (``docs/system-specs/modules/config.md``).
 
     ``fresh_conversation`` ends the turn's conversation before the permit is
     released, so the next caller on the key starts from an empty context (see
@@ -889,7 +935,15 @@ async def background_turn(
     memory is critical the turn raises before anything is acquired
     (:func:`_refuse_while_memory_critical`).
     """
-    from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
+    from kiro_crew.session import (  # circular import
+        BACKGROUND_AGENT,
+        BACKGROUND_KEY,
+        CONSOLIDATE_KEY,
+    )
+    from kiro_crew.session_background import leave_unanswered_prompt
+
+    # Function-local: a module-level name here would join the facade's served surface.
+    from kiro_crew.tracing.turn_anomalies import nobody_waits
 
     key = session_key or BACKGROUND_KEY
     # Pinned before the first suspension point: the owning slot can be reset or
@@ -907,6 +961,21 @@ async def background_turn(
         if memory_store_version(memory_store) != 2:
             raise ValueError("Dedicated member consolidation requires private V2 memory")
         member_pass = _member_pass.get()
+        # The pass's previous call left its conversation in place. It is emptied
+        # only now, so the pass's last call opens none that the pass's end would
+        # retire unused. One that cannot be emptied is retired with its runtime
+        # before this call starts its own, which the pass then keeps the same way.
+        if (
+            member_pass is not None
+            and member_pass.ready
+            and member_pass.store == memory_store
+            and member_pass.key
+            and member_pass.client is not None
+            and not await _fresh_member_conversation(member_pass.client, member_pass.key)
+        ):
+            await _retire_member_call(
+                sessions, member_pass.key, memory_store, member_pass.log, client=member_pass.client
+            )
         if (
             member_pass is not None
             and member_pass.ready
@@ -975,11 +1044,33 @@ async def background_turn(
     if spawn_override is not None:
         create_kwargs["backend_override"] = spawn_override
     try:
+        if agent == BACKGROUND_AGENT:
+            model = await asyncio.to_thread(background_session_model)
+            create_kwargs["model"] = model
+            started = _lite_start_models.get(key)
+            if (
+                started is not None
+                and started[1] != model
+                and started[0] == sessions.session_generation(key)
+            ):
+                # Saved since the open session started: ask for its reset first. An idle
+                # session is reset at once, so this job starts on the saved model; one a
+                # turn holds is reset when that turn ends.
+                try:
+                    await sessions.reset_after_turns((key,))
+                except Exception:
+                    logger.warning(
+                        "Background session %s: not reset for its saved model", key, exc_info=True
+                    )
         client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)
         raise
+    if _new and key == CONSOLIDATE_KEY and "model" in create_kwargs:
+        # Only a session this call started: ``_bg`` is started by the shared start
+        # path, which does not take this model, so its start model is not known here.
+        _lite_start_models[key] = (sessions.session_generation(key), create_kwargs["model"])
     # Checked on every turn, not only when ``_new`` says the session is new: a
     # background runtime started by ``_ensure_background`` reports ``_new=False``,
     # and a warm one may have been started on a spec rewritten since. The permit is
@@ -1051,7 +1142,25 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
-        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND):
+        started = _lite_start_models.get(key)
+        if started is not None and started[0] == sessions.session_generation(key):
+            # A save after this job's read, which the applier's reset misses while the
+            # start is in flight: this turn runs on the old model, and its reset waits
+            # for this turn to end. A cancel here leaves it to the next job's check above.
+            try:
+                if await asyncio.to_thread(background_session_model) != started[1]:
+                    await sessions.reset_after_turns((key,))
+            except Exception:
+                logger.warning(
+                    "Background session %s: not reset for its saved model", key, exc_info=True
+                )
+            # The comparison is not part of the turn's own time.
+            turn_started = time.monotonic()
+        if key == BACKGROUND_KEY:
+            await leave_unanswered_prompt(client)
+        # The caller collects this turn's reply for its own work (a memory pass, its
+        # judges, a channel chat's title), so no person waits on what the turn shows.
+        with trace_surfaces.root(trace_surfaces.TRIGGER_BACKGROUND), nobody_waits():
             yield client
         block_completed = True
     finally:
@@ -1145,15 +1254,12 @@ async def background_turn(
                 logger.debug("background turn accounting failed task=%s", task, exc_info=True)
         finally:
             try:
-                # A member pass keeps its runtime for the pass's next call, on an
-                # empty conversation started only after this turn is accounted
-                # for. The key is the pass's own, so no other caller waits on it.
+                # A member pass keeps its runtime for the pass's next call, which
+                # starts it on an empty conversation, or for the pass's end to
+                # retire. The key is the pass's own, so no other caller waits on it.
                 member_pass = _member_pass.get() if memory_store else None
                 if member_pass is not None and member_pass.ready and member_pass.key == key:
-                    # Set first: a cancelled refresh still leaves it to the pass to retire.
                     member_pass.client = client
-                    if not await _fresh_member_conversation(client, key):
-                        await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif memory_store:
                     await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif fresh:

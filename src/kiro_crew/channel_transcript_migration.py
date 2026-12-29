@@ -56,8 +56,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import NamedTuple, TypeVar
 
+from kiro_crew import history_patience
 from kiro_crew.atomic_write import fsync_dir
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.history import (
@@ -69,12 +72,20 @@ from kiro_crew.history import (
     transcript_sort_key,
     transcript_stem,
 )
+from kiro_crew.history_files import CacheIdentity, _cache_identity
+from kiro_crew.history_metadata_line import parse_metadata_line
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
-from kiro_crew.history_rewrite import rewrite_transcript
+from kiro_crew.history_rewrite import rewrite_transcript, undecodable_copies
+from kiro_crew.history_schema import without_running_turn
+from kiro_crew.history_turn_state import overlay
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.transcript_count import message_row
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 #: Filename prefix the dashboard's own transcripts carry (``history._safe_key``
 #: folds the ``dashboard:`` key namespace to this).
@@ -241,7 +252,7 @@ def _cron_copy_may_merge(
     reopen binds. A run file still tagged ``cron_run="ephemeral"`` carries no link,
     so it never qualifies; the cron prune deletes such a file with every row merged
     into it. The copy's tab must be closed:
-    this is read under the copy's lock, and a reopen clears the marker under that
+    this holds under the copy's lock, and a reopen clears the marker under that
     lock before it publishes a tab. It must not be private, since History does not
     list a private chat and the merge would. And it must own no images or reply
     threads, which deleting it would take with it.
@@ -411,6 +422,71 @@ def _write_merged(path: Path, meta: dict, messages: list[dict]) -> None:
     rewrite_transcript(path, "".join(lines))
 
 
+def _of_each(read: Callable[[Path], T], paths: Sequence[Path]) -> list[T]:
+    """*read* of each of *paths*, the files of one merge, once it answers. BLOCKING.
+
+    Raises ``history_patience.NoAnswer`` when one gives no answer or is not read to its end in
+    the time the files of a chat get (``history_patience.READ_LIMIT_S``).
+    """
+
+    def _once_it_answers(path: Path) -> T:
+        if not history_patience.until_answered(path):
+            history_patience.refuse_silent(path)
+        return read(path)
+
+    got = dict(
+        history_patience.read_each(
+            _once_it_answers, paths, name=lambda path: path.stem, patient=True
+        )
+    )
+    for path in paths:
+        if path not in got:
+            raise history_patience.NoAnswer("a file gives no answer", str(path))
+    return [got[path] for path in paths]
+
+
+#: How often the two files are read before a merge gives way to whoever keeps writing them.
+_READS_MAX = 5
+
+
+class _Read(NamedTuple):
+    """One of the two files of a merge, as it was read."""
+
+    #: Which file, and as of when. ``None``: there was none.
+    stamp: CacheIdentity | None
+    #: ``None`` when it is not UTF-8.
+    text: str | None
+
+    def metadata(self) -> dict:
+        return parse_metadata_line((self.text or "").partition("\n")[0].encode())[0]
+
+    def messages(self) -> list[dict]:
+        rows = (message_row(line) for line in (self.text or "").splitlines())
+        return [row for row in rows if row is not None]
+
+
+def _stamp(path: Path) -> CacheIdentity | None:
+    try:
+        return _cache_identity(path.stat())
+    except FileNotFoundError:
+        return None
+
+
+def _read_through(path: Path) -> _Read:
+    """Read *path* to its end. BLOCKING."""
+    stamp = None
+    try:
+        with history_patience.asked(path) as ask:
+            stamp = _stamp(path)
+            with open(path, "rb") as handle:
+                ask.heard_from(handle)
+                return _Read(stamp, handle.read().decode("utf-8"))
+    except FileNotFoundError:
+        return _Read(None, "")
+    except UnicodeDecodeError:
+        return _Read(stamp, None)
+
+
 def _migrate_one(
     log: ConversationLog,
     channel_stem: str,
@@ -418,12 +494,15 @@ def _migrate_one(
     *,
     remove: bool = True,
     cron_copy: bool = False,
+    given_up: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Merge one orphan into its channel transcript. True if the orphan is gone.
 
-    The read, merge, write and delete all happen inside the channel session's
-    lock -- the same cross-process lock every other transcript mutation takes --
-    so a concurrent append cannot be lost to the rewrite. The orphan's lock nests
+    Both files are read once, before any lock. The merge, write and delete happen inside the
+    channel session's lock -- the same cross-process lock every other transcript mutation
+    takes -- and only while both files are still the ones that were read
+    (:func:`_merge_what_was_read`), so a concurrent append cannot be lost to the rewrite: a
+    file written to meanwhile is read again. The orphan's lock nests
     inside it; the order is fixed (channel then orphan) so two migrators cannot
     deadlock against each other.
 
@@ -433,10 +512,55 @@ def _migrate_one(
     byte-identical transcript -- removes it. See
     :func:`migrate_channel_transcripts`.
 
+    Raises ``history_patience.NoAnswer`` as :func:`_of_each` does. Once *given_up* says that
+    whoever waited for the merge has gone on without it, nothing is written any more.
+
     With ``cron_copy`` the orphan is a cron chat's possible drifted copy, merged
     only when :func:`_cron_copy_may_merge` and :func:`_leads_with_cron_row` hold on
-    what this lock reads (the rows are read only once the first has); otherwise
-    both files stay.
+    what was read; otherwise both files stay. The first of the two is asked before
+    that too: a copy that may not be merged stays on disk for every later start to look
+    at, and those read only the first line of each file.
+    """
+    channel_path = log._path(channel_stem)
+    orphan_path = log._path(orphan_stem)
+    both = {channel_path: channel_stem, orphan_path: orphan_stem}
+    if cron_copy:
+        metas = _of_each(lambda path: log.get_metadata(both[path]), [*both])
+        if not _cron_copy_may_merge(log, channel_stem, metas[0], orphan_stem, metas[1]):
+            return False
+    for _ in range(_READS_MAX):
+        channel, orphan = _of_each(_read_through, [*both])
+        gone = _merge_what_was_read(
+            log,
+            channel_stem,
+            orphan_stem,
+            channel,
+            orphan,
+            remove=remove,
+            cron_copy=cron_copy,
+            given_up=given_up,
+        )
+        if gone is not None:
+            return gone
+    raise OSError("one of the two files was written to after each read of it")
+
+
+def _merge_what_was_read(
+    log: ConversationLog,
+    channel_stem: str,
+    orphan_stem: str,
+    channel: _Read,
+    orphan: _Read,
+    *,
+    remove: bool,
+    cron_copy: bool,
+    given_up: Callable[[], bool],
+) -> bool | None:
+    """The part of :func:`_migrate_one` under the locks. ``None``, with nothing written, when a
+    file holds something else by now than *channel* or *orphan*.
+
+    Neither file is opened under the chat's lock. Every write to the chat waits for it, and a
+    file that never answers, or stops half-way, would hold it for good.
     """
     channel_path = log._path(channel_stem)
     orphan_path = log._path(orphan_stem)
@@ -445,20 +569,38 @@ def _migrate_one(
         # already finished this migration between the scan and the acquire.
         if not orphan_path.exists() or not channel_path.exists():
             return not orphan_path.exists()
+        if (_stamp(channel_path), _stamp(orphan_path)) != (channel.stamp, orphan.stamp):
+            return None
 
-        channel_meta = log.get_metadata(channel_stem)
-        orphan_meta = log.get_metadata(orphan_stem)
+        channel_meta = without_running_turn(overlay(channel.metadata(), channel_path))
+        orphan_meta = orphan.metadata()
         if cron_copy and not _cron_copy_may_merge(
             log, channel_stem, channel_meta, orphan_stem, orphan_meta
         ):
             return False
-        orphan_messages = list(log.read_messages(orphan_stem))
-        channel_messages = list(log.read_messages(channel_stem))
+        # The merge rewrites both files' rows and retires the orphan with its
+        # folder, so bytes that are not UTF-8 (read as U+FFFD) would be lost for
+        # good, and so would a byte-exact copy a repair kept in the orphan's
+        # folder: both files stay.
+        for path, read in ((channel_path, channel), (orphan_path, orphan)):
+            if read.text is None or (path == orphan_path and undecodable_copies(path)):
+                logger.warning(
+                    "channel transcript migration: %s holds bytes that are not UTF-8 "
+                    "or keeps a copy of them; leaving %s and %s unmerged",
+                    path.name,
+                    channel_stem,
+                    orphan_stem,
+                )
+                return False
+        orphan_messages = orphan.messages()
+        channel_messages = channel.messages()
         if cron_copy and not _leads_with_cron_row(channel_messages, orphan_messages):
             return False
         merged = _merge_messages(channel_messages, orphan_messages)
         meta = _merged_metadata(channel_meta, orphan_meta)
         _invalidate_consolidation_offset(meta, channel_messages, merged)
+        if given_up():
+            return False
 
         if merged != channel_messages or meta != channel_meta:
             # Last activity is last activity whichever surface wrote it, so the
@@ -490,40 +632,105 @@ def _migrate_one(
         # pass's sync may have failed after its rename. Until it is on disk a power
         # loss can bring back the old channel transcript with the orphan gone. A
         # failed sync raises, so the orphan is kept for the next pass.
+        # All of it under the chat's lock: a delete of the chat that ran meanwhile would
+        # leave the orphan's archived text, which it takes only once the orphan is gone.
         fsync_dir(channel_path.parent)
+        _unname_record(log._dir, orphan_stem, orphan_meta.get("created_at"))
         return log.delete_session(orphan_stem, keep_archive=True)
 
 
-def migrate_channel_transcripts(
-    log: ConversationLog | None = None,
-    *,
-    dashboard_slots: frozenset[str] | None = None,
-    remove: bool = True,
-) -> int:
-    """Merge every orphaned dashboard copy into its channel transcript.
+def _unname_record(sessions_dir: Path, stem: str, created_at: object) -> None:
+    """Let the retired copy's archive record name no chat: the channel chat's delete takes it.
 
-    Returns the number of orphans merged and removed. Blocking (file I/O plus a
-    cross-process ``flock``): callers on the event loop must offload it, e.g.
-    ``await asyncio.to_thread(migrate_channel_transcripts)``.
+    One naming the copy would outlive that delete, which knows only the channel chat.
+    *created_at* is the copy's, as its line was read. The caller holds the locks of both, so
+    the copy is opened only when its own record is set aside.
+    Raises ``OSError``, so the copy stays for a later pass.
+    """
+    # circular import: history_archive_text imports history.
+    from kiro_crew.history_archive_text import (
+        _aside_file,
+        _read_record,
+        _record_file,
+        _record_lock,
+        _write_record,
+        restore_rotated_record,
+    )
+
+    record = _record_file(sessions_dir, stem)
+    archive_dir = record.parent.parent
+    if is_link_or_junction(archive_dir) or is_link_or_junction(record.parent):
+        return
+    if isinstance(created_at, str) and _aside_file(record, created_at).exists():
+        restore_rotated_record(sessions_dir, stem)
+    if not record.exists():
+        return
+    with _record_lock(archive_dir):
+        head, segments, owner = _read_record(record)
+        if isinstance(owner, str) and owner == created_at:
+            _write_record(record, head, segments, fsync=True)
+
+
+class LeftoverCopy(NamedTuple):
+    """A dashboard copy of a channel's conversation, and the transcript it belongs in."""
+
+    channel_stem: str
+    stem: str
+    #: It is a cron chat's possible drifted copy.
+    cron_copy: bool
+
+
+def merge_copy(
+    log: ConversationLog | None,
+    copy: LeftoverCopy,
+    *,
+    remove: bool,
+    given_up: Callable[[], bool] = lambda: False,
+) -> bool:
+    """Merge one leftover copy (:func:`_migrate_one`), and say whether it is gone. BLOCKING.
+    What goes wrong is logged and never raised: both files stay for the next start.
+    """
+    try:
+        gone = _migrate_one(
+            log or ConversationLog(),
+            copy.channel_stem,
+            copy.stem,
+            remove=remove,
+            cron_copy=copy.cron_copy,
+            given_up=given_up,
+        )
+        if gone:
+            logger.info(
+                "channel transcript migration: merged %s into %s", copy.stem, copy.channel_stem
+            )
+        return gone
+    except HistoryLockTimeout:
+        logger.warning(
+            "channel transcript migration: %s is locked; leaving both files "
+            "in place and retrying on the next start",
+            copy.stem,
+        )
+    except Exception:  # noqa: BLE001 - one bad session must not stop the sweep
+        logger.warning(
+            "channel transcript migration: failed to merge %s into %s; both " "files left in place",
+            copy.stem,
+            copy.channel_stem,
+            exc_info=True,
+        )
+    return False
+
+
+def leftover_copies(
+    log: ConversationLog | None = None, *, dashboard_slots: frozenset[str] | None = None
+) -> list[LeftoverCopy]:
+    """Every orphaned dashboard copy with the channel transcript it belongs in. BLOCKING, and
+    opens none of them.
 
     *dashboard_slots* names the slots the session map claims as real dashboard
     sessions; any orphan whose target is in that set is left alone. Omitting it
     disables that protection, so the gateway startup call always supplies it. A
     cron chat's drifted copy is judged by its files and rows instead
     (:func:`_cron_copy_may_merge`, :func:`_leads_with_cron_row`).
-
-    *remove* false merges every orphan but deletes none: the copies stay on
-    disk, to be removed by a later pass. The gateway passes false while its
-    one-time crewmate prune has not settled (and runs a removing pass once it
-    has). That prune's only evidence is each crewmate's own DM-thread
-    transcript (``dashboard_<member slot key>``, live or archived); it never
-    reads these channel orphans, so the deferral does not protect its evidence
-    and only delays the deletes. The merge itself still lands before the
-    session restores read the channel transcript.
-
-    Best-effort per orphan: a lock timeout or I/O error is logged and the next
-    orphan is still attempted, because one wedged session must not stop the rest
-    of the install from converging.
     """
     log = log or ConversationLog()
     # Slot names the session map says belong to REAL dashboard sessions. A
@@ -536,19 +743,20 @@ def migrate_channel_transcripts(
     # stays a function of its arguments; the gateway startup call supplies it.
     claimed = dashboard_slots or frozenset()
     if not log._dir.exists():
-        return 0
-    migrated = 0
+        return []
+    copies: list[LeftoverCopy] = []
     for path in sorted(log._dir.glob("*.jsonl")):
-        # Symlinked transcripts are handoff aliases pointing at a real session
-        # (matching ``list_sessions``); merging through one would duplicate the
-        # target's own messages and removing it would break the alias.
-        if path.is_symlink():
-            continue
         channel_stem = _orphan_target_stem(path.stem)
         cron_copy = not channel_stem
         if cron_copy:
             channel_stem = _cron_copy_target_stem(path.stem)
+        # The name first: it costs nothing, and nearly every transcript ends here.
         if not channel_stem:
+            continue
+        # Symlinked transcripts are handoff aliases pointing at a real session
+        # (matching ``list_sessions``); merging through one would duplicate the
+        # target's own messages and removing it would break the alias.
+        if path.is_symlink():
             continue
         if not log._path(channel_stem).exists():
             # No channel transcript to merge into: this file is the only copy of
@@ -565,26 +773,37 @@ def migrate_channel_transcripts(
                 channel_stem,
             )
             continue
-        try:
-            if _migrate_one(log, channel_stem, path.stem, remove=remove, cron_copy=cron_copy):
-                migrated += 1
-                logger.info(
-                    "channel transcript migration: merged %s into %s",
-                    path.stem,
-                    channel_stem,
-                )
-        except HistoryLockTimeout:
-            logger.warning(
-                "channel transcript migration: %s is locked; leaving both files "
-                "in place and retrying on the next start",
-                path.stem,
-            )
-        except Exception:  # noqa: BLE001 - one bad session must not stop the sweep
-            logger.warning(
-                "channel transcript migration: failed to merge %s into %s; both "
-                "files left in place",
-                path.stem,
-                channel_stem,
-                exc_info=True,
-            )
-    return migrated
+        copies.append(LeftoverCopy(channel_stem, path.stem, cron_copy))
+    return copies
+
+
+def migrate_channel_transcripts(
+    log: ConversationLog | None = None,
+    *,
+    dashboard_slots: frozenset[str] | None = None,
+    remove: bool = True,
+) -> int:
+    """Merge every orphaned dashboard copy into its channel transcript, one after the other.
+
+    Returns the number of orphans merged and removed. Blocking (file I/O plus a
+    cross-process ``flock``): callers on the event loop must offload it, e.g.
+    ``await asyncio.to_thread(migrate_channel_transcripts)``.
+
+    *dashboard_slots* is as in :func:`leftover_copies`.
+
+    *remove* false merges every orphan but deletes none: the copies stay on
+    disk, to be removed by a later pass. The gateway merges so while its
+    one-time crewmate prune has not settled (and runs a removing pass once it
+    has). That prune's only evidence is each crewmate's own DM-thread
+    transcript (``dashboard_<member slot key>``, live or archived); it never
+    reads these channel orphans, so the deferral does not protect its evidence
+    and only delays the deletes. The merge itself still lands before the
+    session restores read the channel transcript.
+
+    Best-effort per orphan: a lock timeout, an I/O error or a file that gives no
+    answer is logged and the next orphan is still attempted, because one wedged
+    session must not stop the rest of the install from converging.
+    """
+    log = log or ConversationLog()
+    copies = leftover_copies(log, dashboard_slots=dashboard_slots)
+    return sum(merge_copy(log, copy, remove=remove) for copy in copies)

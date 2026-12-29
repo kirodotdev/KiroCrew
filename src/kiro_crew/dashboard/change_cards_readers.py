@@ -458,6 +458,16 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_CONNECTION_CONNECT and isinstance(state, dict):
+        # ``needs_auth`` lives in gateway memory, so a restart or an upgrade reads
+        # it False under a waiting Reconnect card; ``grant`` already tells a new
+        # sign-in from the one the preview saw. A card saved by an earlier build has
+        # no ``crew_grant``, which reads the same as no Crew-held grant (``None``).
+        return {
+            k: v
+            for k, v in state.items()
+            if k != "needs_auth" and not (k == "crew_grant" and v is None)
+        }
     if kind == catalog.KIND_HOOK_CREATE:
         # The offered bot's label is what the preview showed: a rename since is no
         # conflict, and a bot deleted since is refused by the create route itself.
@@ -798,6 +808,14 @@ def _sync_read_state(
         from kiro_crew.change_card_project_mcp import server_snapshot
 
         return server_snapshot(p)
+    if kind in (
+        catalog.KIND_OWNER_ACTION,
+        catalog.KIND_OWNER_ACTION_GRANT,
+        catalog.KIND_OWNER_ACTION_REVOKE,
+    ):
+        from kiro_crew import change_card_owner_kinds
+
+        return change_card_owner_kinds.snapshot(kind, p)
     if kind == catalog.KIND_MCP_ADD_CUSTOM:
         return {
             "exists": {name: _mcp_exists(name) for name in p["servers"]},
@@ -1027,10 +1045,10 @@ async def resumed_undo_is_stale(rec: dict[str, Any], index: int, *, state: Any, 
         # are what the capability route checks, so nothing else to compare.
         return False
     if kind == catalog.KIND_CREWMATE_GOAL:
-        # A goal card that also turned the Heartbeat on undoes in two steps:
-        # the Heartbeat off, then the goal. The goal write is a compare-and-set
-        # on the text the card wrote (``expected``), so it refuses a goal edited
-        # since on its own.
+        # A goal card that also turned the Heartbeat on undoes in two steps: the
+        # goal, then the Heartbeat off (an Undo an earlier build began runs them the
+        # other way round). Each write is a compare-and-set (``expected``), so
+        # it refuses an edit made since on its own.
         return False
     # Every other kind undoes in one step, so a resumed step is never admitted.
     return True
@@ -1098,16 +1116,23 @@ async def read_state(
         }
     if kind == catalog.KIND_CONNECTION_CONNECT:
         from kiro_crew.connections.status import collect_connection_statuses
+        from kiro_crew.dashboard.connect_card_raise import grant_needs_auth, grant_revision
 
         statuses = await collect_connection_statuses()
         row = next((s for s in statuses if s.get("slug") == params["slug"]), None)
+        granted = bool(row and row.get("grantPresent"))
         return {
             "known": row is not None,
-            "granted": bool(row and row.get("grantPresent")),
+            "granted": granted,
+            # A present grant the Connection proxy found dead: the card reconnects.
+            "needs_auth": granted and await asyncio.to_thread(grant_needs_auth, params["slug"]),
             # Presence says "a grant", the stat fingerprint says "THIS grant": a
             # re-authorization rewrites the token artifact, so an Undo recorded
             # against the earlier grant refuses instead of revoking the new one.
             "grant": await asyncio.to_thread(_connection_grant_fingerprint, params["slug"]),
+            # The same for a grant Kiro Crew holds itself: a sign-in made in
+            # Settings after the card was shown makes Apply refuse the stale card.
+            "crew_grant": await asyncio.to_thread(grant_revision, params["slug"]),
         }
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         return await asyncio.to_thread(_capability_state, app, params)
@@ -1685,12 +1710,23 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str, params: dict[str, Any], *, state: Any, app: Any, heartbeat_untouched: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal.
+
+    *heartbeat_untouched* marks a goal card whose Heartbeat checkbox the gateway, not a
+    person, unticked (``catalog.HEARTBEAT_UNTOUCHED_KEY``).
+    """
     before = await read_state(kind, params, [], state=state, app=app)
     context = await read_context(kind, params, before, state=state, app=app)
-    preview = catalog.build_preview(kind, params, before, context)
+    if heartbeat_untouched:
+        context = {**context, catalog.HEARTBEAT_UNTOUCHED_KEY: True}
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

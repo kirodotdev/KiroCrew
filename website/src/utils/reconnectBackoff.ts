@@ -1,6 +1,6 @@
 /**
- * The reconnect rule the two app sockets (`apps/mochi/panel/panelBridge`,
- * `apps/crew-companion/sessionWatch`) share with the dashboard socket.
+ * The reconnect rule Mochi's socket (`apps/mochi/panel/panelBridge`) shares with the
+ * dashboard socket.
  *
  * After a gateway stall every open copy loses its socket at the same moment. A
  * fixed doubling delay then has every copy retry at the same moments, and a delay
