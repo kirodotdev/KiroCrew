@@ -103,7 +103,7 @@ def launcher_port() -> Iterator[int]:
 def test_a_proxy_in_the_environment_does_not_carry_the_launcher_requests(
     measure: ModuleType, monkeypatch: pytest.MonkeyPatch, launcher_port: int
 ) -> None:
-    monkeypatch.setattr(measure, "HEALTH_WAIT_S", 5.0)
+    monkeypatch.setattr(measure, "HEALTH_WAIT_S", FALLBACK_TIMEOUT_SECS)
     running = SimpleNamespace(poll=lambda: None)
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
@@ -170,9 +170,10 @@ def test_each_run_writes_its_own_server_log(
 
 
 def test_a_server_that_does_not_answer_the_launch_nonce_is_not_taken_as_up(
-    measure: ModuleType, monkeypatch: pytest.MonkeyPatch, launcher_port: int
+    measure: ModuleType, launcher_port: int
 ) -> None:
-    monkeypatch.setattr(measure, "HEALTH_WAIT_S", 0.2)
-    running = SimpleNamespace(poll=lambda: None)
+    states = iter([None, 1])
+    running = SimpleNamespace(poll=lambda: next(states))
 
     assert measure._wait_up(running, launcher_port, "another-launch") is False
+    assert next(states, "drained") == "drained"
