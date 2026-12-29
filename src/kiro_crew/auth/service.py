@@ -190,6 +190,10 @@ class InvalidRegionError(Exception):
     """
 
 
+class RegionNotServedError(InvalidRegionError):
+    """A caller-supplied region is in an AWS partition Kiro does not run in."""
+
+
 class InvalidStartUrlError(Exception):
     """A caller-supplied Identity Center start URL is not one SSO-OIDC can take.
 
@@ -316,6 +320,20 @@ _PORTAL_HOST_RE = re.compile(
     r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
     r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
 )
+
+
+# The China partition's access portal hosts, which name no Region.
+_CHINA_PORTAL_HOST_RE = re.compile(r"https://[^/]+\.(?:awsapps|amazonaws\.com)\.cn(?:/.*)?")
+
+
+def _clean_region(raw: str) -> str:
+    """A typed Region, or ``""``; refuses one Kiro does not serve or not a Region name."""
+    region = (raw or "").strip()
+    if not kiro_cps_hosts.is_served(region):
+        raise RegionNotServedError(f"Kiro isn't available in the AWS Region {region[:64]!r}.")
+    if region and not _REGION_RE.fullmatch(region):
+        raise InvalidRegionError(f"not an AWS region name: {region[:64]!r}")
+    return region
 
 
 def _portal_region(start_url: str) -> str:
@@ -675,10 +693,7 @@ class KasLoginService:
         replaces = _validate_replaces(replaces)
         normalized = (provider_str or "").strip().lower()
         if normalized in ("builder_id", "idc"):
-            cleaned_region = (region or "").strip()
-            if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-                raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
-            region = cleaned_region
+            region = _clean_region(region)
         if normalized == "builder_id":
             return await self._begin_oidc(
                 start_url=BUILDER_ID_START_URL,
@@ -694,9 +709,17 @@ class KasLoginService:
             cleaned = _canonical_start_url(start_url)
             if not cleaned:
                 raise MissingStartUrlError("idc login requires the company start URL")
+            portal_region = _portal_region(cleaned)
+            if _CHINA_PORTAL_HOST_RE.fullmatch(cleaned) or not kiro_cps_hosts.is_served(
+                portal_region
+            ):
+                raise InvalidStartUrlError(
+                    "Kiro isn't available in this start URL's AWS Region.",
+                    reason="region_not_served",
+                )
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
+                region=region or portal_region or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1538,9 +1561,7 @@ class KasLoginService:
         signout_gen: str,
     ) -> dict[str, Any]:
         """The organization branch of :meth:`begin_loopback` (arguments already clean)."""
-        cleaned_region = (region or "").strip()
-        if cleaned_region and not _REGION_RE.fullmatch(cleaned_region):
-            raise InvalidRegionError(f"not an AWS region name: {cleaned_region[:64]!r}")
+        cleaned_region = _clean_region(region)
         if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
         await portal.close_finished_listeners()

@@ -2065,6 +2065,7 @@
       "sso_start_url_invalid": "Check the company sign-in URL.",
       "sso_start_url_or_region_invalid": "Check the company sign-in URL and the AWS Region.",
       "sso_region_not_a_name": "Not a valid AWS region name.",
+      "sso_region_not_served": "Kiro isn't available in this AWS Region.",
       "sso_refused_in_region": "AWS found no Identity Center for this URL in this Region. Check the URL for a typo; if it is right, set Region to the Region your company's Identity Center is in.",
       "sso_start_url_characters": "The URL contains a space or a symbol that is not allowed. Use your company's AWS access portal URL, which looks like https://your-company.awsapps.com/start.",
       "sso_start_url_not_a_url": "That does not look like a web address. Use your company's AWS access portal URL, which looks like https://your-company.awsapps.com/start.",

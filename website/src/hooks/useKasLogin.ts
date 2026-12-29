@@ -600,7 +600,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         !isLoopbackUnavailable(beginLoopback.error))
         ? beginLoopback.error.message
         : ''),
-    beginErrorCode: apiErrorCode(beginDevice.error),
+    beginErrorCode: apiErrorCode(
+      beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
+    ),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

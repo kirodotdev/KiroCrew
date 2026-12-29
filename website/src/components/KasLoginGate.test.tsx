@@ -784,6 +784,7 @@ describe('KasLoginGate', () => {
   // [status, code, reason, headline, message under it, fields marked invalid]
   it.each([
     [400, 'invalid_region', '', 'Check the AWS Region. A Region name looks like us-east-1.', 'Not a valid AWS region name.', [REGION]],
+    [400, 'region_not_served', '', 'Check the AWS Region. A Region name looks like us-east-1.', "Kiro isn't available in this AWS Region.", [REGION]],
     [400, 'invalid_start_url', 'characters', 'Check the company sign-in URL.', `The URL contains a space or a symbol that is not allowed. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_a_url', 'Check the company sign-in URL.', `That does not look like a web address. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_https', 'Check the company sign-in URL.', `The URL must begin with https://. ${PORTAL}`, [START_URL]],
