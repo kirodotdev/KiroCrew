@@ -139,6 +139,7 @@ class TestReleaseClearsEveryField:
             "jitter",
             "deadline_awake",
             "waits_for_app",
+            "stopped",
             "waiting_until",
             "job",
             "task",

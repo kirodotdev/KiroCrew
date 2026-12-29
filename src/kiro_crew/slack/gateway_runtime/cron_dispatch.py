@@ -497,13 +497,15 @@ def _claim_backstop(job: CronJob, subprocess_bound: int) -> float:
 
 
 def _run_cancelled_reader() -> Callable[[], bool] | None:
-    """A reader of the flag ``cancel()`` sets on this task's run (``_RunClaim.cancelled``).
+    """A reader of the flags ``cancel()`` and ``stop()`` set on this task's run.
 
     The cron callbacks hand it to the runner (``run_cancelled``), which asks it
     right before the spawn. ``cancel()`` flags the claim before its kill call, so
     a cancel that landed while the job was in neither spawn registry (the checks
     ahead of the slot, before the worker took its hand-off claim, between the two
-    attempts of the config-save rerun) is still honoured. None outside a run's
+    attempts of the config-save rerun) is still honoured. ``stop()`` flags it
+    (``_RunClaim.stopped``) before it ends the children that run, so none starts
+    behind it. None outside a run's
     callback, where ``RUN_CLAIM`` is unset.
     """
     from kiro_crew.cron_service.claims import RUN_CLAIM
@@ -512,7 +514,7 @@ def _run_cancelled_reader() -> Callable[[], bool] | None:
     if own is None or own[1] is None:
         return None
     claim = own[1]
-    return lambda: claim.cancelled
+    return lambda: claim.cancelled or claim.stopped
 
 
 def _vet_at_claim_then(
