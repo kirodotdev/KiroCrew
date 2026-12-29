@@ -906,7 +906,10 @@ def test_test_is_refused_only_for_an_entry_routed_through_crew(monkeypatch, head
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     server = types.SimpleNamespace(
-        name="github", url="https://api.githubcopilot.com/mcp/", headers=headers
+        name="github",
+        url="https://api.githubcopilot.com/mcp/",
+        headers=headers,
+        runs_headers_helper=False,
     )
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
     assert connections._routed_through_crew_oauth("github") is routed
@@ -926,7 +929,9 @@ def test_status_custody_matches_routing(monkeypatch, headers):
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     url = "https://api.githubcopilot.com/mcp/"
-    server = types.SimpleNamespace(name="github", url=url, headers=headers)
+    server = types.SimpleNamespace(
+        name="github", url=url, headers=headers, runs_headers_helper=False
+    )
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
     routed = kas_env_launch.crew_connection_slug("github", {"url": url, "headers": headers}, "kas")
     crew = status._crew_managed_slugs([registry.get_provider("github")])
