@@ -656,22 +656,21 @@ describe("first-download installer design contract", () => {
     const backendResource = pkg.build.extraResources.find(
       resource => resource.from === "backend-dist"
     );
-    const buildScript = fs.readFileSync(
-      path.join(REPO_ROOT, "packaging", "build-desktop.sh"),
+    // One function finishes the tree, for the release build and for the pull request's job.
+    const steps = fs.readFileSync(
+      path.join(REPO_ROOT, "packaging", "desktop-bytecode.sh"),
       "utf8"
     );
+    const buildScript = steps.slice(steps.indexOf("finish_windows_backend() {"));
     assert.deepEqual(backendResource.filter, ["**/*"]);
     assert.match(buildScript, /rm -rf[\s\S]*?include libs tcl/);
     assert.match(buildScript, /llama_cpp_libs\/linux_aarch64/);
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+      /include libs tcl[\s\S]*?precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
-    assert.match(
-      buildWorkflow,
-      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
-    );
+    assert.match(buildWorkflow, /^\s*finish_windows_backend "\$out"\r?$/m);
   });
 
   it("bundles the voice runtime, downloads models on demand, and gates supported targets", () => {
@@ -1545,6 +1544,29 @@ describe("uninstall data preservation contract", () => {
         "app-builder-lib derives updaterCacheDirName from the npm package name, so a " +
         "literal copy stops matching after a rename and silently leaks again"
     );
+  });
+
+  it("removes the kirocrew:// handler on uninstall, only where it starts this install", () => {
+    const nsh = fs.readFileSync(path.join(ROOT, "build", "installer.nsh"), "utf8");
+    const { SCHEME } = require("../deep-link");
+    const unInstall = normalizedNsisBlock(nsh, /!macro customUnInstall\r?\n[\s\S]*?!macroend/);
+    const key = `Software\\Classes\\${SCHEME}`;
+    assert.ok(
+      unInstall.includes(
+        [
+          `ReadRegStr $R0 HKCU "${key}\\shell\\open\\command" ""`,
+          `StrCpy $R1 '"$INSTDIR\\\${APP_EXECUTABLE_FILENAME}"'`,
+          "StrLen $R2 $R1",
+          "StrCpy $R0 $R0 $R2",
+          "${If} $R0 == $R1",
+          `DeleteRegKey HKCU "${key}"`,
+          "${EndIf}",
+        ].join("\n")
+      ),
+      "the handler is removed only after its command is compared with this executable"
+    );
+    assert.equal(unInstall.match(/DeleteRegKey/g).length, 1);
+    assert.ok(unInstall.indexOf("${ifNot} ${isUpdated}") < unInstall.indexOf("DeleteRegKey"));
   });
 
   it("never deletes the update cache on the auto-update path", () => {

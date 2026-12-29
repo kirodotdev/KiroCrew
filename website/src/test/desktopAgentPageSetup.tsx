@@ -223,6 +223,8 @@ export type Bridge = {
 export let bridge: Bridge
 export let shortcut: () => void = () => {}
 export let summon: () => void = () => {}
+/** The shortcut's first press while only sub-agents work. */
+export let openField: () => void = () => {}
 export let shellStop: () => void = () => {}
 type FirstClick = (at: { down: boolean; x: number; y: number }) => void
 /** The click that activated the panel's window went down, or came up, at these CSS pixels. */
@@ -251,6 +253,7 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
     onSummon: vi.fn((cb: () => void) => { summon = cb; return () => {} }),
+    onOpenField: vi.fn((cb: () => void) => { openField = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
     getMicStatus: vi.fn(async () => mic),

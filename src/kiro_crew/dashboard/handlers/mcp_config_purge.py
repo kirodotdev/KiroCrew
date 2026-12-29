@@ -229,7 +229,7 @@ def _scrub_preregistered_oauth_copies(slug: str) -> dict[str, str]:
         # still hold the retired secret. A scope that is absent is clean; one
         # that exists but cannot be read is a failure the caller surfaces.
         try:
-            data = loads_user_json(path.read_text(encoding="utf-8"))
+            data = loads_user_json(path.read_text(encoding="utf-8"), blank_ok=True)
         except FileNotFoundError:
             actions[label] = "noop"
             continue

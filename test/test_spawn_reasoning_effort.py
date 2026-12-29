@@ -1665,6 +1665,8 @@ class TestAllocatedEffortReceipt:
                         conversation_log=world.history,
                         _slots={slot.key: slot},
                         _restricted_keys=set(),
+                        is_yolo_active=lambda: False,
+                        yolo_reaches=lambda _slot, **_kw: False,
                     )
                 }
                 request.headers = {"X-Session-Key": parent}

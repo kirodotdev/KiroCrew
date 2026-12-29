@@ -62,7 +62,7 @@ def desk(monkeypatch: pytest.MonkeyPatch, mac) -> SimpleNamespace:  # noqa: F811
     def everything():
         return [*staged.shown, *staged.elsewhere, *staged.parked, *staged.nowhere]
 
-    def handed(pid):
+    def handed(pid, _also=()):
         staged.asked.append(pid)
         if pid not in staged.busy:
             yield from [
@@ -111,6 +111,11 @@ def desk(monkeypatch: pytest.MonkeyPatch, mac) -> SimpleNamespace:  # noqa: F811
         macos_skylight,
         "on_no_space",
         lambda wanted: {w.window_id for w in staged.nowhere} & set(wanted),
+    )
+    monkeypatch.setattr(
+        macos_ffi,
+        "window_identity",
+        lambda wanted: next((w for w in everything() if w.window_id == wanted), None),
     )
     monkeypatch.setattr(macos_ffi, "ax_application", application)
     monkeypatch.setattr(macos_ffi, "ax_read_scope", scope)

@@ -23,7 +23,11 @@ from kiro_crew.dashboard.cron_inject import (
     prefetch_cron_history,
     stored_cron_line,
 )
-from kiro_crew.dashboard.state import MANUAL_RESUME_RECOVERY_PREFIX, DashboardState
+from kiro_crew.dashboard.state import (
+    AUTO_RESUME_RECOVERY_PREFIX,
+    MANUAL_RESUME_RECOVERY_PREFIX,
+    DashboardState,
+)
 from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.session_summary import is_injected_text
 
@@ -184,7 +188,8 @@ def _continued_ending_at(messages: list[dict[str, Any]]) -> float | None:
     ):
         return None
     continued = any(
-        m.get("role") == "inject" and _content(m).startswith(MANUAL_RESUME_RECOVERY_PREFIX)
+        m.get("role") == "inject"
+        and _content(m).startswith((MANUAL_RESUME_RECOVERY_PREFIX, AUTO_RESUME_RECOVERY_PREFIX))
         for m in later
     )
     return ended_at if continued else None

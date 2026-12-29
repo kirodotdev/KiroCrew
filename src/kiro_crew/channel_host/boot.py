@@ -267,6 +267,23 @@ def server_listening(name: str) -> bool:
     return _listens is not None and _listens(name)
 
 
+def granted_servers_listen(bot: str) -> bool:
+    """Whether a host runs and each server granted to the Bot named *bot* listens now.
+
+    A Bot chat's facades read their server's key file and tool list once, when the
+    chat's agent starts, so a chat started sooner stays without that server's tools.
+    """
+    from kiro_crew.channel_host.bot_grant import facade_of
+
+    if _listens is None:
+        return False
+    for entry in host_grants.get(bot, {}).values():
+        served = facade_of(entry, str(entry["env"]["KIROCREW_HOME"]))
+        if served is None or not _listens(served[0]):
+            return False
+    return True
+
+
 async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     """Make the running host run ``channel_servers.servers`` as ``config.json`` holds it now.
 
@@ -1020,19 +1037,21 @@ async def _start_channel_host(
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)
 
-    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
+    async def may_stop(server: str, bot: str, conversation: str) -> bool:
         member = members.get(server)
         if member is None or not await asyncio.to_thread(permitted, member):
-            return
+            return False
         # A Stop checks whether the receiving bot takes the conversation, as it reads
         # now. Read after the wait above, with no wait before its use.
         if (server, bot) not in bots or not takes(server, bot, conversation):
-            return
+            return False
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.
-        if not await conversation_ok(member, conversation):
-            return
-        await stop_session(lambda: orch.dashboard_state, session_key)
+        return await conversation_ok(member, conversation)
+
+    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
+        if await may_stop(server, bot, conversation):
+            await stop_session(lambda: orch.dashboard_state, session_key)
 
     async def permitted_now(server: str) -> bool:
         # Asked again by each server's loop, so a policy change since the start counts.
@@ -1054,6 +1073,7 @@ async def _start_channel_host(
         stop,
         turn=lambda session_key: running_turn(orch, session_key),
         bot_id_outside=lambda bot_id: _builtin_wecom_on(orch, bot_id),
+        may_stop=may_stop,
         **host_kwargs,
     )
     hosts.append(host)

@@ -91,7 +91,12 @@ def _redacted_grant_map(m: dict[str, str]) -> dict[str, str] | None:
 
 
 def _cron_unreadable_response(exc: CronStoreUnreadable) -> web.Response:
-    """Translate a refused write into a structured, non-retryable 409."""
+    """Translate a refused write into a structured 409: retryable only for a held store."""
+    if isinstance(exc, CronStoreBusy):  # CronStoreHeld is both, and it ends by itself
+        return web.json_response(
+            {"error": str(exc), "code": "cron_store_busy", "retryable": True},
+            status=409,
+        )
     return web.json_response(
         {"error": str(exc), "code": "cron_store_unreadable", "retryable": False},
         status=409,

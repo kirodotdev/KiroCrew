@@ -28,6 +28,15 @@ a rate limit or a cooldown included, fails the whole poll with
 
 **Nothing here decides whether a change is worth a wake.** Every new fingerprint
 is an occurrence; the provider's own classification rides along as data.
+
+**A ``pull_request.changed`` event carries the typed observation** (``observation``,
+:mod:`kiro_crew.monitoring.observation_wire`), so a receiver can run the monitor's own
+decision on it. The parts a previous reading decides (the head change, the
+``checks_settled`` and ``person_comment`` edges, the settled latch and its
+fingerprint) are worked out per subscription against a small previous view the
+cursor keeps (``p``, ``monitoring.pull_request.previous_reading_view``), so one read
+shared by many subscriptions gives each its own answer. The view moves on every
+whole read and never on a failed one.
 """
 
 from __future__ import annotations
@@ -55,6 +64,13 @@ from kiro_crew.monitoring.models import (
     ProviderErrorKind,
     _public_pull_request_observation,
     resolve_probe_result,
+)
+from kiro_crew.monitoring.observation_wire import observation_payload
+from kiro_crew.monitoring.pull_request import (
+    PullRequestProbeResult,
+    previous_reading,
+    previous_reading_view,
+    with_previous_reading,
 )
 from kiro_crew.monitoring.registry import GITHUB_WORKFLOW_RUN
 
@@ -115,6 +131,33 @@ _PR_URL_SCHEMA = {
     "(a GitLab host must be listed in dashboard.gitlab_hosts).",
 }
 
+_OBSERVATION_SCHEMA = {
+    "type": "object",
+    "description": "The watched pull request's typed observation, without its text: "
+    "what the monitor's decision reads. Only on a change of the watched pull request "
+    "(change facts). A list with conditions_complete false was cut to its size limit "
+    "and says nothing about the conditions it lacks.",
+    "properties": {
+        "fingerprint": {"type": "string"},
+        "status": {"type": "string"},
+        "reason_code": {"type": "string"},
+        "head_changed": {"type": "boolean"},
+        "in_flight": {"type": "boolean"},
+        "conditions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "severity": {"type": "string"},
+                    "resets_on": {"type": "string"},
+                },
+            },
+        },
+        "conditions_complete": {"type": "boolean"},
+    },
+}
+
 EVENT_TYPES: tuple[dict[str, Any], ...] = (
     {
         "name": PR_CHANGED,
@@ -156,6 +199,7 @@ EVENT_TYPES: tuple[dict[str, Any], ...] = (
                 "fingerprint": {"type": "string"},
                 "previous_fingerprint": {"type": "string"},
                 "facts": {"type": "object"},
+                "observation": _OBSERVATION_SCHEMA,
             },
         },
     },
@@ -281,6 +325,8 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
         or not isinstance(state.get("x", {}), dict)
         or state.get("d", 0) not in (0, 1)
         or not isinstance(state.get("s", ""), str)
+        or not isinstance(state.get("q", ""), str)
+        or not isinstance(state.get("p", {}), dict)
         or isinstance(state.get("t", 0), bool)
         or not isinstance(state.get("t", 0), (int, float))
     ):
@@ -455,7 +501,9 @@ class Watch:
         state["t"] = round(now, 3)
         events: list[dict[str, Any]] = []
         has_more = False
-        for change in self._changes(sub, state, results):
+        seen = self._against_previous(sub, state, results)
+        changes = self._changes(sub, state, results, seen)
+        for change in changes:
             occurred = change.occurred_at(now)
             if max_age is not None and occurred < now - max_age:
                 # Older than the client asked for (``maxAgeMs``): passed over, and
@@ -468,7 +516,26 @@ class Watch:
                 break
             events.append(change.occurrence(sub, state, occurred))
             change.apply(state)
+        if seen is not None and not any(isinstance(c, _Facts) and not c.applied for c in changes):
+            # The watched pull request's change of this read was sent or passed over,
+            # or it had none: the next read is compared with this one. A page cut by
+            # maxEvents before that change keeps the older view, so the change comes
+            # again with the same observation; an extra left for the next page does not.
+            state["p"] = previous_reading_view(seen.canonical)
+            # A cursor from before ``q`` records this read's keys and sends nothing.
+            state.setdefault("q", condition_keys_digest(results[sub.target]))
         return self._result(events, state, sub, truncated, has_more)
+
+    @staticmethod
+    def _against_previous(
+        sub: Subscription, state: Mapping[str, Any], results: Mapping[str, MonitorProbeResult]
+    ) -> PullRequestProbeResult | None:
+        """The watched pull request's read as compared with this subscription's own
+        previous reading, for ``pull_request.changed``; None for the other events."""
+        target = results[sub.target]
+        if sub.name != PR_CHANGED or not isinstance(target, PullRequestProbeResult):
+            return None
+        return with_previous_reading(target, previous_reading(state.get("p")))
 
     def _error(
         self, sub: Subscription, subject: str, kind: ProviderErrorKind | None, reason: str
@@ -559,13 +626,18 @@ class Watch:
             state["f"] = facts_fingerprint(sub.kind, target)
             state["s"] = str(target.canonical.get("state", ""))
             state["x"] = {_digest(e): ended.get(e, "open") for e in sub.extras}
+            state["q"] = condition_keys_digest(target)
+            state["p"] = previous_reading_view(target.canonical)
         else:
             state["d"] = 1 if sub.target in ended else 0
         return state
 
     @staticmethod
     def _changes(
-        sub: Subscription, state: Mapping[str, Any], results: Mapping[str, MonitorProbeResult]
+        sub: Subscription,
+        state: Mapping[str, Any],
+        results: Mapping[str, MonitorProbeResult],
+        seen: PullRequestProbeResult | None = None,
     ) -> list[_Change]:
         target = results[sub.target]
         if sub.name == PR_ENDED:
@@ -579,9 +651,20 @@ class Watch:
             done = target.canonical.get("status") == "completed"
             return [_Completed(sub.target, sub.kind, target)] if done else []
         changes: list[_Change] = []
-        if facts_fingerprint(sub.kind, target) != state.get("f", ""):
+        # A cursor from before ``q`` takes this read's conditions as its baseline.
+        keys = condition_keys_digest(target)
+        facts_moved = facts_fingerprint(sub.kind, target) != state.get("f", "")
+        if facts_moved or keys != state.get("q", keys):
             changes.append(
-                _Facts(sub.target, sub.kind, target, str(state.get("f", "")), state.get("s"))
+                _Facts(
+                    sub.target,
+                    sub.kind,
+                    target,
+                    str(state.get("f", "")),
+                    state.get("s"),
+                    target if seen is None else seen,
+                    keys_only=not facts_moved,
+                )
             )
         for extra in sub.extras:
             if extra not in results:
@@ -721,6 +804,16 @@ def facts_fingerprint(kind: str, result: MonitorProbeResult) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def condition_keys_digest(result: MonitorProbeResult) -> str:
+    """What else ``pull_request.changed`` compares: the keys of the conditions the read
+    names. On a pull request with a blocker the provider's fingerprint covers the
+    blockers only, so a review bot rewriting its comment moves just the
+    ``review_comment_bodies`` key. Read from the shared read, which no previous
+    reading went into, so a one-tick edge never counts as a change of its own."""
+    keys = sorted(condition.key for condition in result.observation.conditions)
+    return _digest(json.dumps(keys))
+
+
 def _facts(kind: str, canonical: Mapping[str, Any]) -> dict[str, Any]:
     """The pull request's public facts, with check names cut to a fixed size."""
     public: dict[str, Any] = _public_pull_request_observation(dict(canonical), expected_kind=kind)
@@ -749,10 +842,18 @@ class _Facts(_Change):
         result: MonitorProbeResult,
         previous: str,
         previous_lifecycle: object,
+        seen: MonitorProbeResult,
+        *,
+        keys_only: bool = False,
     ) -> None:
         self.subject = subject
         self.kind = kind
         self.result = result
+        #: *result* compared with this subscription's own previous reading.
+        self.seen = seen
+        #: Only the condition keys moved: the facts fingerprint is the cursor's own.
+        self.keys_only = keys_only
+        self.applied = False
         self.previous = previous
         self.lifecycle = str(result.canonical.get("state", ""))
         #: This change is the merge or close itself: the cursor last saw it open.
@@ -776,7 +877,12 @@ class _Facts(_Change):
         # subscription's count of facts changes; a replay from an older cursor has
         # the same count and so the same id.
         seq = int(state.get("n", 0)) + 1
-        identity = json.dumps([sub.key, seq, self.subject, self.value()])
+        parts: list[object] = [sub.key, seq, self.subject, self.value()]
+        if self.keys_only:
+            # Two rewrites of a comment leave the facts as they were, so the keys they
+            # end at tell them apart; a facts change keeps the id it always had.
+            parts.append(condition_keys_digest(self.result))
+        identity = json.dumps(parts)
         return f"{sub.name}:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]}"
 
     def data(self, sub: Subscription) -> dict[str, Any]:
@@ -790,12 +896,16 @@ class _Facts(_Change):
             "fingerprint": self.value(),
             "previous_fingerprint": self.previous,
             "facts": _facts(sub.kind, self.result.canonical),
+            "observation": observation_payload(self.seen.observation),
         }
 
     def apply(self, state: dict[str, Any]) -> None:
         state["f"] = self.value()
         state["s"] = self.lifecycle
         state["n"] = int(state.get("n", 0)) + 1
+        state["q"] = condition_keys_digest(self.result)
+        state["p"] = previous_reading_view(self.seen.canonical)
+        self.applied = True
 
 
 class _ExtraEnded(_End):

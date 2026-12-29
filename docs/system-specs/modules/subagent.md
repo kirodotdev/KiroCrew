@@ -1580,8 +1580,10 @@ Admission order (`subagent_manager/admission/gate.py::spawn_impl`):
    (a finished continuation's lingering record is not counted). A depth carried in through `_depth` (the queued row's
    params, a retry of a failed run, a continuation's live or `state.json`
    depth) can only raise it, so a run whose parent's record is gone keeps its
-   place. A child past `_MAX_SPAWN_DEPTH` (4) is refused with SEL outcome
-   `rejected_depth_cap`.
+   place. A child past `agent.subagent_max_depth` (default 4, range 1-10, read
+   live at the gate through `run_limits._max_spawn_depth`; `_MAX_SPAWN_DEPTH` is
+   only its fallback when no config watcher runs) is refused with SEL outcome
+   `rejected_depth_cap`, and the refusal text names the key.
 2. For persistent work, **persist** the row in the task store (write-before-ack; see § Durable task
    queue). A store write failure is a refusal with
    `error_code="task_store_unavailable"`; the id is never handed out as accepted.
@@ -2590,7 +2592,11 @@ screen tool approvals use) shows `spawn_run(task hidden: it holds characters tha
 change how it reads)` instead of its text. A task longer than 80 characters is cut
 with `clip_preview` and names what is left out, inside the parentheses so the
 dashboard's `spawnApprovalText.ts` parser still finds the task:
-`spawn_run(<preview> … [+N characters not shown])`.
+`spawn_run(<preview> … [+N characters not shown])`. The dashboard card of a cut task opens
+the whole redacted text, up to `WHOLE_TEXT_CHARS`, as any card opens its input
+(`spawn_preview.whole_text_of`, set around the ask and read by
+`slack/gateway_runtime/turn_approvals.py`); a chat app's card keeps the one line. A task the
+screen hid opens nothing.
 The sub-agent itself always gets the whole `info.task`. Pinned by
 `test_spawn_approval_preview.py`.
 
@@ -2763,12 +2769,37 @@ person's in-session override".
    all, withholds this grant.
 2. If empty and the spawn carried `approval_mode="auto"` → `"auto"`, unless the approval-mode policy denies `trust` (`session_mode_permitted("trust")`)
 3. If empty and YOLO mode active → `"auto"`
-4. If still empty and the cached `KiroCrewConfig.agent.approval_mode` (snapshotted at `SubagentManager` init) is `"auto"` and the approval-mode policy permits `trust` → `"auto"`, but **only when the subagent has no parent session key or its parent session is gone** (`has_session(...) is False`, audited `subagent.config_policy_fallback` with `no_parent` / `parent_gc`). A live parent whose session carries no policy, or a store error, is denied that fallback (`reason=parent_alive_or_store_error`).
+4. If still empty and the cached `KiroCrewConfig.agent.approval_mode` (snapshotted at `SubagentManager` init) is `"auto"` and the approval-mode policy permits `trust` → `"auto"`, but **only when the subagent has no parent session key or its parent session is gone** (`has_session(...) is False`, audited `subagent.config_policy_fallback` with `no_parent` / `parent_gc`). A live parent whose session carries no policy, or a store error, is denied that fallback (`reason=parent_alive_or_store_error`). So is an open dashboard chat with no live session whose own mode asks (`reason=parent_chat_open`), below.
 5. If still empty and `hooks.auto_approve_subagent_tools` is set → `"auto"`
 
 Step 4 ensures parentless and orphaned subagents (e.g. cron jobs) respect the user's
 global approval mode instead of falling through to interactive approval, without
 widening a live parent that chose no policy.
+
+**An open chat with no live session.** A dashboard chat has none after a gateway restart
+and before its first turn, but its slot still holds its approval mode. Step 4 reads it
+through `slot_approval_seed.open_chat_policy`, which answers what the chat's next turn
+would store. Under Normal, Trust reads or Approve for me that is nothing, so the run is
+denied the global mode and its calls ask, as they do under the live session. A
+continuation in an open chat on Trust is denied it too where the open chat that started
+the conversation asks, and its prompts are asked under that chat, as there. A Bot's
+session that has had no turn since the restart takes its Profile's mode first. This only
+withholds: under Trust or YOLO, and for every other parent with no live session (a
+scheduled job, a channel conversation, a closed or deleted chat), the global mode
+answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided
+in [2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+
+**A sub-agent of a sub-agent.** A sub-agent on its parent's shared runtime has no session
+of its own. For its own sub-agents step 4 reads the open chat the chain started from
+(`SubagentInfo.root_session_key`, `turn_session._chain_chat_asks`). Where that is a
+person's chat (`deny_override.slot_takes_chat_mode`) whose own mode asks, the run is denied
+the global mode and its prompts are asked under the chat, as its direct sub-agent's are:
+the card shows there, and a Trust that expires answers only the calls made while it lasts.
+Under the chat's Trust or YOLO, and for a chain that leads to no such chat, nothing
+changes. That holds for a continued conversation too: the check of the chat that started it,
+above, is for a direct sub-agent only, and a nested run under Trust shows no card for it, as
+before. Decided in
+[2026-12-28](../../decisions/2026-12-28-a-sub-agent-of-a-sub-agent-asks-by-the-mode-of-the-open-chat-it-started-from.md).
 
 **Revoked parent trust.** A person revoking the parent's trust (the dashboard
 toggle, the yolo override's expiry clearing an inherited `"auto"`, a channel's
@@ -3739,7 +3770,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `end_turn`, absent | `succeeded` | — | `outcome=completed`, `record_success`, taskq `done` | normal completion | step `PASSED` | `ok`, `record_success` (a clean gate tally, after the delivery returns) |
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
-| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
+| `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset) with the run's own `user_stop` tombstone, since the stop's reap writes none for a run already done and the next start would announce it as lost to the restart (a process that outlives the reap's kill is then flagged `leaked_process` on it); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
 | `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
@@ -3759,7 +3790,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 
 **Typed input wait (W4)**: an `EVENT_STRUCTURED_STATUS` frame whose `status.wait_reason` is `waiting_input` (execution layer or liveness oracle; `acp-client.md` § Structured status protocol) makes the run yield its lane slot at once — `WaitRecord.input(tool_call_id)`, row `waiting_input`, `subagent_waiting {state: waiting_input, resume: input}` — while the blocked process stays resident. Under the default `cancel` policy the `error: tool stall` completion that follows re-enters through step 4 above.
 
-**L1 — a tool call the gateway refused** (`_yield_for_infra_retry`): a completion that ended NORMALLY (`end_turn`) while the session handle's `last_infra_error` is an `InfraError` (the MCP stub's `-32001 capacity`, backend gone, spawn-queue timeout) is withheld the same way. `default_ladder().observe_failure(L1_tool_call, unit="subagent:<id>", retry_after_secs=…)` decides retry-or-escalate and gives the jittered delay; on `retry` the delay becomes the `retry_at` of a `DependencySignal` on scope `mcp_gateway:<class>` and the run parks on the coordinator (below) so every sub-agent refused by the same gateway waits on ONE schedule and wakes by capacity; the continuation is `build_infra_retry_prompt` (re-issue exactly the refused call) on the same session. Once the ladder escalates, the completion is surfaced as the normal completion it was — the parent sees the refused call in the result. This is in-place, not a `retry_wait` re-dispatch: a registered run re-dispatched under its own id would double-report.
+**L1 — a tool call the gateway refused** (`_yield_for_infra_retry`): a completion that ended NORMALLY (`end_turn`) while the session handle's `last_infra_error` is an `InfraError` (the MCP stub's `-32001 capacity`, spawn-queue timeout) is withheld the same way. `default_ladder().observe_failure(L1_tool_call, unit="subagent:<id>", retry_after_secs=…)` decides retry-or-escalate and gives the jittered delay; on `retry` the delay becomes the `retry_at` of a `DependencySignal` on scope `mcp_gateway:<class>` and the run parks on the coordinator (below) so every sub-agent refused by the same gateway waits on ONE schedule and wakes by capacity; the continuation is `build_infra_retry_prompt` (re-issue exactly the refused call) on the same session. Once the ladder escalates, the completion is surfaced as the normal completion it was — the parent sees the refused call in the result. This is in-place, not a `retry_wait` re-dispatch: a registered run re-dispatched under its own id would double-report.
 
 **Usage rows of a continued prompt**: a withheld completion (in-place recovery or L1) is settled into the run's credits and written as its own usage row before its Stop hooks fire and the run waits for re-admission, and a turn resumed after a host refusal is settled and written as its own row after its Stop hooks fire, before the resume prompt is sent, so the Usage page counts the prompts a stall recovery, a capacity refusal, a host refusal or a held-back completion continued or ended. A withheld completion that surfaces keeps that one row: the run's ending does not write it again (`test_subagent_continued_prompt_usage_rows.py`).
 
@@ -6071,7 +6102,10 @@ because continuing them would run work twice: one whose parent chat the same
 record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
 never returned), and one with a live child of its own (the child is not kept across
 the restart, and the run's conversation cannot find it). A stop that finds no run
-leaves an earlier record alone. `close_all()` cuts a run on its own process;
+leaves an earlier record alone. A run that still waits for its start approval is in no
+record and no folder: the stop ends it (`subagent_manager/start_cards.py`) and tells its
+chat (learn-cron-dashboard, "A stop of the gateway closes the open cards").
+`close_all()` cuts a run on its own process;
 a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 `cancel_all()`. The shutdown runs the two together, and an in-process restart runs
 `cancel_all()` once its sessions are closed (see

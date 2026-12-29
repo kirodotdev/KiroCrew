@@ -250,7 +250,8 @@ runs the gateway, so a reserved chord can always be given back.
   is offered and on, and "Stop" while a run is live and this app runs its
   gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
-  shortcut pressed during a run, is the shell's stop: the shell stops the run at
+  shortcut pressed during a run (the second press while only sub-agents work: the
+  first opens the field), is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
@@ -349,6 +350,8 @@ process.
 
 - `guide-window.js`: a `type: "panel"` window, frameless and transparent, at the
   floating level, shown with `showInactive()` so System Settings keeps focus.
+  It takes clicks and the drag but never the keyboard (`focusable: false`), so
+  the password macOS asks for after the drop goes to its own window.
   Its title stays "Kiro Crew". It loads the dashboard's `/desktop-agent/guide`
   route signed in as the desktop agent's panel is, admitted through
   `ipcRegistrar.admitLocalSurface`; its links open nothing and its top frame
@@ -459,7 +462,12 @@ Notes:
   beside the old version, end its programs, rename the two. An app that a person
   opened while an update unpacks is not ended: the next quit renames. `scripts/payload-files.js`
   writes the number of packed files, which the installer compares with what it
-  unpacked, because its unpacker reports no error on a full disk.
+  unpacked, because its unpacker reports no error on a full disk. Below the number it
+  names the archives of the Python modules and of botocore's service descriptions, their
+  indexes and what reads them, none of which may be missing. A build that lacks one stops.
+- Most Python modules of the Windows backend lie in two archives, and so do botocore's
+  service descriptions: every single file costs an install and an update time
+  ([desktop-app](../../docs/build/desktop-app.md)).
 - The Windows backend ships hash-based (unchecked)
   bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.

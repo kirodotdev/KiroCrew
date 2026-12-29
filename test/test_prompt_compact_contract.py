@@ -564,7 +564,7 @@ def test_the_prompt_points_monitoring_at_the_babysit_skill() -> None:
         r"read the `kirocrew-dev/babysit` skill first, every time",
         r"required even when you are only asked to plan, describe or propose the call",
         r"Never choose a driver or write its arguments from memory",
-        r"`wait`, `monitor_watch`, `monitor_start`, `cron_add`, `register_hook`",
+        r"`wait`, `schedule`, `monitor_watch`, `monitor_start`, `cron_add`, `register_hook`",
     )
     assert (BABYSIT_SKILL_DIR / "SKILL.md").is_file()
     for restated in ("**Using monitor_start:**", "**Legacy timer:**", "gate=false", "max_cycles"):

@@ -173,6 +173,7 @@ export function useRunInTerminal({ code, lang, willCopy, source }: {
       command={pending?.command ?? ''}
       warnReason={pending?.warnReason || undefined}
       willCopy={willCopy}
+      lang={lang}
       onConfirm={confirmRun}
       onCancel={cancelRun}
     />
