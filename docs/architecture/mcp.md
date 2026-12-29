@@ -8893,8 +8893,7 @@ session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 ### The one allowed exception: caller-agnostic process caches
 
 A module-level cache is fine when it is keyed on an **external** signature and is
-identical for every caller. `mcp_core._KNOWLEDGE_CACHE` is keyed on the
-knowledge-DB and config file signature and is shared safely across calls. Never
+identical for every caller, such as a cache keyed on a file's signature. Never
 key a cache, or any retained object, on caller identity, session, or "the last
 request I saw".
 
