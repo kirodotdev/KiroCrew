@@ -738,9 +738,11 @@ async def _start_next_queued_turn(
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
     # Imported here: this module's functions run on the composing module's globals.
-    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import bot_restart_hold
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    # While that Resume still owes the stopped turn, automatic entries wait behind it.
+    # A restart giving the chat a new engine holds its queue the same way until it ends.
+    if slot._queue and bot_restart_hold.holds_queue(slot):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -918,7 +920,7 @@ async def _start_next_queued_turn(
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is. So does a close
     # that began during them.
-    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
+    if slot.is_closing or (slot._queue and bot_restart_hold.holds_queue(slot)):
         return False
 
     try:
@@ -1256,12 +1258,17 @@ async def _start_next_queued_turn(
         or is_automation_steer
         or is_gateway_prompt
     )
+    # A requeued steered resource wake is the exception to the same-role rule: its
+    # old row is the steer's `nudge` row and this drain writes the queued wake's
+    # `inject` row, which draws the same wake, so the old row is retired too.
+    _steer_row_role = "nudge" if is_automation_steer or is_resource_wake else "user"
     superseded_steer_row = (
-        _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
+        _requeued_steer_row(slot, consumed, next_msg, _steer_row_role)
         # A cron's unread steer (requeued as a cron card) drains in place of its
         # steer row; typed text that only opens with the cron prefix keeps its own.
         if _drains_as_user
         or is_automation_steer
+        or is_resource_wake
         or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )
@@ -1930,6 +1937,7 @@ async def _start_next_queued_turn(
     from kiro_crew.shared_crew.turn_gate import (
         independent_turn,
         initiated_by,
+        note_turn_opener,
         queued_initiator,
         queued_work,
     )
@@ -1963,6 +1971,7 @@ async def _start_next_queued_turn(
     lineage = slot._turn_lineage_generation()
     own_retry = _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id)
     slot.task = task
+    note_turn_opener(slot, _run_kwargs)
     if own_retry:
         slot._turn_lineage = (slot._turn_generation, lineage)
     if _run_kwargs.get("_turn_start_background"):

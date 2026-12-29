@@ -585,6 +585,7 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
+    GRANT_JOB_REFUSAL,
     _annotate_model_downgrade,
     _app_job_lacks_agent,
     _app_job_names_bot,
@@ -943,6 +944,8 @@ class GatewayOrchestrator:
     _mcp_event_subscription_task: asyncio.Task[None] | None
     # The service runs for remote (url) subscriptions alone: no broker is up.
     _mcp_subscriptions_remote_only: bool = False
+    # Servers the gateway owns and offers its daemon (mcp_gateway/owned_targets.py).
+    _mcp_owned_servers: frozenset[str] = frozenset()
     _channel_host_task: asyncio.Task[None] | None
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]

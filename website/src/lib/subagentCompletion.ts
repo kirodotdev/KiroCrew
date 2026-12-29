@@ -224,6 +224,9 @@ export interface ParsedSingleCompletion {
   /** True for an `ok` run that ended without a final reply. Mirrors the backend
    *  `partial` meta key; absent on rows saved before it. */
   partial?: boolean
+  /** True for a `stopped` run whose start card a person rejected: it never ran.
+   *  Mirrors the backend `startRejected` meta key. */
+  startRejected?: boolean
   task: string
   /** Model the spawn requested (pinned), '' when none was pinned. Mirrors the
    *  backend `requestedModel` meta key (#3582). */
@@ -264,6 +267,9 @@ export interface ParsedBatchCompletion {
   /** Completed members that ended without a final reply, not counted in `ok`.
    *  Mirrors the backend `partial` meta key; absent when none. */
   partial?: number
+  /** Members whose start a person rejected, also counted in `stopped`. Mirrors
+   *  the backend `startRejected` meta key; absent when none. */
+  startRejected?: number
   /** Wave size. Digests are only composed for waves of more than one agent. */
   total: number
   /** Results delivered so far (equals `total` on the final chunk). */
@@ -382,6 +388,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
       agentName: isStr(d.agentName) ? d.agentName : '',
       outcome: d.outcome as SubagentOutcome,
       ...(d.partial === true ? { partial: true } : {}),
+      ...(d.startRejected === true ? { startRejected: true } : {}),
       task: isStr(d.task) ? d.task.trim() : '',
       requestedModel: isStr(d.requestedModel) ? d.requestedModel : '',
       resolvedModel: isStr(d.resolvedModel) ? d.resolvedModel : '',
@@ -409,6 +416,7 @@ function fromMeta(content: string, meta: Record<string, unknown> | undefined): P
         failed: d.failed,
         stopped: d.stopped,
         ...(isInt(d.partial) && d.partial > 0 ? { partial: d.partial } : {}),
+        ...(isInt(d.startRejected) && d.startRejected > 0 ? { startRejected: d.startRejected } : {}),
         total: d.total,
         delivered: d.total,
         running: 0,
@@ -551,4 +559,24 @@ export function isSubagentCompletionMessage(message: ChatMessage): boolean {
   const content = message.content || ''
   if (!hasSubagentCompletionPrefix(content)) return false
   return parseSubagentCompletionMessage(message) !== null
+}
+
+/**
+ * True for a sub-agent card the gateway wrote under the assistant role: a run a
+ * restart cut, or a report that could not be delivered. It is no reply and opens
+ * no turn, so a scan for how the chat's newest turn ended reads past it. The
+ * drained completion (role `subagent`) opens a turn and is not one. Twin of
+ * `is_gateway_subagent_card` in `dashboard/system_notices.py`.
+ */
+export function isGatewaySubagentCard(message: ChatMessage): boolean {
+  return message.role === 'assistant' && isSubagentCompletionMessage(message)
+}
+
+/**
+ * True for an assistant row that reads as a sub-agent card but lacks the tag the
+ * gateway puts on its own (`META_KEY`). The usage-limit wait takes such a row for the
+ * agent's answer: `usage_limit_row` in `dashboard/limit_continue.py`.
+ */
+export function isUntaggedSubagentCard(message: ChatMessage): boolean {
+  return isGatewaySubagentCard(message) && !(message.meta && META_KEY in message.meta)
 }

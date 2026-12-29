@@ -150,6 +150,10 @@ def _when(copy: Copy) -> str:
     return copy.since.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def _restore(copy: Copy, document: dict) -> None:
     from kiro_crew.cli_config import _MISSING, _print_restart_hint, _sandboxed_config_write_hint
     from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
@@ -166,7 +170,8 @@ def _restore(copy: Copy, document: dict) -> None:
     _audit("allowed", copy.digest)
     bots, stores = map(len, holdings(document))
     print(
-        f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
+        f"✅ config.json is back as it was from {_when(copy)}: "
+        f"{_count(bots, 'Bot')}, {_count(stores, 'memory store')}."
     )
     kept = {kept_copy.digest for kept_copy in _kept()}
     if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:

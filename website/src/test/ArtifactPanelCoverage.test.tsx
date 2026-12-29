@@ -975,7 +975,8 @@ describe('ArtifactPanel', () => {
       act(() => { ref.current!.requestClose() })
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
-      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      // The close is asked for before the panel has drawn its cleared draft.
+      await waitFor(() => expect(screen.queryByLabelText('Overall instruction')).toBeNull())
       expect(ref.current!.hasUnsavedComments()).toBe(false)
     })
 

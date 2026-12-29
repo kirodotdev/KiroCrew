@@ -43,6 +43,26 @@ describe('McpInfoButton', () => {
     await waitFor(() => expect(screen.getByText('builder-mcp')).toBeInTheDocument())
   })
 
+  // At Zoom Level 200% a phone's page is about 420px tall: the popover opens on
+  // the side with room and is capped to it, so none of it lands off screen.
+  it.each([
+    { top: 100, side: 'below', css: { top: '128px', maxHeight: '286px' } },
+    { top: 300, side: 'above', css: { bottom: '126px', maxHeight: '288px' } },
+  ])('stays on a 422px-tall screen when opened $side its button', async ({ top, css }) => {
+    const height = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 422 })
+    try {
+      render(<McpInfoButton />)
+      const btn = screen.getByTitle('Session MCP servers')
+      vi.spyOn(btn, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ x: 20, y: top, width: 24, height: 24 }))
+      fireEvent.click(btn)
+      const pop = await screen.findByRole('tooltip')
+      for (const [k, v] of Object.entries(css)) expect(pop.style[k as 'top' | 'bottom' | 'maxHeight']).toBe(v)
+    } finally {
+      if (height) Object.defineProperty(window, 'innerHeight', height)
+    }
+  })
+
   it('shows server list on click', async () => {
     render(<McpInfoButton />)
     fireEvent.click(screen.getByTitle('Session MCP servers'))

@@ -77,6 +77,13 @@ def _essential_part_cost(source: str, body: str) -> int:
     )
 
 
+def _held_natively(native: dict[str, str], execution_template: str, source: str, body: str) -> bool:
+    """Whether the engine's launch record *native* holds *body* for *source* verbatim."""
+    return (
+        native.get(source) == body or native.get(f"template://{execution_template}#prompt") == body
+    )
+
+
 def _fit_folder_steering_into_envelope(
     documents: list[tuple[str, str]],
     folder_docs: "SteeringCollection | list[tuple[str, str]]",
@@ -84,6 +91,7 @@ def _fit_folder_steering_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    quiet: bool = False,
 ) -> list[tuple[str, str]]:
     """The prefix of *folder_docs* that fits the essentials envelope beside *documents*.
 
@@ -99,6 +107,7 @@ def _fit_folder_steering_into_envelope(
     documents are given back from the tail until it fits, so the notice is the
     last thing to go. If even a minimal notice does not fit, the turn gets no
     folder steering, logged at warning. *allowance* is ``render_essentials``'s.
+    *quiet* logs at debug and records no omission, as the guide fit's does.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -140,13 +149,14 @@ def _fit_folder_steering_into_envelope(
         # carries, so a later record replaces this one.
         from kiro_crew import context_omissions
 
-        context_omissions.record(
-            context_omissions.FOLDER_STEERING,
-            "cap",
-            omitted=dropped,
-            total=len(candidates),
-            budget_chars=cap,
-        )
+        if not quiet:
+            context_omissions.record(
+                context_omissions.FOLDER_STEERING,
+                "cap",
+                omitted=dropped,
+                total=len(candidates),
+                budget_chars=cap,
+            )
         lines = [ctx.render_omission_notice(omission) for omission in ceilings]
         if dropped:
             lines.append(
@@ -177,12 +187,14 @@ def _fit_folder_steering_into_envelope(
                 "beside this member's own essentials; none of it is loaded.]",
             )
             if used + _essential_part_cost(*minimal) <= cap:
-                logger.warning(
+                logger.log(
+                    logging.DEBUG if quiet else logging.WARNING,
                     "folder steering omitted entirely for member %s: only the minimal notice fits",
                     owner,
                 )
                 return [minimal]
-            logger.warning(
+            logger.log(
+                logging.DEBUG if quiet else logging.WARNING,
                 "folder steering omitted entirely for member %s: the essentials envelope "
                 "has no room even for the omission notice",
                 owner,
@@ -198,6 +210,8 @@ def _fit_member_guides_into_envelope(
     identity: str,
     owner: str,
     allowance: int = 0,
+    held: frozenset[str] = frozenset(),
+    quiet: bool = False,
 ) -> tuple[list[tuple[str, str]], int]:
     """``(documents, guides left out)`` so an over-budget envelope renders, not refuses.
 
@@ -211,6 +225,12 @@ def _fit_member_guides_into_envelope(
     ``render_essentials`` refuses it with its own diagnostic. Nothing is read
     here: a source the readers refused has already raised. *allowance* is
     ``render_essentials``'s.
+
+    *held* names guides the engine already loaded verbatim, which the caller
+    passes with empty bodies: they leave only after every other guide, and are
+    never named or counted in the notice, since the model has them. *quiet*
+    logs at debug and records no omission, for a form the session is not
+    expected to receive.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
@@ -225,9 +245,16 @@ def _fit_member_guides_into_envelope(
     if used <= cap:
         return documents, 0
 
+    def _named(out: list[int]) -> list[int]:
+        return [i for i in out if documents[i][0] not in held]
+
     def _notice(out: list[int], used: int) -> tuple[str, str] | None:
+        """The notice for *out*; ``("", "")`` when only held guides are out."""
+        named = _named(out)
+        if not named:
+            return ("", "") if used <= cap else None
         lead = (
-            f"ESSENTIAL CONTEXT INCOMPLETE. {len(out)} guide document(s) for this agent were "
+            f"ESSENTIAL CONTEXT INCOMPLETE. {len(named)} guide document(s) for this agent were "
             f"left out of this snapshot because the essential context is limited to {cap} "
             "characters"
         )
@@ -235,7 +262,9 @@ def _fit_member_guides_into_envelope(
             ". They are left out for size, not removed. Do not assume their contents; if one "
             "matters for this task, read the file directly or ask the user."
         )
-        listed = ", ".join(f"{documents[i][0]} ({len(documents[i][1]):,} characters)" for i in out)
+        listed = ", ".join(
+            f"{documents[i][0]} ({len(documents[i][1]):,} characters)" for i in named
+        )
         for body in (f"{lead}: {listed}{tail}", lead + tail):
             if used + _essential_part_cost(ESSENTIAL_OMISSION_SOURCE, body) <= cap:
                 return (ESSENTIAL_OMISSION_SOURCE, body)
@@ -244,8 +273,12 @@ def _fit_member_guides_into_envelope(
     out: list[int] = []
     notice = None
     guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
-    for index in reversed(guide_indices):
-        out.insert(0, index)
+    # Taken from the end: every other guide, tail first, then the held headers.
+    order = [i for i in guide_indices if documents[i][0] in held] + [
+        i for i in guide_indices if documents[i][0] not in held
+    ]
+    for index in reversed(order):
+        out = sorted([*out, index])
         used -= costs[index]
         notice = _notice(out, used)
         if notice is not None:
@@ -257,24 +290,28 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
-    from kiro_crew import context_omissions
+    named = _named(out)
+    if not quiet:
+        from kiro_crew import context_omissions
 
-    context_omissions.record(
-        context_omissions.MEMBER_GUIDES,
-        "cap",
-        omitted=len(out),
-        total=len(guide_indices),
-        budget_chars=cap,
-    )
-    logger.warning(
+        context_omissions.record(
+            context_omissions.MEMBER_GUIDES,
+            "cap",
+            omitted=len(named),
+            total=len(guide_indices),
+            budget_chars=cap,
+        )
+    logger.log(
+        logging.DEBUG if quiet or not named else logging.WARNING,
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,
         cap,
-        len(out),
-        ", ".join(f"{documents[i][0]} ({len(documents[i][1])} characters)" for i in out),
+        len(named),
+        ", ".join(f"{documents[i][0]} ({len(documents[i][1])} characters)" for i in named),
     )
     left = set(out)
-    return [d for i, d in enumerate(documents) if i not in left] + [notice], len(out)
+    kept = [d for i, d in enumerate(documents) if i not in left]
+    return kept + ([notice] if notice[0] else []), len(out)
 
 
 def _prompt(key: str) -> str:
@@ -961,6 +998,18 @@ def build_v2_essentials(
     # carries the documents the template did not. Same decision as
     # _render_folder_steering_section.
     guide_sources = frozenset(source for source, _ in documents) - core_sources
+    # The guides the engine already loaded, word for word (*native_documents*,
+    # the launch record). The native form below carries their headers only, so
+    # its fit charges those and never names them as left out. A body that
+    # differs from the record is complete text, and so is every guide when
+    # there is no record (a resume, a validation pass, a kiro-cli record past
+    # its byte gate).
+    native = native_documents or {}
+    held = frozenset(
+        source
+        for source, body in documents
+        if source in guide_sources and _held_natively(native, execution_template, source, body)
+    )
     folder_docs: SteeringCollection = ctx.SteeringCollection()
     folder_insert_at = len(documents)
     if steering_dirs and include_project:
@@ -1020,35 +1069,65 @@ def build_v2_essentials(
     # user's: it rides on top of the cap too, so a grant never fails the desk.
     # Measured from what the identity build inserted, never looked up again.
     allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
-    documents, left_out = _fit_member_guides_into_envelope(
-        documents, guide_sources, identity=identity, owner=owner, allowance=allowance
-    )
-    folder_insert_at -= left_out
-    if folder_docs:
-        fitted = _fit_folder_steering_into_envelope(
-            documents, folder_docs, identity=identity, owner=owner, allowance=allowance
+
+    def _fit(
+        documents: list[tuple[str, str]], allowance: int, *, held: frozenset[str], quiet: bool
+    ) -> list[tuple[str, str]]:
+        documents, left_out = _fit_member_guides_into_envelope(
+            documents,
+            guide_sources,
+            identity=identity,
+            owner=owner,
+            allowance=allowance,
+            held=held,
+            quiet=quiet,
         )
-        documents[folder_insert_at:folder_insert_at] = fitted
-    envelope = render_essentials(documents, identity=identity, allowance=allowance)
+        documents = list(documents)
+        if folder_docs:
+            fitted = _fit_folder_steering_into_envelope(
+                documents,
+                folder_docs,
+                identity=identity,
+                owner=owner,
+                allowance=allowance,
+                quiet=quiet,
+            )
+            at = folder_insert_at - left_out
+            documents[at:at] = fitted
+        return documents
+
+    def _header_only(documents: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [
+            (source, "" if _held_natively(native, execution_template, source, body) else body)
+            for source, body in documents
+        ]
+
+    # The complete form is fitted on full bodies whatever the engine holds: it
+    # is what a session that does not hold them receives. When the engine holds
+    # some guides, the native form is fitted apart on header-only bodies, and
+    # is the one whose drops are reported. The delivery receipt digests both.
+    native_fit = bool(held) and native_envelope_out is not None
+    complete = _fit(documents, allowance, held=frozenset(), quiet=native_fit)
+    native_envelope = ""
+    if native_fit:
+        native_form = _header_only(documents)
+        native_allowance = allowance - sum(
+            _essential_part_cost(source, body) - _essential_part_cost(source, header)
+            for (source, body), (_, header) in zip(documents, native_form)
+            if source in generated_sources
+        )
+        native_form = _fit(native_form, native_allowance, held=held, quiet=False)
+        native_envelope = render_essentials(
+            _header_only(native_form), identity=identity, allowance=native_allowance
+        )
+    envelope = render_essentials(complete, identity=identity, allowance=allowance)
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
-        native = native_documents or {}
         native_envelope_out.append(
-            render_essentials(
-                [
-                    (
-                        (source, "")
-                        if native.get(source) == body
-                        or native.get(f"template://{execution_template}#prompt") == body
-                        else (source, body)
-                    )
-                    for source, body in documents
-                ],
-                identity=identity,
-                allowance=allowance,
-            )
+            native_envelope
+            or render_essentials(_header_only(complete), identity=identity, allowance=allowance)
         )
     return envelope
 

@@ -179,7 +179,8 @@ GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED = "background_turn_abandoned"
 GATEWAY_NOTICE_CREW_TURN_NO_PERMIT = "crew_turn_no_permit"
 
 # Interruption rows a restart or a chat-close reconcile lands
-# (``slot_persistence/turn_marker``). Fixed text; no args.
+# (``slot_persistence/turn_marker``). Fixed text. The restart row carries ``partial: 0``
+# when no part of the reply is in the chat to look at; else no args.
 GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
@@ -193,6 +194,16 @@ GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsu
 # ``host_auth.signed_out_message``; only the sentences ``host_auth.kas_signed_out_route``
 # recognises get it, with the route they name in ``notice_args["route"]``.
 GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
+
+# Kiro refused a prompt while the sign-in is valid (``AcpError.signed_in_refused``):
+# the one retry after Crew renewed the sign-in, and the row that ends the turn.
+# Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
+GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+
+# A Kiro sign-in that could not be renewed now and was not refused. Its English is
+# ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"
 
 # The Windows spawn a host policy refused (``AcpSpawnBlocked``). Its English is
 # ``spawn_blocked.spawn_blocked_message``; the file it names rides in

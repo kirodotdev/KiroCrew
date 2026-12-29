@@ -2,7 +2,8 @@
 
 It reads the data home the usual way (``KIROCREW_HOME``, else ``~/.kiro/crew``) for
 ``dashboard.gitlab_hosts`` and the monitor settings its providers read. It exits
-when its client closes stdin.
+when its client closes stdin. The MCP gateway daemon starts it for a chat's
+``monitor_watch`` on events (``mcp_gateway.owned_targets``); one process serves every chat.
 """
 
 from __future__ import annotations

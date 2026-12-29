@@ -381,6 +381,73 @@ Declare the operations in `permissions.kiroOperations` and have the owner approv
 then read the gateway's error body: `error` is the message text and `code` sits beside
 it, not inside an `error` object.
 
+### Connection calls
+
+Level 127. Your app can call tools on a Connection the person already has (Settings →
+Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
+Name each tool on each Connection in the manifest:
+
+```json
+"permissions": { "connectionCalls": { "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"] } }
+```
+
+Installing approves none of them: the trust prompt lists each `<connection>/<tool>` entry,
+and the owner approves them on the app's detail page. They tick the tools they want, so
+expect some approved and others not: a tool left out answers `connection_call_not_approved`
+until they approve it there later. An approval is standing: an approved
+tool runs without a prompt, a tool that changes data included, until the app is
+uninstalled or the Connection's sign-in ends (a Disconnect, an expired sign-in that
+cannot be renewed, or a new sign-in), which withdraws the approval. Turning the app off
+stops its calls; turning it on again under the same sign-in brings the approved tools back.
+An update that adds a tool holds it there; the approved ones keep working.
+
+From your backend, with your app token (no `permissions.api` entry is needed):
+
+```
+POST /api/apps/<name>/connections/<connection>/call
+Content-Type: application/json
+
+{ "tool": "getJiraIssue", "arguments": { "cloudId": "...", "issueIdOrKey": "PROJ-1" } }
+```
+
+The answer is the tool's MCP `CallToolResult`: `content`, `structuredContent` and
+`isError`. `content` is always a list, empty when the tool sent only `structuredContent`.
+A tool's own `isError: true` is still a 200. From an in-gateway hook:
+
+```python
+result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey": "PROJ-1"})
+```
+
+It raises `ConnectionCallError` with the same `code`, `message` and `status` as the route.
+Only your backend's own app token may call the route.
+The gateway checks the arguments against the tool's own `inputSchema` before it sends
+anything, and treats a vendor result as untrusted data: mark it so if you hand it to an
+agent.
+
+| `code` | Status | When |
+|---|---|---|
+| `forbidden` | 403 | Not your app's own token (the owner's dashboard session is refused too) |
+| `app_disabled` | 403 | The app is off |
+| `unknown_connection_call` | 404 | Your manifest does not declare the entry |
+| `connection_call_not_approved` | 403 | Declared, not approved yet |
+| `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels. The limit counts the body as you send it: write non-ASCII text as UTF-8, since `\uXXXX` escapes can double it |
+| `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
+| `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in and Connect would not give it one (the message names the person's step), or its OAuth app is not configured or was rejected by the provider. Retrying does not help |
+| `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |
+| `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
+| `connection_governance_denied` | 403 | The governance policy forbids the tool |
+| `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
+| `credential_in_answer` | 502 | The answer holds a credential and none of it is handed over; the tool may have run. A signed download link counts as a credential, so a tool that returns one does not work for apps |
+| `redaction_unavailable` | 502 | The answer could not be checked for credentials, so it is not handed over; the tool may have run |
+| `connection_tool_list_truncated` | 502 | The tool is not on the 10 pages of tools the gateway reads, and the server lists more |
+| `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
+| `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
+| `connection_tool_schema_unsupported` | 502 | The tool's `inputSchema` uses a rule Kiro Crew cannot check, so the tool was not called; other arguments may not help |
+| `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}`. With an `upstream.status` of 200 (an MCP error) or of 500 or more the tool may have run when the message says so: check before you call again |
+| `connection_unreachable` | 502 / 504 | The tool was not called: a network error before it, the 60 seconds ended before it (they start with your request, its upload included), or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
+| `connection_bad_reply` | 502 / 504 | The tool was called and its reply was lost or did not come within the 60 seconds (504), or the reply is past 8 MiB, nested too deep, not JSON-RPC, holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`), ended with no answer, or holds a result that is not a valid `CallToolResult`. The tool may have run, so check before you call again |
+| `connection_call_internal_error` | 500 | The call failed inside Kiro Crew. The message says so when the tool may have run |
+
 ## Embedded Chat
 
 `ChatEmbed` mounts Kiro Crew's native transcript and compact composer for an
@@ -1627,6 +1694,106 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
 - Several components may call it. The newest registration is asked first; the first one
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
+
+## Guide on Your Page
+
+Show people around your own page. You name the controls and write the steps; the
+dashboard draws the outline, the arrow and the card beside each control, scrolls to it,
+and handles phones, dark mode and screen readers. It needs `APP_SDK_LEVEL >= 128` and no
+`permissions.api` entry. Use the namespace import: an older host lacks these names, and a
+named import of a missing one stops your whole app from loading.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const STEPS = [
+  { target: 'filter', text: 'Pick a month here.' },
+  { target: 'export', text: 'Export sends that month as a file.' },
+]
+
+function Reports() {
+  const [step, setStep] = useState<number | null>(null)
+  const filterRef = sdk.useGuideTarget?.('filter')
+  const exportRef = sdk.useGuideTarget?.('export')
+  return (
+    <>
+      {sdk.AppGuide && <button onClick={() => setStep(0)}>Show me around</button>}
+      <select ref={filterRef}>…</select>
+      <button ref={exportRef}>Export</button>
+      {sdk.AppGuide && <sdk.AppGuide steps={STEPS} step={step} onStep={setStep} />}
+    </>
+  )
+}
+```
+
+| `AppGuide` prop | Meaning |
+|---|---|
+| `steps` | Each step's `target` (the id you gave `useGuideTarget`) and `text` (one or two short sentences, in the person's language). Add `caution: true` when the control removes data: the step then says so |
+| `step` | The index of the step shown; `null` is closed. Your page holds it |
+| `onStep(next, finished)` | The person pressed Next (`next` is the next index), or the guide ended (`next` is `null`). `finished` is true only when they reached the end; Close and Escape give `false` |
+
+- **Start it from a press.** The person asks for the guide; do not open it by itself over
+  their work.
+- To wait for the person to do something, leave `step` as it is and set the next one when
+  they have done it. Pressing the control itself does not move the guide on.
+- A step whose control is not on screen still shows its text, with Next and Close, and
+  keeps looking for the control. The console says when no single one is shown.
+- It hides while a modal dialog is open, while the dashboard's own guide is showing and
+  while your kept page is hidden, then returns at the same step. It is drawn at your page's
+  level, above your content: whatever the dashboard puts over your page covers it.
+- It works on your routed page only, not in a side-panel tab, a startup component or a
+  desktop window. It cannot point into a frame, or into a dialog that is outside your page.
+
+### Your own look
+
+Give the dashboard your components and it draws with them, for `AppGuide` and for an
+agent's [`app.show`](manifest-reference.md) guide on your page alike:
+
+```tsx
+import type { GuideStepProps } from '@kirocrew/app-sdk'
+
+const Circle = ({ rect }: GuideStepProps) => (
+  <div style={{ position: 'absolute', ...rect, borderRadius: '50%', outline: '3px solid var(--accent)' }} />
+)
+const Bubble = ({ text, step, total, next }: GuideStepProps) => (
+  <div className="my-bubble">
+    <p>{text}</p>
+    <button onClick={next}>{step === total ? 'Done' : 'Next'}</button>
+  </div>
+)
+
+sdk.useGuideUi?.({ highlight: Circle, showStep: Bubble })
+```
+
+Call it in your routed page. It holds until that component unmounts. Leave a part out and
+the dashboard draws that part.
+
+| Prop both components get | Meaning |
+|---|---|
+| `source` | `'page'` for your `AppGuide`, `'agent'` for an agent's guide |
+| `app`, `target`, `text` | Your app's display name, the control's id and the step's line |
+| `rect` | The control's box, in pixels from the corner of the layer `highlight` draws in |
+| `step`, `total` | 1-based, over the whole guide |
+| `caution` | The control removes something. The dashboard shows its warning above your drawing |
+| `next()` | The person went on. On the last step this finishes the guide. It does nothing once another step is shown |
+| `close()` | The person ended it early |
+
+- **Define the components at module level.** One made while rendering is a new component
+  each time, so React remounts it.
+- `highlight` draws over the page area only and takes no clicks. `showStep` draws in a box
+  beside the control. Each box clips what you draw, `position: fixed` included.
+- The dashboard always draws "From &lt;your app&gt;" and a Close button above `showStep`,
+  so you need no close button of your own.
+- Label the button that calls `next()` Next, and Done on the last step: the line of an
+  agent's guide names them.
+- Call `next()` only from the person's press. A step that moves on by itself skips lines
+  the person never read, and on an agent's guide it skips the agent's steps too.
+- When a component throws while drawing, the dashboard draws that part itself, at the same
+  step, until the page is loaded again. An error in your click handler is yours to catch.
+- Your look appears only while the control is on screen; otherwise the dashboard's card
+  says what is going on.
+- Follow `useTheme()` and the person's reduced-motion setting. Never make a step look like
+  an approval: no Allow, Approve or Trust button.
 
 ## Drafts
 
@@ -3183,7 +3350,11 @@ above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, or lists or searches the files of the pod's
 computer, or reads the audit rows, the memory history, a chat's export, the knowledge
-export or a prompt as it was sent, which only the owner reaches, through
+export or a prompt as it was sent, or reads the prompts, the steering files, the agent
+catalog, a project folder's tree or git state or anything under `/api/skills`, or a
+cloud launch job or the decision model presets, or looks something up outside the pod
+(an app store, MCP server or update check, a Discord or Slack app's status), which only
+the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
 `"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `mint_token` also
 `"no_request"`, `"app_token"` or `"not_owner"`. A call that was made but did not
@@ -3760,7 +3931,8 @@ Windows does not have), `build_failed` (the sessions archive could not be built)
 `nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
 were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
 `store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
-you can record it. Every call writes one Security Event Log row under your app. Delete an
+you can record it. `store_rejected_link` means the store's path holds a link the Gateway
+does not follow: one below the home, a home link that leads nowhere or links to itself or, on Windows, any link. Every call writes one Security Event Log row under your app. Delete an
 export once you have used it; the Gateway does not.
 
 ### Data home (`ctx.data_home`)
@@ -5462,7 +5634,7 @@ POST /api/member-records/{slug}
 
 **Ownership for app callers** (a dashboard caller is unrestricted). The rule follows the request's app claim: an app token, and also an agent running in one of your app's sessions, whose internal calls carry your app's identity.
 - `POST /api/approvals/{id}/{action}` needs `permissions.sessionApproval`, exactly like `POST /api/chat/slots/{slot}/approve`: without it both answer 403 `session_approval_not_granted` to an app-token caller, even for your own slots. An agent running in your app's sessions that calls over the internal secret is NOT exempt on these routes: a bare internal-secret caller is refused 403 like a non-owner on both `POST /api/approvals/{id}/{action}` and `POST /api/chat/slots/{slot}/approve`. The one internal path still admitted is a cron script's attested `cron:` key on `set_approval_mode`'s `POST /api/chat/mode`; see `docs/system-specs/modules/app-kit-platform.md`. With the grant, the id resolves a request on a slot you own or on a local user session, and with `permissions.memberThreads` declared beside it also on a Bot's pinned DM thread (`member-<slug>`), the one member-mode session the grant can reach ([manifest-reference](manifest-reference.md#permissionsmemberthreads--a-bots-own-thread)). Request ids can recur across sessions, so an id pending on more than one session you may control is refused; name the session with the slot route instead (`resolve_approval(id, action, slot_id)`). A background approval (cron, autonudge, subagent, task runner) is never resolvable by an app.
-- `POST /api/channels/{id}/agents/{aid}/approve`, the route that answers a channel agent's pending tool request, refuses an app-token caller without `permissions.sessionApproval` with the same 403 `session_approval_not_granted`.
+- `POST /api/channels/{id}/agents/{aid}/approve`, the route that answers a channel agent's pending tool request, refuses an app-token caller without `permissions.sessionApproval` with the same 403 `session_approval_not_granted`. With the grant, the app may send the route's standing answers as well as `approved` and `rejected`: `trust` (Trust for the channel), `trust_command` and `trust_base` (that command, or that program's commands, for that agent), under the same checks as any other caller. The install dialog, the app's page, the enable dialog and `kirocrew app enable` say so to the owner for an app whose declared `permissions.api` admits this route for a channel and an agent id the gateway issues.
 - `POST /api/autonudge`, `PATCH /api/autonudge/{id}`, `DELETE /api/autonudge/{id}` and `POST /api/autonudge/{id}/fire` need `permissions.chatSlots` and your app enabled, and reach only a loop on a slot you own: without the grant they answer 403 `dashboard_owner_required` with a `cause` (`chat_slots_not_declared`, `disabled`, `unavailable`), and a slot or loop you do not own answers the uniform 404 `slot_not_found`. They follow the same rules as `ctx.chat_slots.arm_nudge`: `gate` and `judge` answer 400 `unknown_field`, `max_runtime_secs` is 1 up to the owner's ceiling (the ceiling when left out on start), and disabling your app stops its loops. A stopped loop keeps its record, so `DELETE` it before you arm the same slot again (a second `POST` answers 409). Each decision is audited under `app:<your app>`. The read routes are unchanged.
 - `GET /api/approvals` lists only what the app could resolve. The list carries background approvals only, so for an app it is always empty. Read a slot's pending requests from its history instead.
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.
@@ -6061,7 +6233,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error, or when nothing is found while a Crew API approval record or the owner's browser sites cannot be read) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page, Connection tools approved under an older sign-in included; absent when its read raises an error, or when nothing is found while a Crew API approval record or the owner's browser sites cannot be read) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

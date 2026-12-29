@@ -579,6 +579,70 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
 
+## POST /v1/crew/owner/bots/{slug}/restart
+
+Give a Bot's own chat another engine process (Owner view).
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Owner |
+| Stability | experimental |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-24, accepted by maintainers rayrayxu and Bolin Chen on 2026-12-28. The dashboard's Stop, then its Reload session, on the Bot's own chat. The conversation is the same one: the next engine loads the chat's stored engine session, so the Bot remembers what was said; memory, the transcript and the Bot's config are not changed. An open approval is rejected and an open question withdrawn, as Stop does. An engine that does not answer the cancel in time is ended hard, and the chat's queue is kept. A file the engine was writing when it was ended can be left half written; the restart does not undo or finish it. While the restart runs, a message sent to the chat queues and runs once after it. A message, schedule or wake that reaches the idle chat between the Stop and the Reload can start its own turn; that turn is not stopped, and the answer is 409 turn_started with stopped true when the restart stopped a turn (false when none was running). The client then calls restart again; that call stops the new turn. After the restart stops a turn, a wake waits and runs after the restart. After the owner's own Stop, before or during the restart, a wake waits until the chat's next turn has ended. Background work does not hold a restart back. Everything the Bot runs inside its engine stops. A background job is not started again; it is listed as ended with an unknown outcome. A command that the engine no longer controls, such as one put in the background with `&`, can go on. An engine workflow goes on at the chat's next turn, or can go on without a break when other chats share the engine. Kiro Crew sub-agents of the chat, running or waiting to start, are stopped; what each one wrote is kept, and the Bot gets its report. The Bot's worker chats, Kiro Crew workflows and schedules go on. The sub-agents are stopped before the engine is replaced, so they can be stopped even when the answer is an error with replaced false. In every answer, stopped says whether this restart stopped a turn: with no turn running when it was called, it is false. Every 409 that replaced nothing carries stopped and replaced false: compacting (the chat compacts its context; try again after it), stop_refused (the Stop was refused; its code is in stop_code), turn_not_stopped (the stopped turn did not end in the time a Stop waits; stopped false), engine_busy (the engine is busy with work that is not a turn; try again later), restart_failed with the Reload's own status, 500 when the new engine could not start (read health and try again later; if it keeps failing the owner looks at the chat on the dashboard). The old engine is ended right away. An engine that other chats share keeps running for them; the Bot gets another one. The new engine starts right away too when it can: the answer then waits up to 30 seconds for it, and a slower start goes on after the 200. Or else it starts with the chat's next turn, as it always does when the Bot has its own memory: the answer is then 200 at once, and health says engine not_started until that turn. A second restart while one runs is 409 restart_in_progress. A Bot with no open chat is 409 no_chat. A chat that cannot be read yet, such as one the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again later. A Bot its owner paused stays paused, its queue held. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `slug` | string | yes | The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots. |
+
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `member` | string | no | The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy). |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. |
+
+Response `200`: The turn, if one ran, was stopped and the chat's old engine was ended or left.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [OwnerBotRestart](schemas.md#ownerbotrestart):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read. |
+| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused. |
+| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 409 | `response_in_progress`, `approval_already_resolved` | 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
+
 ## GET /v1/crew/owner/bots/{slug}/goals
 
 A Bot's goal record (Owner view).

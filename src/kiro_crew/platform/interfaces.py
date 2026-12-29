@@ -1405,6 +1405,10 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DECISION_MODEL_LAST,
     DECISION_MODEL_OFFERED,
     DECISION_MODEL_UNAVAILABLE,
+    DUPLEX_NO_ANSWER,
+    DUPLEX_NO_PERMISSION,
+    DUPLEX_NOT_READY,
+    FRONT_ENTRY_TRUSTED_FRONT_PORT,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1423,6 +1427,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DuplexSession,
     Ended,
     FeedbackTrackerProvider,
+    FrontVerifier,
     JailProvider,
     MobileConnectMethod,
     MobileConnectProvider,
@@ -1442,6 +1447,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     TtsProvider,
     TunnelProvider,
     UtteranceEnd,
+    VerifiedFront,
 )
 from kiro_crew.platform.interfaces_structural import (  # noqa: E402,F401 - re-exported
     AppRegistryPolicy,

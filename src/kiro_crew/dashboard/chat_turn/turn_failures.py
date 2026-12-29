@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
+from kiro_crew.dashboard.mate_limited_reports import note_limit_refusal
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
@@ -77,6 +78,7 @@ if TYPE_CHECKING:
         _prompt_hooks_ran,
         _queue_recovery,
         _user_segment_to_carry,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
@@ -214,7 +216,6 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
     # re-queue only when retry-eligible; see per-branch handling below).
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    _turn_emitted = turn._turn_emitted
     logger.info("Prompt busy exhausted in slot %s — resetting session", slot.key)
     needs_session_reset = True  # checked in _turn_release_session (chat_turn/session_reset.py)
     turn.needs_session_reset = needs_session_reset
@@ -224,7 +225,7 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
         slot,
         _message_without_merge_cards,
         _prompt_depth=_prompt_depth,
-        _turn_emitted=_turn_emitted,
+        _turn_emitted=_work_landed(turn),
         _is_synthetic=_is_synthetic,
         _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
@@ -455,6 +456,8 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # family), so this site needs no site-local re-stamp. The
         # recovery provenance is the current row's recognized owner,
         # passed explicitly rather than reconstructed from the text.
+        from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT
+
         _queue_recovery(
             turn,
             0,
@@ -464,6 +467,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # person's words, CONTINUATION for the runner's own text.
             payload=payload_for_replay(turn._is_synthetic),
             provenance=turn._current_recovery_provenance,
+            charged=DISCARD_ONE_SHOT,
         )
         # Fresh conversation ⇒ fresh ladder for the recovery cycle.
         slot._transient_5xx_retries = 0
@@ -526,12 +530,17 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             and not _stop_pressed(turn)
         ):
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
-        slot.append(
+        # A limit that refuses a wake carrying worker reports leaves them owed.
+        note_limit_refusal(state, slot, _unentitled_meta or {})
+        _err_row = slot.append(
             "error",
             _card_text,
             "msg msg-err",
             meta=_unentitled_meta,
         )
+        if getattr(exc, "signed_in_refused", False) is True and not _turn_emitted:
+            _unsent = _unsent_resend(turn, refused=True)
+            slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)
         # The turn ended on a terminal provider/runtime error the user
         # must act on (a 5xx/throttle timeout, an unentitled model, a
         # malformed-request rejection). Ring the bell so an operator in
@@ -834,7 +843,7 @@ async def _tool_limits_row(session_key: str, exc: BaseException) -> tuple[str, d
     return text, meta
 
 
-def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
+def _unsent_resend(turn: _ChatTurn, *, refused: bool = False) -> tuple[str, dict[str, Any]] | None:
     """The text and queue meta Resume may resend for this failed turn, or None.
 
     Recorded with a ``memory_unavailable`` error row in the slot's
@@ -843,6 +852,11 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     session is the one before. Only a person's own dashboard prompt qualifies,
     or a verbatim replay of one that Resume queued, because the resend runs as
     the presser's own turn. A turn the agent already consumed records nothing.
+
+    *refused* says Kiro refused the prompt before any answer
+    (``AcpError.signed_in_refused``): it was handed over, but nothing says the
+    engine kept it, so Resume sends it again rather than name a request the agent
+    may not hold. An engine that did keep it reads it twice.
 
     Everything is taken from what this process handed the runner, never from a
     transcript row: the text is ``_incoming_message``, the ``message`` argument
@@ -855,7 +869,9 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if turn._consumed_reported or turn._commands_off or turn._prompt_depth != 0:
         return None
     slot = turn.slot
-    if getattr(slot, "_handoff_generation", None) == getattr(slot, "_turn_generation", None):
+    if not refused and getattr(slot, "_handoff_generation", None) == getattr(
+        slot, "_turn_generation", None
+    ):
         # The prompt stream already opened, so the agent's session may hold it.
         return None
     verbatim_user_resend = (
@@ -919,6 +935,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         logger.exception("Dashboard chat error in slot %s", slot.key)
     _crew_log_error = type(exc).__name__
     turn._crew_log_error = _crew_log_error
+    turn._gave_up = True
     # A prompt timeout from the shared runtime (AcpRequestTimeout) and any
     # other non-AcpError end land here: keep what streamed as the
     # interrupted reply, with its footer and usage row, like every other
@@ -1032,3 +1049,27 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     )
     if not (isinstance(exc, MemoryStartupUnavailable) and not _memory_preparation_admitted):
         await state.sessions.record_failure(session_key)
+
+
+def _tell_conductor_not_started(turn: _ChatTurn) -> None:
+    """Tell a worker's conductor that this turn failed before the agent got its prompt.
+
+    Only for a turn that gave up on its own: one that goes on in a retry, one a person
+    stopped and one the agent began itself are left out. Never raises.
+    """
+    slot = turn.slot
+    try:
+        if not (turn.died_notice or turn._gave_up) or turn._agent_started:
+            return
+        if slot._handoff_generation == slot._turn_generation or _stop_pressed(turn):
+            return
+        from kiro_crew import worker_ended
+        from kiro_crew.undelivered_call_watch import worker_turn_not_started
+
+        key = turn.session_key or ""
+        earlier = worker_ended.current(key)
+        task = asyncio.create_task(worker_turn_not_started(key, asyncio.current_task(), earlier))
+        turn.state._background_tasks.add(task)
+        task.add_done_callback(turn.state._background_tasks.discard)
+    except Exception:  # noqa: BLE001 -- bookkeeping must not cost the turn's end
+        logger.debug("a failed start was not told to the conductor", exc_info=True)

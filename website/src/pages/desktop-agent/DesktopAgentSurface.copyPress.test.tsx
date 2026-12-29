@@ -94,6 +94,37 @@ const down = (el: Element) => fireEvent.pointerDown(el, { pointerId: 1, button: 
 const up = (el: Element, x = 6) => fireEvent.pointerUp(el, { pointerId: 1, button: 0, clientX: x, clientY: 5 })
 const nothingRan = () => expect(Object.values(fn).filter(spy => spy.mock.calls.length > 0)).toEqual([])
 
+describe('the click that activates the window', () => {
+  let firstClick: (at: { down: boolean; x: number; y: number }) => void
+  beforeEach(() => {
+    window.desktopAgentAPI = { onFirstClick: (cb: typeof firstClick) => { firstClick = cb; return () => {} } } as unknown as DesktopAgentAPI
+  })
+  afterEach(() => { delete window.desktopAgentAPI; delete (document as { elementFromPoint?: unknown }).elementFromPoint })
+  const click = (down: boolean, x: number) => run(() => firstClick({ down, x, y: 150 }))
+
+  it('opens the run by its row\'s copy, unless it came up outside the row', () => {
+    covered('mark', mark(RUNNING), head(RUNNING))
+    click(true, 60)
+    click(false, 600)
+    expect(fn.expand).not.toHaveBeenCalled()
+    click(true, 60)
+    click(false, 60)
+    expect(fn.expand).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the run also when what it opens changed between down and up', () => {
+    const at = (open: () => void) => <DesktopAgentSurface face="mark" fit={fit(false)} still={false} ghost={null} coverPress={{ mark: open }}>{mark(RUNNING)}</DesktopAgentSurface>
+    const before = vi.fn()
+    const shown = render(at(before))
+    document.elementFromPoint = () => shown.container.querySelector('[data-face="mark"]')
+    click(true, 60)
+    shown.rerender(at(fn.expand))
+    click(false, 60)
+    expect(before).not.toHaveBeenCalled()
+    expect(fn.expand).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a press on the copy of the last face', () => {
   it.each(Object.entries(ROWS) as [Act, Row][])('%s: once on a whole click; never on the way down, dragged away, cancelled, or with no such control left', (act, { face, copy, live, does, stale, of }) => {
     target = named(of === undefined ? act : `${act}:${of}`)

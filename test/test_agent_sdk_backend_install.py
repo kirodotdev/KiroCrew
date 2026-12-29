@@ -1043,6 +1043,8 @@ class TestEndpointPayloadShape:
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # Non-empty only on an INSTALLED OpenCode whose release is unreadable.
+                "required_version",
                 # The harness's own CLI beside a missing ACP adapter; MISSING-only.
                 "present_components",
                 "restart_required",
@@ -1105,6 +1107,7 @@ class TestEndpointPayloadShape:
             "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
+            "required_version": "",
             "present_components": [],
             "restart_required": False,
             # Compared against the declaration rather than a literal copy of the

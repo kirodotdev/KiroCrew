@@ -31,6 +31,7 @@ import type { CronJob } from '../types'
 import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
+import RoutineStart from '../components/RoutineStart'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useTableColumnWidths, type TableColumnSpec } from '../hooks/useTableColumnWidths'
 import { useAppSelector, useAppDispatch } from '../store'
@@ -990,7 +991,7 @@ export default function SchedulePage() {
               </div>
               <WeekGrid jobs={jobs} selectedId={selected?.id} onSelect={openDetail} renderTz={renderTz} />
             </>) : jobsView === 'executions' ? (
-              <ExecutionsView selectedJobId={selected?.id} />
+              <ExecutionsView job={selected ?? undefined} onClearJob={() => setSelected(null)} />
             ) : (<>
             {/* The table sits in a Card so the data section reads as one framed
                 block, matching the repo's page-layout pattern (HooksPage). No
@@ -1234,13 +1235,14 @@ export default function SchedulePage() {
                       left-aligned pair puts each row's ⋯ at a different x.
                       Pinned to the right edge, every ⋯ lines up with the
                       others and with the folder header's ⋯ above them. */}
-                  <div className="flex items-center justify-end gap-1.5">
+                  <RoutineStart job={j}>{startHeld => <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
-                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
-                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled && !isPausedOneShot(j)} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
+                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} disabled={startHeld} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
+                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={startHeld || (!j.enabled && !isPausedOneShot(j))} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
+                      startHeld={startHeld}
                       folders={cronFolders}
                       running={running.has(j.id)}
                       cancelling={cancelling.has(j.id)}
@@ -1254,7 +1256,7 @@ export default function SchedulePage() {
                       deleting={deletingIds.has(j.id)}
                       onDelete={opener => void askDelete(j, opener)}
                     />
-                  </div>
+                  </div>}</RoutineStart>
                 </TableCell>
               </TableRow>
               {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j) && <>{jobStatePill(j)}<PausedOneShotNote job={j} /></>} />}
@@ -1807,12 +1809,12 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
               onChange={setDetailTab}
               layoutId="panel-tab"
             />
-            <div className="flex gap-2">
-              <Btn {...uiLocation('schedule.pause')} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
+            <RoutineStart job={job}>{startHeld => <div className="flex gap-2">
+              <Btn {...uiLocation('schedule.pause')} disabled={startHeld && !job.enabled} onClick={async () => { try { if ((await api.toggleCron(job.id, !job.enabled))?.ok === false) setPanelError(job.enabled ? i18nT('hooks.useCronActions.failed_to_pause_job') : i18nT('hooks.useCronActions.failed_to_resume_job')); else onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{job.enabled ? i18nT('pages.schedulePage.pause') : i18nT('pages.schedulePage.resume')}</Btn>
               {job.is_running
                 ? <Btn danger {...uiLocation('schedule.cancel-run')} onClick={async () => { try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.cancel_run')}</Btn>
-                : <SendBtn {...uiLocation('schedule.run-now')} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
-            </div>
+                : <SendBtn {...uiLocation('schedule.run-now')} disabled={startHeld} onClick={async () => { try { await api.runCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }}>{i18nT('pages.schedulePage.run_now')}</SendBtn>}
+            </div>}</RoutineStart>
           </div>
         )}
         {!job && (

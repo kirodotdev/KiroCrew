@@ -159,10 +159,11 @@ async def _turn_kas_workflows(
             slot._turn_run_from_channel = True
             # A run no mode answers for hands that on to one this turn starts.
             slot._turn_foreign_steered = _run_origin is RunOrigin.OUTSIDE
-            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+            from kiro_crew.dashboard.deny_override import mark_others_wrote, mark_wake_foreign
 
             # Nor does the wake of a job it starts (``background_tasks``).
-            slot._others_wrote = slot._wake_card_wrote = True
+            slot._wake_card_wrote = True
+            mark_others_wrote(slot)
             mark_wake_foreign(slot)
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.

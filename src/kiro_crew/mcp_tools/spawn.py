@@ -1105,6 +1105,8 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
     from kiro_crew.subagent_ending import (  # noqa: F401
+        START_REJECTED_NOTE,
+        START_REJECTED_ORIGIN,
         STOPPED_AS_IT_FINISHED,
         STOPPED_BEFORE_COMPLETING,
     )

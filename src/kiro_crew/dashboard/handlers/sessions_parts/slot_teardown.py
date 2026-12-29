@@ -71,12 +71,15 @@ async def _remove_slot_for_history_key(
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
+                from kiro_crew.dashboard import yolo_lineage
+
                 # The turn cancelled below must not start the next queued message: it
                 # would run in a chat that is gone and write its file again.
                 slot.begin_close()
                 from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
                 chat_closed(state, claim.registry_key)
+                yolo_lineage.note_closed(state, slot)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",
@@ -169,6 +172,10 @@ async def _remove_slot_for_history_key(
         from kiro_crew.dashboard.handlers.browser_ops import close_chat_tabs
 
         close_chat_tabs(state, target_session_key)
+        # No resume comes back for its scratch tree, so the sweep's hour applies to it
+        # again. shortcut: a chat deleted while closed has no live session key here,
+        # so its tree waits the bound tree's longer idle time instead.
+        await _retire_deleted_scratch_binding(state, target_session_key, torn_provider)
 
     # Remote dispatch: the hub item this transcript's slot was bound to closes with
     # it, as on a plain close, whether the slot was live or already archived. Only
@@ -334,6 +341,32 @@ async def _remove_slot_for_history_key(
 #: lease this removal must claim. A timeout is not a failure -- the removal is refused
 #: as ``owned`` and the unit is left to the retention sweep.
 _CREW_LOG_TEARDOWN_FLUSH_SECONDS = 2.0
+
+
+async def _retire_deleted_scratch_binding(
+    state: DashboardState, session_key: str, torn_provider: Any
+) -> None:
+    """Retire the destroyed session's scratch binding, never a successor's.
+
+    Only the tree the destroyed provider used is retired (``abandon_tree``'s
+    *only*), and only while no provider holds the key again: a successor that
+    registered during the teardown keeps its binding, whichever tree it is on.
+    """
+    tree = getattr(torn_provider, "work_scratch_dir", None)
+    if not isinstance(tree, Path):
+        return
+    try:
+        if state.sessions.get_provider(session_key) is not None:
+            return
+        from kiro_crew import agent_scratch_trees
+
+        await asyncio.to_thread(agent_scratch_trees.abandon_tree, session_key, tree)
+    except Exception:
+        logger.warning(
+            "History delete: could not retire the scratch binding of %s",
+            session_key,
+            exc_info=True,
+        )
 
 
 async def _remove_browser_recordings(

@@ -13,6 +13,7 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from kiro_crew import edition
 from kiro_crew.config.paths import config_dir
+from kiro_crew.home_policy_placeholder import PLACEHOLDER, is_placeholder
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.archetypes import (
     ScopedMap,
@@ -716,7 +718,12 @@ def _read_env_policy() -> Tuple[Optional[Dict[str, object]], Optional[Path]]:
         return None, None
     env_path = Path(raw_env)
     try:
-        return _read_json_file(env_path), env_path
+        data = _read_json_file(env_path)
+        # The file the launcher creates, by any path to it: no policy is there yet. Asked
+        # of the document just read, so the answer and the policy are one read.
+        if data == json.loads(PLACEHOLDER):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(env_path))
+        return data, env_path
     except Exception as exc:  # fail-closed: a fleet pointed here on purpose.
         raise PlatformCompositionError(
             f"security policy at {env_path} (from {_POLICY_ENV}) is unreadable: "
@@ -730,14 +737,44 @@ def _read_home_policy() -> Tuple[Optional[Dict[str, object]], Optional[Exception
     The CENTRAL tier needs to see whether a lower tier declares a ``distribution``
     source, so the read has to happen before it -- but an unreadable home file must
     still raise at its OWN point in precedence, further down, with its own message.
+
+    The placeholder the sandbox launcher creates counts as no file
+    (:mod:`kiro_crew.home_policy_placeholder`).
     """
     home_path = _policy_home_path()
-    if not home_path.exists():
+    if not home_path.exists() or is_placeholder(home_path):
         return None, None, home_path
     try:
         return _read_json_file(home_path), None, home_path
     except Exception as exc:
         return None, exc, home_path
+
+
+def home_policy_refusal(*, judge_content: bool = False) -> str:
+    """Why a start on the home policy file is refused now, or ``""``.
+
+    The refusal the loader itself raises, which names the file and the fix. Every
+    process that loads the policy ends on it, Kiro Crew's own MCP servers included, so
+    a caller asks here when one ended without saying why. ``""`` while another tier
+    governs this process: the file is then skipped or only tightens. A file that reads
+    as JSON is judged only with *judge_content*. Blocking; writes nothing.
+    """
+    in_effect = last_composed_ceiling()
+    if in_effect is not None and in_effect.tier != TIER_HOME:
+        return ""
+    try:
+        policy, error, path = _read_home_policy()
+    except OSError as exc:
+        # The lookup sits outside the reader's own error handling, so a folder that
+        # cannot be searched raises here, and ends the start as well.
+        policy, error, path = None, exc, _policy_home_path()
+    if error is None and not judge_content:
+        return ""
+    try:
+        _subordinate_ceiling(None, policy, error, path)
+    except PlatformCompositionError as exc:
+        return str(exc)
+    return ""
 
 
 def compose_installed_ceiling(central: GovernanceCeiling) -> GovernanceCeiling:

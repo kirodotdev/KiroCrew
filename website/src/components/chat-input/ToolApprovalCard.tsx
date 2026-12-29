@@ -6,11 +6,12 @@ import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from '.
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import ModeSetAsideNote from '../ModeSetAsideNote'
 import RejectDropdown from '../RejectDropdown'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
-import { fmtDateFields } from '../../i18n/format'
+import { fmtDateFields, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
@@ -97,22 +98,16 @@ export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced:
   )
 }
 
-/** Where the request stands, in words. The dot breathes only while a decision
- *  is still owed, and holds still for a reader who asked for less motion, who
- *  also gets no shared-layout move. */
+/** Where the request stands, in words. The dot never moves, also while a decision
+ *  is owed: a card can wait for hours. A reader who asked for less motion gets no
+ *  shared-layout move. */
 export function ApprovalStatusPill({ state, layoutId }: { state: ApprovalState; layoutId?: string }) {
   const reduced = useReducedMotion()
-  const still = reduced || state !== 'waiting'
   return (
     // Keyed on the id it holds: Framer Motion reads `layoutId` only at mount, so
     // a pill whose request changes under the same card remounts to take its id.
     <motion.span key={reduced ? 'still' : layoutId} layoutId={reduced ? undefined : layoutId} data-layout-id={reduced ? undefined : layoutId} transition={{ layout: APPROVAL_SETTLE }} className={`inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] leading-4 font-body font-medium ${STATUS_CLASS[state]}`}>
-      <motion.span
-        aria-hidden
-        className="size-1.5 rounded-full bg-current"
-        animate={still ? { opacity: 1 } : { opacity: [1, 0.3, 1] }}
-        transition={still ? { duration: 0 } : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-      />
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
       {i18nT(STATUS_LABEL_KEY[state])}
     </motion.span>
   )
@@ -232,7 +227,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -325,6 +320,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           than shrinking to nothing, and the attribution takes its own line. */}
       <div data-testid="approval-header" className="flex flex-wrap items-start gap-x-2 gap-y-1 px-3.5 pt-2.5 shrink-0">
         <ApprovalStatusPill state="waiting" layoutId={approvalPillLayoutId(activeSlot, approvalKey)} />
+        {/* The cards after this one, which each show once this one is answered. */}
+        {openApprovalCount > 1 && <span data-testid="approval-position" className="shrink-0 text-[12px] leading-5 text-muted select-none">{i18nT('components.chatInput.approval_position', { current: fmtNumber(1), total: fmtNumber(openApprovalCount) })}</span>}
         {/* Prose, so the body face: the command itself is below, in the one
             place it is set in mono. */}
         {/* Keyed per request, so the next one opens clamped again. */}
@@ -440,6 +437,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               baseCommand={approvalBaseCommand}
               isShell={approvalIsShell && approvalTrustBaseGrantable}
               hasCommand={approvalTrustCommandGrantable}
+              hasBase={approvalTrustBaseGrantable}
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}
@@ -467,6 +465,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
+      {/* Why the chat's Trust or YOLO did not answer this call: a job wake's hold (#57182). */}
+      <ModeSetAsideNote reason={approvalModeSetAside} className="px-3.5 pb-2 -mt-1" />
       {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended

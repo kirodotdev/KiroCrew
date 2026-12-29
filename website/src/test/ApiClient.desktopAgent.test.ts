@@ -141,6 +141,20 @@ describe('desktopAgentAddressed', () => {
   })
 })
 
+describe('desktopAgentAddressed with no decision model', () => {
+  it('tells that nobody judged the words apart from every failure, which is a none', async () => {
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'unjudged' }))
+    expect(await api.desktopAgentAddressed('open Notes', '', false)).toBe('unjudged')
+    for (const failed of [res(500, { answer: 'unjudged' }), res(200, { answer: 'later' }), res(200, null)]) {
+      fetchMock.mockResolvedValueOnce(failed)
+      expect(await api.desktopAgentAddressed('open Notes', '', false)).toBe('none')
+    }
+    const { ADDRESSED_TEXT_MAX_CHARS } = await import('../api/client/browserAndComputerUse')
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'unjudged' }))
+    expect(await api.desktopAgentAddressed('x'.repeat(ADDRESSED_TEXT_MAX_CHARS + 1), '', false)).toBe('none')
+  })
+})
+
 describe('desktopAgentAddressed under its deadline', () => {
   afterEach(() => { vi.useRealTimers() })
 

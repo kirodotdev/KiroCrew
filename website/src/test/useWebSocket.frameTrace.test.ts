@@ -1072,6 +1072,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
@@ -1081,6 +1082,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query resetQueries ["file-diff-hunks"]',
     'query resetQueries ["file-diff-lines"]',
     'query resetQueries ["notifications","inbox"]',
+    'query resetQueries ["file-peek"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1217,7 +1219,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action notifications/endApprovalRow "1790000007"',
     'action chat/resolveApprovalRow {"target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"},"decision":"stale"}',
     'action chat/sseActivityEvent {"slot":"slot-a","kind":"approval_resolved","text":"","approval_id":"spawn:agent-2","approval_type":"spawn","approval_target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"}}',
-    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired, so the request was denied."}',
+    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired. The request was denied."}',
   ],
   "approval_resolved without a slot": [
     'query invalidateQueries ["global-approvals"]',
@@ -1727,6 +1729,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',
@@ -1820,6 +1823,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',

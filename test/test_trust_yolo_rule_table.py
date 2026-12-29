@@ -12,12 +12,14 @@ The table is a decision entry under ``docs/decisions/``:
 Each kind of session is opened with the arguments its production caller passes to
 ``_run_chat``, and the turn is the real one with a scripted provider. The gate is the
 shipped deny rules alone, every one turned on, so a rule's key, family and scope stop are
-the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``.
+the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``,
+and a native Slack thread's job-end turn in ``test_slack_kas_wake_trust.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import os
@@ -53,6 +55,7 @@ from kiro_crew import mate_held_rules, security
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.aws_vend import access
 from kiro_crew.aws_vend import state as aws_state
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.approval_opener import OpenerMarks
@@ -127,6 +130,8 @@ class Kind:
     restored: bool = False
     crewmate_worker: bool = False
     slack_mirrored: bool = False
+    #: A desktop routine's run: its Trust is the job's, lent for the run, never the chat's own.
+    routine: bool = False
 
     @property
     def job_wake(self) -> bool:
@@ -182,8 +187,21 @@ OWNER_REMOTE = Kind(
     {"_message_is_typed": False, "_commands_off": True, "_expansions_off": True},
     key=f"{SLOT_PREFIX}1",
 )
+#: A routine's own turn (``desktop_routine._start_turn``, over ``dispatch_hidden_turn``).
+ROUTINE = Kind(
+    "desktop_routine",
+    {
+        "_turn_actor": "gateway",
+        "_synthetic_payload": True,
+        "_text_injected": True,
+        "_sound_automation": True,
+    },
+    key="routine-1",
+    routine=True,
+)
 KINDS = (
     OWNER_CHAT,
+    ROUTINE,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
     Kind("conductor_worker_peer_send", {**_PEER, "_live_sender_key": "chat-9"}, key="chat-2"),
     Kind("restored_chat_loop", _LOOP, restored=True),
@@ -378,6 +396,7 @@ def chat_of(tmp_path, monkeypatch):
     )
     keystone_with_builtins_on(monkeypatch)
     soft_confirm.reset_cache()
+    lent = contextlib.ExitStack()
 
     def _build(kind: Kind, mode: str, *, deny_rules: bool = True) -> Chat:
         builder = _deny_rules_gate() if deny_rules else _context_builder()
@@ -386,7 +405,10 @@ def chat_of(tmp_path, monkeypatch):
         client.client = None
         for hook in ("note_user_message", "set_mcp_consent_hook", "set_mcp_report_changed_hook"):
             setattr(client, hook, MagicMock())
-        slot = _make_slot(kind.key, trust=mode == "trust")
+        slot = _make_slot(kind.key, trust=mode == "trust" and not kind.routine)
+        if kind.routine:
+            job = "auto" if mode == "trust" else ""
+            lent.enter_context(run_mode.lent_to_chat(kind.key, "job1", lambda: job))
         slot._others_wrote = slot._wake_foreign_wrote = kind.restored
         slot._slack_linked = kind.slack_mirrored
         state._slots[slot.key] = slot
@@ -405,7 +427,8 @@ def chat_of(tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.chat_runner.sel", lambda: log)
         return chat
 
-    yield _build
+    with lent:
+        yield _build
     soft_confirm.reset_cache()
 
 
@@ -447,6 +470,26 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
     assert browser and all(browser)
     # The gateway read the turn as a job's wake exactly where the kind is one.
     assert wakes == [kind.job_wake]
+
+
+@pytest.mark.asyncio
+async def test_a_routine_on_normal_asks_before_every_call(chat_of):
+    """Its Trust is :data:`ROUTINE` under ``trust`` in every other row, and YOLO is the same."""
+    chat = chat_of(ROUTINE, NORMAL)
+    session = effective_session_key(chat.slot)
+    browser: list[bool] = []
+    await chat.turn(
+        _edit(1),
+        lambda: browser.extend(
+            browser_card_ask.trusts_all_tools(chat.state, session, op)
+            for op in sorted(browser_card_ask.OPS)
+        ),
+        shell(2, CHMOD),
+        answers={"req-1": "approved", "req-2": "approved"},
+    )
+    assert list(chat.cards) == ["req-1", "req-2"]
+    assert browser and not any(browser)
+    assert not chat.slot._trust
 
 
 @both_modes
@@ -946,6 +989,95 @@ async def test_a_yes_to_a_bot_limit_confirms_no_aws_role_for_the_other_chats(
     assert not aws_state.confirmed_in(KEY, "dashboard:another-chat")
 
 
+@pytest.mark.parametrize(
+    ("command", "limit", "allowed", "asks"),
+    [
+        ("make", False, (), False),
+        ("make", True, (), True),
+        ("make", True, (f"limit:{_LIMIT_B}",), False),
+        (CHMOD, False, (), True),
+        (CHMOD, False, ("deny:permissions",), False),
+        (EC2_ONE, False, (), True),
+        (EC2_ONE, False, ("cloud:aws ec2",), False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_call_yolo_passes_records_what_trust_would_say(
+    chat_of, monkeypatch, command, limit, allowed, asks
+):
+    """Its background job stops when that YOLO ends only when Trust would have asked."""
+    chat = chat_of(OWNER_CHAT, "yolo", deny_rules=command == CHMOD)
+    if limit:
+        _hold_limits(monkeypatch)
+    chat.slot._session_approvals = set(allowed)
+    monkeypatch.setattr(dash_bt, "_timed_for", lambda _session: True)
+    await chat.turn(shell(1, command))
+    assert chat.cards == {} and chat.approved == ["req-1"]
+    assert "call-1" in dash_bt._GRANT_CALLS
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
+@pytest.mark.parametrize("asks", [True, False])
+@pytest.mark.asyncio
+async def test_every_rule_a_call_breaks_counts_for_what_trust_would_say(chat_of, monkeypatch, asks):
+    """The gate names one rule at a time: the first is Trust's to pass, the second may not be."""
+    chat = chat_of(OWNER_CHAT, "yolo")
+    scope = {"local-destructive-chmod-777": "normal"}
+    if not asks:
+        chat.slot._session_approvals = {"deny:cloud"}
+    keystone_with_builtins_on(monkeypatch, scope=scope)
+    chat.state.context_builder = _scripted_gate([CHMOD_KEY, TEARDOWN_KEY])
+    await chat.turn(shell(1, "a && b"))
+    assert chat.approvals.get("req-1") == {CHMOD_KEY, TEARDOWN_KEY}
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
+@pytest.mark.parametrize(("command", "noted"), [("make", False), (EC2_ONE, True)])
+@pytest.mark.asyncio
+async def test_a_timed_yolo_over_a_chat_on_trust_is_noted_for_what_trust_asks_about(
+    chat_of, monkeypatch, command, noted
+):
+    chat = chat_of(OWNER_CHAT, "yolo", deny_rules=False)
+    chat.slot._trust = True
+    monkeypatch.setattr(dash_bt, "_timed_for", lambda _session: True)
+    await chat.turn(shell(1, command))
+    assert chat.cards == {} and chat.approved == ["req-1"]
+    assert ("call-1" in dash_bt._GRANT_CALLS) is noted
+
+
+@pytest.mark.parametrize(
+    ("command", "stop", "now", "asks"),
+    [
+        ("make", "trust", "trust", False),
+        (EC2_ONE, "trust", "trust", True),
+        (CHMOD, "trust", "trust", True),
+        (CHMOD, "normal", "normal", False),
+        (CHMOD, "normal", "trust", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_waiting_card_a_yolo_answers_records_what_trust_would_say(
+    chat_of, monkeypatch, command, stop, now, asks
+):
+    """*now*: the rule's stop as saved when the YOLO is switched on."""
+    from kiro_crew.dashboard import chat_handlers
+
+    chat = chat_of(OWNER_CHAT, NORMAL, deny_rules=command == CHMOD)
+    rule = "local-destructive-chmod-777"
+    keystone_with_builtins_on(monkeypatch, scope={rule: stop})
+
+    def _yolo_is_turned_on() -> str:
+        chat.state.enable_yolo()
+        keystone_with_builtins_on(monkeypatch, scope={rule: now})
+        stops = deny_scope.rule_stops_now()
+        chat_handlers._sweep_pending_approvals(chat.state, chat.slot, "yolo", lambda c: c, stops)
+        return "rejected"
+
+    await chat.turn(shell(1, command), answers={"req-1": _yolo_is_turned_on})
+    assert list(chat.cards) == ["req-1"] and chat.approved == ["req-1"]
+    assert dash_bt.grant_end.trusts_call("call-1") is not asks
+
+
 # ── Row 5: a rule held for a person ──
 
 
@@ -1042,8 +1174,9 @@ def _an_apps_chat(chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
 
 
 def _a_listed_sender(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A channel server's proven-live sender: the chat's tool grants, and nothing more."""
-    return {**_PEER, "_outside_text": True}
+    """A channel server's proven-live sender, or a wake-up its turn set: the chat's tool
+    grants, and nothing more."""
+    return {**_PEER, "_outside_text": True, "_listed_sender": True}
 
 
 def _a_teammate(_chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:

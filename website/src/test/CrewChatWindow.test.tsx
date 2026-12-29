@@ -1380,6 +1380,18 @@ describe('CrewChatWindow', () => {
     expect(mocks.crewPeerPost).not.toHaveBeenCalled()
   })
 
+  it('answers the newest card while the peer reports several requests waiting', async () => {
+    // The peer names its first open request, 7; the card on screen is a later one, 8.
+    const first = { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell' }
+    slotRow = { ...slotRow, running: true, pending_approval_info: { ...first, more: [{ ...first, request_id: '8', request_mid: 'm-8' }] } }
+    detail = { running: true, messages: [{ role: 'user', content: 'hi', ts: 't1' }, permissionRow('7'), permissionRow('8')] }
+    renderWindow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, PEER_ROW_WAIT))
+    await waitFor(() => expect(mocks.crewPeerPost).toHaveBeenCalled(), PEER_ROW_WAIT)
+    expect(JSON.stringify(posted())).toContain('m-8')
+    expect(JSON.stringify(posted())).not.toContain('m-7')
+  })
+
   it('answers nothing for a row from an older peer that sends no mid', async () => {
     slotRow = { ...slotRow, running: true, pending_approval_info: { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell' } }
     const { mid: _dropped, ...meta } = permissionRow('7').meta

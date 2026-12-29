@@ -19,10 +19,10 @@ from chat_test_helpers import _make_state
 from session_once_helpers import without_once_fields
 
 from kiro_crew.dashboard import chat_handlers as ch
+from kiro_crew.dashboard import chat_utils
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import (
     _MANUAL_CONTINUE_MSG,
-    _MANUAL_RESUME_MSG,
     SESSION_START_FAILED_KIND,
     SYNTHETIC_RECOVERY_KIND,
     slot_history_key,
@@ -121,7 +121,7 @@ def test_an_interrupted_turn_gets_the_pick_up_body(tmp_path, dispatched, audits)
 
     assert out["body"] == "resumed"
     (entry,) = list(target._queue)
-    assert entry["content"] == _MANUAL_RESUME_MSG
+    assert entry["content"] == chat_utils._AUTO_RESUME_MSG
     assert audits[-1]["detail"] == {"body": "resumed"}
 
 

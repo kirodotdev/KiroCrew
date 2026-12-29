@@ -536,6 +536,12 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
+  /** `interrupted` is about an older turn: only wake-ups followed it, the newest one
+   * finished, and the offered choices are a wake-up's, so they still wait. Absent from an
+   * older gateway. */
+  interrupted_below_wakes?: boolean
+  /** A resume run holds this interrupted chat behind its bound; its turn starts by itself. */
+  resume_waiting?: boolean
   /** A loop wake is opening the running turn and its row is not in the
    * transcript yet (a structured monitor writes it only once the runner
    * accepts the turn). Only ever true while `running`; absent from an older
@@ -548,6 +554,8 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_work_id?: string
   /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
   admission_queue_ids?: string[]
+  /** The `meta.mid` of the row the waiting turn runs on, which wins over the queue ids; "" when none waits. */
+  admission_row_mid?: string
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -796,6 +804,8 @@ export interface SubagentActivity {
    *  snapshot or done frame carries it. */
   thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
+  /** A person rejected this run's start card, so it never ran: `stopped`, not a failure. */
+  startRejected?: boolean
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
   /** True when `startedAt` was ASSUMED rather than observed, which is the case
@@ -1133,6 +1143,8 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** The job-wake hold that kept the chat's Trust or YOLO off this call (ModeSetAsideNote). */
+  mode_set_aside?: string
   /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
@@ -1141,6 +1153,9 @@ export interface PendingApproval {
   outlives_turn?: string
   /** Every field of that card's row, for a page that does not hold the row. */
   card?: Record<string, string>
+  /** The session's other open requests, oldest first, when it waits on more than
+   *  one. Only the first request (this one) carries it. */
+  more?: PendingApproval[]
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
@@ -1158,6 +1173,8 @@ export interface SubagentInfo {
   started?: number
   last_tool?: string
   stopped?: boolean
+  /** Present when the stop is a person's no on the run's start card. */
+  start_rejected?: boolean
   awaiting_approval?: boolean
 }
 
@@ -1198,6 +1215,9 @@ export interface CrewWorker {
   /** One line on the task: its latest report or title on the ledger, else its
    *  last reply; "" when it has neither yet. */
   summary?: string
+  /** What it was given to do: its ledger item's title, "" with no item. Never a
+   *  report, which can be about an earlier step. Absent from an older gateway. */
+  task?: string
   /** The session that dispatched it: the root itself or another worker. */
   created_by: string
   /** Its direct dispatcher by the lineage the server walks (the parent edge,

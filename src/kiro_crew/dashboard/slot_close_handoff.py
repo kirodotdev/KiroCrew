@@ -352,6 +352,83 @@ async def bell_holds(state: DashboardState, delivery_id: str, text: str, label: 
     return all([await _on_disk(write) for write in writes])
 
 
+async def tell_closed_chat(
+    state: DashboardState,
+    slot_key: str,
+    history_key: str,
+    *,
+    delivery_id: str,
+    text: str,
+    label: str,
+) -> bool | None:
+    """Put a webhook message the inbox kept for a closed chat in the bell, as its close
+    puts the one that waited in the chat's own queue.
+
+    True once the bell's file holds it, or when the chat was deleted and nothing is told.
+    False when a note could not be written, or when the chat's file cannot be read this
+    time. None when its record does not say that it is closed, or is damaged.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import WEBHOOK_MESSAGE_KIND
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+    from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
+
+    log = state.conversation_log
+    if log is None or not history_key:
+        return None
+    meta, readable = await asyncio.to_thread(log.get_metadata_status, history_key)
+    if not readable:
+        line = await asyncio.to_thread(log.metadata_line_state, history_key)
+        return None if line == METADATA_LINE_CORRUPT else False
+    if not meta:
+        # A file whose first line says nothing reads the same as no file.
+        return None if await asyncio.to_thread(log.has_log, history_key) else True
+    if not meta.get("closed"):
+        return None
+    notes = _notes_of(
+        {
+            "kind": WEBHOOK_MESSAGE_KIND,
+            "content": text,
+            "meta": {DELIVERY_ID_META_KEY: delivery_id, "webhookLabel": label},
+        },
+        slot_key=slot_key,
+        history_key=history_key,
+        restricted=str(meta.get("memory_mode") or "persistent") != "persistent",
+        room=MAX_NOTES_PER_MESSAGE,
+    )
+    writes = [_push(state, note) for note in notes]
+    return all([await _on_disk(write) for write in writes])
+
+
+async def close_archive(
+    save: Callable[..., Awaitable[bool]],
+    state: DashboardState,
+    slot: "_ChatSlot",
+    closed_at: float,
+    basis: Callable[[], TakeoverBasis | None],
+) -> bool:
+    """Write a closing *slot*'s archive with *save*, again when a queue save overtook it.
+
+    A message queued just before the close is still being written. That write can land
+    after the archive read the queue and before it commits; the archive is then refused,
+    so that it does not put an older queue back. The next read holds the newer one.
+    """
+    for _ in range(3):
+        queue_on_disk = slot._queue_persisted_sig
+        if await save(
+            state,
+            slot,
+            closed=True,
+            closed_at=closed_at,
+            best_effort=False,
+            after_commit_under_lock=slot.note_close_recorded,
+            takeover_basis=basis(),
+        ):
+            return True
+        if slot._queue_persisted_sig == queue_on_disk:
+            break
+    return False
+
+
 @dataclass
 class _Settled:
     """What the two looks of one close share."""

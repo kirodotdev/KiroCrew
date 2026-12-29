@@ -340,6 +340,93 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # Captured from codex-acp 2.15.0 over codex 0.177.4 and 0.179.0, with
+        # ``aws.credential_export`` exiting 3 or never answering.
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command exited with exit status: 3",
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command timed out after 30000 ms",
+    ],
+    ids=["exit", "hang"],
+)
+async def test_a_failed_credential_export_at_a_turn_gets_the_export_note_once(reason):
+    # The error the session handle raises for that turn (the reason, written as
+    # the turn's text; test_codex_terminal_error_fidelity replays the frames).
+    frame = {"code": -32603, "message": "Internal error", "data": reason}
+    error = await _turn_error(_turn_provider(frame, hidden=_COOKIE_MASK))
+    text = str(error)
+    export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    assert text.startswith(reason)
+    assert text.count(export_note) == 1
+    # The credential_process advice is not this user's fix.
+    assert _note(hidden=_COOKIE_MASK) not in text
+
+
+def test_the_export_note_names_the_hidden_stores_and_both_steps():
+    note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    assert "~/.midway" in note
+    assert "~/.aws (all but ~/.aws/config)" in note
+    # A bot's pin outranks the default, and a chat keeps the harness it was made on.
+    assert "For a bot, pick another Agent harness in that bot's settings." in note
+    assert note.endswith(
+        "For other chats, pick another harness in Settings \u2192 Agent Harness, "
+        "then start a new chat."
+    )
+    assert "credential_process" not in note
+
+
+# Not captured: the captured export reason came as turn text, not stderr. This is
+# the same reason as a stderr line, to pin the order rule the tail uses.
+_EXPORT_STDERR = (
+    "ERROR codex: stream disconnected before completion: failed to load AWS credentials: "
+    "AWS credential export command exited with exit status: 3"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stderr, expected",
+    [
+        # An earlier export failure, then this start's own credential-load failure.
+        (f"{_EXPORT_STDERR}\n{_AWS_STDERR}", "auth"),
+        # An earlier credential-load failure, then this start's export failure.
+        (f"{_AWS_STDERR}\n{_EXPORT_STDERR}", "export"),
+    ],
+    ids=["export-then-auth", "auth-then-export"],
+)
+async def test_the_newest_stderr_failure_picks_the_note(stderr, expected):
+    error = await _start_error(
+        _runtime(hidden=_COOKIE_MASK, stderr=stderr, session_exc=AcpRuntimeError(_AUTH_RPC_ERROR))
+    )
+    text = str(error)
+    export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
+    auth_note = _note(hidden=_COOKIE_MASK)
+    assert text.count(export_note if expected == "export" else auth_note) == 1
+    assert (auth_note if expected == "export" else export_note) not in text
+
+
+@pytest.mark.asyncio
+async def test_the_failures_own_text_outranks_an_older_stderr_line():
+    # The tail's last line is an export failure, but this start's own error
+    # names a credential-load failure: the error decides.
+    error = await _start_error(
+        _runtime(
+            hidden=_COOKIE_MASK,
+            stderr=_EXPORT_STDERR,
+            session_exc=AcpRuntimeError(f"{_AUTH_RPC_ERROR}: failed to load AWS credentials"),
+        )
+    )
+    text = str(error)
+    assert text.count(_note(hidden=_COOKIE_MASK)) == 1
+    assert (
+        acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK) not in text
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_turn_failure_that_is_not_an_aws_auth_failure_gets_no_note():
     error = await _turn_error(_turn_provider(_TURN_OTHER_FRAME))
     assert _note() not in str(error)

@@ -710,7 +710,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_post_to_launch_channel",
             "async method",
             "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
-            " launch_thread: 'str') -> 'None'",
+            " launch_thread: 'str', *, failure_meta: 'dict[str, str | float | bool]',"
+            " waits_on_person: 'bool') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),
@@ -773,7 +774,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
             "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
-            "uncounted: 'bool' = False, changed_script: 'bool' = False) -> 'bool'",
+            "uncounted: 'bool' = False, changed_script: 'bool' = False, "
+            "once: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",
