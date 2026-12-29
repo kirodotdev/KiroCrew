@@ -1270,7 +1270,19 @@ class Handler(BaseHTTPRequestHandler):
             # up -- the one fact the whole module is arranged not to disclose --
             # and a refused payload would be distinguishable from an accepted
             # one. What happened is in the log, which only the owner reads.
-            handle_run(body)
+            try:
+                handle_run(body)
+            except Exception as exc:  # noqa: BLE001
+                # A bootstrap that failed before registering (the marker is
+                # already cleared, so the guest stays retryable) is still a
+                # ``/run`` outcome, so it gets the same constant answer as a
+                # success, a repeat and a refusal. Letting it escape closed
+                # the connection with no status line -- the one reply that
+                # told a caller this outcome differed. The failure itself is
+                # in the log; the exception type only, because the body
+                # carries a single-use activation code and its content must
+                # never reach a log.
+                log("run.failed", error=type(exc).__name__)
             self._reply(200, {"ok": True})
             return
         if name in ("ready", "validate", "resume", "suspend"):
