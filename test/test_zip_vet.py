@@ -346,3 +346,14 @@ def test_a_record_before_the_locator_is_capped_for_older_3_12_releases(tmp_path,
     with pytest.raises(ZipInventoryRejected) as exc:
         vet_zip_inventory_bytes(spliced, max_members=3)
     assert exc.value.reason == "too_many_members"
+
+
+@pytest.mark.parametrize("members", [65_535, 65_536])
+def test_a_cap_above_the_saturation_point_accepts_a_real_archive(tmp_path, members):
+    path = tmp_path / "many.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        for index in range(members):
+            zf.writestr(f"f{index}", b"")
+    vet_zip_inventory(path, max_members=100_000)
+    with pytest.raises(ZipInventoryRejected):
+        vet_zip_inventory(path, max_members=members - 1)
