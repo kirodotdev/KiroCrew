@@ -3818,7 +3818,7 @@ It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `start` (`"current"`, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
 | `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
 
@@ -3828,6 +3828,24 @@ the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
 an empty page, so a subscriber learns at once that nothing will come. A reset (below)
 is not a first poll: an end found then is passed over and the page says
 `truncated`, so a subscriber already watching can go on.
+
+`pull_request.changed` with `start: "current"` is an explicit opt-in to the state
+now, not a replay: nothing that happened before the first poll is sent. Its first
+poll (a null cursor, or a reset, which still says `truncated`) compares the read with
+a cursor that has seen nothing, so it returns one facts change carrying the current
+`observation` and facts (`previous_fingerprint` empty), and the cursor of that same
+read, so no change can fall between them. A pull request already merged or closed
+comes back as its end instead of `already_ended`, in the shape and with the
+`eventId` and `timestamp` a later merge or close has, and the subscription is then
+finished: later polls read nothing and send nothing. Extras are treated as on any
+later read, as `monitoring.also_wake` treats a watch's first tick: one already merged
+or closed fires its end, and a failed read counts one toward `max_extra_read_errors`
+(so a limit of 1 retires it at once) or, without the limit, fails the poll. The
+current state is sent whatever `maxAgeMs`, and `maxEvents` pages the extras after
+it. Its `eventId` hashes the subscription's key, count 1, the fingerprint and
+`current`, so a retried first poll that reads the same facts gives the same id, and
+no later change shares it. Provider errors are the same errors as without it. `start`
+is not part of the subscription's key, so a cursor stays valid with it set or not.
 
 What holds:
 
@@ -3885,7 +3903,8 @@ What holds:
   server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
   passes over an occurrence older than the limit: it is not sent, the cursor moves
   past it and `truncated` is true; `truncated` is also set when the floor passed the
-  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  cursor's last read. It does not apply to a null cursor, nor to the current state
+  `start: "current"` sends. `maxEvents` and `maxAgeMs`
   take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
   For `pull_request.changed` the cursor also keeps `q`, a digest of the condition keys
   the shared read names, and `p`, the previous view below. A version 2 cursor from

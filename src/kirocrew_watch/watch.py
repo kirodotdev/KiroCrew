@@ -15,7 +15,12 @@ cursor is the client's own data; a forged one can only change what that client
 is told.
 
 **A null cursor replays nothing.** A subject that already ended when the
-subscription began is the error :data:`ALREADY_ENDED`, never an event. Each
+subscription began is the error :data:`ALREADY_ENDED`, never an event. The one
+opt-in is ``pull_request.changed``'s ``start: "current"``: its first poll reads the
+subject as against a cursor that has seen nothing, so it sends the current state as
+one change (the end, for a pull request already over, which finishes the
+subscription) with the cursor of that same read. That is the state now, not a
+replay of what came before it. Each
 occurrence's ``timestamp`` is the provider's merged, closed or completed time,
 and the time it was seen only for a facts change, which the provider gives no
 time for. ``maxAgeMs`` passes over an older occurrence, moving the cursor and
@@ -82,6 +87,8 @@ from kiro_crew.monitoring.registry import GITHUB_WORKFLOW_RUN
 PR_CHANGED = "pull_request.changed"
 PR_ENDED = "pull_request.ended"
 RUN_COMPLETED = "workflow_run.completed"
+#: The one value of ``pull_request.changed``'s ``start``.
+START_CURRENT = "current"
 
 #: JSON-RPC error codes. The SEP-3415 names are the spec's; ``PROVIDER_ERROR``
 #: sits in the range JSON-RPC leaves to implementations (-32000 to -32019).
@@ -170,7 +177,11 @@ EVENT_TYPES: tuple[dict[str, Any], ...] = (
         "state change, and once for each also_wake_on pull request when it is merged or "
         "closed, or (with max_extra_read_errors) retired as unreadable. Starts from now: the first poll (cursor null) reads the pull requests and "
         "returns no events, or error -32001 (data.reason already_ended, with the subject and "
-        "its state) when one of them is already merged or closed. timestamp is when the "
+        'its state) when one of them is already merged or closed. With start "current" '
+        "(an explicit opt-in, not a replay: nothing before it is sent) the first poll "
+        "instead returns one change carrying the current observation, and the cursor of "
+        "that same read; for a pull request already merged or closed that change is its "
+        "end and the subscription is finished. timestamp is when the "
         "change was seen, since the provider gives no time for a check or review moving; for "
         "a merge or close it is the provider's merged or closed time (Bitbucket gives none, "
         "so it is the time seen).",
@@ -195,6 +206,15 @@ EVENT_TYPES: tuple[dict[str, Any], ...] = (
                     "again. Until then its failed read does not fail the poll; a good read "
                     "resets the count, and a rate-limited or skipped read moves nothing. "
                     "Without it, any failed read of an extra fails the poll.",
+                },
+                "start": {
+                    "type": "string",
+                    "enum": [START_CURRENT],
+                    "description": "current: the first poll (cursor null, or a cursor "
+                    "reset) sends the pull request's current state as one change, whatever "
+                    "maxAgeMs, with each also_wake_on pull request already merged or closed "
+                    "(or retired as unreadable) as on any later poll. Without it the first "
+                    "poll sends nothing.",
                 },
                 "interval_secs": _INTERVAL_SCHEMA,
             },
@@ -292,6 +312,10 @@ class Subscription:
     #: Failed reads in a row that retire an extra; None fails the poll on the first.
     #: Like the interval, not part of the key: the counts in the cursor stay valid.
     max_extra_read_errors: int | None = None
+    #: ``"current"``: a first poll (or a reset) sends the current observation instead
+    #: of nothing. Not part of the key: it decides only where a subscription with no
+    #: cursor begins, so a cursor stays valid with it set or not.
+    start: str | None = None
 
     @property
     def key(self) -> str:
@@ -389,7 +413,7 @@ class Watch:
         if not isinstance(args, dict):
             raise _invalid("arguments must be an object")
         allowed = {"url", "interval_secs"} | (
-            {"also_wake_on", "max_extra_read_errors"} if name == PR_CHANGED else set()
+            {"also_wake_on", "max_extra_read_errors", "start"} if name == PR_CHANGED else set()
         )
         unknown = sorted(set(args) - allowed)
         if unknown:
@@ -438,7 +462,10 @@ class Watch:
                     "max_extra_read_errors must be an integer from 1 to "
                     f"{MAX_MONITOR_PROVIDER_ERRORS}"
                 )
-        return Subscription(name, kind, target, extras, interval, max_errors)
+        start = args.get("start")
+        if "start" in args and start != START_CURRENT:
+            raise _invalid(f'start must be "{START_CURRENT}"')
+        return Subscription(name, kind, target, extras, interval, max_errors, start)
 
     @staticmethod
     def _pull_request(url: str, hosts: tuple[str, ...]) -> tuple[str, str]:
@@ -517,13 +544,22 @@ class Watch:
             return self._result([], state, sub, False, False)
         results, failed = await self._read(sub, state)
         now = self._clock()
-        if state is None:
+        initial = state is None and sub.start == START_CURRENT
+        if state is None and not initial:
             baseline = self._baseline(sub, results, failed, now, reset)
             return self._result([], baseline, sub, reset, False)
+        if state is None:
+            # ``start: "current"``, the client's explicit opt-in: this read is compared
+            # with a cursor that has seen nothing, so it comes back as one facts change
+            # carrying the current observation, and the cursor is this same read's.
+            # Not a replay: no earlier change is sent, only the state now.
+            # No ``t``: there was no earlier read, so maxAgeMs finds no gap before it.
+            state = {"v": _CURSOR_VERSION, "k": sub.key, "n": 0}
+            state["x"] = {_digest(e): "open" for e in sub.extras}
         # The floor ``maxAgeMs`` sets passed this cursor's last read: what happened
         # before the floor is not delivered, which SEP-3415 signals with truncated.
         last_read = state.get("t")
-        truncated = (
+        truncated = reset or (
             max_age is not None
             and isinstance(last_read, (int, float))
             and not isinstance(last_read, bool)
@@ -534,10 +570,12 @@ class Watch:
         has_more = False
         seen = self._against_previous(sub, state, results)
         retiring = _count_extra_reads(sub, state, results, failed)
-        changes = self._changes(sub, state, results, seen, retiring)
+        changes = self._changes(sub, state, results, seen, retiring, initial=initial)
         for change in changes:
             occurred = change.occurred_at(now)
-            if max_age is not None and occurred < now - max_age:
+            # The current state asked for is sent whatever its age: maxAgeMs bounds
+            # what a cursor missed, and a first read missed nothing.
+            if not initial and max_age is not None and occurred < now - max_age:
                 # Older than the client asked for (``maxAgeMs``): passed over, and
                 # the cursor moves past it, as for any gap.
                 change.apply(state)
@@ -696,6 +734,8 @@ class Watch:
         results: Mapping[str, MonitorProbeResult],
         seen: PullRequestProbeResult | None = None,
         retiring: Mapping[str, MonitorProbeResult] | None = None,
+        *,
+        initial: bool = False,
     ) -> list[_Change]:
         target = results[sub.target]
         if sub.name == PR_ENDED:
@@ -722,8 +762,13 @@ class Watch:
                     state.get("s"),
                     target if seen is None else seen,
                     keys_only=not facts_moved,
+                    initial=initial,
                 )
             )
+        if initial and target.canonical.get("state") in _ENDED_STATES:
+            # The watched pull request is already over: its end is the whole answer
+            # and the subscription is finished, as a watch ends with its target.
+            return changes
         for extra in sub.extras:
             if retiring and extra in retiring:
                 changes.append(_ExtraUnreadable(extra, retiring[extra]))
@@ -938,6 +983,7 @@ class _Facts(_Change):
         seen: MonitorProbeResult,
         *,
         keys_only: bool = False,
+        initial: bool = False,
     ) -> None:
         self.subject = subject
         self.kind = kind
@@ -946,11 +992,14 @@ class _Facts(_Change):
         self.seen = seen
         #: Only the condition keys moved: the facts fingerprint is the cursor's own.
         self.keys_only = keys_only
+        #: The current state ``start: "current"`` sends on a cursor that saw nothing.
+        self.initial = initial
         self.applied = False
         self.previous = previous
         self.lifecycle = str(result.canonical.get("state", ""))
-        #: This change is the merge or close itself: the cursor last saw it open.
-        self.ends = previous_lifecycle == "open" and self.lifecycle in _ENDED_STATES
+        #: This change is the merge or close itself: the cursor last saw it open, or
+        #: saw nothing and was asked for the current state.
+        self.ends = (previous_lifecycle == "open" or initial) and self.lifecycle in _ENDED_STATES
 
     def value(self) -> str:
         return facts_fingerprint(self.kind, self.result)
@@ -975,6 +1024,12 @@ class _Facts(_Change):
             # Two rewrites of a comment leave the facts as they were, so the keys they
             # end at tell them apart; a facts change keeps the id it always had.
             parts.append(condition_keys_digest(self.result))
+        if self.initial:
+            # The current state is not a change seen: a retried first poll that reads
+            # the same facts and condition keys sends this id again, one that reads
+            # other keys (a rewritten comment) is new news, and no later change can
+            # share it.
+            parts += [START_CURRENT, condition_keys_digest(self.result)]
         identity = json.dumps(parts)
         return f"{sub.name}:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]}"
 
@@ -998,6 +1053,8 @@ class _Facts(_Change):
         state["n"] = int(state.get("n", 0)) + 1
         state["q"] = condition_keys_digest(self.result)
         state["p"] = previous_reading_view(self.seen.canonical)
+        if self.initial and self.ends:
+            state["d"] = 1
         self.applied = True
 
 
