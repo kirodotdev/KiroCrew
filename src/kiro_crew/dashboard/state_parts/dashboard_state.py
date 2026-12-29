@@ -386,6 +386,8 @@ class DashboardState:
         self._mcp_gateway_down: bool = False
         self._mcp_gateway_apply: Any = None  # async (enabled: bool) -> dict
         self._mcp_gateway_apply_stub: Any = None  # async () -> dict
+        # Runs the MCP declaration watch's pass now: async () -> bool (it ended in time).
+        self._mcp_declarations_apply: Any = None
         self._mcp_resolve_refresh: Any = None  # async () -> dict
         # Read by the restart handler: stops the broker this gateway owns before
         # the exec, so a successor never meets a daemon still owned by this pid.

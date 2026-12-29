@@ -6998,6 +6998,7 @@
       "search": "Ara",
       "search_everywhere": "Her Yerde Ara",
       "show_or_focus_the_kiro_crew_window": "{{productName}} penceresini göster veya odakla",
+      "split_view_read_failed": "Bölünmüş Görünüm ayarı okunamadığı için Bölünmüş Görünüm kısayolu burada listelenmiyor.",
       "terminal_focus_only": "Yalnızca odaklanmış bir terminalde",
       "unset": "Ayarlanmadı",
       "use_ctrl_not_option_for_chat_1_9": "1–9 arası sohbetler için ⌃ Ctrl kullanın (⌥ Option değil)",

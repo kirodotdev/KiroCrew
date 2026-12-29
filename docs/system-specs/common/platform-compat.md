@@ -1195,6 +1195,18 @@ written. So does the MCP gateway's npm pre-resolve install (`mcp_gateway.resolve
 through `create_subprocess_command_line`, an `npm` that `PATH` finds as `npm.cmd`), so the
 package spec from an MCP server's `npx` arguments reaches npm as written.
 
+`wsl.exe -d <distro> -- <command> <args>` hands what follows `--` to `/bin/bash -c` as one
+line, so an apostrophe stops the start, `$VAR` and `~` expand and a backslash is dropped.
+`deploy.engine.aws_spawn_command` therefore writes a `wsl` or `wsl.exe` head's `--` as `-e`
+(`deploy.engine.wsl_exec_argv`), which runs the same argument list with no shell, and the
+gateway's pooled backend, the stub's fallback child, the discovery probe and the channel host
+start the argv it returns (the channel host puts an `env` program in front of that argv, not
+the original one), and the KAS launch shim's Windows child (`kas_env_shim._spawn_child`) calls
+`wsl_exec_argv` itself, so a chat's server starts as discovery probed it. Only a `--` that follows the head's known options (`-d`,
+`--distribution`, `--distribution-id`, `-u`, `--user`, `--cd`, `--system`) and has a command
+after it is rewritten; a bare command, an explicit `--shell-type` or an option the table does
+not name keeps the argv. An entry that wants the shell runs `bash -c "<line>"` itself.
+
 When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
 `browser_open_with_user_lookup(webbrowser.open, url, new=...)`. On Windows, when

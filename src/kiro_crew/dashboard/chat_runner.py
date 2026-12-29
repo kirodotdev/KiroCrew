@@ -1927,6 +1927,9 @@ async def _run_chat(
         _held_cancel = _held_flush_cancel or _held_close_cancel
         if _held_cancel is not None:
             raise _held_cancel
+        from kiro_crew.dashboard import failed_job_turns
+
+        failed_job_turns.note_turn_end(state, slot, turn)  # never raises
 
 
 # Every function the owners define runs on this module's globals, so a patch of

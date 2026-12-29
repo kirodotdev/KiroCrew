@@ -1249,8 +1249,8 @@ async def _spawn_backend_process(
     """Start *argv*: a sandboxed backend with the session-host resource limits.
 
     An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
-    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
-    reaches the server as given.
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, and a ``wsl.exe``
+    head as the argv it writes, so each argument reaches the server as given.
     """
     if not sandboxed:
         # Imported here so the facade's star-import surface stays as it was.
@@ -1263,7 +1263,7 @@ async def _spawn_backend_process(
             from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
 
             return await create_subprocess_command_line(command, program=argv[0], **kwargs)
-        return await asyncio.create_subprocess_exec(*argv, **kwargs)
+        return await asyncio.create_subprocess_exec(*command, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
     # A long-lived server, like the agent's own host: the one-shot ``tool``

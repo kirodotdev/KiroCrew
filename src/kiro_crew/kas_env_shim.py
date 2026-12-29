@@ -446,8 +446,14 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     if resolved is None:
         _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
     windows_bind_children_to_self()
+    # Imported here: only this Windows hand-off needs it. A ``wsl.exe -- <server>``
+    # starts with ``-e``, so its args reach Linux as given, as the gateway starts it.
+    from kiro_crew.deploy.engine import wsl_exec_argv
+
     try:
-        proc = subprocess.Popen([resolved, *argv[1:]], env=env, stdin=0, stdout=1, stderr=2)
+        proc = subprocess.Popen(
+            wsl_exec_argv([resolved, *argv[1:]]), env=env, stdin=0, stdout=1, stderr=2
+        )
     except OSError as exc:
         _unstartable(argv[0], exc)
     try:
