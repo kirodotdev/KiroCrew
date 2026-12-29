@@ -103,7 +103,6 @@ def test_an_identity_that_turns_unknown_mid_file_puts_the_rest_back(
         counted = count(*args)
         if unknown == "record unread":
             monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}, frozenset({APP})))
-            monkeypatch.setattr(fu, "_unread_app_ids", frozenset({APP}))
         else:
             gate = frozenset({APP})
             monkeypatch.setattr(
@@ -264,7 +263,6 @@ def test_an_identity_that_turns_unknown_before_the_wipe_keeps_the_files(
     def then_unread(app):  # the pass reads it known; a refresh lands right after
         answer = known(app)
         monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}, frozenset({APP})))
-        monkeypatch.setattr(fu, "_unread_app_ids", frozenset({APP}))
         monkeypatch.setattr(fu, "app_identity_known", known)
         return answer
 
@@ -286,12 +284,15 @@ def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, mon
         raise RuntimeError("meter provider init failed")
 
     monkeypatch.setattr(provider, "MeterProvider", boom)
+    # Reaped on this thread, so no reader's ticker outlives the test.
+    monkeypatch.setattr(provider, "_reap_readers_detached", lambda rs: [r.shutdown() for r in rs])
     try:
         built = provider._build_recorder()
     finally:
         provider.reset_for_testing()
     assert built.recorder.enabled is False
-    assert built.personal_ids is True  # a recovery then compares the same snapshot
+    assert built.exports is not None  # a recovery then compares the same snapshot
+    assert built.personal_ids is False  # names no personal app: nothing can be exported
 
 
 def test_no_app_name_is_kept_while_recording_is_off(tmp_path):
@@ -408,6 +409,25 @@ def test_a_stopped_app_keeps_its_inbox_under_the_queue_cap(
     assert ae.drain_once() == 0
     assert _inbox(data) == ["1-ab12.jsonl", "2-ab12.jsonl"]
     assert _told(data) == {"v": 2, "recording": False}
+
+
+def test_an_unread_admission_policy_holds_the_files_and_the_consent(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """``app_admission_denied`` answers an ``UnreadDenial`` when the policy does not read:
+    unknown, so the files wait and the consent file the app was told stays."""
+    from kiro_crew.apps.execution import UnreadDenial
+
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    assert ae.drain_once() == 0
+    told = _told(data)
+    queued = _publish(data, _line("el.run_started"))
+    monkeypatch.setattr(
+        "kiro_crew.apps.admission.app_admission_denied",
+        lambda *a, **k: UnreadDenial("app policy could not be read"),
+    )
+    assert ae.drain_once() == 0
+    assert queued.exists() and _told(data) == told and rec.counters == []
 
 
 def test_a_self_managed_app_is_told_false_and_counts_nothing(
@@ -533,14 +553,3 @@ def test_an_identity_answer_reads_one_published_map(monkeypatch):
     monkeypatch.setattr(fu, "app_record_read", record_read)
     monkeypatch.setattr(fu, "_record_read_in", record_read, raising=False)
     assert fu.app_identity_known(APP) is True
-
-
-def test_an_identity_answer_takes_unread_from_the_scan_it_reads(monkeypatch):
-    """The scan's unread apps travel with its map, so a newer scan published meanwhile
-    cannot lend its set to an answer about the older one."""
-    from kiro_crew.apps.store_origin import PublicAppIds
-
-    older = PublicAppIds({}, {}, frozenset({APP}))
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # the newer scan's set
-    assert fu._record_read_in(APP, older) is False
-    assert fu._record_read_in("other-app", older) is True  # read: no public id, private

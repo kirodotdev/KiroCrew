@@ -788,6 +788,10 @@ def test_a_rebuild_for_a_harness_keeps_the_epoch_and_one_for_endpoints_moves_it(
         ({"telemetry.export_interval_seconds"}, False),
         ({"agent.provider", "telemetry.local_dir"}, False),
         ({"dashboard.theme", "agent.acp_backend"}, False),  # no consent input outside telemetry
+        ({"telemetry.traces_enabled", "telemetry.traces_otlp_endpoint"}, False),
+        ({"telemetry.traces_otlp_headers_env.X_TENANT", "telemetry.accept_traceparent"}, False),
+        ({"telemetry.plan_alert_pcts", "telemetry.day_spike_factor"}, False),
+        ({"telemetry.beacon_enabled"}, True),  # an unset ``enabled`` follows it
         ({"telemetry"}, True),  # the whole section replaced
         ({"telemetry.enabled"}, True),
         ({"telemetry.personal_app_ids"}, True),
@@ -877,11 +881,45 @@ def test_rows_that_cannot_be_put_back_are_counted_as_dropped(
             raise OSError(errno.EIO, "Input/output error")
         return real_rename(self, src, dst)
 
+    def no_write(self, name, text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
     monkeypatch.setattr(ae, "_parse_lines", rebuild_meanwhile)
     monkeypatch.setattr(ae._Folder, "rename", no_way_back)
+    monkeypatch.setattr(ae._Folder, "write_text", no_write)
     with caplog.at_level("WARNING", logger=ae.logger.name):
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert any("rows_not_put_back=3" in r.getMessage() for r in caplog.records)  # every row
+
+
+@pytest.mark.usefixtures("public")
+def test_a_whole_file_whose_rename_back_fails_is_written_back(tmp_path, spec, rec, monkeypatch):
+    """Nothing of it was counted, so its rows are written back under its own name and a
+    later pass counts each once."""
+    from kiro_crew.metrics import provider
+
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    _publish(tmp_path, *[_line("el.run_started") for _ in range(3)])
+    real_parse, real_rename = ae._parse_lines, ae._Folder.rename
+
+    def rebuild_meanwhile(*args, **kwargs):
+        with provider._lock:  # a rebuild under the same consent: the rows could still count
+            app_consent.note_detached()
+            app_consent.note_built(True, True)
+        return real_parse(*args, **kwargs)
+
+    def no_rename_back(self, src, dst):
+        if src.startswith(ae.TAKEN_PREFIX):
+            raise OSError(errno.EIO, "Input/output error")
+        return real_rename(self, src, dst)
+
+    monkeypatch.setattr(ae, "_parse_lines", rebuild_meanwhile)
+    monkeypatch.setattr(ae._Folder, "rename", no_rename_back)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    monkeypatch.setattr(ae, "_parse_lines", real_parse)
+    monkeypatch.setattr(ae._Folder, "rename", real_rename)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 3
+    assert len(rec.counters) == 3 and _inbox(tmp_path) == []
 
 
 @pytest.mark.usefixtures("public")
@@ -1163,12 +1201,13 @@ def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec,
     ae.drain_app("experiment-loop", tmp_path, spec)
     told = _told(tmp_path)
     _publish(tmp_path, _line("el.run_started"))
-    monkeypatch.setattr(fu, "_public_app_ids", {})
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"experiment-loop"}))
+    from kiro_crew.apps.store_origin import PublicAppIds
+
+    unread = PublicAppIds({}, {}, frozenset({"experiment-loop"}))
+    monkeypatch.setattr(fu, "_public_app_ids", unread)
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
     monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
 
 

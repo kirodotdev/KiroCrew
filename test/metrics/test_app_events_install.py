@@ -222,7 +222,20 @@ def test_a_record_the_published_version_does_not_come_from_is_no_pending_update(
         monkeypatch.setattr(
             "kiro_crew.apps.store_origin._shipped_builtin_ids", lambda: (("app-a", "1.0.0"),)
         )
-    assert ae._install_of("app-a") == ("1.0.0", "9.9.9", "t1")
+    # In dev mode the app is private once a scan reads it; until then, it waits.
+    assert ae._install_of("app-a") == (None if why == "dev" else ("1.0.0", "9.9.9", "t1"))
+
+
+def test_dev_mode_turned_on_mid_pass_stops_the_file_and_keeps_its_rows(
+    tmp_path, spec, rec, record, monkeypatch  # noqa: F811 -- the imported fixtures
+):
+    """Dev mode is written before the scan that makes the app private: the record read
+    again once a file is taken says dev, so no row counts under the public name meanwhile."""
+    _told_and_queued(tmp_path, spec)
+    # set_dev_mode wrote the record after the pass's start read; no refresh yet.
+    reads = _after_read(monkeypatch, 1, lambda: setattr(record["meta"], "dev", True))
+    assert ae.drain_app("app-a", tmp_path, spec) == 0
+    assert len(reads) == 2 and rec.counters == [] and len(_inbox(tmp_path)) == 1
 
 
 def test_an_update_no_scan_has_published_tells_false_and_keeps_the_files(

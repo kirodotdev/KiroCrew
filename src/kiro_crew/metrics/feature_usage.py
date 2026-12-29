@@ -329,10 +329,6 @@ _personal_ids_ever_wanted = False
 #: Serializes the personal-install scan, record update, and in-memory publication.
 _personal_app_ids_refresh_lock = threading.Lock()
 
-#: Apps the last scan could not read the install record of (``PublicAppIds.unread``):
-#: whether they have a public id is unknown until a scan reads them.
-_unread_app_ids: frozenset[str] = frozenset()
-
 #: Serializes the public-id scan and its publication, so an older scan never lands after a
 #: newer one (each app's app-event lines are bound to its published name).
 _public_app_ids_refresh_lock = threading.Lock()
@@ -375,10 +371,11 @@ def app_record_read(app: str) -> bool:
 
 
 def _scan_unread(ids: "dict[str, str]") -> "frozenset[str]":
-    """The unread apps of the scan that published *ids* (the global for a plain map), so one
-    answer never pairs one scan's map with another's set."""
-    unread = getattr(ids, "unread", None)
-    return _unread_app_ids if unread is None else frozenset(unread)
+    """The apps the scan that published *ids* could not read the install record of
+    (``PublicAppIds.unread``; none for a plain map): whether they have a public id is
+    unknown until a scan reads them. Read from that map, so one answer never pairs one
+    scan's map with another's set."""
+    return frozenset(getattr(ids, "unread", ()))
 
 
 def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
@@ -428,7 +425,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     shortcut: only a gateway process fills the set, so a CLI process labels every
     app ``private``; fill it there too once a CLI path records an app metric.
     """
-    global _public_app_ids, _unread_app_ids
+    global _public_app_ids
     from kiro_crew.metrics import app_consent
 
     # The scan is read under the lock it is published under: a refresh that read before an
@@ -447,7 +444,6 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         # app whose identity is unknown just now has not moved.
         with app_consent.publishing() as named:
             _public_app_ids = ids
-            _unread_app_ids = frozenset(getattr(ids, "unread", frozenset()))
             named(set(ids), _moved_name)
     _refresh_personal_app_ids(ids)
     return ids

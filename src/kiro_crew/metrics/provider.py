@@ -1064,7 +1064,7 @@ def _build_recorder() -> _Build:
         # joins its ticker with the SDK's 30s default.
         _reap_readers_detached(started_readers)
         failed = (MetricsRecorder(None), None, consent, agent_key, endpoints_key, outbound)
-        return _Build(*failed, personal_ids, exports)  # what a good build would say
+        return _Build(*failed, exports=exports)  # where a good build would export: the epoch
 
 
 def _egress_degraded() -> tuple:

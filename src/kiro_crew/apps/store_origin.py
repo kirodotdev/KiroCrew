@@ -312,13 +312,17 @@ def _event_store_listing() -> tuple[list[dict[str, Any]], float | None]:
             raise ValueError("unreadable app registry seed")
     except (OSError, ValueError):
         seed, seed_known = [], False
-    # Edition rows join only under a read seed, ADD-only as in the store: a core row wins.
+    # Edition rows join only under a read seed, ADD-only as in the store: a core row wins,
+    # then the first edition row of a name.
     edition: list[dict[str, Any]] = []
     if seed_known:
         try:
-            core = {row.get("name") for row in seed}
+            seen = {row.get("name") for row in seed}
             rows = sources.current_context().apps_loader.registry_rows()
-            edition = [r for r in rows if isinstance(r, dict) and r.get("name") not in core]
+            for row in rows:  # first row wins, as ``sources._load_registry_file`` merges
+                if isinstance(row, dict) and row.get("name") not in seen:
+                    edition.append(row)
+                    seen.add(row.get("name"))
         except PlatformCompositionError:
             pass  # no composed context in this process: the edition adds no rows
         except Exception:

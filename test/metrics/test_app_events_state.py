@@ -129,7 +129,6 @@ def test_a_removed_app_whose_identity_is_unknown_does_not_make_each_pass_scan(
     _scan(monkeypatch, {})  # removed: no folder here
     # The published scan could not read it (its sets travel with its map).
     monkeypatch.setattr(fu._public_app_ids, "unread", frozenset({"app-a"}))
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"app-a"}))
     scans = []
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: scans.append(1))
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda **kw: [])

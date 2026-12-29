@@ -163,7 +163,7 @@ def test_an_unlisted_target_is_private_only_for_app_events(
     assert fu.app_public_id("weather-app") == "weather-app"
 
 
-@pytest.mark.parametrize("case", ["shadowed", "seam-down", "seed-down"])
+@pytest.mark.parametrize("case", ["shadowed", "edition-shadowed", "seam-down", "seed-down"])
 def test_an_edition_row_counts_only_when_read_and_unshadowed(
     store_app, edition, spec, rec, case  # noqa: F811 -- imported fixtures
 ):
@@ -171,15 +171,20 @@ def test_an_edition_row_counts_only_when_read_and_unshadowed(
     edition[0].append({"name": "weather-app", "repo": url})
     if case == "shadowed":  # a core row wins over a same-name edition row, as in the store
         seed.append({"name": "weather-app", "repo": "https://github.com/other/app"})
+    elif case == "edition-shadowed":  # the first same-name edition row wins, as in the store
+        edition[0].insert(0, {"name": "weather-app", "repo": "https://github.com/other/app"})
     elif case == "seam-down":
         edition[1].registry_rows.side_effect = RuntimeError("loader down")
     else:
         sources._REGISTRY_FILE.read_text.side_effect = [OSError("seed unreadable")]
     fu.refresh_public_app_ids()
-    assert fu.app_identity_known("weather-app") is (case == "shadowed")
+    shadowed = case in ("shadowed", "edition-shadowed")
+    assert fu.app_identity_known("weather-app") is shadowed
+    if shadowed:  # the row the store keeps names another target: private for its events
+        assert ae._label("weather-app") is None
     queued = _publish(data, _line("el.run_started"))
     assert ae.drain_app("weather-app", data, spec) == 0
-    assert queued.exists() is (case != "shadowed") and rec.counters == []
+    assert queued.exists() is (not shadowed) and rec.counters == []
 
 
 def test_no_composed_context_adds_no_edition_rows(

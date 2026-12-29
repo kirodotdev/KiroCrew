@@ -115,7 +115,8 @@ def note_detached() -> None:
 
 #: Every config input of the snapshot lives under ``telemetry`` (``enabled``, the export
 #: destinations; the environment pins are no config). Within it, these
-#: paths cannot move the snapshot: where and how often metrics are kept. A write that changes
+#: paths cannot move the snapshot: where and how often metrics are kept, traces and spend
+#: alerts. A write that changes
 #: only these, or only paths outside ``telemetry`` (the harness a recorder labels, any other
 #: setting), keeps the epoch (the rebuilt recorder's snapshot is compared in
 #: :func:`note_built`); any other ``telemetry`` path, or a change that names no paths, makes
@@ -125,6 +126,15 @@ _KEEPS_CONSENT = (
     "telemetry.export_interval_seconds",
     "telemetry.retention_days",
     "telemetry.max_total_mb",
+    # Traces and spend alerts: no metrics recording or destination reads them.
+    "telemetry.traces_enabled",
+    "telemetry.traces_otlp_endpoint",
+    "telemetry.traces_otlp_headers_secret",
+    "telemetry.traces_otlp_headers_env",
+    "telemetry.traces_conductor_mode",
+    "telemetry.accept_traceparent",
+    "telemetry.plan_alert_pcts",
+    "telemetry.day_spike_factor",
 )
 
 

@@ -231,9 +231,10 @@ def _install_of(app: str) -> tuple[str, str, str] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a pre-release app's update moves it
     too) and its ``installedAt``. Reads the record from disk, without the consent check.
-    ``None`` while a record is there and does not read, or is disabled: which install it is
-    cannot be told, so the caller leaves the files and the last token alone. With no record
-    at all the recorded parts are empty."""
+    ``None`` while a record is there and does not read, is disabled, or is in dev mode under
+    a published public version (private once a scan reads it): which install it is cannot be
+    told, so the caller leaves the files and the last token alone. With no record at all the
+    recorded parts are empty."""
     from kiro_crew.apps.manager import _read_installed
 
     # Read at the start of each pass and again once each file is taken (:func:`_drain_file`):
@@ -247,6 +248,8 @@ def _install_of(app: str) -> tuple[str, str, str] | None:
         version, installed_at = getattr(meta, "version", ""), getattr(meta, "installedAt", "")
         version = version if isinstance(version, str) else ""
         exported = feature_usage.app_public_version(app)
+        if getattr(meta, "dev", False) and exported != feature_usage.APP_PRIVATE:
+            return None  # dev mode written, the scan that makes it private not yet published
         if (
             _version_from_record(app, meta)
             and exported not in (feature_usage.APP_PRIVATE, OTHER)
@@ -841,7 +844,8 @@ def _put_back(
     can never count: they go now, as an old epoch. Otherwise (a rebuild under the same
     consent) the file goes back under its own
     name, *whole* or only the lines of the rows not recorded yet, as written (re-encoding
-    could grow a line past :data:`MAX_LINE_BYTES`), for the next pass to count. Rows that
+    could grow a line past :data:`MAX_LINE_BYTES`), for the next pass to count; a whole file
+    whose rename back fails is written back from its rows the same way. Rows that
     cannot be put back are counted as dropped (``rows_not_put_back``): the taken file a later
     pass removes is never counted, since part of it may have been. Whether the file went
     back whole, so a later pass reads (and counts the caps of) all of it again."""
@@ -851,8 +855,13 @@ def _put_back(
         return False
     try:
         if whole:
-            inbox.rename(taken, name)
-            return True
+            try:
+                inbox.rename(taken, name)
+                return True
+            except FileNotFoundError:
+                raise
+            except OSError:
+                logger.debug("app telemetry file not renamed back; writing it", exc_info=True)
         inbox.write_text(name, b"".join(line + b"\n" for line in rest))
         _unlink_quietly(inbox, taken)
     except OSError:
@@ -1244,10 +1253,14 @@ def _admitted(name: str, manifest: Any) -> bool | None:
     read the drain takes the declaration from; ``None`` when that cannot be told."""
     try:
         from kiro_crew.apps.admission import app_admission_denied
+        from kiro_crew.apps.execution import UnreadDenial
 
         denied = app_admission_denied(name, manifest=manifest, action="boot")
     except Exception:
         logger.debug("app telemetry: %s waits, its admission did not read", name, exc_info=True)
+        return None
+    if isinstance(denied, UnreadDenial):  # the policy did not read: no refusal yet
+        logger.debug("app telemetry: %s waits, its admission did not read", name)
         return None
     return denied is None
 

@@ -317,7 +317,6 @@ class _World:
         ae._STRAYS.clear()
         ae._SHAPES.clear()
         fu._public_app_ids = {}  # a new process has read no install record yet
-        fu._unread_app_ids = frozenset()
         self.process += 1
         self.unsteady()  # a new epoch starts: no row queued before it can count
 
@@ -832,7 +831,6 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(fu, "_personal_app_ids", {}),
         patch.object(fu, "_personal_ids_wanted", False),
         patch.object(fu, "_personal_ids_ever_wanted", False),
-        patch.object(fu, "_unread_app_ids", frozenset()),
         patch.object(ae, "_ATTEMPTS", {}),
         patch.object(ae, "_GAVE_UP", {}),
         patch.object(ae, "_STRAYS", {}),

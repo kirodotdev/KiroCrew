@@ -20614,7 +20614,8 @@ built-in's name only a built-in-owned install keeps the shipped event identity; 
 (local, dev, a registry's) is private for its events until its own provenance names it.
 The gate reads the seed
 once, strictly, and uses that snapshot; the edition's store rows join it ADD-only, as in
-the store, and a failed read of them counts as a failed seed read. A failed seed read leaves apps absent from the
+the store (the first edition row of a name wins), and a failed read of them counts as a
+failed seed read. A failed seed read leaves apps absent from the
 usable cached catalog unknown. Only usable reads of both sources with no match make
 an app private, and only when the cache was written after the app's `installedAt` (a
 CLI or default install writes no cache); a missing or unreadable cache, one listing no
@@ -20638,7 +20639,9 @@ failed read drains nothing that pass. A name that turns unknown between two hold
 one file (a record or the catalog that did not read) stops counting, and the rows not
 counted go back: unknown is not a move. A recorder that cannot record while consent is on
 (rebuilding, no SDK, a failed start) is not a withdrawal: nothing is told or deleted.
-Dev mode removes the registry name, so a dev install is private for its events. A
+Dev mode removes the registry name, so a dev install is private for its events; a file
+taken after dev mode is written and before the scan that names the app private goes back
+uncounted (`app_events._install_of`). A
 self-managed app (`lifecycle: app`) is told `false` and never drained in v1 (`shortcut:` it
 bumps its own version with no new install record, so its token could not follow an update;
 bind the token to its `app.json` version before draining it). Each app
@@ -20681,7 +20684,7 @@ snapshot: recording on, where export goes (`EXPORT_NONE`, `EXPORT_BUILTIN` for t
 built-in Kiro destination alone, `EXPORT_OPTED_IN`, with a fingerprint of the destinations
 that got a reader and what each may see, `recorder_build.export_key`). A config write the watcher
 applies that can move the snapshot (`note_config_write`, before it detaches; a write to
-only where and how often metrics are kept, or the harness, cannot), a withdrawal or opt-in the consent worker
+only where and how often metrics are kept, traces, spend alerts or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
 make it stale; a build that failed carries the snapshot a good one would, so a recovery
 keeps the epoch, and one that returned before reading its destinations (no metrics SDK)
