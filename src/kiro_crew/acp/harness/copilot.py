@@ -100,6 +100,9 @@ _ADDITIONAL_MCP_CONFIG_ARG = "--additional-mcp-config"
 #: Copilot CLI's context-window tier flag, and the tier a ``[1m]`` pick launches on
 #: (``ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH``). No ACP request changes the tier.
 _CONTEXT_TIER_ARGS = ("--context", "long_context")
+#: The tier a concrete plain pick launches on. Without it Copilot CLI falls back to
+#: its persisted ``contextTier`` setting, which may be the long tier.
+_DEFAULT_CONTEXT_TIER_ARGS = ("--context", "default")
 _FILE_VALUE_PREFIX = "@"
 #: The file-name prefix of a launch config inside the auth-store staging directory,
 #: followed by the writing gateway's pid. The directory is shared with the gateway's
@@ -518,12 +521,17 @@ class CopilotLaunch(ProcessAdapter):
         # A long-context pick is a launch argument; the startup apply then sends
         # the bare model id over ``session/set_model``. Appended after the
         # shared resolution, so the spawn label stays the harness's ACP arguments.
-        _wire, long_context = long_context_pick(
+        # A concrete plain pick names the default tier too, so a persisted
+        # ``contextTier`` cannot keep the long tier behind it; no pick, or
+        # ``auto``, inherits the CLI's setting.
+        wire, long_context = long_context_pick(
             self.backend, getattr(ctx, "model", None) or session._model or ""
         )
         session._launched_long_context = long_context
         if long_context:
             argv = [*argv, *_CONTEXT_TIER_ARGS]
+        elif wire and wire.lower() != "auto":
+            argv = [*argv, *_DEFAULT_CONTEXT_TIER_ARGS]
         # The agent spec is translated into this session's MCP array HERE, for the
         # reason every array-backed adapter does it in its own launch: the
         # translation reads disk, and doing it at the shared session/new call site

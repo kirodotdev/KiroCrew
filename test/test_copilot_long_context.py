@@ -49,12 +49,20 @@ def test_each_advertised_model_gains_a_long_context_sibling() -> None:
     assert [r["modelId"] for r in rows] == [
         "auto",
         "model-a",
-        "model-a" + LONG_CONTEXT_MODEL_SUFFIX,
         "model-b",
+        "model-a" + LONG_CONTEXT_MODEL_SUFFIX,
         "model-b[1m]",
     ]
-    assert rows[2]["name"] == "Model A (long context)"
-    assert rows[2]["description"] == "d"
+    assert rows[3]["name"] == "Model A (long context)"
+    assert rows[3]["description"] == "d"
+
+
+def test_siblings_never_push_an_advertised_model_out_of_a_short_picker() -> None:
+    # Discord and Telegram keep only their first 24 rows.
+    advertised = [_row(f"model-{n}") for n in range(20)]
+    rows = with_long_context_variants(COPILOT, advertised)
+    assert rows[:20] == advertised
+    assert len(rows) == 40
 
 
 def test_synthesis_is_idempotent() -> None:
@@ -117,7 +125,17 @@ async def test_a_long_context_pick_launches_on_the_long_tier(tmp_path, monkeypat
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="the spawn checks POSIX config paths")
 async def test_a_plain_pick_launches_on_the_default_tier(tmp_path, monkeypatch) -> None:
+    # Named explicitly, so Copilot's persisted contextTier cannot keep the long tier.
     argv, client = await _spawn_argv(tmp_path, monkeypatch, "model-a")
+    assert argv[-2:] == ["--context", "default"]
+    assert client._launched_long_context is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="the spawn checks POSIX config paths")
+@pytest.mark.parametrize("model", ["", "auto"])
+async def test_an_inherited_pick_leaves_the_tier_to_copilot(tmp_path, monkeypatch, model) -> None:
+    argv, client = await _spawn_argv(tmp_path, monkeypatch, model)
     assert "--context" not in argv
     assert client._launched_long_context is False
 
@@ -262,7 +280,7 @@ async def test_real_cross_tier_switch_accepts_shared_catalog_ids(
     monkeypatch.setattr(client, "reclaim", Mock())
     await client.set_model(pick + ("[1m]" if long else ""))
     assert len(launches) == 1
-    assert ("--context" in launches[0]) is long
+    assert launches[0][-2:] == ["--context", "long_context" if long else "default"]
     assert client._session_id == "sess-1"
     expected = "claude-sonnet-4.5" + ("[1m]" if long else "")
     assert client._model == client._resolved_model_id == expected
@@ -395,12 +413,15 @@ async def test_failed_tier_relaunch_restores_the_pick_and_owes_the_chat(
 ):
     client, _ = _live_client(tmp_path, launched_long=False)
     client._model = "model-a"
+    client._resolved_model_id = "model-a"
     client._turn_done.set()
 
     async def ready():
         assert client._launch_model_explicit is True
-        # resolve_spawn records the target tier before the start can fail.
+        # resolve_spawn records the target tier before the start can fail, and a
+        # replacement's startup apply records the model it served.
         client._launched_long_context = True
+        client._resolved_model_id = "model-a[1m]"
         if failure == "transport":
             raise AcpError("transport failed")
         if failure == "cancel":
@@ -415,6 +436,8 @@ async def test_failed_tier_relaunch_restores_the_pick_and_owes_the_chat(
     assert client._model == "model-a"
     # The tier goes back with the pick, so retrying the same pick relaunches again.
     assert client._launched_long_context is False
+    # The rejected replacement's model is not reported as this chat's.
+    assert client._resolved_model_id == "model-a"
     assert client._launch_model_explicit is False
     assert client._session_id == client._relaunch_owed_session == "sess-1"
     assert client._stdin_stalled is True

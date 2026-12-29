@@ -145,6 +145,9 @@ async def switch_launch_tuning(
         # The launch records the target tier before the process starts; a failed
         # relaunch puts the prior tier back with the pick it belongs to.
         prior_long_context = getattr(client, "_launched_long_context", False)
+        # The replacement's startup apply records the model it served; a rejected
+        # replacement must not leave that id reported as this chat's model.
+        prior_resolved = getattr(client, "_resolved_model_id", None)
         client._model, client._launch_effort = target_model, target_effort
         if model is not None:
             # An explicit pick replaces the launch pin being judged, even when the
@@ -161,6 +164,7 @@ async def switch_launch_tuning(
             client._model, client._launch_effort = prior_model, prior_effort
             client.model_pin_scoped_out = prior_scoped_out
             client._launched_long_context = prior_long_context
+            client._resolved_model_id = prior_resolved
             # A process started but serves a fresh session, which is not this chat.
             raise AcpError(_NOT_REOPENED_TEXT, transient=False, user_worded=True) from exc
         except BaseException:
@@ -168,6 +172,7 @@ async def switch_launch_tuning(
             client._model, client._launch_effort = prior_model, prior_effort
             client.model_pin_scoped_out = prior_scoped_out
             client._launched_long_context = prior_long_context
+            client._resolved_model_id = prior_resolved
             raise
         finally:
             if explicit_tier_switch:

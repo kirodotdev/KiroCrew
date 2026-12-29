@@ -859,17 +859,19 @@ def long_context_pick(backend: str, model_id: str) -> tuple[str, bool]:
 
 
 def with_long_context_variants(backend: str, rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    """*rows* with a long-context sibling after each advertised model, for a member.
+    """*rows* followed by a long-context sibling of each advertised model, for a member.
 
-    ``auto`` gets none: the service picks its model, so no tier can be chosen for it.
-    A sibling the list already carries is not added twice. Non-members get *rows*.
+    The siblings come after every advertised row, in the same order, so a channel
+    picker that keeps only its first rows (Discord and Telegram stop at 24) still
+    offers every model it would without them. ``auto`` gets none: the service picks
+    its model, so no tier can be chosen for it. A sibling the list already carries is
+    not added twice. Non-members get *rows*.
     """
     if backend not in ACP_BACKENDS_CONTEXT_TIER_AT_LAUNCH:
         return rows
     present = {str(row.get("modelId") or "") for row in rows}
-    out: list[dict[str, str]] = []
+    out: list[dict[str, str]] = list(rows)
     for row in rows:
-        out.append(row)
         mid = str(row.get("modelId") or "")
         if not mid or mid == "auto" or long_context_pick(backend, mid)[1]:
             continue

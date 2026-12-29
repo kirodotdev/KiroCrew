@@ -1,7 +1,7 @@
 """``pin_row``: the list row a chat's own pick is another spelling of.
 
 The selection-capabilities read names it only when the pick applies to this harness
-(``model_scope.pin_applies``) and the wire's fold (``resolve_pin_spelling``) finds a row
+(``model_scope.pin_applies``) and the wire's fold (``resolve_pin_spelling_on``) finds a row
 in the live session's list, else in the list the harness last advertised.
 """
 
@@ -58,6 +58,23 @@ CASES = [
         None,
     ),
     ("no pick", "kiro", "", None, {"acp": [ROW]}, None),
+    # A context-tier harness folds within the requested tier, as its startup does.
+    (
+        "plain pin, long sibling listed",
+        "copilot",
+        "claude-sonnet-5-5",
+        ["claude-sonnet-5.5", "claude-sonnet-5.5[1m]", "auto"],
+        {},
+        "claude-sonnet-5.5",
+    ),
+    (
+        "long pin, plain sibling listed",
+        "copilot",
+        "claude-sonnet-5-5[1m]",
+        ["claude-sonnet-5.5", "claude-sonnet-5.5[1m]", "auto"],
+        {},
+        "claude-sonnet-5.5[1m]",
+    ),
 ]
 
 
