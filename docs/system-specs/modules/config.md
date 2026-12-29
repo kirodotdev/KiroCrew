@@ -454,7 +454,11 @@ OAuth client in `default_spec_commit`, and the operator's `agent.json` overrides
 `build_agent_config`) reads through `spec_build._load_crew_config`: a file that is there and
 cannot be read (with no endorsed copy standing in), is not UTF-8, does not parse or is not a
 JSON object raises `CrewConfigUnreadable` instead of reading as absent or empty, so the build
-fails and the spec on disk is kept. The model a spec is written with
+fails and the spec on disk is kept. The person is told which file and what to do
+(`unusable_agent_settings.py`): `kirocrew setup` prints it (exit 1 when no
+`kirocrew.json` exists to keep), `kirocrew doctor` lists it, and for `agent.json`
+`notifications/agent_overrides_note.py` keeps one bell note, with no `key` so that no agent can
+replace or dismiss it, from the heartbeat's config sync until the file is usable. The model a spec is written with
 (`_background_agent_model`, `knowledge_agent_model`) is read through
 `live.load_last_valid(live.snapshot())`, so a torn `config.json` keeps the saved
 `agent.role_models.background` and `knowledge.extraction_model` pins rather than `auto`;

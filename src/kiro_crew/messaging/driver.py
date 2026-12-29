@@ -60,7 +60,11 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    host_reject_kwargs,
+    steer_refusal_notice,
+)
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
 from kiro_crew.late_approvals import ApprovalDeferred
@@ -588,6 +592,10 @@ class TurnDriver:
         permission request in this turn is auto-approved immediately (no
         buttons, no wait). Injected by the caller to honor per-session Trust /
         global YOLO without the driver depending on any channel module.
+    nobody_to_ask:
+        Optional sync predicate ``(permission_event) -> bool``: True for a call no person's
+        message asked for (a background job's end turn read by this one). What no rung
+        above the ladder approved is then denied with no prompt (``late_cards.answer``).
     auto_approve_sender:
         Optional sync predicate ``(permission_event) -> bool``, asked after
         ``auto_approve_session``. For a grant that covers the turn sender's own
@@ -648,6 +656,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        nobody_to_ask: AutoApprovePredicate | None = None,
         owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
@@ -693,6 +702,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.nobody_to_ask = nobody_to_ask
         self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
@@ -1823,8 +1833,9 @@ class TurnDriver:
         """Explain a host-caused denial to the model before the reject goes out.
 
         *cause* is the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
-        Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired) and
-        :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered): a
+        Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired),
+        :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered) and
+        :data:`DENY_CAUSE_BOT_WAKE_NO_ASKER` (``nobody_to_ask``): a
         human's Deny is a real decision the generic tool result already describes
         correctly, and deny-by-default with no decider is a configuration the
         model cannot act on. Best-effort and bounded through
@@ -1845,13 +1856,17 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control), and the cancellation re-raises.
         """
-        if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
+        reason = {
+            DENY_CAUSE_APPROVAL_TIMEOUT: (
+                "the tool-approval prompt went unanswered until its window closed"
+            ),
+            DENY_CAUSE_APPROVAL_UNDELIVERABLE: (
+                "the tool-approval prompt could not be delivered to the channel"
+            ),
+            DENY_CAUSE_BOT_WAKE_NO_ASKER: "no message started this turn (a background job did)",
+        }.get(cause)
+        if reason is None:
             return {}
-        reason = (
-            "the tool-approval prompt went unanswered until its window closed"
-            if cause == DENY_CAUSE_APPROVAL_TIMEOUT
-            else "the tool-approval prompt could not be delivered to the channel"
-        )
         reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,

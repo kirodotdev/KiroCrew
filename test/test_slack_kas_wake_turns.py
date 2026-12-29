@@ -351,7 +351,7 @@ async def test_a_credential_split_across_chunks_never_reaches_the_thread(wake):
 
 @pytest.mark.asyncio
 async def test_an_approval_a_wake_turn_raises_is_denied_and_the_thread_is_told(wake, monkeypatch):
-    # Trust and YOLO are on: a wake still takes neither.
+    # Trust and YOLO are on, but no owner's message opened a turn here: neither answers.
     monkeypatch.setattr(handler, "is_session_trusted", lambda key: True)
     monkeypatch.setattr(handler, "is_yolo_mode", lambda: True)
     ask = LLMEvent(kind="permission_request", title="rm -rf build", request_id="req-1")
@@ -500,7 +500,7 @@ async def test_a_typed_turn_that_took_over_a_wake_refuses_its_asks(wake, monkeyp
     w = wake.start(provider)
     typed = wake_turns._wake_turn(wake_turns._WATCHED[_KEY], provider, w.slack, "1.5")
     typed._wake = False  # a person's message opened it
-    typed.answer = SimpleNamespace(accumulated="")
+    typed.answer = wake_turns._SilentAnswer()
     provider._client = SimpleNamespace(_handle=SimpleNamespace(wake_request_ids=("req-t",)))
     ask = LLMEvent(kind="permission_request", title="ls", request_id="req-t")
     await _answer_permission_request(typed, provider, ask)
@@ -594,7 +594,7 @@ def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
         completion_observed = True
 
         def __init__(self, _client: Any, _renderer: Any, **kwargs: Any) -> None:
-            gates.append(kwargs["tool_gate"])
+            gates.extend([kwargs["tool_gate"], kwargs["nobody_to_ask"]])
 
         async def run(self, _message: str) -> str:
             return "ok"
@@ -626,9 +626,9 @@ def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
     handle = SimpleNamespace(wake_request_ids=())
     provider._client = SimpleNamespace(_handle=handle)
     builder.hooks.on_tool_call.return_value = SimpleNamespace(action="", tier="")
-    assert gates[0](event) == ""  # the prompt's own ask: the normal gate
+    assert gates[0](event) == "" and not gates[1](event)  # the prompt's own ask: as normal
     handle.wake_request_ids = ("req-x",)
-    assert gates[0](event) == "deny"  # a taken-over job-end turn's ask: refused first
+    assert gates[0](event) == "deny" and gates[1](event)  # a taken-over job-end turn's ask
 
 
 @pytest.mark.parametrize("path", ["capped", "stopped"])
@@ -1242,7 +1242,9 @@ async def test_a_failed_compaction_in_a_wake_is_a_failure_and_resets_the_session
 
 @pytest.mark.parametrize("mode", ["auto", "interactive"])
 @pytest.mark.asyncio
-async def test_every_ask_in_a_wake_is_denied_before_any_rung(wake, monkeypatch, mode):
+async def test_every_ask_in_a_wake_no_owners_turn_started_is_denied_before_any_rung(
+    wake, monkeypatch, mode
+):
     monkeypatch.setattr(handler, "is_session_trusted", lambda key: True)
     monkeypatch.setattr(handler, "is_yolo_mode", lambda: True)
     ask = LLMEvent(kind="permission_request", title="ls", request_id="req-a")

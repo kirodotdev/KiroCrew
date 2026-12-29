@@ -503,9 +503,16 @@ def mark_wake_foreign(slot: Any) -> None:
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
-        return
+    marked = getattr(slot, "_wake_foreign_wrote", False) is True
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard.background_tasks import note_jobs_outside
+
+        note_jobs_outside(slot)
+    except Exception:  # noqa: BLE001 -- the tab's own mark still holds
+        logger.debug("Could not keep a wake mark with the session's jobs", exc_info=True)
+    if marked:
+        return
     try:
         from kiro_crew.dashboard import chat_trust_restart
 

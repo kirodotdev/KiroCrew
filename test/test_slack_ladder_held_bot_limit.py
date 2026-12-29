@@ -37,6 +37,7 @@ def _turn(approval_mode: str, context_builder=None) -> handler._SlackTurn:
             prepare_for_approval=AsyncMock(),
             resume_after_approval=AsyncMock(),
             on_tool_rejected=AsyncMock(),
+            on_notice=AsyncMock(),
         ),
         "task": MagicMock(),
     }.items():
