@@ -1331,6 +1331,9 @@ async def seal_stopped(turn: Any) -> None:
 
     answer = turn.answer
     await answer.abandon()
+    if answer.thinking_ts:
+        await _outside_fence(turn.slack.delete_message(turn.channel, answer.thinking_ts))
+        answer.thinking_ts = None
     ts = answer.stream_ts
     if ts == h._REVIEW_PLACEHOLDER_TS:
         return
@@ -1343,9 +1346,6 @@ async def seal_stopped(turn: Any) -> None:
     elif ts and answer.shown == "":
         await _outside_fence(turn.slack.delete_message(turn.channel, ts))
         answer.stream_ts = answer.shown = None
-    if answer.thinking_ts:
-        await _outside_fence(turn.slack.delete_message(turn.channel, answer.thinking_ts))
-        answer.thinking_ts = None
 
 
 async def _outside_fence(write: Any) -> None:

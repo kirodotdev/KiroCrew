@@ -20,6 +20,7 @@ from kiro_crew.acp.types import TurnUsage
 from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import wake_turns
 from kiro_crew.subagent_parts.run_limits import _TRANSIENT_CONTINUE_MSG
@@ -271,7 +272,8 @@ async def test_a_reply_of_tool_cards_alone_still_says_the_turn_failed(thread):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_turn_before_a_typed_prompt_leaves_no_open_message(thread):
+async def test_a_failed_turn_before_a_typed_prompt_leaves_no_open_message(thread, monkeypatch):
+    monkeypatch.setattr(KiroCrewConfig, "slack_show_thinking", lambda *_: True)
     tool = LLMEvent(kind="tool_call", title="write", tool_call_id="t1")
     provider = _Failing([tool], _TOLD)
     w = thread.start(provider)
@@ -280,6 +282,9 @@ async def test_a_failed_turn_before_a_typed_prompt_leaves_no_open_message(thread
     assert await wake_turns.read_before_prompt(provider, _KEY) is False
     kinds = [a[0] for a in w.slack.actions]
     assert kinds.count("start_stream") == kinds.count("stop_stream") == 1
+    posted = {a[1]["ts"] for a in w.slack.actions if a[0] in ("post", "blocks")}
+    assert len(posted) == 2  # the reasoning placeholder and the Working block
+    assert posted == {a[1]["ts"] for a in w.slack.actions if a[0] == "delete"}
 
 
 def test_the_record_of_a_prompt_that_goes_on_is_not_evicted(monkeypatch):

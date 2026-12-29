@@ -1944,10 +1944,9 @@ async def test_a_stop_during_delivery_before_the_answer_send_drops_the_reply(wak
     await w.fire()
     assert seen == [True]
     assert w.log.rows == []
-    # Stopped, not deleted: only the Stop block goes; the text the thread saw stays.
-    blocks = {a[1]["ts"] for a in w.slack.actions if a[0] == "blocks"}
+    streams = {a[1]["ts"] for a in w.slack.actions if a[0] == "start_stream"}
     deleted = {a[1]["ts"] for a in w.slack.actions if a[0] == "delete"}
-    assert deleted <= blocks
+    assert streams and not deleted & streams  # the text the thread saw stays
     assert "final words" not in "\n".join(
         a[1].get("text") or "" for a in w.slack.actions if a[0] in ("post", "stop_stream")
     )

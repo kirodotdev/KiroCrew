@@ -49,7 +49,7 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     news. The turn counts on the wake caps at its first event, its end included, and the
     one end yielded carries the usage of both. Raises :class:`NotSent`.
     """
-    from kiro_crew.acp.timed_out_continuation import _add_usage
+    from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
     from kiro_crew.slack import wake_turns
     from kiro_crew.slack.handler import EVENT_COMPLETE
 
@@ -76,7 +76,10 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     try:
         async for event in _go_on(turn, provider, stopped):
             if event.kind == EVENT_COMPLETE:
-                event.usage = _add_usage(end.usage, event.usage)
+                if end.usage and event.usage:
+                    event.usage = _sum_usage(end.usage, event.usage)
+                else:
+                    event.usage = event.usage or end.usage
             yield event
     finally:
         bt.STORE.note_wake_prompt(session_id, False)
@@ -104,9 +107,8 @@ async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
         throttle_retry_delay,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import _TURN_ACTED_KINDS, _discard_failed_prompt
-    from kiro_crew.providers.base import LLMEvent
     from kiro_crew.slack import wake_turns
-    from kiro_crew.slack.handler import EVENT_COMPLETE, STOP_REASON_CANCELLED
+    from kiro_crew.slack.handler import EVENT_COMPLETE, STOP_REASON_CANCELLED, LLMEvent
     from kiro_crew.subagent_parts.run_limits import _TRANSIENT_CONTINUE_MSG
 
     prompt = background_settle.FAILED_WAKE_PROMPT
