@@ -1321,7 +1321,7 @@ def test_a_read_beside_an_app_refused_one_is_read_as_before(path: str) -> None:
         # A file in a fixed place under the owner's home, a path the caller names, a
         # sign-in prompt, a call out of the pod.
         ("/api/steering", "a read of steering files"),
-        ("/api/project/tree?path=/home/owner/project", "a project folder's file tree"),
+        ("/api/project/tree?path=/etc/x", "a project folder's file tree"),
         ("/api/cloud/launch/0a1b2c3d4e5f", "a read of cloud launch jobs"),
         ("/api/update/check", "an update check"),
         # A token the router lets span segments: a skill key, a steering key and a
