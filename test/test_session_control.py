@@ -657,3 +657,55 @@ def test_config_switch_off_refuses_everything(tmp_path, monkeypatch):
             state, caller_session_key=_key(caller), target="chat-2", operation="read"
         )
     assert "disabled" in exc.value.message
+
+
+def test_a_created_session_titled_with_another_sessions_key_is_refused(tmp_path):
+    """A create titled ``chat-2`` would make ``chat-2`` ambiguous."""
+    import asyncio
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    _slot(state, "chat-2")
+    before = set(state._slots)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.create_session(state, caller_session_key=_key(caller), title="Chat-2"))
+
+    assert exc.value.code == "title_names_session"
+    assert set(state._slots) == before, "a refused create mints no slot"
+    created = asyncio.run(
+        sc.create_session(state, caller_session_key=_key(caller), title="follow-up on chat-2")
+    )
+    assert state.get_slot(created["target"]).title == "follow-up on chat-2"
+
+
+def test_paused_create_refuses_before_title_collision(tmp_path, monkeypatch):
+    import asyncio
+
+    from kiro_crew import crew_pause
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    other = _slot(state, "chat-2")
+    monkeypatch.setattr(crew_pause, "_path", lambda: tmp_path / "crew-pause.json")
+    crew_pause.pause("chat-root", [caller.key], [])
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.create_session(state, caller_session_key=_key(caller), title=other.key))
+
+    assert exc.value.code == "crew_paused"
+
+
+def test_a_refused_creator_does_not_learn_whether_its_title_is_a_live_key(tmp_path, monkeypatch):
+    """The caller gates answer first, so the title cannot probe for live keys."""
+    import asyncio
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    _slot(state, "chat-2")
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: False)
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.create_session(state, caller_session_key=_key(caller), title="chat-2"))
+
+    assert exc.value.code == "session_control_disabled"

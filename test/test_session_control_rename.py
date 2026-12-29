@@ -979,3 +979,71 @@ def test_an_audit_failure_does_not_fail_the_rename(tmp_path, monkeypatch):
 
     assert out["ok"] is True
     assert target.title == "Still renamed"
+
+
+# ── a title that is another session's key ───────────────────────────────────────
+@pytest.mark.parametrize("form", ["key", "stem", "upper"])
+def test_a_title_naming_another_sessions_key_is_refused_and_that_key_still_resolves(tmp_path, form):
+    """Main stored the title, so the real ``chat-2`` became ``ambiguous_target``."""
+    from kiro_crew.history import transcript_stem
+
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    other = state.get_or_create_slot("chat-2")
+    title = {
+        "key": "chat-2",
+        "stem": transcript_stem(slot_history_key(other)),
+        "upper": "  CHAT-2 ",
+    }[form]
+    before = caller.title
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _rename(state, caller, "chat-1", title)
+
+    assert exc.value.code == "title_names_session"
+    assert exc.value.status == 409
+    assert caller.title == before
+    resolved = sc.authorize_target(
+        state, caller_session_key=_key(caller), target="chat-2", operation="stop"
+    )
+    assert resolved is other
+
+
+def test_a_title_that_only_mentions_a_key_and_a_self_key_title_are_kept(tmp_path):
+    """Pin: only an exact key/stem match is refused, and never the slot's own."""
+    from kiro_crew.history import transcript_stem
+
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    state.get_or_create_slot("chat-7")
+
+    assert _rename(state, caller, "chat-1", "follow-up on chat-7")["title"] == (
+        "follow-up on chat-7"
+    )
+    assert _rename(state, caller, "chat-1", "chat-1")["title"] == "chat-1"
+    own_stem = transcript_stem(slot_history_key(caller))
+    assert _rename(state, caller, "chat-1", own_stem)["title"] == own_stem
+
+
+def test_a_rename_refused_for_naming_another_sessions_key_is_audited_as_denied(
+    tmp_path, monkeypatch
+):
+    """The refusal leaves a denied record with its code, and not the title."""
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    state.get_or_create_slot("chat-2")
+    seen: list[dict] = []
+    monkeypatch.setattr(sc, "_audit", lambda **kw: seen.append(kw))
+
+    with pytest.raises(sc.SessionControlError):
+        _rename(state, caller, "chat-1", "chat-2")
+
+    assert seen == [
+        {
+            "caller_session_key": _key(caller),
+            "operation": "rename",
+            "slot_key": "chat-1",
+            "outcome": "denied",
+            "detail": {"code": "title_names_session"},
+        }
+    ]

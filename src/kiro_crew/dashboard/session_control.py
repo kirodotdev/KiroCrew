@@ -427,6 +427,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _is_allowed_format_char,
         _parse_session_color,
         _refuse_hidden_title_characters,
+        _refuse_key_shaped_title,
         _shows_nothing,
         authorize_created_target,
         generate_title_target,
