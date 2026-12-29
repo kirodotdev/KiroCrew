@@ -163,6 +163,44 @@ def test_b14_an_over_long_output_line_passes_through_and_marks_mid_line():
     assert f.at_boundary
 
 
+def test_a_batched_tool_list_reply_is_trimmed():
+    f = ToolFilter(["off"])
+    f.inbound(_line({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+    other = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "off"}]}}
+    out = f.outbound(_line([_list_reply(1, ["on", "off"]), other]))
+    [batch] = _lines(out)
+    assert [t["name"] for t in batch[0]["result"]["tools"]] == ["on"]
+    assert batch[1] == other, "a reply to no awaited list is left as it was"
+    assert not f._lists
+
+
+def test_a_batched_tool_list_request_is_tracked_and_its_batch_reply_trimmed():
+    f = ToolFilter(["off"])
+    batch = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, _call(2, "on")]
+    to_child, replies = f.inbound(_line(batch))
+    assert _lines(to_child) == [batch] and replies == b""
+    call_reply = {"jsonrpc": "2.0", "id": 2, "result": {"content": []}}
+    out = f.outbound(_line([_list_reply(1, ["on", "off"]), call_reply]))
+    [answer] = _lines(out)
+    assert [t["name"] for t in answer[0]["result"]["tools"]] == ["on"]
+    assert answer[1] == call_reply
+
+
+def test_a_batch_without_tool_list_is_forwarded_unchanged():
+    batch = [_call(1, "on"), {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}]
+    to_child, replies = ToolFilter(["off"]).inbound(_line(batch))
+    assert _lines(to_child) == [batch] and replies == b""
+
+
+def test_a_last_tool_list_line_without_newline_is_trimmed_at_eof():
+    f = ToolFilter(["off"])
+    f.inbound(_line({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+    assert f.outbound(json.dumps(_list_reply(1, ["on", "off"])).encode()) == b""
+    [reply] = _lines(f.outbound_eof())
+    assert [t["name"] for t in reply["result"]["tools"]] == ["on"]
+    assert ToolFilter(["off"]).outbound_eof() == b""
+
+
 def test_b14_tracked_lists_are_bounded_and_one_past_is_refused():
     f = ToolFilter(["rm"])
     for i in range(64):

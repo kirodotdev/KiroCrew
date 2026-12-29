@@ -12,10 +12,11 @@ not trusted to the remote gateway:
   tool error; a line that is not JSON, or longer than :data:`MAX_LINE_BYTES`,
   is dropped whole.
 * server -> gateway: output goes out in whole lines, and the reply to a
-  ``tools/list`` this filter forwarded lists only the tools still on. Other
-  lines pass byte for byte. A line past :data:`MAX_LINE_BYTES` passes through
-  unparsed (it cannot be a tool list this filter must trim without holding it
-  all); a call to a hidden tool is still refused on the way in.
+  ``tools/list`` this filter forwarded lists only the tools still on, also
+  inside a batch reply or a last line sent without a newline. Other lines pass
+  byte for byte. A line past :data:`MAX_LINE_BYTES` passes through unparsed
+  (it cannot be a tool list this filter must trim without holding it all); a
+  call to a hidden tool is still refused on the way in.
 
 An entry is matched as kiro-cli reads ``disabledTools``
 (:func:`tool_is_turned_off`): exactly, and one holding ``*`` or ``?`` also as a
@@ -210,11 +211,11 @@ class ToolFilter:
         return bytes(out)
 
     def outbound_eof(self) -> bytes:
-        """The server's output ended: what is left, as it was."""
+        """The server's output ended: what is left, a tool list in it trimmed."""
         tail = bytes(self._out)
         self._out.clear()
         self._out_passing = False
-        return tail
+        return self._trim(tail) if tail else tail
 
     def _trim(self, line: bytes) -> bytes:
         if not self._lists:
@@ -223,17 +224,23 @@ class ToolFilter:
             msg = _parse(line)
         except (ValueError, UnicodeDecodeError, RecursionError):
             return line
+        items = msg if isinstance(msg, list) else [msg]
+        trimmed = [self._trim_one(item) for item in items]
+        return _encode(msg) if any(trimmed) else line
+
+    def _trim_one(self, msg: Any) -> bool:
+        """Trim ``msg`` in place if it answers an awaited tool list; whether it did."""
         if not isinstance(msg, dict) or "id" not in msg or "method" in msg:
-            return line
+            return False
         key = json.dumps(msg["id"], sort_keys=True)
         if key not in self._lists:
-            return line
+            return False
         self._lists.discard(key)
         result = msg.get("result")
         if not isinstance(result, dict):
-            return line
+            return False
         tools = result.get("tools")
         if not isinstance(tools, list):
-            return line
+            return False
         result["tools"] = [t for t in tools if not self._hidden(t)]
-        return _encode(msg)
+        return True
