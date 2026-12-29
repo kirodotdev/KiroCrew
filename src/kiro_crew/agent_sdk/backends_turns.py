@@ -175,9 +175,10 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
 # advertisement, and the steer keeps this set's capability rows.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
-# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
-# has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
+# pi is a member on a LIVE capture against pi-acp 0.0.36 over pi 1.11.0, driven through
+# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. Crew
+# sends pi-acp no steer request (0.0.36 advertises ``_session/steering``, which Crew
+# does not send pi), and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
 # adapter. ``AcpClient`` writes it as a file sealed for Crew's gate extension inside
 # pi (``acp.harness.pi_steer``: owner-only directory the sandbox mounts read-only,
@@ -320,13 +321,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.10.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.36 over pi 1.11.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13405 -> 25423 -> 37441 -> 49460. A ``/compact`` prompt then answered pi's own
+# 13437 -> 25481 -> 37526 -> 49570. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13467, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13518, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.

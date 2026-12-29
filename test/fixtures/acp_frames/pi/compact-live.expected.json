@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -76,7 +77,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13354,
+      0,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      13387,
       128000
     ],
     "usage_cost": null
@@ -86,13 +98,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ok"
+        "text": "STUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ok",
+      "text": "STUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -102,7 +114,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13405,
+      13437,
       128000
     ],
     "usage_cost": null
@@ -114,16 +126,27 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      25453,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ok"
+        "text": "STUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ok",
+      "text": "STUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -133,7 +156,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      25423,
+      25481,
       128000
     ],
     "usage_cost": null
@@ -145,16 +168,27 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      37497,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ok"
+        "text": "STUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ok",
+      "text": "STUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -164,7 +198,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      37441,
+      37526,
       128000
     ],
     "usage_cost": null
@@ -176,16 +210,27 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      49542,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ok"
+        "text": "STUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ok",
+      "text": "STUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -195,7 +240,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      49460,
+      49570,
       128000
     ],
     "usage_cost": null
@@ -210,13 +255,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Compaction completed.\nTokens before: 49460\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok"
+        "text": "Compaction completed.\nTokens before: 49570\n\nSTUB-REPLY: nothing to run.\n\n---\n\n**Turn Context (split turn):**\n\nSTUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Compaction completed.\nTokens before: 49460\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok",
+      "text": "Compaction completed.\nTokens before: 49570\n\nSTUB-REPLY: nothing to run.\n\n---\n\n**Turn Context (split turn):**\n\nSTUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -230,13 +275,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ok"
+        "text": "STUB-REPLY: nothing to run."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ok",
+      "text": "STUB-REPLY: nothing to run.",
       "thinking": false
     }
   },
@@ -246,7 +291,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13467,
+      13518,
       128000
     ],
     "usage_cost": null

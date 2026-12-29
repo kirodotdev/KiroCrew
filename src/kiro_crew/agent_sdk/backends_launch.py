@@ -248,12 +248,12 @@ STRANDS_NODE_FLOOR = (22, 12, 0)
 GOOSE_TESTED_VERSION = "1.63.0"
 GOOSE_TESTED_RANGE = ((1, 63, 0), (1, 64, 0))
 
-#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.10.0), which the
+#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.11.0), which the
 #: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
 #: release. Here, so the pi install command (``acp/harness/pi.py``) and the tested-range
 #: notice read it without an import cycle.
-PI_ACP_TESTED_VERSION = "0.0.35"
-PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
+PI_ACP_TESTED_VERSION = "0.0.36"
+PI_ACP_TESTED_RANGE = ((0, 0, 36), (0, 0, 37))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports

@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -83,20 +84,22 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      62263,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "data": {
-            "harness": "pi",
-            "status": "pi member panel live",
-            "waiting_on_human": "nothing"
-          },
-          "template": "default"
-        },
         "title": "mcp__kirocrew_panel__panel_publish",
         "tool_call_id": "call_mcp__kirocrew_panel__panel_publish_2",
-        "tool_input": "{\n  \"template\": \"default\",\n  \"data\": {\n    \"status\": \"pi member panel live\",\n    \"harness\": \"pi\",\n    \"waiting_on_human\": \"nothing\"\n  }\n}",
         "tool_kind": "other",
         "wire_title": "mcp__kirocrew_panel__panel_publish"
       }
@@ -121,6 +124,32 @@
         "tool_input": "{\n  \"template\": \"default\",\n  \"data\": {\n    \"status\": \"pi member panel live\",\n    \"harness\": \"pi\",\n    \"waiting_on_human\": \"nothing\"\n  }\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "data": {
+            "harness": "pi",
+            "status": "pi member panel live",
+            "waiting_on_human": "nothing"
+          },
+          "template": "default"
+        },
+        "tool_call_id": "call_mcp__kirocrew_panel__panel_publish_2",
+        "tool_input": "{\n  \"template\": \"default\",\n  \"data\": {\n    \"status\": \"pi member panel live\",\n    \"harness\": \"pi\",\n    \"waiting_on_human\": \"nothing\"\n  }\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -165,6 +194,23 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      64068,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -178,6 +224,17 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      64160,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -200,7 +257,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      63696,
+      64261,
       128000
     ],
     "usage_cost": null

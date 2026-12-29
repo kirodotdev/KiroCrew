@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -83,14 +84,25 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1380,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "is_shell": true,
         "kind": "tool_call",
-        "title": "echo kirocrew-probe-1",
+        "title": "bash",
         "tool_call_id": "call_bash_2",
         "tool_kind": "execute",
-        "wire_title": "echo kirocrew-probe-1"
+        "wire_title": "bash"
       }
     ],
     "frame": "session/update",
@@ -108,6 +120,27 @@
         "wire_title": "echo kirocrew-probe-1"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "title": "echo kirocrew-probe-1",
+        "tool_call_id": "call_bash_2",
+        "tool_kind": "execute",
+        "wire_title": "echo kirocrew-probe-1"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -150,6 +183,23 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1431,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "tool_call_update"
   },
   {
@@ -173,14 +223,25 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1436,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "is_shell": true,
         "kind": "tool_call",
-        "title": "echo kirocrew-probe-2",
+        "title": "bash",
         "tool_call_id": "call_bash_4",
         "tool_kind": "execute",
-        "wire_title": "echo kirocrew-probe-2"
+        "wire_title": "bash"
       }
     ],
     "frame": "session/update",
@@ -198,6 +259,27 @@
         "wire_title": "echo kirocrew-probe-2"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "title": "echo kirocrew-probe-2",
+        "tool_call_id": "call_bash_4",
+        "tool_kind": "execute",
+        "wire_title": "echo kirocrew-probe-2"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -241,6 +323,23 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1492,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "tool_call_update"
   },
   {
@@ -264,6 +363,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1497,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
@@ -283,7 +393,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1544,
+      1554,
       128000
     ],
     "usage_cost": null

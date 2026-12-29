@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -150,7 +151,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1484,
+      1497,
       128000
     ],
     "usage_cost": null
