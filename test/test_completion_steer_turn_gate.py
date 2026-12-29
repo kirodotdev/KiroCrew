@@ -1,0 +1,141 @@
+"""Only a turn whose prompt was a sub-agent completion takes a completion steer.
+
+``_turn_open`` records it on the slot (``_turn_takes_completion_steer``) for the
+turn's lifetime, and the turn's end clears it, so a completion that arrives while
+a person's turn runs keeps its usual path (``completion_steer``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from test_dashboard_chat import TestRunChatTransientRetry as _Suite
+
+from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+
+@pytest.mark.parametrize(
+    "message,actor,takes",
+    [
+        ("[Subagent completion event] the child finished", "subagent", True),
+        ("please look at this", "", False),
+    ],
+    ids=["completion-turn", "person-turn"],
+)
+@pytest.mark.asyncio
+async def test_the_turn_records_whether_it_takes_a_completion_steer(
+    tmp_path, monkeypatch, message: str, actor: str, takes: bool
+) -> None:
+    from kiro_crew.dashboard.chat import _run_chat
+
+    seen: list[bool] = []
+    state = _Suite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    async def _stream(_msg):
+        seen.append(slot._turn_takes_completion_steer)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    _Suite._wire_sessions(state, _Suite._client(_stream))
+    kwargs = {"_turn_actor": actor} if actor else {}
+
+    await asyncio.wait_for(_run_chat(state, slot, message, **kwargs), timeout=30)
+    await _Suite._drain_bg(state)
+
+    assert seen == [takes]
+    assert slot._turn_takes_completion_steer is False
+
+
+@pytest.mark.parametrize(
+    "steered,reply,stop_reason,ran",
+    [
+        (True, "the consolidated report", "end_turn", True),
+        (False, "the consolidated report", "end_turn", False),
+        (True, "", "end_turn", False),
+        (True, "the consolidated report", "refusal", False),
+    ],
+    ids=["steered-and-answered", "not-steered", "quiet-end", "refused"],
+)
+@pytest.mark.asyncio
+async def test_a_turn_that_took_the_final_result_by_steer_counts_for_the_synthesis_gate(
+    tmp_path, monkeypatch, steered: bool, reply: str, stop_reason: str, ran: bool
+) -> None:
+    """The steered final note counts as the turn's own, but only on a successful reply."""
+    from kiro_crew.dashboard.chat import _run_chat
+
+    state = _Suite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    async def _stream(_msg):
+        # What `completion_steer` records when the turn consumes the final result.
+        slot._turn_took_final_completion_steer = steered
+        if reply:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=reply)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason)
+
+    _Suite._wire_sessions(state, _Suite._client(_stream))
+
+    await asyncio.wait_for(
+        _run_chat(
+            state, slot, "[Subagent completion event] one child finished", _turn_actor="subagent"
+        ),
+        timeout=30,
+    )
+    await _Suite._drain_bg(state)
+
+    assert slot._synthesis_final_turn_ran is ran
+
+
+@pytest.mark.parametrize(
+    "opening_final,after,ran",
+    [
+        (False, "the consolidated report", True),
+        (False, "", False),
+        (True, "", False),
+    ],
+    ids=["text-after-the-final-steer", "steered-no-text-after", "final-opening-no-text-after"],
+)
+@pytest.mark.asyncio
+async def test_only_text_after_the_final_steer_answers_it(
+    tmp_path, monkeypatch, opening_final: bool, after: str, ran: bool
+) -> None:
+    """Text streamed before the final result was steered in answers what came before it."""
+    from kiro_crew.acp.types import EVENT_STEER_CONSUMED, AcpEvent
+    from kiro_crew.agent_sdk.backends_turns import wrap_user_message
+    from kiro_crew.dashboard.chat import _run_chat
+
+    state = _Suite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    async def _stream(_msg):
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="working on the first result")
+        # The final result reaches the turn by steer (`completion_steer`).
+        slot._turn_took_final_completion_steer = True
+        yield AcpEvent(
+            kind=EVENT_STEER_CONSUMED,
+            text=wrap_user_message("[Subagent completion event] the last child finished"),
+        )
+        if after:
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=after)
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    _Suite._wire_sessions(state, _Suite._client(_stream))
+
+    from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
+
+    # The opening report may itself be marked final while a sibling still runs.
+    opening = "[Subagent completion event] one child finished"
+    if opening_final:
+        opening += "\n\n" + SUBAGENT_FINAL_COMPLETION_NOTE
+    await asyncio.wait_for(
+        _run_chat(state, slot, opening, _turn_actor="subagent"),
+        timeout=30,
+    )
+    await _Suite._drain_bg(state)
+
+    assert slot._synthesis_final_turn_ran is ran

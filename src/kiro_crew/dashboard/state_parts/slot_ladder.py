@@ -489,6 +489,16 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Whether any text at all was steered into it, the owner's included: a card's late
     # answer then has no one asker (`approval_opener.opener_of`). Reset with it too.
     self._turn_steered = False
+    # Whether the running turn's prompt was a sub-agent completion and so may take
+    # another completion steered into it (`completion_steer`); set at the turn's start,
+    # cleared at its end beside `_turn_steered`.
+    self._turn_takes_completion_steer = False
+    # The completions steered into the running turn and not yet settled.
+    self._completion_steers = []
+    # Whether a completion steered into the running turn carried the batch's final
+    # note: that turn's reply is then the one the synthesis gate judges. Reset at the
+    # turn's start.
+    self._turn_took_final_completion_steer = False
     # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.

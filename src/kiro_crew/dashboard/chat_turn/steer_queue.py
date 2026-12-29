@@ -1165,3 +1165,11 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
         _refusal_notices_settled += len(_refusal_notices) - len(_still_pending)
         turn._refusal_notices_settled = _refusal_notices_settled
         _refusal_notices[:] = _still_pending
+    if not getattr(event, "runtime_global", False) and not turn._terminal_directive_applied:
+        # A sub-agent completion steered into this turn (`completion_steer`): the same
+        # echo, the same equality rule. A copy fanned out to every session names no
+        # owner, so it settles none, and a turn that already ended quietly drops what
+        # it writes next, so its completions keep today's path.
+        from kiro_crew.dashboard import completion_steer
+
+        completion_steer.settle(slot, event.text or "")

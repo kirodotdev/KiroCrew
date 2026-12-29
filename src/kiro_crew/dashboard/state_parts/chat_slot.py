@@ -427,6 +427,9 @@ class _ChatSlot:
         "_turn_out_of_memory",
         "_turn_foreign_steered",
         "_turn_steered",
+        "_turn_takes_completion_steer",
+        "_completion_steers",
+        "_turn_took_final_completion_steer",
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
@@ -894,6 +897,9 @@ class _ChatSlot:
     _turn_out_of_memory: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
+    _turn_takes_completion_steer: bool
+    _completion_steers: list[Any]
+    _turn_took_final_completion_steer: bool
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool

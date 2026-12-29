@@ -1074,7 +1074,11 @@ class TestFinishQueueCycle:
         from kiro_crew.acp.types import classify_stop_reason
         from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
 
-        slot = SimpleNamespace(_inflight_merge_contexts=[], _synthesis_final_turn_ran=not expected)
+        slot = SimpleNamespace(
+            _inflight_merge_contexts=[],
+            _synthesis_final_turn_ran=not expected,
+            _turn_took_final_completion_steer=False,
+        )
         rows = [("m1", earlier), ("m2", reply)] if earlier else []
         slot.messages = [
             {"role": "assistant", "content": text, "meta": {"mid": mid}} for mid, text in rows

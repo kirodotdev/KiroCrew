@@ -4444,14 +4444,54 @@ per-sub-agent completion note. Dashboard chat only.
   `crew_tools_withheld` for a finished run, the `spawn_sub_agents` completed record carries
   it under the same key, and `spawn_status` puts the `This agent …` line ahead of the
   result.
-- **Per-result turns kept** — each completion is still processed in its own turn
-  (no raw buffering) to avoid a context-window blowup; the synthesis works over
+- **Per-result turns kept** — each completion is still processed in its own turn,
+  or in the running completion turn it was steered into (below), never buffered,
+  to avoid a context-window blowup; the synthesis works over
   the already-condensed per-result turns.
 - **Delivery-race guard** — `_subagent_deliveries_inflight` is incremented in
   `_subagent_done` from entry until the completion is queued/launched
   (try/finally). Because a concurrently-finishing sibling holds this count while
   it awaits the current turn (busy path), an earlier turn cannot fire synthesis
   before that sibling's result is delivered.
+- **Steered into a running completion turn** (`dashboard/completion_steer.py`) — a
+  completion that finds its parent tab busy is first steered into the running turn,
+  at its next tool boundary, when all of these hold: the turn's prompt was a sub-agent
+  completion (`slot._turn_takes_completion_steer`, set at turn start); nothing else
+  was steered into it (`_turn_steered`, `_turn_foreign_steered`, `_pending_steers`);
+  the harness reports a steer consumed mid-turn (`supports_refusal_steer`: kiro and
+  KAS); the tab is the parent's own, local, with no Stop hold; no older completion
+  waits in its queue (`SUBAGENT_DELIVERY_KINDS`), so results keep their order; no
+  job's report turn runs in it (`report_runs`); the running turn saves to memory
+  (`_turn_out_of_memory` false); its prompt is in
+  flight (`turn_prompt_in_flight`), so a turn not yet written or already in its tail
+  takes none; and no run it carries may have been spawned by the running turn
+  (`_spawned_under` equal to `turn_token(open_attempt=False)`; a spawn opens its
+  turn's attempt, so none open means none spawned there), since a blocking
+  `spawn_sub_agents` call returns that run inline. Nor a run whose report is kept out
+  of memory (`child_report_mark`) or goes to a job (`report_agent_of`): its own turn
+  carries that mark and that agent's approval mode. The text goes as Crew's own
+  (`STEER_ORIGIN_AUTOMATION`). It counts as delivered only when that live turn's
+  steer-consumed echo names it (`steer_settle` equality,
+  `steer_queue._on_steer_consumed`) before any quiet end (`nothing_to_do`, which
+  answers nothing more): the in-flight count drops, its delivery marks
+  are owed to that consumption and settled at once (`settle_drained_subagent_notices`,
+  as the queue drain does), the report is acknowledged (`_report_delivered`), and its
+  card row is drawn last (`meta.steer`, so the dashboard keeps the running turn's voice
+  and draws it inside that turn, as a person's steer), so a failed card write costs only
+  the card. It adds no turn and no queue entry, but
+  counts as one more result-bearing turn (`_synthesis_completion_turns`), and one that
+  carries the final note marks the turn (`_turn_took_final_completion_steer`), so a turn
+  that took several results drops the synthesis only when it ends on its consolidated
+  reply (`_synthesis_final_turn_ran`), written after that steer (`_steer_break_owed`
+  cleared). One deadline, `INJECTION_TIMEOUT` from entry, covers the write (at most
+  `COMPLETION_STEER_WRITE_SECS`), the echo and the busy wait. Not written or the turn
+  ended first: the ticket is dropped and the completion takes the busy path below.
+  Past the deadline with the turn still running, the busy path queues it and the
+  ticket keeps that queue id (`queued_as`): a later echo in the same turn removes the
+  copy once (`queue_remove_by_id`) and delivers it there, with no second count; a copy
+  already drained, deleted or edited delivers nothing more, so its own turn keeps the
+  person's words. While the steer waits, the busy wait also ends at its echo, which then ends the route. A result is never lost and
+  the worst case is one extra turn (#38872).
 - **Cancellation** — a real user message draining first clears
   `_pending_synthesis` (user takes over); a newer in-flight batch defers
   synthesis until it too completes (only one synthesis fires, after all work).

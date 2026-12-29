@@ -385,6 +385,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_steered = False
+        slot._turn_takes_completion_steer = getattr(turn, "_turn_is_completion", False) is True
+        slot._completion_steers.clear()
+        slot._turn_took_final_completion_steer = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True

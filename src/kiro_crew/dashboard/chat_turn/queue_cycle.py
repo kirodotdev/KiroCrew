@@ -1019,6 +1019,7 @@ async def _end_turn_tail(
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_steered = False
+        slot._turn_takes_completion_steer = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
@@ -1367,8 +1368,16 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # turn, or a turn whose only text is narration before a tool call has none.
     # ``turn.assistant_text`` is that trailing segment: every tool boundary
     # flushes and resets it, and the end-of-turn flush leaves it in place.
+    # The final note also reaches a turn as a completion steered into it
+    # (`completion_steer`).
     slot._synthesis_final_turn_ran = (
-        turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+        (
+            turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+            or slot._turn_took_final_completion_steer
+        )
+        # Text written before a final steer answers what came before it: the cut
+        # it owes (`_steer_break_owed`) clears only at text after it.
+        and (not slot._turn_took_final_completion_steer or turn._steer_break_owed is None)
         and turn._turn_landed
         and turn._stop_class.is_success
         and isinstance(turn.assistant_text, str)
