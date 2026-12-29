@@ -368,10 +368,10 @@ async def test_a_try_right_after_connecting_asks_the_issuer_again(tmp_path, issu
     async with issuer.server, refresh.aiohttp.ClientSession() as session:
         with pytest.raises(refresh.RefreshBlockedByOrganization):
             await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
-        digest, at, status, hold = refresh._held_failures["identity_center"]
-        assert hold == refresh.BLOCKED_HOLD_SECS <= 2
+        digest, at, *rest = refresh._held_failures["identity_center"]
+        assert rest[1] == refresh.BLOCKED_HOLD_SECS <= 2
         # That long later, on the organization's network.
-        refresh._held_failures["identity_center"] = (digest, at - hold, status, hold)
+        refresh._held_failures["identity_center"] = (digest, at - rest[1], *rest)
         issuer.answers = {}
         renewed = await refresh.ensure_fresh(vault, vault.load("identity_center"), session=session)
     assert renewed.access_token == "new"

@@ -13,10 +13,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -101,6 +101,42 @@ def test_a_refusal_is_repeated_for_a_backoff_without_asking_the_host(monkeypatch
     with pytest.raises(phs.HostSignInError):
         phs.fetch_answer()
     assert calls == [phs.TOKEN_ROUTE, phs.TOKEN_ROUTE]
+
+
+def test_a_blocked_pod_that_keeps_asking_stays_under_the_hosts_limit(monkeypatch):
+    now, asked, limited, blocked = [1000.0], [], [], [True]
+    verb = create_rate_limit.POD_HOST_SIGN_IN_TOKEN
+
+    def host(route, body):
+        asked.append(now[0] - 1000.0)
+        if not create_rate_limit.allow_create(verb, POD, now=now[0]):
+            limited.append(now[0])
+            return 429, {"code": "rate_limited"}
+        if blocked[0]:
+            return 503, {"code": "organization_blocked"}
+        return 200, {"accessToken": "lent", "expiresAt": "2099-01-01T00:00:00+00:00"}
+
+    monkeypatch.setattr(phs, "_pod_name", lambda: POD)
+    monkeypatch.setattr(phs, "_post", host)
+    monkeypatch.setattr(phs, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    window = create_rate_limit.WINDOW_SECS
+    # An engine asks twice a second while it has no token.
+    while now[0] < 1000.0 + 2 * window:
+        with pytest.raises(phs.HostOrganizationBlocked):
+            phs.fetch_answer()
+        now[0] += 0.5
+    assert asked[:6] == [0, 2, 6, 14, 29, 44]  # held 2, 4, 8, then 15 seconds
+    assert not limited
+    busiest = max(sum(t <= u <= t + window for u in asked) for t in asked)
+    assert busiest < create_rate_limit.MAX_POD_HOST_SIGN_IN_PER_WINDOW
+    # Any other answer ends the row, so the next block is held for 2 seconds again.
+    now[0] += phs.REFUSAL_BACKOFF_SECS
+    blocked[0] = False
+    assert phs.fetch_answer()["accessToken"] == "lent"
+    blocked[0] = True
+    with pytest.raises(phs.HostOrganizationBlocked):
+        phs.fetch_answer()
+    assert phs._refused_until == now[0] + 2
 
 
 def test_a_lend_near_its_expiry_or_a_refused_sign_in_is_not_cached(monkeypatch):
@@ -706,11 +742,10 @@ class TestRefusedRoute:
             for _ in range(2):  # asked, then repeated from the pod's own hold
                 with pytest.raises(phs.HostOrganizationBlocked):
                     await asyncio.to_thread(phs.fetch_answer)
-        # A turn's own check says the same words.
-        assert await asyncio.to_thread(phs.ready) is False
-        assert phs.last_refusal() == ORGANIZATION_BLOCKED_TEXT
-        # Connected: the hold is short, so the next try asks the host.
-        assert phs._refused_until - time.monotonic() <= 2.0
+            # A turn's own check says the same words.
+            assert await asyncio.to_thread(phs.ready) is False
+            assert phs.last_refusal() == ORGANIZATION_BLOCKED_TEXT
+        # Connected, once the hold has passed.
         monkeypatch.setattr(phs, "_refused_until", 0.0)
         refresh_mod._held_failures.clear()
         with patch("kiro_crew.auth.refresh._refresh", return_value=_token()):
