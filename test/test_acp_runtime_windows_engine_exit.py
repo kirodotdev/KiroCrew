@@ -18,7 +18,7 @@ from kiro_crew.acp import runtime_tree_kill
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import _CLOSE_ALL_CONCURRENCY, SessionManager, _Session
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 
 def _live_engine(steps, *, exits=True):
@@ -106,7 +106,7 @@ async def test_a_kill_cancelled_during_the_wait_drains_and_then_ends_cancelled(
     windows_kill, monkeypatch
 ):
     rt, proc, steps = windows_kill
-    monkeypatch.setattr(runtime_tree_kill, "_EOF_EXIT_GRACE_SECS", 3600)
+    monkeypatch.setattr(runtime_tree_kill, "_EOF_EXIT_GRACE_SECS", FALLBACK_TIMEOUT_SECS)
     asked = asyncio.Event()
 
     def _eof():
@@ -145,7 +145,7 @@ async def test_a_gateway_stop_asks_every_engine_before_any_wait_ends(windows_kil
     _, _, steps = windows_kill
     pc = rt_mod.platform_compat
     monkeypatch.setattr(pc, "windows_tree_keeps_job", lambda pid: True)
-    monkeypatch.setattr(runtime_tree_kill, "_EOF_EXIT_GRACE_SECS", 3600)
+    monkeypatch.setattr(runtime_tree_kill, "_EOF_EXIT_GRACE_SECS", FALLBACK_TIMEOUT_SECS)
     count = _CLOSE_ALL_CONCURRENCY * 2 + 1
     engines = [_live_engine(steps, exits=False) for _ in range(count)]
     asked: list[object] = []
