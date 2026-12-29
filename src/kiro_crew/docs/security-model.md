@@ -122,7 +122,18 @@ in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
 The YOLO card at the bottom of **Settings → Security** turns it on, for the whole
 gateway or per chat (each local chat's approval picker then offers a red YOLO
 item, with a timer of its own), and its Turn off ends it while each chat keeps its
-own Normal, Reads, Approve for me or Trust. YOLO also passes the denied-command
+own Normal, Reads, Approve for me or Trust. A chat's own YOLO also reaches the
+chats its own agent creates or forks (`session_create`, `session_fork`) and the
+chats those create, a Bot's own workers included over their Profile mode, and answers
+the cards already waiting there. Nothing is copied: a created chat reads its
+creator's live grant, so turning YOLO off, its timer ending, or closing the
+creator chat ends the reach at once. A created chat takes nothing when it is an
+app's, a cron's, unattended or bound to a channel, when a Shared Crew teammate may
+steer it, or when you picked a mode in it. A restart forgets which chat created
+which, so those chats ask again. Only the creator chat's own agent, in a turn
+that follows that chat's mode, makes the link: a chat created by a sub-agent, a
+workflow step, a card, an app, a channel or a turn carrying a Shared Crew
+teammate's words takes nothing and keeps its own mode. YOLO also passes the denied-command
 rules you turned on, except the few held for you ([What Trust and YOLO
 ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
