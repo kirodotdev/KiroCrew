@@ -93,6 +93,7 @@ _BASE_IMPORTS = frozenset("""
     SessionManager SkillsLoader TaskRunner UNREADABLE_UNPARSEABLE UTF8_TEXT VectorMemoryStore
     _KIROCREW_SERVER_SUBCOMMANDS __version__ _args_look_like_kirocrew _basename_stem
     _config_url_port _deadline_expired _gateway_owns_port _is_kirocrew_process _marker_port
+    _service_attested_gateway _service_job_pid
     _session_work_dir activate_mise argparse asyncio build_frontend_sync build_provider_factory
     check_peer_is_self codecs config_dir config_path count_divergence_sync current_platform
     dashboard_origin dashboard_socket_path dep_sync deque derive_capability distribution
