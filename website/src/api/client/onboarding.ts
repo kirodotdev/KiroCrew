@@ -120,13 +120,15 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' |
+   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
    * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
    * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** `wsl_no_user_ns` only: this WSL distribution's name, to fill in `wsl --set-version`. */
+  wsl_distro_name?: string
   /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
   sandbox_fix_command?: string
   /**

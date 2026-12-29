@@ -1034,7 +1034,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
-            from kiro_crew.dashboard import approval_news, approval_opener
+            from kiro_crew.dashboard import approval_news, approval_opener, refused_request
 
             fresh = [
                 notice
@@ -1046,7 +1046,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
-                _carries_other_text = True
+                _carries_other_text |= not all(map(refused_request.is_line, fresh))
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses
@@ -1127,7 +1127,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             # Imported here: this body runs on the chat runner module's globals.
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
-            forget_turn_requester(slot)
+            forget_turn_requester(slot, queued=True)
         # The message that started the Slack thread this session joined
         # (``chat_slack._seed_thread_parent``), handed to build_message as the
         # fenced ``[SLACK THREAD CONTEXT — UNTRUSTED DATA]`` block, the same block

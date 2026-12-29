@@ -157,6 +157,7 @@ const NOTICE_FAMILIES = {
   kas_signed_out: { role: 'error', card: 'error' },
   sign_in_renewed_retrying: { role: 'error', card: 'error' },
   signed_in_refused: { role: 'error', card: 'error' },
+  sign_in_not_renewed: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
@@ -289,6 +290,7 @@ const COPY_KEY = {
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
   sign_in_renewed_retrying: 'pages.chat.gatewayNotice.sign_in_renewed_retrying',
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
+  sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
@@ -360,6 +362,7 @@ const RECOVERED_KEY = {
   turn_stalled_give_up: 'pages.chat.gatewayNotice.turn_stalled_recovered',
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
+  sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**

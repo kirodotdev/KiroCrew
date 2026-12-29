@@ -515,6 +515,14 @@ class RuntimeOwnership:
             logger.info("runtime_ownership outcome=closed_to_joins pid=%s", _pid_of(entry.runtime))
         return closed
 
+    def shared_with_others(self, session_key: str) -> OwnedRuntime | None:
+        """The live runtime *session_key* landed on last, while another session holds it."""
+        entry = self._last_for_session.get(session_key)
+        if entry is None or entry.key is entry.runtime or not self._alive(entry):
+            return None
+        others = any(held != session_key for held in entry.leases.values())
+        return entry.runtime if others else None
+
     def lease_keys_on_pid(self, pid: int) -> frozenset[str]:
         """WHICH sessions hold a live lease on *pid*, for the auth boundary.
 
@@ -1452,6 +1460,26 @@ def is_shared_chat_runtime(provider: object) -> bool:
         if getattr(candidate, "_shared_runtime", False) is True:
             return True
     return False
+
+
+def close_shared_chat_runtime(provider: object, session_key: str) -> object | None:
+    """Give the process *session_key* shares with other chats no new chat; that process.
+
+    Its next start then lands on another process, and this one ends with the last chat on
+    it. *provider* is the chat's live provider. With none, the process is the one the chat
+    was on last, while another chat still holds it: the chat's next start would rejoin it.
+    ``None``, and nothing changes, for a chat that shares no process.
+    """
+    runtime = None
+    for holder in (provider, getattr(provider, "_client", None)):
+        if getattr(holder, "_shared_runtime", False) is True:
+            runtime = getattr(holder, "_runtime", None)
+            break
+    if runtime is None:
+        runtime = RUNTIME_OWNERSHIP.shared_with_others(session_key)
+    if runtime is not None:
+        RUNTIME_OWNERSHIP.close_runtimes_to_joins(lambda held: held is runtime)
+    return runtime
 
 
 async def acquire_session_lease(provider: object) -> None:

@@ -159,7 +159,11 @@ def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
 
     if not takes_answers(slot, turn):
         return deny_scope.STOP_NORMAL
+    from kiro_crew.cron_service import run_mode
+
     mode = effective_chat_mode(state, slot, turn).mode
+    if mode != ANSWERED_BY_YOLO and run_mode.routine_trusts(slot):
+        return ANSWERED_BY_TRUST
     if mode == ANSWERED_BY_APPROVE_FOR_ME and not turn_is_owners(slot):
         return deny_scope.STOP_NORMAL
     return mode

@@ -173,7 +173,7 @@ describe('ChatEmbed Stop', () => {
     await mount()
     await act(async () => { fireEvent.click(screen.getByTestId('stop-button-armed')) })
     const notice = screen.getByTestId('chat-embed-stop-error')
-    expect(notice).toHaveTextContent("You're signed out, so nothing was stopped. Sign in again, then press Stop.")
+    expect(notice).toHaveTextContent("You're signed out. Sign in again, then press Stop.")
     expect(notice).not.toHaveTextContent('API 403')
     expect(screen.getByTestId('stop-button-armed')).toBeInTheDocument()
   })

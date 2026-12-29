@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import autonudge_stop_log
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.gate import _clear_short_reading_hold
 from kiro_crew.autonudge_service.maintenance import (
     _assert_mutation_lock_owned,
@@ -276,6 +277,44 @@ async def _retire_stale_stop_sentinel(
     return False
 
 
+def _refuse_retained_stop(existing: NudgeLoop, *, default_patrol: bool) -> None:
+    """Refuse a directive re-arm (``replace_stopped``) over the stopped *existing* row
+    unless its stop is one the system imposed, or one the session's own agent made.
+    Raises ``MonitorUpdateConflict``."""
+    existing_monitor = existing.monitor
+    if _stopped_row_is_replaceable(existing):
+        return
+    # A stop the session's own agent made does not hold the session.
+    # The gateway's default patrol is not the session's own re-arm.
+    if (
+        not default_patrol
+        and existing_monitor is not None
+        and agent_stop_admits_rearm(existing_monitor.outcome, existing_monitor.stopped_reason)
+    ):
+        return
+    if existing.stopped_reason == UNVERIFIED_ROW_REASON:
+        hold_detail = (
+            UNVERIFIED_WATCH_HOLD_DETAIL
+            if is_structured_monitor_loop(existing)
+            else UNVERIFIED_ROW_HOLD_DETAIL
+        )
+        raise MonitorUpdateConflict(
+            "the session's automation is held stopped (stop reason: "
+            f"{UNVERIFIED_ROW_REASON}): {hold_detail}"
+        )
+    # Owner ruling (option A): only system-imposed stops are
+    # re-armable. A stop recorded FOR a consumer — a research
+    # tombstone, a manual pause, a user stop, session-close
+    # retention — is evidence, and an unknown reason is
+    # treated as evidence too.
+    raise MonitorUpdateConflict(
+        "the session's stopped automation is retained as evidence "
+        f"(stop reason: {existing.stopped_reason or 'none recorded'!s}) "
+        "and is not replaceable by a re-arm; its owner must clear it "
+        "first from the dashboard's goal popover"
+    )
+
+
 async def _add_locked(
     self: AutoNudgeService,
     slot_key: str,
@@ -373,6 +412,19 @@ async def _add_unserialized(
         # persist=False: the offloaded write below persists the combined
         # removal+add atomically, avoiding a duplicate blocking save here.
         existing = self._find_by_slot(slot_key)
+        if existing is None:
+            # A bridge loop holds the slot the same way: one loop per slot across stores.
+            held = schedule_bridge.view_by_slot(self, slot_key)
+            if held is not None:
+                if not replace_existing and (held.active or not replace_stopped):
+                    raise MonitorUpdateConflict(SLOT_TAKEN)
+                if not replace_existing:
+                    # A directive re-arm over the bridge loop's stop: the same evidence
+                    # rule as below. It holds no default patrol, monitor or credentials.
+                    _refuse_retained_stop(held, default_patrol=default_patrol)
+                bridge = schedule_bridge.by_slot(self, slot_key)
+                if bridge is not None:
+                    await bridge.remove(held.id, "replaced")
         restore_existing_provider_credentials = False
         detached_timer: Any = None
         # An agent's own create-only arm replaces the gateway's ACTIVE default
@@ -417,42 +469,8 @@ async def _add_unserialized(
                     "the session's stopped automation was written by a newer "
                     "gateway and cannot be replaced by this one"
                 )
-            if (
-                not replace_existing
-                and replace_stopped
-                and not displaces_default
-                and not _stopped_row_is_replaceable(existing)
-                # A stop the session's own agent made does not hold the session.
-                # The gateway's default patrol is not the session's own re-arm.
-                and not (
-                    not default_patrol
-                    and existing_monitor is not None
-                    and agent_stop_admits_rearm(
-                        existing_monitor.outcome, existing_monitor.stopped_reason
-                    )
-                )
-            ):
-                if existing.stopped_reason == UNVERIFIED_ROW_REASON:
-                    hold_detail = (
-                        UNVERIFIED_WATCH_HOLD_DETAIL
-                        if is_structured_monitor_loop(existing)
-                        else UNVERIFIED_ROW_HOLD_DETAIL
-                    )
-                    raise MonitorUpdateConflict(
-                        "the session's automation is held stopped (stop reason: "
-                        f"{UNVERIFIED_ROW_REASON}): {hold_detail}"
-                    )
-                # Owner ruling (option A): only system-imposed stops are
-                # re-armable. A stop recorded FOR a consumer — a research
-                # tombstone, a manual pause, a user stop, session-close
-                # retention — is evidence, and an unknown reason is
-                # treated as evidence too.
-                raise MonitorUpdateConflict(
-                    "the session's stopped automation is retained as evidence "
-                    f"(stop reason: {existing.stopped_reason or 'none recorded'!s}) "
-                    "and is not replaceable by a re-arm; its owner must clear it "
-                    "first from the dashboard's goal popover"
-                )
+            if not replace_existing and replace_stopped and not displaces_default:
+                _refuse_retained_stop(existing, default_patrol=default_patrol)
             # A default patrol's in-flight wake is usually the very turn issuing
             # this arm; nothing waits on its completion once the agent's own loop
             # replaces it, so it does not hold the replacement off.
@@ -635,6 +653,29 @@ async def update(
     every case (the reconciler re-arms and a ``monitor_update`` bound raise,
     where a fresh allowance is not what was asked).
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        schedule_bridge.admit(self)
+        patch = {
+            "message": message,
+            "idle_secs": idle_secs,
+            "max_cycles": max_cycles,
+            "active": active,
+            "max_runtime_secs": max_runtime_secs,
+            "stopped_reason": stopped_reason,
+            "banner": banner,
+            "judge": judge,
+            "watch": watch,
+        }
+        return await schedule_bridge.update(
+            bridge,
+            loop_id,
+            {**{k: v for k, v in patch.items() if v is not None}, "fresh_run": fresh_run},
+            expected_generation=expected_generation,
+            expect_fingerprint=expect_fingerprint,
+            precondition=precondition,
+            on_absent=on_absent,
+        )
     admission = self._admit_mutation()
     # CANCELLATION SAFETY: same contract as add(). The mutate+persist runs
     # as a SHIELDED, supervised task so a caller cancelled mid-write cannot
@@ -1427,6 +1468,17 @@ async def remove(
     callback that owns the call is cancelled only after the child settles when
     admission has closed.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        schedule_bridge.admit(self)
+        return await schedule_bridge.remove(
+            bridge,
+            loop_id,
+            stop_reason,
+            stop_detail,
+            precondition=precondition,
+            on_absent=on_absent,
+        )
     admission = self._admit_mutation()
     return await _run_admitted_transaction(
         self,
@@ -1481,6 +1533,11 @@ async def _remove_admitted(
 
 async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | None:
     """Retire the current slot generation inside one maintenance transaction."""
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        schedule_bridge.admit(self)
+        view = bridge.by_slot(slot_key)
+        return await bridge.remove(view.id, "session_closed") if view is not None else None
     lock = _maintenance_lock(self._base_dir)
     async with lock:
         _claim_mutation_lock(lock)

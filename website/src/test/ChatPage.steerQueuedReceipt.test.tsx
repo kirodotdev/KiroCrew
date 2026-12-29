@@ -222,7 +222,7 @@ describe('optimistic steer bubble vs the steer receipt', { timeout: 20_000 }, ()
     const rows = await steerWithReceipt({ httpStatus: 409, body: { ok: false, error: 'no running turn' } })
     await waitFor(() => expect(rows.input.value).toBe(STEERED_TEXT))
     const err = (rows.store.getState().chat.messages as ChatMessage[]).find(m => m.role === 'error')
-    expect(err?.content).toBe('Send failed: no running turn')
+    expect(err?.content).toBe("Couldn't send this message. no running turn")
     expect((rows.store.getState().chat.messages as ChatMessage[]).some(m => m.role === 'notice')).toBe(false)
     // The optimistic bubble is dropped too: standing, it would be a third,
     // false representation of the same text next to the error row.

@@ -672,6 +672,80 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     expect(screen.getByTestId('subagent-card-state').textContent).toBe('Failed')
   })
 
+  it('shows a wave where every run was stopped as stopped, not finished', () => {
+    const store = storeWith({ a1: agent('a1', 'stopped') })
+    renderWithProviders(<SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />, { store })
+    expect(screen.getByTestId('subagent-card-glyph-stopped')).toBeTruthy()
+    expect(screen.getByTestId('subagent-card-state').textContent).toBe('Stopped')
+    // It had started, so the heading says stopped and never that it did not run.
+    expect(screen.getAllByText('1 agent stopped')).toHaveLength(2)
+    expect(screen.queryByText(/never started|finished/)).toBeNull()
+  })
+
+  it('says Rejected, and no other word, when the person rejected the start', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected }) },
+    )
+    // The heading and the glyph's hidden words: the word of the Subagents panel.
+    expect(screen.getAllByText('Rejected')).toHaveLength(2)
+    expect(screen.getByTestId('subagent-card-state').textContent).toBe('Rejected')
+    expect(screen.queryByTestId('subagent-card-rejected')).toBeNull()
+    expect(screen.queryByText(/never started|stopped/i)).toBeNull()
+    expect(screen.getByTestId('subagent-card-glyph-rejected')).toBeTruthy()
+    expect(screen.queryByTestId('subagent-card-stopped')).toBeNull()
+    expect(screen.queryByText(/finished/)).toBeNull()
+  })
+
+  it('counts the rejected starts of a wave', () => {
+    const rejected = (id: string) => ({ ...agent(id, 'stopped'), startRejected: true } as SubagentActivity)
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected('a1'), a2: rejected('a2') }) },
+    )
+    expect(screen.getByTestId('subagent-card-rejected').textContent).toBe(' 2 Rejected')
+    expect(screen.queryByTestId('subagent-card-stopped')).toBeNull()
+  })
+
+  it('counts a rejected start apart from the runs that ran', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected, a2: agent('a2', 'done') }) },
+    )
+    expect(screen.getByText('1 of 2 agents ran')).toBeTruthy()
+  })
+
+  it('shows no settled mark while another member still waits to start', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected }) },
+    )
+    expect(screen.getByTestId('subagent-card-glyph-idle')).toBeTruthy()
+    expect(screen.queryByTestId('subagent-card-glyph-stopped')).toBeNull()
+    expect(screen.queryByTestId('subagent-card-glyph-rejected')).toBeNull()
+    expect(screen.queryByTestId('subagent-card-state')).toBeNull()
+    expect(screen.getByTestId('subagent-card-rejected')).toBeTruthy()
+  })
+
+  it.each([
+    ['failed, as an expired start approval does', agent('a2', 'error')],
+    ['was stopped', agent('a2', 'stopped')],
+  ])('does not claim that a run beside a rejected start ran when it %s', (_why, other) => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected, a2: other }) },
+    )
+    expect(screen.getByText('2 agents')).toBeTruthy()
+    expect(screen.queryByText(/agents ran|finished/)).toBeNull()
+    expect(screen.getByTestId('subagent-card-rejected')).toBeTruthy()
+    expect(!!screen.queryByTestId('subagent-card-stopped')).toBe(other.status === 'stopped')
+    expect(!!screen.queryByTestId('subagent-card-failed')).toBe(other.status === 'error')
+  })
+
   it('names the awaiting chip and the glyph for a parked wave', () => {
     const parked = { ...agent('a1', 'pending'), approval_id: 'spawn:a1' } as SubagentActivity
     renderWithProviders(

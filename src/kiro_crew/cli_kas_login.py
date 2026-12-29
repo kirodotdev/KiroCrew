@@ -288,7 +288,7 @@ def _logout(_args: argparse.Namespace) -> int:
     # has to be refused.
     identity = token.identity if token is not None else KNOWN_IDENTITIES[0]
     try:
-        asyncio.run(KasLoginService(store).logout(identity))
+        asyncio.run(_sign_out(KasLoginService(store), identity))
     except TokenStoreError as exc:
         print(f"❌ sign-out did not complete: {exc}", file=sys.stderr)
         return 1
@@ -306,6 +306,14 @@ def _logout(_args: argparse.Namespace) -> int:
             "restart Kiro Crew."
         )
     return 0
+
+
+async def _sign_out(service: Any, identity: str) -> None:
+    """Sign out, then let the revoke call it started end before the command does."""
+    try:
+        await service.logout(identity)
+    finally:
+        await service.close()
 
 
 def _login(args: argparse.Namespace) -> int:
@@ -391,7 +399,10 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
-    from kiro_crew.http_proxy import pac_only_notice
+    from kiro_crew.http_proxy import ProxyUnavailable, pac_only_notice
+
+    if isinstance(exc, ProxyUnavailable):
+        return f"❌ {lead}: {exc}.\n   Nothing was stored. Then run the command again."
 
     host = getattr(exc, "host", "")
     if host:

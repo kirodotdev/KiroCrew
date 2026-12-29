@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -83,16 +84,22 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1417,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "content": "should not exist",
-          "path": "zt-written.txt"
-        },
         "title": "write",
         "tool_call_id": "call_write_2",
-        "tool_input": "{\n  \"content\": \"should not exist\",\n  \"path\": \"zt-written.txt\"\n}",
         "tool_kind": "edit",
         "wire_title": "write"
       }
@@ -113,6 +120,28 @@
         "tool_input": "{\n  \"content\": \"should not exist\",\n  \"path\": \"zt-written.txt\"\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "content": "should not exist",
+          "path": "zt-written.txt"
+        },
+        "tool_call_id": "call_write_2",
+        "tool_input": "{\n  \"content\": \"should not exist\",\n  \"path\": \"zt-written.txt\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -153,6 +182,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1476,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -165,6 +205,17 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1485,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -187,7 +238,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1534,
+      1548,
       128000
     ],
     "usage_cost": null
@@ -199,14 +250,25 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1554,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "is_shell": true,
         "kind": "tool_call",
-        "title": "touch zt-touched.txt",
+        "title": "bash",
         "tool_call_id": "call_bash_6",
         "tool_kind": "execute",
-        "wire_title": "touch zt-touched.txt"
+        "wire_title": "bash"
       }
     ],
     "frame": "session/update",
@@ -224,6 +286,27 @@
         "wire_title": "touch zt-touched.txt"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "title": "touch zt-touched.txt",
+        "tool_call_id": "call_bash_6",
+        "tool_kind": "execute",
+        "wire_title": "touch zt-touched.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -265,6 +348,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1587,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -274,6 +368,17 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1596,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -296,7 +401,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1639,
+      1652,
       128000
     ],
     "usage_cost": null
@@ -308,15 +413,22 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1657,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_call",
-        "raw_tool_params": {
-          "text": "ping"
-        },
         "title": "mcp__probe_server__echo",
         "tool_call_id": "call_mcp__probe_server__echo_10",
-        "tool_input": "{\n  \"text\": \"ping\"\n}",
         "tool_kind": "other",
         "wire_title": "mcp__probe_server__echo"
       }
@@ -336,6 +448,27 @@
         "tool_input": "{\n  \"text\": \"ping\"\n}"
       }
     ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "text": "ping"
+        },
+        "tool_call_id": "call_mcp__probe_server__echo_10",
+        "tool_input": "{\n  \"text\": \"ping\"\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
     "frame": "session/update",
     "session_update": "tool_call_update"
   },
@@ -376,6 +509,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1690,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_result",
@@ -388,6 +532,17 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1699,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -410,7 +565,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1753,
+      1765,
       128000
     ],
     "usage_cost": null
@@ -419,6 +574,17 @@
     "frame": "response",
     "id": 5,
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1769,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -433,6 +599,12 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
   },
   {
     "action": "update",
@@ -457,6 +629,17 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1810,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
@@ -476,7 +659,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1851,
+      1862,
       128000
     ],
     "usage_cost": null

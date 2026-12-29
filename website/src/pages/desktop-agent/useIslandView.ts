@@ -81,6 +81,8 @@ function stillShows(run: EndedRun, chat: string, request: string, steps: readonl
 
 export interface IslandViewInputs {
   live: boolean
+  /** The live run is one whose own turn is over: only its sub-agents work. */
+  goesOn: boolean
   /** The chat the feed is of, or '' before there is one. */
   chat: string
   steps: readonly DesktopAgentStep[]
@@ -112,7 +114,7 @@ export interface IslandViewInputs {
   empty: boolean
 }
 
-export function useIslandView({ live, chat, steps, reply, replyLast, request, reason, failure, alert, inView, cardUp, cardFace, summons, attended, held, empty }: IslandViewInputs) {
+export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, request, reason, failure, alert, inView, cardUp, cardFace, summons, attended, held, empty }: IslandViewInputs) {
   const [expanded, setExpanded] = useState(false)
   const [ending, setEnding] = useState<IslandEnding | null>(null)
   /** The ending the person has not seen yet: any but their own stop. */
@@ -125,7 +127,8 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   // the feed it ends with is not the one it started on (`spanStart`): a send
   // that went nowhere ends with an earlier run's request, steps and reply
   // still in the feed, and those are not its ending. A panel that opens on a
-  // live run counts its feed as that run's.
+  // live run counts its feed as that run's, and so does one whose run read as
+  // done until the State said that its sub-agents work on (`goesOn`).
   const mark = feedMark(request, steps, reply)
   const [wasLive, setWasLive] = useState(live)
   const [spanStart, setSpanStart] = useState(live ? '' : mark)
@@ -136,6 +139,7 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
       setEnding(null)
       setUnread(null)
       setEndedRun(null)
+      if (goesOn) setSpanStart('')
     } else {
       const ours = mark !== spanStart && (steps.length > 0 || reply || (reason === 'person' && request))
       const ended = ours ? islandEnding(reason, steps, failure) : null

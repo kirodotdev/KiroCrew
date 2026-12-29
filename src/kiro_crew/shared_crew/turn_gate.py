@@ -72,37 +72,41 @@ _ERROR_CLS = "msg msg-err"
 #: Turn outcomes (``metrics.turns.turn_outcome``) that settle the work ``failed``.
 _FAULT_OUTCOMES = frozenset({"error", "timeout", "stall_exhausted"})
 
-#: Slot or session key -> (principal, task) of a turn running outside admitted
-#: work (fair admission off). Admitted work is stopped through the admission
+#: Slot or session key -> (principal, task) of each turn running outside admitted
+#: work (fair admission off), the newest last. Admitted work is stopped through the admission
 #: service; this is how a removed person's unadmitted turn is found. In memory.
-_UNADMITTED_RUNNING: dict[str, tuple[str, asyncio.Task[Any] | None]] = {}
+_UNADMITTED_RUNNING: dict[str, list[tuple[str, asyncio.Task[Any] | None]]] = {}
 
 
 @contextlib.contextmanager
 def _running_unadmitted(slot_key: str, principal_id: str) -> Iterator[None]:
     entry = (principal_id, asyncio.current_task())
-    prior = _UNADMITTED_RUNNING.get(slot_key)
-    _UNADMITTED_RUNNING[slot_key] = entry
+    _UNADMITTED_RUNNING.setdefault(slot_key, []).append(entry)
     try:
         yield
     finally:
-        if _UNADMITTED_RUNNING.get(slot_key) is entry:
-            if prior is None:
-                _UNADMITTED_RUNNING.pop(slot_key, None)
-            else:
-                _UNADMITTED_RUNNING[slot_key] = prior
+        # Turns of one key can overlap and end in any order: each takes out only itself.
+        left = [e for e in _UNADMITTED_RUNNING.get(slot_key, ()) if e is not entry]
+        if left:
+            _UNADMITTED_RUNNING[slot_key] = left
+        else:
+            _UNADMITTED_RUNNING.pop(slot_key, None)
 
 
 def unadmitted_slots(principal_ids: Iterable[str]) -> list[str]:
     """The keys running a turn charged to one of *principal_ids* outside admitted work."""
     wanted = frozenset(principal_ids)
-    return [key for key, (pid, _t) in list(_UNADMITTED_RUNNING.items()) if pid in wanted]
+    return [
+        key
+        for key, running in list(_UNADMITTED_RUNNING.items())
+        if any(pid in wanted for pid, _t in running)
+    ]
 
 
 def cancel_unadmitted(key: str) -> bool:
-    """Cancel the turn under *key* that runs in no chat slot (a thread or side reply)."""
-    entry = _UNADMITTED_RUNNING.get(key)
-    task = entry[1] if entry else None
+    """Cancel the newest turn under *key* that runs in no chat slot (a thread or side reply)."""
+    running = _UNADMITTED_RUNNING.get(key)
+    task = running[-1][1] if running else None
     if task is None or task.done():
         return False
     task.cancel()
@@ -493,7 +497,15 @@ async def gate_turn(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
         queue_ids=queue_ids,
+        row_mid=_row_mid(kwargs.get("_current_message")),
     )
+
+
+def _row_mid(row: object) -> str:
+    """*row*'s ``meta.mid``, or ``""``: the drain hands the turn its row as ``_current_message``."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    return mid if isinstance(mid, str) else ""
 
 
 async def _start_parked(
@@ -654,8 +666,15 @@ async def run_channel_turn(
     cannot name its sender passes ``""``, which no Stop reaches. A monitor
     wake is never stopped this way.
     """
+    # Imported here: a gateway with no scheduler loads this module too.
+    from kiro_crew.cron_service import run_mode
+
+    # A conversation that resumed a dashboard chat runs its turns under that chat's key and
+    # passes no turn of the chat. Its words end what a routine lent there as they arrive.
+    run_mode.take_back(session_key)
 
     async def _inside() -> T:
+        run_mode.taken_over(session_key)
         token = _IN_CHANNEL_TURN.set(True)
         # Admission let the message start a turn. Counted here, once admission
         # has decided and before the turn runs, so a turn that later fails is
