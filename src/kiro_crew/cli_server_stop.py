@@ -886,7 +886,7 @@ def _stop(
             # A quoted executable path ("C:\Program Files\...\python.exe") is one
             # token, so its basename is reported rather than the fragment before the
             # first space. This only names the holder; the gateway check splits a
-            # Windows command line by the C runtime's rules (_windows_argv).
+            # Windows command line by the C runtime's rules.
             try:
                 tokens = shlex.split(cmdline, posix=not platform_compat.IS_WINDOWS)
             except ValueError:

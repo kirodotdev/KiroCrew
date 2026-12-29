@@ -150,9 +150,9 @@ class TestIsKirocrewProcess:
         ],
     )
     def test_windows_command_lines_split_by_the_c_runtime_rules(self, line, argv):
-        from kiro_crew.port_resolution import _windows_argv
+        from kiro_crew.windows_command_line import split_command_line
 
-        assert _windows_argv(line) == argv
+        assert split_command_line(line) == argv
 
     def test_returns_false_for_unrelated(self):
         from kiro_crew.cli_server import _is_kirocrew_process

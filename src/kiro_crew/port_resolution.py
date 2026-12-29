@@ -48,7 +48,6 @@ from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
 from kiro_crew.config.loader import _DEFAULT_PORT
 from kiro_crew.dashboard.origin import parse_dashboard_url
 from kiro_crew.instances import run_marker
-from kiro_crew.windows_command_line import split_command_line as _windows_argv
 
 #: Module whose namespace test patches of the chain target.
 #: Looked up lazily via ``sys.modules`` — importing it here would recreate the
@@ -551,9 +550,12 @@ def _args_look_like_kirocrew(args: str) -> bool:
     # odd quote) so this best-effort check never raises. Win32_Process.CommandLine
     # (Windows WMI) is split by the C runtime's own rules instead.
     if platform_compat.IS_WINDOWS:
+        # Here, not at the top: every MCP helper loads this module, and most never get here.
+        from kiro_crew.windows_command_line import split_command_line
+
         # The C runtime separates on space and tab only; a read that ends in a
         # newline (``ps``-style output) must not glue it to the last argument.
-        return _argv_look_like_kirocrew(_windows_argv(args.strip()))
+        return _argv_look_like_kirocrew(split_command_line(args.strip()))
     try:
         tokens = shlex.split(args)
     except ValueError:
@@ -687,7 +689,7 @@ def _is_kirocrew_process(pid: int) -> bool:
     """
     if platform_compat.IS_WINDOWS:
         # Windows keeps one command-line string; the classifier splits it as
-        # ``process_argv`` does (:func:`_windows_argv`).
+        # ``process_argv`` does (``windows_command_line.split_command_line``).
         return _args_look_like_kirocrew(platform_compat.process_command_line(pid))
     argv = platform_compat.process_argv(pid)
     if not argv:
