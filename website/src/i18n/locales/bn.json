@@ -2577,6 +2577,7 @@
       "approval_title_more": "আরও দেখাও",
       "approval_title_less": "কম দেখাও",
       "approval_command_more": "পুরো কমান্ড দেখাও",
+      "approval_position": "{{total}}টির মধ্যে {{current}}",
       "approval_input_label": "ইনপুট",
       "approval_cramped": "এই অনুরোধটি পুরোটা দেখানোর জায়গা নেই। অনুমতি দিতে উইন্ডোটি আরও লম্বা করো বা অন-স্ক্রিন কিবোর্ড বন্ধ করো।",
       "receipt_allowed_once": "একবার অনুমতি দেওয়া হয়েছে — পরের বার {{productName}} আবার জিজ্ঞাসা করবে",
