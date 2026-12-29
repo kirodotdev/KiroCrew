@@ -1760,12 +1760,14 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     )
     from kiro_crew.dashboard.cut_turn import settle_cut_turn
 
-    # A slash command sends no request of its own, so it changes nothing here.
-    if not turn.message.startswith("/"):
+    # A command (/compact) is no request, so it changes nothing here. A text that begins
+    # with a path, a prompt of the person's own and a skill are requests.
+    if not turn._slash_withholds_mirror:
         settle_cut_turn(
             turn.slot,
             turn._current_replay_message,
             continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
             landed=_copy_landed(turn),
         )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)

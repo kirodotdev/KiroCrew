@@ -169,6 +169,53 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
     assert not any("[INTERRUPTED TURN" in prompt for prompt in kas.history)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "still_owed"),
+    [
+        ("/tmp/build.log shows an error, explain it", False),
+        ("/plain what is a queue", False),
+        ("/compact", True),
+    ],
+    ids=["a-path", "a-prompt-of-their-own", "a-command"],
+)
+async def test_a_failed_request_that_begins_with_a_slash_is_a_request(
+    tmp_path, monkeypatch, text, still_owed
+):
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.llm_helpers import TRANSIENT_RETRIES
+
+    kas = _KasHistory(failures=2 * (TRANSIENT_RETRIES + 1), frame=_THROTTLE_FRAME)
+    state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
+    await _press_resume(state, slot)
+    row = slot.append("user", text)
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", new=AsyncMock()):
+        await _run_chat(state, slot, text, _current_message=row)
+        await _TransientSuite._drain_bg(state)
+
+    assert (_CUT in slot._owed_cut_turn[1]) is still_owed
+
+
+@pytest.mark.asyncio
+async def test_the_retry_of_an_automatic_recovery_carries_it_too(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_runner import _RECOVERY_TURN_META_KEY
+    from kiro_crew.dashboard.chat_utils import _CONN_RECOVER_MSG
+
+    kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME)
+    state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
+    meta = {"injectKind": "recovery", _RECOVERY_TURN_META_KEY: "t"}
+    row = slot.append("inject", _CONN_RECOVER_MSG, meta=meta)
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", new=AsyncMock()):
+        await _run_chat(
+            state, slot, row["content"], _current_message=row, _synthetic_recovery_turn=True
+        )
+        await _TransientSuite._drain_bg(state)
+
+    assert kas.calls == 2
+    assert kas.history[0].startswith("[INTERRUPTED TURN") and _CUT in kas.history[0]
+
+
 def _rows(*rows):
     return [
         {"role": role, "content": content, "ts": str(i), "meta": meta}

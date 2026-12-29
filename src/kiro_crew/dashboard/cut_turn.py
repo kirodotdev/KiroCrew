@@ -45,11 +45,24 @@ def _goes_on_with(slot: _ChatSlot, row: dict[str, Any] | None) -> str:
     return "" if runner._RECOVERY_TURN_META_KEY in meta else slot._owed_cut_turn[0]
 
 
+def _ran_for(
+    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool, carried: bool
+) -> str:
+    """The key of the owed turn that a turn ran for; ``""`` for a newer request.
+
+    One whose prompt *carried* the block ran for it, also the automatic recovery of a
+    lost connection, whose own row has no mark.
+    """
+    if carried:
+        return slot._owed_cut_turn[0]
+    return _goes_on_with(slot, row) if continuation else ""
+
+
 def retry_meta(
-    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool
+    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool, carried: bool = False
 ) -> dict[str, str]:
     """The mark the retry of a *continuation* turn takes along; nothing for another turn."""
-    key = _goes_on_with(slot, row) if continuation else ""
+    key = _ran_for(slot, row, continuation=continuation, carried=carried)
     return {RETRY_META_KEY: key} if key else {}
 
 
@@ -114,12 +127,18 @@ def cut_turn_preamble(
 
 
 def settle_cut_turn(
-    slot: _ChatSlot, row: dict[str, Any] | None, *, continuation: bool, landed: bool
+    slot: _ChatSlot,
+    row: dict[str, Any] | None,
+    *,
+    continuation: bool,
+    landed: bool,
+    carried: bool = False,
 ) -> None:
     """Drop what the slot owes, unless the turn that ended goes on with it and did not land.
 
     A newer request drops it whatever its own end: the next Resume is about that one. A
     retry that still waits behind it is marked, and builds its block again.
     """
-    if landed or not continuation or _goes_on_with(slot, row) != slot._owed_cut_turn[0]:
+    key = _ran_for(slot, row, continuation=continuation, carried=carried)
+    if landed or key != slot._owed_cut_turn[0]:
         slot._owed_cut_turn = ("", "")

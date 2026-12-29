@@ -367,7 +367,12 @@ def _queue_recovery(
 
     _recovery_meta.pop(RETRY_META_KEY, None)
     _recovery_meta.update(
-        retry_meta(slot, _current_replay_message, continuation=turn._synthetic_recovery_turn)
+        retry_meta(
+            slot,
+            _current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
+        )
     )
     if payload == RecoveryPayload.ORIGINAL and _mirror_echo_owed(turn):
         # The person's own words, replayed because the turn died before its
