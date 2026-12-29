@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
 from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
-from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
+from kiro_crew.cli_arg_types import interval_secs, non_negative_int, port_number, positive_int
 from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
@@ -231,7 +231,7 @@ Examples:
     models_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
     models_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: found as `kirocrew status` finds it)",
     )
@@ -774,7 +774,7 @@ Examples:
     spawn_sub.add_parser("list", help="List subagents that no session started (CLI and app runs)")
     spawn_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: found as `kirocrew status` finds it)",
     )
@@ -820,7 +820,7 @@ Examples:
     # Nothing in `kirocrew run` reads --port: the task runner reports to this
     # terminal, never to a dashboard. It is still accepted so a script that
     # passes it keeps parsing, and help does not offer it.
-    run_parser.add_argument("--port", type=int, default=None, help=argparse.SUPPRESS)
+    run_parser.add_argument("--port", type=port_number, default=None, help=argparse.SUPPRESS)
 
 
 def register_knowledge_parser(sub: _Commands) -> None:
