@@ -54,9 +54,9 @@ _WAKE_THIS_CHAT_HINT = (
     "'look here again every morning'), goes to the `schedule` tool of kirocrew-core if you have "
     "it, not this one: it starts your next turn in this chat. "
     "A [Channel message]'s 'remind me in an hour' too: have the text name the conversation "
-    "to send the reminder to. "
-    "A job's results or a notify_only reminder go to the bell or the job's own tab, not to "
-    "this chat or that conversation. "
+    "to send the reminder to, and the thread to reply in if the message has one. "
+    "A notify_only reminder set from it only rings the dashboard's bell. "
+    "An agent job's results go to the bell or its own tab, not to this chat. "
 )
 
 
