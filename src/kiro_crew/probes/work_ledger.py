@@ -646,7 +646,7 @@ class WorkLedgerProbe(irq.Probe):
             ended = worker_ended.by_person(item)
             if ended is not None:
                 # Each Stop or close is its own stall, with its own words.
-                episode = f"{episode}:{ended.at}"
+                episode = f"{episode}:{ended.event_id}"
             token = f"{_STALL_KEY}:{episode}"
             if self._spend(conductor_key, item.item_id, token, replaces=f"{_STALL_KEY}:"):
                 found.append(

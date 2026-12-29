@@ -15,8 +15,8 @@ noted, and neither is a session that is nobody's worker.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Final
+from uuid import uuid4
 
 from kiro_crew.session_ledger_layout import ledger_key
 
@@ -32,10 +32,11 @@ _MAX_NOTES = 512
 
 @dataclass(eq=False)
 class Ended:
-    """How a person ended a worker's run, and when (so a second Stop is a new one)."""
+    """How a person ended a worker's run."""
 
     how: str
-    at: str
+    #: Tells this Stop from the next. Not a time: two can fall in one clock tick.
+    event_id: str
     #: The item it worked on, once read: a later item of the same worker is not this one.
     item_id: str = ""
 
@@ -54,7 +55,7 @@ def note(worker_key: str, how: str) -> Ended:
     _ended.pop(key, None)
     while len(_ended) >= _MAX_NOTES:
         del _ended[next(iter(_ended))]
-    ended = _ended[key] = Ended(how, datetime.now().astimezone().isoformat())
+    ended = _ended[key] = Ended(how, uuid4().hex)
     return ended
 
 
