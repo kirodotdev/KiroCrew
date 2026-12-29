@@ -31,6 +31,7 @@ from test_slack_kas_wake_turns import (  # noqa: F401 - fixtures
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.messaging import person_holds
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE, TurnDriver
@@ -228,6 +229,20 @@ _TYPED = {
 }
 
 
+#: Every mark of a turn whose text no person typed.
+_NOT_TYPED = (
+    "_text_injected",
+    "_synthetic_payload",
+    "_synthetic_recovery_turn",
+    "_agent_started",
+    "_kas_observe",
+    "_router_marker",
+    "_job_wake",
+    "_directive_self_wake",
+    "_expansions_off",
+)
+
+
 def _tab_turn(tab: _ChatSlot, *texts: dict[str, Any], queued: bool = False, **over: Any) -> None:
     """The tab's turn that runs *texts* sends its prompt."""
     row = texts[0] if len(texts) == 1 and not queued else {}
@@ -241,12 +256,10 @@ def _tab_turn(tab: _ChatSlot, *texts: dict[str, Any], queued: bool = False, **ov
     }
     flags = {
         "_message_is_typed": True,
-        "_text_injected": False,
-        "_commands_off": False,
         "_card_origin": False,
-        "_synthetic_recovery_turn": False,
+        "_commands_off": False,
         "_turn_provenance_restored": False,
-        "_kas_observe": False,
+        **dict.fromkeys(_NOT_TYPED, False),
     }
     tab._turn_row = {k: v for k, v in row.items() if k in ("content", "meta")} or None
     turn = SimpleNamespace(
@@ -314,26 +327,78 @@ async def test_a_batch_is_the_owners_only_when_all_of_it_is(
     assert bt.STORE.owner_opened(_SID) is owner
 
 
+#: Channel text with no sender line: a continuation the runner wrote in a Slack turn's place.
+_NO_SENDER = {**_slack_text(_TAB_OWNER), "meta": {}}
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("text", [_NO_SENDER, _TYPED, _slack_text(_TAB_OWNER)])
+@pytest.mark.parametrize("mark", _NOT_TYPED)
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.asyncio
+async def test_a_turn_no_person_typed_leaves_the_note(thread, tab, text, mark, before, queued):
+    _start(thread)
+    bt.STORE.note_opener(_KEY, owner=before)
+    _tab_turn(tab, text, queued=queued, **{mark: True})
+    assert bt.STORE.owner_opened(_SID) is before
+
+
 @pytest.mark.parametrize(
     ("text", "over"),
     [
         ({"content": "wake"}, {}),  # a loop's or a cron's turn names no person
         ({**_TYPED, "_directive_owner_origin": False}, {}),
         (_TYPED, {"_card_origin": True}),
-        (_TYPED, {"_text_injected": True}),
         (_TYPED, {"_message_is_typed": False}),
-        (_TYPED, {"_synthetic_recovery_turn": True}),
-        (_TYPED, {"_kas_observe": True}),
-        (_slack_text(_TAB_OWNER), {"_commands_off": True}),  # a press on a button
     ],
 )
 @pytest.mark.parametrize("before", [True, False])
 @pytest.mark.asyncio
-async def test_a_tabs_turn_that_no_person_typed_leaves_the_note(thread, tab, text, over, before):
+async def test_a_turn_that_is_not_the_owners_typed_text_leaves_the_note(
+    thread, tab, text, over, before
+):
     _start(thread)
     bt.STORE.note_opener(_KEY, owner=before)
     _tab_turn(tab, text, **over)
     assert bt.STORE.owner_opened(_SID) is before
+
+
+@pytest.mark.parametrize("mark", ["_expansions_off", "_synthetic_recovery_turn"])
+@pytest.mark.asyncio
+async def test_another_persons_press_or_retried_message_is_noted(thread, tab, mark):
+    """As in a native thread, where the press of someone else opens their turn."""
+    _start(thread)
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)
+    _tab_turn(tab, _slack_text(_TAB_SHARED), queued=True, **{mark: True})
+    assert not bt.STORE.owner_opened(_SID)
+
+
+@pytest.mark.asyncio
+async def test_the_owners_steer_that_became_a_queued_message_counts(
+    tmp_path, thread, tab, monkeypatch
+):
+    """The real hand-off: the turn ended under the steer, so the text runs as its own turn."""
+    from kiro_crew.dashboard import chat_runner
+
+    monkeypatch.setattr(handler, "is_owner", lambda user: user in (_TAB_OWNER, "U1"))
+    _start(thread)
+    ds, busy = steer._linked_real_slot(tmp_path)
+
+    async def _requeued(_text: str) -> bool:
+        chat_runner._requeue_unconsumed_steers(ds, busy)
+        return True
+
+    busy._acp_client.steer.side_effect = _requeued
+    await steer._route_linked_real(ds, steer._slack())
+    (entry,) = busy._queue
+    # What a button's answer carries too; its second mark tells the two apart.
+    assert entry["meta"][COMMANDS_OFF_META_KEY] is True
+    off = {
+        "_commands_off": True,
+        "_expansions_off": entry["meta"].get(EXPANSIONS_OFF_META_KEY) is True,
+    }
+    _tab_turn(tab, entry, queued=True, **off)
+    assert bt.STORE.owner_opened(_SID)
 
 
 @pytest.mark.asyncio
@@ -370,13 +435,10 @@ async def test_the_owners_messages_in_both_threads_stay_the_owners(thread, tab, 
     assert _cards(thread.slack) == []
 
 
-@pytest.mark.parametrize("card_before", [True, False])
-@pytest.mark.parametrize("text", [_TYPED, _slack_text(_TAB_OWNER)], ids=["dashboard", "slack"])
-@pytest.mark.asyncio
-async def test_the_first_turn_on_a_new_session_notes_its_opener(
-    tmp_path, thread, tab, monkeypatch, text, card_before
-):
-    """The real turn: its session's record is made, and a card turn's mark ends, as it starts."""
+async def _real_turn(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, tab: _ChatSlot, text: dict[str, Any]
+) -> list[bool]:
+    """Run the tab's real turn; whether the owner is the opener as each prompt goes out."""
     state, client, _slot = tab_turn._setup(
         tmp_path, monkeypatch, lambda _m: tab, yolo=False, trust=False
     )
@@ -390,8 +452,6 @@ async def test_the_first_turn_on_a_new_session_notes_its_opener(
 
     client.stream = MagicMock(side_effect=_prompt)
     state.sessions.get_provider = MagicMock(return_value=client)
-    tab._wake_card_wrote = card_before
-    assert not bt.STORE.owner_opened(_SID)
     marks = {k: v for k, v in text.items() if k.startswith("_directive")}
     with tab_turn._patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
         await asyncio.wait_for(
@@ -400,7 +460,34 @@ async def test_the_first_turn_on_a_new_session_notes_its_opener(
         )
         if tab.task:
             await tab.task
+    return at_prompt
+
+
+@pytest.mark.parametrize("card_before", [True, False])
+@pytest.mark.parametrize("text", [_TYPED, _slack_text(_TAB_OWNER)], ids=["dashboard", "slack"])
+@pytest.mark.asyncio
+async def test_the_first_turn_on_a_new_session_notes_its_opener(
+    tmp_path, thread, tab, monkeypatch, text, card_before
+):
+    """The real turn: its session's record is made, and a card turn's mark ends, as it starts."""
+    tab._wake_card_wrote = card_before
+    assert not bt.STORE.owner_opened(_SID)
+    at_prompt = await _real_turn(tmp_path, monkeypatch, tab, text)
     assert at_prompt[0] is True  # before the first prompt went out
+
+
+@pytest.mark.asyncio
+async def test_a_stop_hooks_continuation_leaves_the_owners_note(tmp_path, thread, tab, monkeypatch):
+    """It goes on with the owner's Slack turn as channel text that names no sender."""
+    from kiro_crew.dashboard import chat_runner
+
+    asked = [["run the tests"]]
+    monkeypatch.setattr(
+        chat_runner, "parse_hook_continuations", lambda _out: asked.pop() if asked else []
+    )
+    at_prompt = await _real_turn(tmp_path, monkeypatch, tab, _slack_text(_TAB_OWNER))
+    assert at_prompt == [True, True]
+    assert bt.STORE.owner_opened(_SID)
 
 
 @pytest.mark.parametrize("trusted", [True, False])
