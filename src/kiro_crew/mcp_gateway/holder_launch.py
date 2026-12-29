@@ -40,8 +40,7 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
     """
     from kiro_crew.mcp_gateway.mate_overlays import MATE_IDENTITY_PREFIX, MATE_WORKER_AGENT
     from kiro_crew.mcp_gateway.session_servers import pooled_session_servers
-    from kiro_crew.mcp_gateway.stub import read_stub_flags
-    from kiro_crew.mcp_gateway.stub_register import _launch_fields
+    from kiro_crew.mcp_gateway.stub import _launch_fields, read_stub_flags
 
     agent = spec.register.get("agent_name")
     if not isinstance(agent, str) or not agent:
@@ -51,6 +50,9 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
             overlay_dir,
             # A crewmate's stub names the crewmate; its overlay is found by the session.
             MATE_WORKER_AGENT if agent.startswith(MATE_IDENTITY_PREFIX) else agent,
+            # Decided at the session's start: an agent of its checkout gets no stub, so
+            # there would be no Register.
+            work_dir=None,
             worker_session_key=spec.session_key,
             crew_added=(spec.server,),
         )
