@@ -928,8 +928,8 @@ class TestBridge:
         message = _lines(out)[0]["error"]["message"]
         assert "answered HTTP 429" in message, message
         assert "retry after 60 s" in message, message
-        # The server's own words, on one line.
-        assert "The sessions per person limit was reached. Nothing was run." in message, message
+        # The server's body is not quoted (it could echo the request's credential).
+        assert "sessions per person" not in message, message
         assert [r["body"] is not None for r in handler.seen] == [True], "no sse GET"
         assert "HTTP 400" not in err.getvalue()
 
@@ -939,7 +939,6 @@ class TestBridge:
         bridge.send(_msg(id=1, method="initialize", params={}))
         message = _lines(out)[0]["error"]["message"]
         assert "answered HTTP 429" in message, message
-        assert "is over its limit" in message, message
         token = CANARY.split()[1]
         assert token not in message and token not in err.getvalue(), message
 

@@ -13,7 +13,7 @@ answer).
 
 A server that refuses ``initialize`` with a 4xx other than 401, 403 or 429 is spoken
 to over the older two-endpoint ``sse`` transport instead (a 429 is a limit, reported
-with its ``Retry-After`` and the server's own message), the fallback KAS itself
+with its ``Retry-After`` seconds), the fallback KAS itself
 makes: a GET to the url opens an event stream whose ``endpoint`` event names where
 each message is POSTed, and the answers arrive on that stream as ``message``
 events. A stream that ends is opened again by the next message, which first sends
@@ -304,56 +304,17 @@ def _moves_to_sse(status: int) -> bool:
     return 400 <= status < 500 and status not in (401, 403, 429)
 
 
-#: How much of a limit answer's body is read, and how long its quoted message may be.
-_LIMIT_BODY_MAX = 16 * 1024
-_LIMIT_TEXT_MAX = 300
-
-
-def _without_secrets(text: str, secrets: tuple[str, ...]) -> str:
-    """*text* with every value in *secrets* (the header values the bridge sends, and
-    the token after a scheme such as ``Bearer``) replaced by ``[REDACTED]``, then
-    Crew's credential redaction; ``""`` when that redaction cannot be loaded, so a
-    server's words never reach the engine or stderr unredacted."""
-    words: set[str] = set()
-    for value in secrets:
-        for part in (value, *value.split()):
-            if len(part) >= 4:
-                words.add(part)
-    for word in sorted(words, key=len, reverse=True):
-        text = text.replace(word, "[REDACTED]")
-    try:
-        from kiro_crew.external_text import redact_external_text
-    except Exception:  # noqa: BLE001 - fail closed: no redaction, no message
-        return ""
-    return redact_external_text(text)
-
-
-def _limit_detail(exc: urllib.error.HTTPError, secrets: tuple[str, ...] = ()) -> str:
+def _limit_detail(exc: urllib.error.HTTPError) -> str:
     """What a 429 answer says about its limit: ``; retry after N s`` from its
-    ``Retry-After`` (seconds only), and the server's own ``message`` (a JSON object's
-    top-level or JSON-RPC ``error.message``) on one bounded printable line, with
-    *secrets* and credentials redacted. ``""`` when it says neither. Never a header
-    other than ``Retry-After``."""
-    parts: list[str] = []
+    ``Retry-After`` (seconds only), else ``""``. The server's body is never quoted:
+    a server-chosen message can echo the credential the request carried, and this
+    text reaches the engine and stderr."""
     wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
-    # ASCII digits only: str.isdigit() also takes a superscript such as "²", which
+    # ASCII digits only: str.isdigit() also takes a superscript such as U+00B2, which
     # int() refuses, and a raise here would escape the HTTPError handler.
     if wait.isascii() and wait.isdigit() and len(wait) <= 6:
-        parts.append(f"retry after {int(wait)} s")
-    try:
-        body = json.loads(exc.read(_LIMIT_BODY_MAX) or b"null")
-    except (ValueError, OSError, AttributeError, RecursionError, http.client.HTTPException):
-        body = None
-    said = body.get("message") if isinstance(body, dict) else None
-    if not isinstance(said, str) and isinstance(body, dict) and isinstance(body.get("error"), dict):
-        said = body["error"].get("message")
-    if isinstance(said, str):
-        said = _without_secrets(said, secrets)
-        text = " ".join("".join(c if c.isprintable() else " " for c in said).split())
-        text = text.replace('"', "'")[:_LIMIT_TEXT_MAX]
-        if text:
-            parts.append(f'it said: "{text}"')
-    return "; " + "; ".join(parts) if parts else ""
+        return f"; retry after {int(wait)} s"
+    return ""
 
 
 class _NoAnswer(Exception):
@@ -669,9 +630,7 @@ class Bridge:
         """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
         if exc.code == 429:
-            # Read without the lock: an error can be built while a caller holds it.
-            secrets = tuple({*dict(self._static_headers).values(), *dict(self._headers).values()})
-            hint = f" (its rate or session limit{_limit_detail(exc, secrets)})"
+            hint = f" (its rate or session limit{_limit_detail(exc)})"
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
         return f"answered HTTP {exc.code}{hint}"
