@@ -7,6 +7,7 @@ stranger's page and the sign-in page by GETting it with aiohttp.
 from __future__ import annotations
 
 import urllib.parse
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -19,6 +20,7 @@ from test_kas_login_loopback import (  # noqa: F401 - loopback_shape is a fixtur
     loopback_shape,
 )
 
+from kiro_crew.auth.login import portal
 from kiro_crew.auth.store import TokenStore
 
 PAGE = "http://localhost:5476"
@@ -42,21 +44,23 @@ def _query(url):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["google", "github", "external_idp"])
 async def test_the_page_that_began_the_sign_in_reads_the_value_once(
-    tmp_path, loopback_shape, provider  # noqa: F811
+    tmp_path, loopback_shape, monkeypatch, provider  # noqa: F811
 ):
+    fixed = SimpleNamespace(token_urlsafe=lambda _n: "the-answer")
+    monkeypatch.setattr("kiro_crew.auth.login.reach.secrets", fixed)
+    monkeypatch.setattr(portal, "generate_state", lambda *_a: "the-state")
+    monkeypatch.setattr(portal, "generate_code_verifier", lambda: "the-verifier")
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback(provider, page_origin=PAGE)
     try:
         # The address it asks is the one the sign-in comes back to, host included.
         assert begin["reach_url"] == f"{_query(begin['auth_url'])['redirect_uri']}/reach-check"
         status, text, headers = await _get(begin["port"], "/reach-check", origin=PAGE)
-        assert (status, text) == (200, begin["reach_check"])
+        # Its own random value, so it names nothing of the sign-in, and is not asked twice.
+        assert (status, text, begin["reach_check"]) == (200, "the-answer", "the-answer")
+        assert "the-answer" not in begin["auth_url"] and begin["login_id"] != "the-answer"
         assert headers["Access-Control-Allow-Origin"] == PAGE
         assert headers["Cache-Control"] == "no-store"
-        # It names nothing of the sign-in, and is not asked twice.
-        assert text not in begin["auth_url"] and text != begin["login_id"]
-        for secret in _query(begin["auth_url"]).values():
-            assert secret not in text
         assert (await _get(begin["port"], "/reach-check", origin=PAGE))[0] == 404
         assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
     finally:

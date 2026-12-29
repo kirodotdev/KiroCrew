@@ -13,7 +13,10 @@ const session = {
 }
 
 describe('browserReaches', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
   it('asks the address the gateway names, with no cookie', async () => {
     const fetch = vi.fn(async () => new Response('value-1'))
@@ -34,10 +37,42 @@ describe('browserReaches', () => {
     expect(await browserReaches(session)).toBe(false)
   })
 
-  it('is false without a value to compare', async () => {
+  it.each([
+    ['an empty value', { reach_check: '' }],
+    ['a value with no address', { reach_url: undefined }],
+    ['an address with no value', { reach_check: undefined }],
+  ])('is false on half a question: %s', async (_what, fields) => {
     const fetch = vi.fn(async () => new Response(''))
     vi.stubGlobal('fetch', fetch)
-    expect(await browserReaches({ ...session, reach_check: '' })).toBe(false)
+    expect(await browserReaches({ ...session, ...fields })).toBe(false)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('goes on unchecked when the gateway asks nothing', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    expect(await browserReaches({ ...session, reach_url: undefined, reach_check: undefined })).toBe(true)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('works in a browser without AbortSignal.timeout', async () => {
+    vi.stubGlobal('AbortSignal', {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('value-1')))
+    expect(await browserReaches(session)).toBe(true)
+  })
+
+  it.each([
+    ['the port swallows the request', (signal: AbortSignal) => new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason))
+    })],
+    ['the answer never ends', async (signal: AbortSignal) => new Response(new ReadableStream({
+      start: body => signal.addEventListener('abort', () => body.error(signal.reason)),
+    }))],
+  ])('is false after 3 seconds when %s', async (_why, answer) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => answer(init.signal!)))
+    const reached = browserReaches(session)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await reached).toBe(false)
   })
 })

@@ -450,6 +450,7 @@ the `Origin` the begin request came from (`auth/login/reach.py`); any other call
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
 released: Google and GitHub take the device code, with no "couldn't come back" line, and
 the organization sign-in says to open the dashboard on the machine that runs it.
+A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is

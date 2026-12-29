@@ -486,13 +486,13 @@ export interface KasLoginProfileChoice {
  * to `http://localhost:<port>` on this machine, and the gateway finishes the
  * exchange itself — the user confirms nothing. Polled with the same login_id.
  * `reach_check` is what `reach_url` answers this page before `auth_url` is opened
- * (`utils/browserReach.ts`).
+ * (`utils/browserReach.ts`); an older gateway sends neither.
  */
 export interface KasLoginLoopbackSession extends KasLoginDeviceSession {
   auth_url: string
   port: number
-  reach_url: string
-  reach_check: string
+  reach_url?: string
+  reach_check?: string
 }
 
 export interface AgentImportCategory {
