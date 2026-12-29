@@ -36,7 +36,6 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import append_line, replace_with_retry
 from kiro_crew.config import live
 from kiro_crew.config.paths import config_dir
-from kiro_crew.invalid_name import InvalidNameError
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.url_token_end import url_runs
@@ -669,6 +668,8 @@ class CronHistoryStore:
     def _job_path(self, job_id: str) -> Path:
         path = (self._dir / f"{job_id}.jsonl").resolve()
         if path.parent != self._dir.resolve():
+            from kiro_crew.invalid_name import InvalidNameError
+
             raise InvalidNameError(f"Path traversal blocked: {job_id!r}")
         return path
 
