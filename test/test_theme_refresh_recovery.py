@@ -38,6 +38,7 @@ from test_theme_refresh import (
 
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers import themes as th
+from kiro_crew.testing.links import make_dir_link
 
 # The fixtures this module shares with test_theme_refresh, found by pytest by name.
 __all__ = ["allow_install", "themes_dir"]
@@ -308,10 +309,7 @@ class TestCrashMidPromotion:
         else:
             shutil.copytree(pack, moved)
             shutil.rmtree(pack)
-            try:
-                os.symlink(moved, pack, target_is_directory=True)
-            except (OSError, NotImplementedError):
-                pytest.skip("symlinks are not available here")
+            make_dir_link(pack, moved)
         assert th._read_record_recovering("lcars") is None
         assert not _record_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
         assert not _journal_file(themes_dir).exists()
@@ -908,7 +906,7 @@ class TestRecoveryOnUnreliableReads:
         with monkeypatch.context() as m:
             m.setattr(theme_sources, "IS_WINDOWS", True)
             assert theme_sources._name_bytes("a\ud800b") == b"a\xed\xa0\x80b"
-        m2 = os.fsdecode(b"caf\xe9")
+        m2 = b"caf\xe9".decode("utf-8", "surrogateescape")
         with monkeypatch.context() as m:
             m.setattr(theme_sources, "IS_WINDOWS", False)
             assert theme_sources._name_bytes(m2) == b"caf\xe9"
