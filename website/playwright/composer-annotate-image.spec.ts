@@ -63,7 +63,11 @@ async function annotateStagedShot(page: Page, { keepOriginal = false } = {}): Pr
   // The image alone is not an annotation.
   await expect(attach).toBeDisabled()
 
-  await dialog.getByTestId('toolbar-rectangle').click({ force: true })
+  // Excalidraw's testid sits on a hidden radio input (opacity 0, no pointer
+  // events); a person clicks the tool's visible label around it.
+  const rectangleTool = dialog.locator('label', { has: dialog.getByTestId('toolbar-rectangle') })
+  await rectangleTool.click()
+  await expect(dialog.getByTestId('toolbar-rectangle')).toBeChecked()
   const box = await canvas.boundingBox()
   if (!box) throw new Error('the canvas has no box')
   const cx = box.x + box.width / 2
