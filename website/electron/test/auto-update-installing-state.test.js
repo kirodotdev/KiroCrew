@@ -303,7 +303,7 @@ test("a quit-time install whose stage never hands off ends as a failed install a
   assert.strictEqual(h.timeline.filter((e) => e === "quitAndInstall").length, 1, "the failed install is not dispatched again");
 });
 
-test("on Windows a plain quit's install is recorded, opens no window of ours and says the app stays closed", async () => {
+test("on Windows a plain quit's install is recorded, opens no window of ours and says that the app comes back", async () => {
   const { h, records, windowsShown } = stagedQuitHarness({ osPlatform: "win32" });
   h.quit();
   await untilQuitAndInstall(h);
@@ -312,7 +312,7 @@ test("on Windows a plain quit's install is recorded, opens no window of ours and
   assert.deepStrictEqual(windowsShown, []);
   const installing = h.payloads.filter((p) => p.state === "installing");
   assert.ok(installing.length > 0);
-  for (const p of installing) assert.strictEqual(p.reopens, false, "a Windows install on a plain quit does not relaunch");
+  for (const p of installing) assert.strictEqual(p.reopens, true);
 });
 
 test("on Windows an update the person chose goes in at their next quit after they opened the app too early", async () => {

@@ -208,18 +208,25 @@ async function retryAtStart({
  * installer still unpacks. It does not end that app, and leaves the update for the
  * next quit (build/installer-switch.nsh, KiroLeave), so nothing has failed: one the
  * person chose waits, and the lane stages it again (waitsForQuit). The same goes for one
- * that could not go in at a plain quit, however late the app is opened after it (`at` tells
- * the first start since): the installer itself has said that (KiroSayWhy).
- * When a restart's could not go in, the installer starts the app itself, with --updated,
- * and every start on this version tells so from then on.
+ * whose installer was ended, or left the app closed after it had said why (KiroSayWhy), and
+ * for one that a quit left out (feed-lane.js, keepForNextQuit), however late the app is
+ * opened after it (`at` is 0 from the first start after an installer on).
+ * When one could not go in, the app is started with --updated, by the installer or by the
+ * quit that Windows did not start it for, and every start on this version tells so from then on.
+ *
+ * @returns {boolean} whether this is such a start
  */
 function forgetSettled(store, currentVersion, { osPlatform = process.platform, argv = process.argv, now = Date.now() } = {}) {
   const rec = readRecord(store);
-  if (!rec) return;
-  const failed = argv.includes("--updated");
+  if (!rec) return false;
+  // The quit before this start left it out: no installer had it, whatever the restart hands on.
+  const leftOut = rec.waits === true && rec.at > 0;
+  const failed = !leftOut && argv.includes("--updated");
   const waits = osPlatform === "win32" && !failed && (rec.at > 0 && rec.asked || now - (rec.at || 0) < INSTALLER_LIMIT_MS);
   if (rec.from !== currentVersion || (waits && !rec.asked)) store.set(RECORD_KEY, null);
-  else if (waits || failed) store.set(RECORD_KEY, { ...rec, at: 0, waits });
+  // `at` stays for one that was left out: a second restart hands on the same.
+  else if (waits || failed) store.set(RECORD_KEY, { ...rec, at: leftOut ? rec.at : 0, waits });
+  return failed && rec.from === currentVersion;
 }
 
 /**
