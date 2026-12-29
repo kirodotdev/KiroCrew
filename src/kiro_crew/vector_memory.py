@@ -1039,7 +1039,7 @@ class VectorMemoryStore:
         offset: int = 0,
         *,
         q: str = "",
-        after_key: str | None = None,
+        after_key: str | bytes | None = None,
         exclude_lessons: bool = False,
         consolidation_columns: bool = False,
     ) -> list[dict]:

@@ -37,14 +37,15 @@ def get_episodic_list(
     tag_filter: list[str] | None = None,
     *,
     q: str = "",
-    after_id: str | None = None,
+    after_id: str | bytes | None = None,
 ) -> list[dict]:
     """Active episodes, newest first, with optional literal text/tag search before pagination.
 
     ``after_id`` reads in ``id`` order instead, only the episodes whose id sorts after it
-    (``""`` reads from the first): a keyset page for a reader that resumes between pages
-    (a memory move), since a new episode takes the front of the newest-first order while
-    an id never changes. It reads the writable relation with ``+is_deleted`` and
+    (``""`` reads from the first; an id stored as a BLOB is passed as ``bytes``): a keyset
+    page for a reader that resumes between pages (a memory move), since a new episode
+    takes the front of the newest-first order while an id never changes. It reads the
+    writable relation with ``+is_deleted`` and
     ``+kind``, so SQLite walks the id index and stops at ``limit`` instead of sorting
     every episode.
     """
@@ -72,12 +73,15 @@ def get_episodic_list(
         )
         params = (*tag_params, limit, offset)
     else:
+        # ``""`` sets no bound, so a legacy episode whose id is empty is read too; an
+        # empty BLOB id (``b""``) bounds the read like any other id.
+        bound, bound_params = ("", ()) if after_id == "" else (" AND id > ?", (after_id,))
         sql = (
             f"SELECT {columns} FROM {self._epi_rel} "
-            f"WHERE +is_deleted = 0{self._epi_guard.replace(' kind ', ' +kind ')}{tag_conds} "
-            "AND id > ? ORDER BY id LIMIT ? OFFSET ?"
+            f"WHERE +is_deleted = 0{self._epi_guard.replace(' kind ', ' +kind ')}{tag_conds}"
+            f"{bound} ORDER BY id LIMIT ? OFFSET ?"
         )
-        params = (*tag_params, after_id, limit, offset)
+        params = (*tag_params, *bound_params, limit, offset)
     if query:
         with self._db_lock:
             self.db.create_function(
