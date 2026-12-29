@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_REGION,
@@ -1604,7 +1605,9 @@ class KasLoginService:
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
         ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here. An empty *region* becomes the one leg one names, else the default.
+        here. An empty *region* becomes the one leg one names, else the default. A typed
+        one wins, except over a leg-one Region in the other AWS partition: that ends the
+        sign-in before discovery.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
@@ -1613,6 +1616,15 @@ class KasLoginService:
         async def _handoff(query: Any) -> tuple[str, str]:
             nonlocal region
             handoff = external_idp.handoff_from_callback(query)
+            # No code is exchanged yet, so stopping here leaves no token to misroute.
+            if region and handoff.region:
+                found = kiro_cps_hosts.is_govcloud(handoff.region)
+                if kiro_cps_hosts.is_govcloud(region) != found:
+                    raise external_idp.ExternalIdpAuthError(
+                        f"Your organization was found in {handoff.region}, but you typed "
+                        f"{region}. Leave Region empty, or enter the Region your organization "
+                        "uses together with your work e-mail."
+                    )
             region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta

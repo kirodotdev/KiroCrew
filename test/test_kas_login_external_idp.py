@@ -764,8 +764,9 @@ _GOV_WEST_HOSTS = [
         ("", None, "us-east-1", _COMMERCIAL_HOSTS),
         ("", "us-gov-west-1.evil.com/", "us-east-1", _COMMERCIAL_HOSTS),
         ("", "ap-south-1", "us-east-1", _COMMERCIAL_HOSTS),
-        ("us-gov-west-1", "us-east-1", "us-gov-west-1", _GOV_WEST_HOSTS),
-        ("us-east-1", "us-gov-west-1", "us-east-1", _COMMERCIAL_HOSTS),
+        # Inside one partition the typed Region wins.
+        ("us-gov-east-1", "us-gov-west-1", "us-gov-east-1", _GOV_WEST_HOSTS[::-1]),
+        ("us-gov-west-1", None, "us-gov-west-1", _GOV_WEST_HOSTS),
     ],
 )
 async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
@@ -802,6 +803,33 @@ async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
     stored = TokenStore(tmp_path).load("external_idp")
     assert stored is not None
     assert (stored.region, stored.profile_arn) == (region, arn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "typed, returned", [("us-east-1", "us-gov-west-1"), ("us-gov-west-1", "us-east-1")]
+)
+async def test_external_idp_stops_when_the_typed_region_is_in_the_other_partition(
+    tmp_path, loopback_shape, typed, returned
+):
+    session = _happy_session()
+    service = _service(tmp_path, session)
+    begin = await service.begin_loopback("external_idp", region=typed)
+    port = begin["port"]
+    state = _query(begin["auth_url"])["state"]
+    status, page = await _get(
+        port, "/signin/callback", _portal_leg(state, external_idp_region=returned)
+    )
+    # A page, not a redirect to the organization's own sign-in.
+    assert (status, "Login failed" in page) == (200, True)
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "error"
+    assert result["error"].endswith(
+        f"Your organization was found in {returned}, but you typed {typed}. Leave Region "
+        "empty, or enter the Region your organization uses together with your work e-mail."
+    )
+    assert session.get_calls == [] and session.post_calls == []
+    assert TokenStore(tmp_path).load("external_idp") is None
 
 
 # ---- handler -----------------------------------------------------------------------

@@ -139,8 +139,10 @@ before its next turn.
   `us-gov-west-1` when it names none.
 
 In a terminal: `kirocrew kas login --provider idc --start-url <url> --region us-gov-west-1`.
-With a **Work account** sign-in the Kiro sign-in page finds the Region. Enter the GovCloud
-Region if your organization also uses Kiro in a commercial Region.
+With a **Work account** sign-in the Kiro sign-in page finds the Region. If your
+organization also uses Kiro in a commercial Region, fill in both the GovCloud Region and
+your work e-mail. If the page finds your organization in the other partition than the
+Region you typed, the sign-in stops and says so.
 
 Your GovCloud sign-in is sent only to GovCloud hosts, so these do not work with it:
 Remote Control through the Kiro relay, which runs in commercial Regions only, and

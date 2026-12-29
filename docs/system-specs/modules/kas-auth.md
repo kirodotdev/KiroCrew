@@ -803,7 +803,10 @@ pasted without its scheme and with no `@`, as Kiro's profile page copies it, get
 `https://` from the Identity Center start-URL normaliser, and the form sends it as a
 start URL; a value with an `@` stays an e-mail address) and
 `region` (the control-plane region the profile is resolved in; when empty, the callback's
-`external_idp_region` if `kiro_cps_hosts` lists it, else `us-east-1`):
+`external_idp_region` if `kiro_cps_hosts` lists it, else `us-east-1`; a typed one wins,
+but when the callback names a listed Region in the other AWS partition the sign-in ends
+before discovery, so no code is exchanged and no token exists. An organization in both
+partitions needs the GovCloud Region and the work e-mail filled in):
 
 ```
 {portal}/signin?state&code_challenge&redirect_uri=http://localhost:<port>
