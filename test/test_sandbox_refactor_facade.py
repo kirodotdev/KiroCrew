@@ -199,7 +199,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES _DELEGATED_OVERLAP_LEAF_REASONS
         _CREW_PRECREATE_READONLY_FILE_LEAVES _CREW_PRECREATE_HIDDEN_DIR_LEAVES
         _MD_NOTEBOOK_PRECREATE_CONTENT _LIVE_TARGET_PRECREATE_CONTENT _EMPTY_CEILING_DOCUMENT
-        _CEILING_TEMP_PREFIX _move_into_place
+        _CEILING_TEMP_PREFIX _move_into_place _CREW_MASKED_PLACEHOLDER_LEAVES
+        _ceiling_document _created_documents _make_nested_ceiling_parent
         """.split()),
     "kiro_crew.sandbox_seals": tuple("""
         _sealable_absent_ceilings SandboxCeilingUnsealable _warn_unsealed_ceiling
@@ -458,6 +459,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
+            "kiro_crew.sandbox_precreate",
             "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",

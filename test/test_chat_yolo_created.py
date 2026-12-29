@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock, call
 
 import pytest
 import test_session_control_routes as routes
@@ -21,9 +22,10 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
     _key,
     _slot,
 )
+from slot_close_recreation_race_helpers import _Req
 from test_chat_yolo import _boot, _new_process, home  # noqa: F401 -- home is a fixture
 
-from kiro_crew.dashboard import chat_yolo, effective_mode
+from kiro_crew.dashboard import chat_handlers, chat_yolo, effective_mode
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
@@ -267,7 +269,7 @@ def test_closing_the_creator_tells_the_listeners_the_borrowing_ended(state):
     chat_yolo.set_change_callback(lambda: heard.append(chat_yolo.live(_key(child))))
 
     del state._slots[creator.key]
-    yolo_lineage.note_closed(creator)
+    yolo_lineage.note_closed(state, creator)
 
     assert heard and not any(heard)
 
@@ -306,4 +308,88 @@ def test_every_way_the_owner_closes_a_chat_tells_yolo():
     root = Path(chat_yolo.__file__).parent
     for name in ("chat_api/slot_lifecycle.py", "handlers/sessions_parts/slot_teardown.py"):
         source = (root / name).read_text(encoding="utf-8")
-        assert source.count("chat_closed(state, ") == source.count("yolo_lineage.note_closed(") > 0
+        told = source.count("yolo_lineage.note_closed(") + source.count(
+            "yolo_lineage.note_close_ended("
+        )
+        assert source.count("chat_closed(state, ") == told > 0
+
+
+def _close(state, slot, monkeypatch, *, saved: bool = True):
+    """Close *slot* through the dashboard's delete route, its archive saved or failing."""
+    save = AsyncMock(return_value=True) if saved else AsyncMock(side_effect=OSError("disk full"))
+    monkeypatch.setattr(chat_handlers, "save_slot_off_loop", save)
+    return asyncio.run(chat_handlers.api_chat_slot_delete(_Req(state, slot.key)))
+
+
+def test_closing_a_borrowing_chat_revokes_the_auto_its_sub_agents_inherit(state, monkeypatch):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    chat_handlers.sync_session_policies(state)
+    writes = state.sessions.set_approval_policy
+    assert call(_key(child), "auto") in writes.call_args_list
+    writes.reset_mock()
+
+    assert _close(state, child, monkeypatch).status == 200
+    chat_handlers.sync_session_policies(state)
+
+    # The write that stamps the revocation a running sub-agent reads per call.
+    assert call(_key(child), "") in writes.call_args_list
+
+
+def test_a_close_that_fails_stops_nothing_in_the_chats_it_created(state, monkeypatch):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    heard: list[bool] = []
+    chat_yolo.add_change_listener(lambda: heard.append(chat_yolo.live(_key(child))))
+
+    assert _close(state, creator, monkeypatch, saved=False).status != 200
+
+    assert state.get_slot(creator.key) is creator, "the failed close put the tab back"
+    assert heard == [], "a job stop cannot be undone, so nothing is told yet"
+    assert chat_yolo.live(_key(child))
+
+    assert _close(state, creator, monkeypatch).status == 200
+    assert heard and not any(heard)
+
+
+@pytest.mark.parametrize("through", ["creator", "child"])
+@pytest.mark.parametrize("how", ["steer", "turn"])
+def test_someone_elses_words_on_the_link_tell_the_listeners(state, monkeypatch, through, how):
+    from kiro_crew.dashboard import deny_override
+
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
+    assert chat_yolo.live(_key(child))
+    heard: list[bool] = []
+    chat_yolo.add_change_listener(lambda: heard.append(chat_yolo.live(_key(child))))
+
+    reached = creator if through == "creator" else child
+    if how == "steer":
+        deny_override.note_steer(reached, loop_wake=False, outside_text=True)
+    else:
+        deny_override.note_turn_opener(reached, "app", False, outside_text=True)
+
+    assert heard and not any(heard)  # what stops a job only the link approved
+
+
+def test_a_grant_that_ends_while_a_borrowing_chat_closes_is_still_revoked(state):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    chat_handlers.sync_session_policies(state)
+    writes = state.sessions.set_approval_policy
+    writes.reset_mock()
+
+    del state._slots[child.key]  # popped, its archive still saving
+    chat_yolo.end(_key(creator))
+    chat_handlers.sync_session_policies(state)
+    assert chat_yolo.ended_unsynced(_key(child)), "the absent chat's auto stays refused"
+
+    yolo_lineage.note_close_ended(state, child.key, child, True)
+
+    assert call(_key(child), "") in writes.call_args_list
+    assert _key(child) not in chat_yolo.take_unsynced()

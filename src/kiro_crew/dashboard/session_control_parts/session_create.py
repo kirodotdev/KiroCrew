@@ -1696,8 +1696,9 @@ async def create_session(
 
     await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
-    if not edge_waits_for_take():  # a ready worker is handed over by ``take``
-        yolo_lineage.opened(slot)
+    # The slot this create allocated, for its ask; a ready worker's create keeps it
+    # for ``take`` and links nothing (``ready_worker``).
+    yolo_lineage.opened(slot)
     if not runtime_fabric_on():
         lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
