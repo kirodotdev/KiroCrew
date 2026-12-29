@@ -340,6 +340,29 @@ def test_a_workflow_run_passes_its_starters_right_to_its_nudge(follows: bool) ->
 
 
 @pytest.mark.asyncio
+async def test_a_loop_jobs_quiet_time_is_edited_down_to_the_floor_it_is_armed_with(
+    key: None, home: Path, host: Host, chat: Chat, tab: Any
+) -> None:
+    """15 s, as an arm takes; an ordinary schedule or cron job keeps its own minimum."""
+    wakes, svc = await _setup(home)
+    try:
+        with arming(source="dashboard"):
+            loop = await svc.add(slot_key=CHAT.tab, message="check", idle_secs=300)
+        edited = await svc.update(loop.id, idle_secs=20)
+        assert edited is not None and edited.idle_secs == 20
+        (job,) = wakes.loops.jobs_of(CHAT)
+        assert job.schedule.every_secs == 20
+        said = [job.message, quiet.chat_wakes.time_rule(job)]
+        assert wake_rights.grant_follows(job.header, CHAT.inbox, job.name, said) is True
+        assert wakes.cron is not None
+        plain = wakes.cron.add_job("plain", "x", every_secs=3600)
+        with pytest.raises(ValueError):
+            await wakes.cron.update_job_async(plain.id, every_secs=20)
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
 async def test_an_old_loop_a_switch_arm_replaced_stays_replaced_while_its_removal_fails(
     key: None, home: Path, host: Host, chat: Chat, tab: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

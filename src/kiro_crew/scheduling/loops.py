@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew.cron_service.fields import LOOP_TARGET_PREFIX
 from kiro_crew.scheduling import idle
 
 if TYPE_CHECKING:
@@ -44,8 +45,9 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 Rows = dict[str, dict[str, Any]]
 
-#: What a loop job's target begins with; the chat's names follow, as in its inbox key.
-TARGET_PREFIX = "wakes-loop:"
+#: What a loop job's target begins with; the chat's names follow, as in its inbox key. The
+#: cron store reads it too, for a loop job's interval floor.
+TARGET_PREFIX = LOOP_TARGET_PREFIX
 #: The loop rows, beside ``idle.json``.
 FILE_NAME = "loops.json"
 #: Today's ``monitor_start`` cycle cap for a plain loop (``mcp_tools._limits``).
@@ -1002,11 +1004,6 @@ class Loops:
             ):
                 raise _model().AutoNudgeStaleBaseline(self.row(job_id).loop_id)
             moved = idle_secs is not None and int(idle_secs) != job.schedule.every_secs
-            # shortcut: the cron store's own update keeps its 60 s floor, so a quiet time is
-            # edited down to 60 s at the least (a text-only edit keeps any quiet time); give
-            # the store a 15 s path if C3's popover edits need less.
-            if moved and int(idle_secs or 0) < 60:
-                raise ValueError("a loop's quiet time can be edited down to 60 seconds")
             retext = safe is not None and safe != job.message
             if safe is not None and retext:
                 await asyncio.to_thread(_check_size, chat, job.id, safe)
@@ -1080,6 +1077,8 @@ class Loops:
             if safe is not None:
                 edits["message"] = safe
             if every is not None:
+                # A loop job's quiet time keeps the floor it is armed with, not cron's 60 s
+                # (``cron_service.fields.apply_job_update``).
                 edits["every_secs"] = every
             await cron.update_job_async(job_id, **edits)
 

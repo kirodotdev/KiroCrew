@@ -50,6 +50,9 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: What a loop job's target begins with (``scheduling.loops``): its interval may be edited
+#: down to the quiet time it is armed with (``scheduling.idle.SOONEST_SECS``).
+LOOP_TARGET_PREFIX = "wakes-loop:"
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
@@ -757,7 +760,8 @@ def apply_job_update(
     *,
     by_owner: bool = False,
 ) -> None:
-    """Validate the update ``kwargs`` against ``job``, then apply it.
+    """Validate the update ``kwargs`` against ``job``, then apply it. A loop job's interval
+    minimum is the quiet time it is armed with; every other job's is 60 s.
 
     Every check runs before the first assignment, so a rejected update raises
     ``ValueError`` with ``job`` untouched. ``chat_folder_out`` is the caller's
@@ -843,8 +847,13 @@ def apply_job_update(
             # timer-arming path) -- same writer mirror as
             # _build_job, one predicate.
             raise ValueError(f"Invalid interval: {kwargs['every_secs']}")
-        if val < _MIN_INTERVAL_SECS:
-            raise ValueError(f"Interval must be >= {_MIN_INTERVAL_SECS}s, got {val}")
+        floor = _MIN_INTERVAL_SECS
+        if str(job.target_session_key or "").startswith(LOOP_TARGET_PREFIX):
+            from kiro_crew.scheduling.idle import SOONEST_SECS
+
+            floor = SOONEST_SECS
+        if val < floor:
+            raise ValueError(f"Interval must be >= {floor}s, got {val}")
     # The once-a-day floor, judged on the schedule and switch this update
     # leaves; only a request that names either one is checked.
     _schedule = job.schedule
