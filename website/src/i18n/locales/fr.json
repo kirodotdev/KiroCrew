@@ -15837,7 +15837,7 @@
         "cancel": "Annuler",
         "confirm_restore": "Confirmer la restauration",
         "copies_taken": "Copies créées : {{value}}",
-        "failed": "Problèmes de sauvegarde : {{value}}. Appuie sur Sauvegarder maintenant pour réessayer.",
+        "failed": "Problèmes de sauvegarde : {{value}}. Appuie sur Sauvegarder maintenant pour réessayer.",
         "no_backups_yet": "Aucune sauvegarde pour l’instant",
         "restore": "Restaurer la sauvegarde",
         "restored_the_database_it_replaced_was_kept_besid": "Restauration terminée. Base précédente enregistrée sous <name/>.",

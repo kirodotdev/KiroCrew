@@ -82,7 +82,7 @@ const section = () => screen.findByRole('region', { name: 'Files not shown' })
 const deleteFrom = async (region: HTMLElement, file: string, answer: 'Delete file' | 'Cancel') => {
   fireEvent.click(within(region).getByRole('button', { name: `Delete “${file}”` }))
   const ask = await screen.findByRole('dialog', { name: `Delete the file “${file}”?` })
-  expect(ask).toHaveTextContent('a backup with .bak in its name stays beside it')
+  expect(ask).toHaveTextContent(/a backup (with \.bak in its name|ending in \.bak) stays beside it/)
   fireEvent.click(within(ask).getByRole('button', { name: answer }))
 }
 

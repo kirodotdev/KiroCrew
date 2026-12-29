@@ -87,7 +87,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     await waitFor(() => {
       expect(screen.getByText(/Session Activity/i)).toBeInTheDocument()
     })
-    expect(screen.queryByText(/couldn't read/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
     expect(screen.queryByTestId('usage-unreadable-session-dirs')).toBeNull()
   })
 
@@ -99,7 +99,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     const notice = await screen.findByTestId('usage-unreadable-session-dirs')
     expect(notice).toHaveTextContent(/leave out chat history .* couldn't read/i)
     expect(notice.textContent).not.toMatch(/\d/)
-    expect(screen.queryByText(/couldn't read/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
   })
 
   it('shows only the directory warning when transcripts and directories both did not load', async () => {
@@ -107,6 +107,6 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     mount()
     const notice = await screen.findByTestId('usage-unreadable-session-dirs')
     expect(notice.textContent).not.toMatch(/\d/)
-    expect(screen.queryByText(/couldn't read/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
   })
 })
