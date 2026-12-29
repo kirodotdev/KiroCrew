@@ -415,9 +415,9 @@ async function pickSortByLabel(label: string) {
 const pickNameDesc = () => pickSortByLabel('Z → A')
 /** The notice's text. It no longer names the sort the list shows after the
  * failure; the tests check that sort on the list itself. */
-const failedBackIn = (_sort: string) => 'The move was not saved. Try the move again.'
+const failedBackIn = (sort: string) => `The move was not saved. The list is back in ${sort} order. Try the move again.`
 const FAILED_SAVED = 'The move was not saved. Try the move again.'
-const conflictBackIn = (_sort: string) => 'Your sessions changed during the move. Try the move again.'
+const conflictBackIn = (sort: string) => `Your sessions changed during the move. The list is back in ${sort} order. Try the move again.`
 const CONFLICT_SAVED = 'Your sessions changed during the move. Try the move again.'
 const UNSAVED = 'Manual has no saved order yet. Drag a session to set one.'
 const pickManual = () => pickSortByLabel('Manual')
