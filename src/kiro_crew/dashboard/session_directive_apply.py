@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew.dashboard import refused_request
 from kiro_crew.dashboard.session_directive_apply_monitor import (
     _autonudge_stop,
     _monitor_start,
@@ -65,6 +66,7 @@ from kiro_crew.dashboard.session_directive_apply_outcome import (
     _STOP_DIRECTIVES,
     _USER_SURFACE_DIRECTIVES,
     ARM_REFUSAL_NOTICE_PREFIX,
+    PROJECT_FAILURE_NOTICE_PREFIX,
     REVISION_REFUSAL_NOTICE_PREFIX,
     STOP_OUTCOME_NOTICE_PREFIX,
     STOP_REFUSAL_NOTICE_PREFIX,
@@ -90,12 +92,13 @@ from kiro_crew.session_surface import has_dashboard_surface
 
 logger = logging.getLogger("kiro_crew.dashboard.session_directive_apply")
 
-# The notice wording for a loop directive that did not land, by its class: an arm, a
-# revision of the loop in place, or a stop. Every other directive has its own surface.
-_LOOP_FAILURE_NOTICE_PREFIXES = {
+# The notice wording for a directive that did not land, by its class: an arm, a revision
+# of the loop in place, a stop, or a project change. The others show only their tool row.
+_FAILURE_NOTICE_PREFIXES = {
     **{kind: ARM_REFUSAL_NOTICE_PREFIX for kind in _ARMING_DIRECTIVES},
     **{kind: REVISION_REFUSAL_NOTICE_PREFIX for kind in _REVISION_DIRECTIVES},
     **{kind: STOP_REFUSAL_NOTICE_PREFIX for kind in _STOP_DIRECTIVES},
+    "set_project": PROJECT_FAILURE_NOTICE_PREFIX,
 }
 
 
@@ -327,6 +330,7 @@ async def apply_session_directive_outcome(
             "nothing changed. To do it, send the request yourself in this chat.",
             prefix=USER_ORIGIN_REFUSAL_NOTICE_PREFIX,
             session_key=session_key,
+            why=refused_request.NO_PERSON_ASKED,
         )
         return DirectiveOutcome(reason)
     # SELF-ARM PROVENANCE: which turns count as "the session's own" for the
@@ -349,21 +353,22 @@ async def apply_session_directive_outcome(
     # ``_refuse_unvouched_wake_reset``.
     self_arm_ok = bool(producer_is_user_facing or producer_is_self_wake)
 
-    def surface_loop_failure(reason: str) -> None:
-        # A loop directive that did not land, refused or failed alike: the tool has
-        # already answered "requested", so this notice is the only report of it.
-        prefix = _LOOP_FAILURE_NOTICE_PREFIXES.get(kind)
+    def surface_failure(reason: str, why: str) -> None:
+        # A directive that did not land, refused or failed alike: the tool has already
+        # answered "requested", so this is the only report of it.
+        prefix = _FAILURE_NOTICE_PREFIXES.get(kind)
         if prefix is None:
             return
         _surface_arm_refusal(
             state,
             slot,
             kind,
-            reason,
+            reason.removeprefix("Error: "),
             prefix=prefix,
             session_key=session_key,
             producer_is_self_wake=producer_is_self_wake,
             producer_wake_loop_id=producer_wake_loop_id,
+            why=why,
         )
 
     try:
@@ -467,13 +472,13 @@ async def apply_session_directive_outcome(
             kind,
             reason,
         )
-        surface_loop_failure(reason)
+        surface_failure(reason, refused_request.FOLDER_UNUSABLE if kind == "set_project" else "")
         return DirectiveOutcome(reason)
     except Exception as exc:  # never propagate into the turn loop
         logger.warning("apply_session_directive(%s) failed", kind, exc_info=True)
         _audit(session_key, kind, "error")
         error_text = f"Error applying {kind}: {exc}"
-        surface_loop_failure(error_text)
+        surface_failure(error_text, refused_request.PROJECT_ERROR if kind == "set_project" else "")
         return DirectiveOutcome(error_text)
     # Some appliers RETURN a readable failure instead of raising (an invalid
     # project dir, an absent loop, no attached client), so a blanket "success"
@@ -484,7 +489,7 @@ async def apply_session_directive_outcome(
     failed = outcome.text.startswith("Error:")
     _audit(session_key, kind, "error" if failed else "success")
     if failed:
-        surface_loop_failure(outcome.text)
+        surface_failure(outcome.text, getattr(outcome.text, "why", ""))
     elif kind in _STOP_DIRECTIVES:
         # The stop tool answered "requested" before this ran, so the applied
         # outcome, stopped or nothing to stop, is news to the agent too.
@@ -495,6 +500,8 @@ async def apply_session_directive_outcome(
             producer_is_self_wake=producer_is_self_wake,
             producer_wake_loop_id=producer_wake_loop_id,
         )
+    if not failed:
+        refused_request.forget(slot, kind)
     if not failed and kind in ("monitor_start", "monitor_watch"):
         # The "PR watch" milestone, once the loop is really armed: the MCP tool
         # already answered "requested" before this consumer could refuse it.
