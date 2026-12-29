@@ -5941,7 +5941,11 @@ never crosses the thread boundary. Coalescing never drops a trailing mutation
 (the task loops until it observes a clean map), and a per-snapshot ticket keeps
 a slow in-flight write from landing an older map over a newer forced one.
 `SessionMap.flush()` (sync contexts) and `SessionMap.aflush()` (awaited) are the
-deterministic durability points. `SessionMap.aclose()` is the shutdown boundary
+deterministic durability points. A flush in a worker thread also syncs its temp file to
+the disk before the rename, outside the lock an inline write takes, so a power cut leaves
+an older map and never an empty one; an inline write and a write on the loop skip the
+sync, because a slow disk would stall the loop. The next `aflush()`, or `flush()` off the
+loop, writes such a map again, synced. `SessionMap.aclose()` is the shutdown boundary
 used by `SessionManager.close_all()`: it cancels and awaits the registered
 debounce task, preserves an unstarted or claimed-but-unwritten snapshot, lands
 it through `aflush()`, and returns only after the task registration is retired.

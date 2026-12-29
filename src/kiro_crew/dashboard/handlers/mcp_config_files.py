@@ -737,6 +737,7 @@ def _publish(path: Path, data: dict) -> None:
         # Imported here so the facade serves no extra module names.
         import os
 
+        from kiro_crew.atomic_write import on_event_loop
         from kiro_crew.config import write_provenance
 
         # The store is sealed read-only in every sandbox, and a save is a new inode, so
@@ -745,6 +746,8 @@ def _publish(path: Path, data: dict) -> None:
             path,
             (json.dumps(data, indent=2) + "\n").encode("utf-8"),
             restrict_to_owner=True,
+            # A power cut must not leave the server list empty.
+            fsync=not on_event_loop(),
             on_staged=write_provenance.staging_hook(path) if os.name == "posix" else None,
         )
     else:

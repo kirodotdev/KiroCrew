@@ -1678,3 +1678,71 @@ async def test_a_run_that_finished_as_access_went_is_answered_finished_and_kept(
     assert "result" not in first[1]
     assert again == first
     assert len(world.svc.calls) == 1
+
+
+async def _cancel_as_access_goes(
+    store, world, monkeypatch, token: str, lost: str, *, finished: bool
+) -> tuple[int, Any]:
+    """Cancel the app's one run, taking its access away (*lost*) as the cancel settles."""
+    credential = store.verify(token)
+    _s, run = await _start(world, {"workflow": "nightly"}, credential)
+    if finished:
+        world.svc.release.set()
+        await world.svc.registry.handles()[0].task
+    settle = cw._cancel_and_settle
+
+    async def settles_as_access_goes(svc: Any, *handles: Any) -> None:
+        await settle(svc, *handles)
+        if lost == "revoked":
+            assert store.revoke_grant(credential.grant_id, caller=OWNER) is True
+        elif lost == "paused":
+            assert store.update(credential.grant_id, pause=True, bots=None, caller=OWNER)
+        elif lost == "scope removed":
+            assert store.update(
+                credential.grant_id, pause=False, bots=None, caller=OWNER, entitlements=[]
+            )
+        elif lost == "grant unreadable":
+            monkeypatch.setattr(la, "gateway_local_authorization", Mock(side_effect=OSError))
+
+    monkeypatch.setattr(cw, "_cancel_and_settle", settles_as_access_goes)
+    monkeypatch.setattr(crew_api_auth, "credential_refusal", _JUDGE)
+    monkeypatch.setattr(crew_api_auth, "sel", lambda: world.audit)
+    request = _request(
+        world, "POST", cw.CANCEL_PATH, match={"run_id": run["id"]}, headers=kit._bearer(token)
+    )
+    return await _call(cw.api_workflow_run_cancel, _as_app(request, credential))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("lost", ["revoked", "paused", "scope removed", "grant unreadable"])
+async def test_a_cancel_whose_access_went_meanwhile_answers_the_run_without_its_text(
+    store, clock, world, monkeypatch, lost, finished
+) -> None:
+    """The cancel is made, so it answers 200; the run's result and error text are left
+    out once the app may not read the run."""
+    token = _grant(store, clock, [ENTITLEMENT])["access_token"]
+    status, body = await _cancel_as_access_goes(
+        store, world, monkeypatch, token, lost, finished=finished
+    )
+    ended = "finished" if finished else "cancelled"
+    _run(body)
+    assert (status, body["status"], body["error"]) == (200, ended, None)
+    assert "result" not in body
+    assert [h.status for h in world.svc.registry.handles()] == [ended]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+async def test_a_cancel_whose_access_holds_answers_the_whole_run(
+    store, clock, world, monkeypatch, finished
+) -> None:
+    token = _grant(store, clock, [ENTITLEMENT])["access_token"]
+    status, body = await _cancel_as_access_goes(
+        store, world, monkeypatch, token, "nothing", finished=finished
+    )
+    _run(body)
+    if finished:
+        assert (status, body["status"], body["result"]) == (200, "finished", {"answer": 42})
+    else:
+        assert (status, body["status"], body["error"]) == (200, "cancelled", "cancelled")

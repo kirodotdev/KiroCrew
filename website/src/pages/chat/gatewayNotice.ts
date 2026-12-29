@@ -164,6 +164,7 @@ const NOTICE_FAMILIES = {
   sign_in_renewed_retrying: { role: 'error', card: 'error' },
   signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
+  kiro_profile_gone: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
@@ -304,6 +305,7 @@ const COPY_KEY = {
   sign_in_renewed_retrying: 'pages.chat.gatewayNotice.sign_in_renewed_retrying',
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
+  kiro_profile_gone: 'pages.chat.gatewayNotice.kiro_profile_gone',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
@@ -339,6 +341,7 @@ const RESUME_KEY = {
   turn_stalled_give_up: 'pages.chat.errorCard.retry_turn_stalled',
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
+  kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'
@@ -1224,6 +1227,11 @@ export function isKasSignedOut(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kas_signed_out'
 }
 
+/** True for the row of a chat whose chosen Kiro profile was deleted. */
+export function isKiroProfileGone(m: ChatMessage): boolean {
+  return shapeOf(m)?.token === 'kiro_profile_gone'
+}
+
 /**
  * What makes two red notice rows the SAME failure, so a run of them draws as
  * one card (`errorRuns.ts`): the token and the values its copy reads. `null`
@@ -1252,8 +1260,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`), and a signed-out row once a
- * later turn has (`modelAnsweredAfter`). Every other family never settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out or
+ * deleted-profile row once a later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1269,6 +1277,9 @@ export function resolveGatewayNotice(
     // Kiro answered since, so the sign-in this row asks for is done.
     if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
       return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
+    }
+    if (shape.token === 'kiro_profile_gone' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.gatewayNotice.kiro_profile_gone_settled'), tone: 'info' }
     }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
     if (recovered && resumedAfter(m, messages, index)) {

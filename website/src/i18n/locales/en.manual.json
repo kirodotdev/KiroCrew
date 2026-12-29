@@ -12149,6 +12149,7 @@
         "change_profile_sign_in_changed": "The profile was not changed. Your sign-in changed while this was open. Close this and open it again.",
         "change_profile_continue": "Change profile",
         "change_profile_effect": "Chats that use this Kiro sign-in switch to the new profile at their next message. Their credits then count against the new profile.",
+        "change_profile_effect_gone": "Your Kiro profile is no longer available. Choose another one. Chats that use this Kiro sign-in switch to the new profile at their next message. Their credits then count against the new profile.",
         "change_profile_only_one": "Your organization gives this sign-in one Kiro profile, the one in use.",
         "sign_out": "Sign out",
         "could_not_sign_out": "Could not sign out",
