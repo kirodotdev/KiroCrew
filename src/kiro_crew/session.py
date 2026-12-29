@@ -806,6 +806,7 @@ class SessionManager:
     get_channel = _links.get_channel
     find_key_by_sid = _links.find_key_by_sid
     reserve_generation = _links.reserve_generation
+    supersede = _links.supersede
     max_generation = _links.max_generation
     set_thread = _links.set_thread
     get_thread = _links.get_thread
@@ -847,6 +848,7 @@ class SessionManager:
     cancel_current = _teardown.cancel_current
     cancel_owned_turn = _teardown.cancel_owned_turn
     stop_turn = _teardown.stop_turn
+    start_in_flight = _teardown.start_in_flight
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
     open_replay_gap = _teardown.open_replay_gap

@@ -72,7 +72,7 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
 
 def test_the_settings_switch_can_save_the_auto_background_key():
     """The Settings row PATCHes this key; with no rule the route answers 400."""
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
 
@@ -1382,19 +1382,28 @@ async def test_every_card_a_yolo_can_answer_notes_its_call(tmp_path, monkeypatch
     assert noted == [("req-1", slot.key)]
 
 
-def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeypatch, _fresh_store):
+@pytest.mark.parametrize("mac", [True, False], ids=["macos", "linux-windows"])
+def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(
+    monkeypatch, _fresh_store, mac
+):
+    # Both branches of ``relief.job_sizes`` on every host: macOS matches a group only to
+    # a job whose call KAS named (``job_start``), the others by KAS's start alone.
+    monkeypatch.setattr(relief.platform_compat, "IS_MACOS", mac)
     slot = _slot()
     state = _State(slot)
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: on macOS a job whose call is
+    # not named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1402,6 +1411,7 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
     base = relief._epoch("2026-12-16T10:00:00.000Z")

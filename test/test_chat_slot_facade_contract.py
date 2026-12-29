@@ -57,6 +57,8 @@ _TO_DICT_KEYS = (
     "admission_queued",
     # The waiting turn's work id, which the row's Start now names.
     "admission_work_id",
+    # The drained sends that waiting turn runs, by queue id, so the transcript finds their rows.
+    "admission_queue_ids",
     # The running turn still waits for a background-turn permit.
     "background_queued",
     # Epoch seconds the running run started.

@@ -34,6 +34,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.agent_sdk.backends import advertises_prompt
@@ -366,6 +367,7 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             return False
         kind = update.get("sessionUpdate")
         if kind == "tool_call_update":
+            background_job_moves.note_call(bt.STORE, update)
             return _card_update(session_id, update, runtime_tag)
         if kind == "user_message_chunk":
             return _notification_row(session_id, update)
@@ -482,6 +484,12 @@ def _queued_stop_note(update: dict[str, Any]) -> str | None:
         return None
     note_id = bt.plain_id(kiro.get("messageId"))
     return note_id if note_id is not None and note_id.startswith(bt.NOTE_ID_PREFIX) else None
+
+
+def is_job_notice(message_id: Any) -> bool:
+    """Whether *message_id* of a KAS steering frame is a job's notice: its end, a check-in
+    on it, or Kiro Crew's note that it stops it. Any other id is a steer's."""
+    return isinstance(message_id, str) and message_id.startswith((_NOTE_PREFIX, bt.NOTE_ID_PREFIX))
 
 
 def _read_notice(update: dict[str, Any]) -> str | None:

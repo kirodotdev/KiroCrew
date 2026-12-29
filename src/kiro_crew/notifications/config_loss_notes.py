@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from kiro_crew.config import bots_missing, live, owner_marks
+from kiro_crew.notifications import settings_notes
 
 logger = logging.getLogger(__name__)
 
@@ -49,28 +50,26 @@ def _open(state: Any, kind: str) -> list[dict]:
     return [note for note in _notes(state, kind) if not note[NOTE_KEY].get("resolved")]
 
 
-def _push(state: Any, kind: str, record: dict[str, Any], **fields_: Any) -> None:
-    from kiro_crew.notifications.bus import NotificationPayload
-
-    note = state.notification_bus.push(
-        NotificationPayload(
-            source="system",
-            channel="system.approval",
-            # Not the channel's critical default: no agent turn waits on this.
-            priority="default",
-            kind="agent",
-            group_key=f"config-loss:{kind}",
-            **fields_,
-        )
+async def _push(state: Any, kind: str, record: dict[str, Any], **fields_: Any) -> None:
+    await settings_notes.push(
+        state,
+        kind,
+        {NOTE_KEY: {"kind": kind, "resolved": False, **record}},
+        group_key=f"config-loss:{kind}",
+        **fields_,
     )
-    note[NOTE_KEY] = {"kind": kind, "resolved": False, **record}
 
 
-async def _close(state: Any, notes: list[dict]) -> None:
+async def _close(state: Any, notes: list[dict]) -> bool:
+    """Mark *notes* read and resolved, in one write each; whether any was written.
+
+    One that could not be written stays open, in memory too, so the next sync tries again.
+    """
+    closed = False
     for note in notes:
-        note[NOTE_KEY]["resolved"] = True
-        if not note.get("acked") and (ts := note.get("ts")):
-            await state.ack_notification(ts)
+        resolved = {NOTE_KEY: {**note[NOTE_KEY], "resolved": True}}
+        closed |= await state.ack_notification(note.get("ts"), fields=resolved)
+    return closed
 
 
 def _bots(count: int) -> str:
@@ -92,7 +91,7 @@ async def publish_loss(state: Any) -> None:
     rang = any(note[NOTE_KEY].get("at") == at for note in _notes(state, "bots"))
     fresh = loss is not None and told != at and not rang
     if fresh and loss is not None:
-        _push(
+        await _push(
             state,
             "bots",
             {"at": loss.at},
@@ -105,10 +104,8 @@ async def publish_loss(state: Any) -> None:
             url=CARD_URL,
             waits_on_person=True,
         )
-    await _close(state, done)
-    if fresh or done:
-        await state._rewrite_notifications_async()
-    if fresh or done or told != at:
+    closed = await _close(state, done)
+    if fresh or closed or told != at:
         state.broadcast_ws_owners(WS_EVENT, {"open": loss is not None})
     setattr(state, _TOLD_ATTR, at)
 
@@ -117,12 +114,17 @@ async def _publish_refusal(state: Any) -> None:
     kind = await asyncio.to_thread(owner_marks.read, owner_marks.REFUSED_SAVE)
     if kind is None:
         return
-    await asyncio.to_thread(owner_marks.drop, owner_marks.REFUSED_SAVE)
-    if getattr(state, _REFUSAL_TOLD_ATTR, False):
-        return
-    setattr(state, _REFUSAL_TOLD_ATTR, True)
+    if not getattr(state, _REFUSAL_TOLD_ATTR, False):
+        setattr(state, _REFUSAL_TOLD_ATTR, True)
+        await _refused(state, kind)
+    # Dropped once the note is in the log: a restart before that tells again.
+    if not settings_notes.is_unsaved(state, "refused"):
+        await asyncio.to_thread(owner_marks.drop, owner_marks.REFUSED_SAVE)
+
+
+async def _refused(state: Any, kind: str) -> None:
     stores = kind == owner_marks.STORES
-    _push(
+    await _push(
         state,
         "refused",
         {},
@@ -137,7 +139,6 @@ async def _publish_refusal(state: Any) -> None:
         ),
         i18n={"id": "stores_loss_stopped" if stores else "bots_loss_stopped"},
     )
-    await state._rewrite_notifications_async()
 
 
 def _sandbox_is_off(cfg: Any) -> bool:
@@ -159,18 +160,30 @@ async def _publish_sandbox(state: Any) -> None:
         setattr(state, _SANDBOX_TOLD_ATTR, False)
         if mark is not None:
             await asyncio.to_thread(owner_marks.drop, owner_marks.SANDBOX_OFF_TOLD)
-        if notes := _open(state, "sandbox"):
-            await _close(state, notes)
-            await state._rewrite_notifications_async()
+        await _close(state, _open(state, "sandbox"))
         return
-    if getattr(state, _SANDBOX_TOLD_ATTR, False):
-        return
-    setattr(state, _SANDBOX_TOLD_ATTR, True)
-    logger.warning("The sandbox is off, so an agent can rewrite your Bots and settings.")
-    if mark is not None or _open(state, "sandbox"):
-        return
-    await asyncio.to_thread(owner_marks.put, owner_marks.SANDBOX_OFF_TOLD, "told")
-    _push(
+    told = getattr(state, _SANDBOX_TOLD_ATTR, None)
+    # The mark stands only for the note of this time off once it is in the log: one left from
+    # a time this process saw end, or one whose note is not saved yet, goes.
+    if mark is not None and (
+        told is False or (told and settings_notes.is_unsaved(state, "sandbox"))
+    ):
+        await asyncio.to_thread(owner_marks.drop, owner_marks.SANDBOX_OFF_TOLD)
+        mark = None
+    if not told:
+        setattr(state, _SANDBOX_TOLD_ATTR, True)
+        logger.warning("The sandbox is off, so an agent can rewrite your Bots and settings.")
+        if mark is None:
+            await _sandbox_note(state)
+    # An earlier time off whose end could not be written: only the newest note stays open.
+    await _close(state, _open(state, "sandbox")[:-1])
+    # Marked once the note is in the log: a restart before that rings again.
+    if mark is None and not settings_notes.is_unsaved(state, "sandbox"):
+        await asyncio.to_thread(owner_marks.put, owner_marks.SANDBOX_OFF_TOLD, "told")
+
+
+async def _sandbox_note(state: Any) -> None:
+    await _push(
         state,
         "sandbox",
         {},
@@ -182,12 +195,15 @@ async def _publish_sandbox(state: Any) -> None:
         i18n={"id": "sandbox_off"},
         url=SANDBOX_URL,
     )
-    await state._rewrite_notifications_async()
+
+
+async def _save_again(state: Any) -> None:
+    await settings_notes.save_again(state, "bots", "refused", "sandbox")
 
 
 async def publish(state: Any) -> None:
     """Called from the heartbeat's config sync, every 30 seconds."""
-    for step in (publish_loss, _publish_refusal, _publish_sandbox):
+    for step in (_save_again, publish_loss, _publish_refusal, _publish_sandbox):
         try:
             await step(state)
         except Exception:  # noqa: BLE001 - one note must not keep the others back

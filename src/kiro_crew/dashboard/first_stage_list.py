@@ -3,8 +3,8 @@
 ``GET /api/chat/short-list`` as :mod:`kiro_crew.dashboard.short_list` answers it at the same
 moment of a start, from the files alone: the rows the last gateway saved, in the person's own
 order and with what they last read (:func:`read`). It speaks only when those rows stand as
-they are. The transcripts' directory has not moved since they were saved, they were redacted
-under this build's rules, and every name in the open-tab registry is one no reader folds into
+they are. Neither the transcripts' directory nor the one of their turn state has moved since
+they were saved, they were redacted under this build's rules, and every name in the open-tab registry is one no reader folds into
 another. In every other case the rows come from the transcripts, a moment later
 (``first_stage_chat.list_from_transcripts``), and go into the same answer (:func:`answer`).
 """

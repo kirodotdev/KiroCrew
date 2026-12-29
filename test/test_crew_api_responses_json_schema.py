@@ -7,10 +7,13 @@ hands its result to the gateway as the ``submit_result`` tool would: through
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import json
 import re
 import threading
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -27,10 +30,13 @@ from test_crew_api_responses import (
 )
 from test_crew_api_responses import client as _responses_client
 
+from kiro_crew.dashboard import crew_api_response_answer as answers
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import crew_api_structured_output as structured
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
 from kiro_crew.dashboard.handlers import crew_api_turn_result
+from kiro_crew.dashboard.state import is_stop_event_row, parse_cls_meta
+from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError
 from kiro_crew.mcp_shared_listing import within_policy
 from kiro_crew.mcp_shared_policy import ToolPolicy, parse_result_tool
 from kiro_crew.mcp_tools import build_tool_list, build_tool_names
@@ -38,6 +44,7 @@ from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING
 from kiro_crew.validation_parts import json_schema_args
 from kiro_crew.validation_parts.json_schema_args import _PATTERN_MAX_LEN, _PATTERN_VALUE_MAX_LEN
 
@@ -308,9 +315,9 @@ async def test_the_route_checks_a_result_on_its_own_pool(monkeypatch) -> None:
     threads: list[str] = []
     real_submit = structured.submit
 
-    def _submit(turn: Any, arguments: dict[str, Any]) -> str | None:
+    def _submit(turn: Any, arguments: dict[str, Any], **given: Any) -> str | None:
         threads.append(threading.current_thread().name)
-        return real_submit(turn, arguments)
+        return real_submit(turn, arguments, **given)
 
     monkeypatch.setattr(structured, "submit", _submit)
     slot = type("Slot", (), {})()
@@ -326,6 +333,256 @@ async def test_the_route_checks_a_result_on_its_own_pool(monkeypatch) -> None:
         )
         assert answer.status == 200
     assert len(threads) == 1 and threads[0].startswith("mc-result"), threads
+
+
+def _result_app(monkeypatch, format_: dict[str, Any]) -> tuple[web.Application, Any]:
+    """The route alone, serving one session that wants *format_*, and its result turn."""
+    monkeypatch.setattr(crew_api_turn_result, "session_key_is_attested", lambda *_a: True)
+    slot = type("Slot", (), {})()
+    turn = structured.attach(slot, structured.parse_format(format_))
+    app = web.Application(middlewares=[_internal])
+    app["state"] = _Slots({"resp-1": slot})
+    app.router.add_post("/r", crew_api_turn_result.api_crew_api_turn_result)
+    return app, turn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_is", ["good", "refused", "out of time"])
+async def test_an_older_call_that_ends_later_never_replaces_a_newer_result(
+    monkeypatch, older_is
+) -> None:
+    app, turn = _result_app(monkeypatch, FORMAT)
+    clock = [1000.0]
+    monkeypatch.setattr(structured, "_now", lambda: clock[0])
+    real = structured.validate_mcp_tool_arguments
+    loop, checking, release = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+
+    def held(arguments: Any, schema: Any, **given: Any) -> None:
+        if arguments["reasons"] == ["old"]:
+            loop.call_soon_threadsafe(checking.set)
+            assert release.wait(timeout=30)
+        real(arguments, schema, **given)
+
+    monkeypatch.setattr(structured, "validate_mcp_tool_arguments", held)
+    async with TestClient(TestServer(app)) as http:
+
+        async def call(reason: str, **more: Any) -> tuple[int, dict[str, Any]]:
+            answer = await http.post(
+                "/r",
+                json={"arguments": {**GOOD, "reasons": [reason], **more}},
+                headers={"X-Session-Key": "dashboard:resp-1"},
+            )
+            return answer.status, await answer.json()
+
+        older = asyncio.create_task(call("old", score=99 if older_is == "refused" else 8))
+        try:
+            await await_until(checking, what="the older call's check")
+            assert await call("new") == (200, {"ok": True})
+            clock[0] += structured.CHECK_SECS if older_is == "out of time" else 0
+        finally:
+            release.set()
+        status, said = await await_until(older, what="the older call")
+    assert (status, said) == (200, {"ok": True, "superseded": True})
+    assert turn.result == {**GOOD, "reasons": ["new"]}
+
+
+@pytest.mark.asyncio
+async def test_a_call_no_worker_took_in_time_is_answered_and_never_checked(monkeypatch) -> None:
+    app, turn = _result_app(monkeypatch, FORMAT)
+    release = threading.Event()
+    checked: list[Any] = []
+    # The call arrives at the first reading; at every later one its time is up.
+    readings = itertools.chain([1000.0], itertools.repeat(1000.0 + structured.CHECK_SECS))
+    monkeypatch.setattr(structured, "_now", lambda: next(readings))
+    monkeypatch.setattr(structured, "submit", lambda *_a, **_k: checked.append(_a))
+    pool = crew_api_turn_result.result_check_executor()
+    held = [pool.submit(release.wait, 30) for _ in range(pool._max_workers)]
+    try:
+        async with TestClient(TestServer(app)) as http:
+            answer = await http.post(
+                "/r", json={"arguments": GOOD}, headers={"X-Session-Key": "dashboard:resp-1"}
+            )
+            said = await answer.json()
+    finally:
+        release.set()
+    assert all(worker.result(timeout=30) for worker in held)
+    assert (answer.status, said["code"]) == (422, "invalid_result")
+    assert "not checked within" in said["error"]
+    assert pool.submit(lambda: True).result(timeout=30)  # the pool went on past it
+    assert checked == []
+    assert turn.result is None
+
+
+def test_a_result_that_redaction_changes_takes_one_check_per_string(monkeypatch) -> None:
+    monkeypatch.setattr(structured, "MAX_PATTERN_CHECKS", 3)
+    searched: list[str] = []
+
+    def search(_pattern: str, value: str, **_given: Any) -> bool:
+        searched.append(value)
+        return True
+
+    monkeypatch.setattr(json_schema_args, "_bounded_pattern_search", search)
+    schema = {
+        "type": "object",
+        "properties": {**_PATTERNED["properties"], "note": {"type": "string"}},
+    }
+    turn = structured.ResultTurn(structured.parse_format({**FORMAT, "schema": schema}))
+    given = {"ids": ["a1", "a2", "a3"], "note": f"token {github_classic()}"}
+    assert structured.submit(turn, given) is None
+    assert turn.result is not None and turn.result != given
+    assert searched == ["a1", "a2", "a3"]
+
+
+def _noted(note: dict[str, Any], **more: Any) -> structured.ResultTurn:
+    """A turn whose result has patterned ``ids``, a ``note`` of schema *note*, and *more*."""
+    properties = {**_PATTERNED["properties"], **more, "note": {"type": "string", **note}}
+    schema = {"type": "object", "properties": properties}
+    return structured.ResultTurn(structured.parse_format({**FORMAT, "schema": schema}))
+
+
+def _counted_searches(monkeypatch) -> list[str]:
+    """The strings the pattern checks match from here on, in order."""
+    real = json_schema_args._bounded_pattern_search
+    searched: list[str] = []
+
+    def search(pattern: str, value: str, **given: Any) -> bool | None:
+        searched.append(value)
+        return real(pattern, value, **given)
+
+    monkeypatch.setattr(json_schema_args, "_bounded_pattern_search", search)
+    return searched
+
+
+def test_a_length_error_that_masking_would_hide_is_answered_and_the_kept_result_stays() -> None:
+    token = github_classic()
+    limit = len(token) - 1
+    assert len(structured._redact(token)) <= limit  # the marker alone would fit
+    turn = _noted({"maxLength": limit})
+    first = {"ids": ["a1"], "note": "fine"}
+    assert structured.submit(turn, first, call=1) is None
+    refused = structured.submit(turn, {"ids": ["a1"], "note": token}, call=2)
+    assert refused == f"arguments.note: exceeds maxLength {limit}"
+    assert turn.result == first
+
+
+def test_a_field_error_beside_a_masked_note_is_answered_without_a_word_on_masking(
+    monkeypatch,
+) -> None:
+    searched = _counted_searches(monkeypatch)
+    turn = _noted({}, score={"type": "integer", "maximum": 10})
+    ids = [f"a{n}" for n in range(structured.MAX_PATTERN_CHECKS // 2 + 1)]
+    given = {"ids": ids, "score": 11, "note": f"token {github_classic()}"}
+    refused = str(structured.submit(turn, given))
+    assert refused.startswith("arguments.score: ") and "mask" not in refused
+    assert searched == ids
+    assert turn.result is None
+
+
+def test_a_masked_note_leaves_the_whole_pattern_limit_to_the_other_strings(monkeypatch) -> None:
+    searched = _counted_searches(monkeypatch)
+    turn = _noted({})
+    ids = [f"a{n}" for n in range(structured.MAX_PATTERN_CHECKS)]
+    assert structured.submit(turn, {"ids": ids, "note": f"token {github_classic()}"}) is None
+    assert turn.result is not None and turn.result["ids"] == ids
+    assert searched == ids
+
+
+def test_what_was_sent_past_the_pattern_limit_gets_the_limits_own_message(monkeypatch) -> None:
+    monkeypatch.setattr(structured, "MAX_PATTERN_CHECKS", 3)
+    turn = _noted({})
+    given = {"ids": ["a1", "a2", "a3", "a4"], "note": f"token {github_classic()}"}
+    refused = str(structured.submit(turn, given))
+    assert "at most 3 pattern checks" in refused and "masks" not in refused
+    assert turn.result is None
+
+
+@pytest.mark.parametrize(("limit", "said"), [(4, "at most 4 pattern checks"), (5, None)])
+def test_the_two_checks_of_a_masked_result_share_one_limit(monkeypatch, limit, said) -> None:
+    monkeypatch.setattr(structured, "MAX_PATTERN_CHECKS", limit)
+    searched = _counted_searches(monkeypatch)
+    turn = _noted({"pattern": "^token"})
+    note = f"token {github_classic()}"
+    answer = structured.submit(turn, {"ids": ["a1", "a2", "a3"], "note": note})
+    # The note is matched as it was sent and as it is masked, each id once.
+    sent = ["a1", "a2", "a3", note]
+    if said is None:
+        assert answer is None and turn.result is not None
+        assert searched == [*sent, turn.result["note"]] and turn.result["note"] != note
+    else:
+        assert said in str(answer) and "masks" not in str(answer)
+        assert searched == sent and turn.result is None
+
+
+@pytest.mark.parametrize("in_time", [1, 0])
+def test_the_two_checks_of_a_masked_result_share_one_deadline(monkeypatch, in_time) -> None:
+    # The clock reads the number of searches: the deadline comes after *in_time* of them.
+    searched = _counted_searches(monkeypatch)
+    monkeypatch.setattr(structured, "_now", lambda: float(len(searched)))
+    turn = _noted({"pattern": "^token"})
+    given = {"note": f"token {github_classic()}"}
+    refused = str(structured.submit(turn, given, deadline=in_time))
+    assert structured._OUT_OF_TIME in refused and "masks" not in refused
+    assert len(searched) == in_time
+    assert turn.result is None
+
+
+def test_a_mismatch_that_only_masking_makes_is_blamed_on_masking() -> None:
+    token = github_classic()
+    turn = _noted({"pattern": f"{token[-6:]}$"})
+    refused = str(structured.submit(turn, {"ids": ["a1"], "note": token}))
+    assert f"no longer matches the schema (arguments.note: {NO_MATCH}" in refused
+    assert "Leave that text out" in refused and token not in refused
+    assert turn.result is None
+
+
+def test_a_property_name_is_blamed_on_masking_only_when_what_was_sent_matches() -> None:
+    token = github_classic()
+    turn = _noted({"maxLength": 5})
+    assert "property name" in str(structured.submit(turn, {token: "x", "note": "fine"}))
+    refused = structured.submit(turn, {token: "x", "note": "too long"})
+    assert refused == "arguments.note: exceeds maxLength 5"
+    assert turn.result is None
+
+
+def test_an_older_call_is_kept_when_the_later_one_was_refused() -> None:
+    turn = structured.ResultTurn(structured.parse_format(FORMAT))
+    assert structured.submit(turn, {"verdict": "approve"}, call=2) is not None
+    assert structured.submit(turn, GOOD, call=1) is None
+    assert turn.result == GOOD
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_runs_out_of_time_keeps_nothing_and_says_so(monkeypatch) -> None:
+    app, turn = _result_app(monkeypatch, {**FORMAT, "schema": _PATTERNED})
+    clock = [1000.0]
+    searched: list[str] = []
+
+    def slow(_pattern: str, value: str, **_given: Any) -> bool:
+        searched.append(value)
+        clock[0] += 1.5
+        return True
+
+    monkeypatch.setattr(structured, "_now", lambda: clock[0])
+    monkeypatch.setattr(json_schema_args, "_bounded_pattern_search", slow)
+    async with TestClient(TestServer(app)) as http:
+        answer = await http.post(
+            "/r",
+            json={"arguments": {"ids": [f"a{n}" for n in range(200)]}},
+            headers={"X-Session-Key": "dashboard:resp-1"},
+        )
+        status, said = answer.status, await answer.json()
+    assert (status, said["code"]) == (422, "invalid_result")
+    assert "20 seconds" in said["error"] and "not kept" in said["error"]
+    assert turn.result is None
+    # Checks at 0, 1.5 ... 19.5 s: the one that starts last ends 21 s after the call came.
+    assert len(searched) == 14
+
+
+def test_the_check_ends_before_the_tool_stops_waiting_for_its_answer() -> None:
+    from kiro_crew.mcp_tools.result import WAIT_SECS
+
+    # One pattern more can start just before the limit.
+    assert structured.CHECK_SECS + 2 * json_schema_args._PATTERN_TIMEOUT_SECS < WAIT_SECS
 
 
 @pytest.mark.asyncio
@@ -408,6 +665,7 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
         "_message_is_typed": False,
         "_commands_off": False,
         "_expansions_off": False,
+        "_capped_request": True,
     }
 
 
@@ -1034,14 +1292,22 @@ def test_a_lone_surrogate_in_a_result_is_a_tool_error() -> None:
     assert turn.result is None
 
 
-def test_a_pattern_on_a_string_too_long_to_check_is_a_400() -> None:
+def test_a_pattern_is_checked_on_a_string_of_any_length_a_result_may_hold() -> None:
     schema = {
         "type": "object",
-        "properties": {"r": {"type": "string", "pattern": "^#", "minLength": 4097}},
+        "properties": {"r": {"type": "string", "pattern": "^#[a-z]+$", "minLength": 4097}},
     }
-    with pytest.raises(responses.Refusal) as caught:
+    parsed = responses.parse_request({**ASK, "text": {"format": {**FORMAT, "schema": schema}}})
+    assert parsed.output_format is not None
+    turn = structured.ResultTurn(parsed.output_format)
+    schema["properties"]["r"]["minLength"] = _MCP_ARGS_MAX_STRING + 1
+    with pytest.raises(responses.Refusal) as caught:  # no result can be that long
         responses.parse_request({**ASK, "text": {"format": {**FORMAT, "schema": schema}}})
     assert (caught.value.status, caught.value.code) == (400, "invalid_request")
+    long = "#" + "a" * 100_000
+    assert NO_MATCH in str(structured.submit(turn, {"r": long + "!"}))
+    assert structured.submit(turn, {"r": long}) is None
+    assert turn.result == {"r": long}
 
 
 @pytest.mark.parametrize(
@@ -1328,25 +1594,29 @@ _PATTERNED = {
 }
 
 
-def test_a_patterned_result_holds_at_most_the_string_limit(monkeypatch) -> None:
-    monkeypatch.setattr(structured, "MAX_PATTERNED_STRINGS", 3)
-    result_format = structured.parse_format({**FORMAT, "schema": _PATTERNED})
-    assert result_format.patterned
-    turn = structured.ResultTurn(result_format)
-    refused = structured.submit(turn, {"ids": ["a"] * 4})
-    assert "at most 3 strings" in str(refused)
+def test_only_different_strings_a_pattern_checks_count_toward_the_limit(monkeypatch) -> None:
+    monkeypatch.setattr(structured, "MAX_PATTERN_CHECKS", 3)
+    schema = {
+        "type": "object",
+        "properties": {
+            **_PATTERNED["properties"],
+            "words": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    turn = structured.ResultTurn(structured.parse_format({**FORMAT, "schema": schema}))
+    refused = structured.submit(turn, {"ids": ["a1", "a2", "a3", "a4"]})
+    assert "at most 3 pattern checks" in str(refused)
     assert turn.result is None
-    assert structured.submit(turn, {"ids": ["a"] * 3}) is None
-    assert turn.result == {"ids": ["a"] * 3}
+    given = {"ids": ["a1", "a2", "a3", "a1"], "words": ["w1", "w2", "w3", "w4", "w5"]}
+    assert structured.submit(turn, given) is None
+    assert turn.result == given
 
 
-def test_the_string_limit_is_200_and_is_checked_before_any_pattern(monkeypatch) -> None:
-    calls: list[Any] = []
-    monkeypatch.setattr(structured, "validate_mcp_tool_arguments", lambda *a: calls.append(a))
+def test_a_result_with_200_different_patterned_strings_is_taken_and_201_are_not() -> None:
     turn = structured.ResultTurn(structured.parse_format({**FORMAT, "schema": _PATTERNED}))
-    assert "at most 200 strings" in str(structured.submit(turn, {"ids": ["a"] * 201}))
-    assert calls == []
-    assert structured.submit(turn, {"ids": ["a"] * 200}) is None
+    ids = [f"a{n}" for n in range(201)]
+    assert "at most 200 pattern checks" in str(structured.submit(turn, {"ids": ids}))
+    assert structured.submit(turn, {"ids": ids[:200]}) is None
 
 
 def test_a_result_without_a_pattern_has_no_string_limit() -> None:
@@ -1355,27 +1625,29 @@ def test_a_result_without_a_pattern_has_no_string_limit() -> None:
         "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
     }
     result_format = structured.parse_format({**FORMAT, "schema": schema})
-    assert not result_format.patterned
     turn = structured.ResultTurn(result_format)
-    assert structured.submit(turn, {"ids": ["a"] * 1000}) is None
+    assert structured.submit(turn, {"ids": [f"a{n}" for n in range(1000)]}) is None
 
 
-def test_the_masked_result_is_checked_again_only_when_masking_changed_it(monkeypatch) -> None:
+def test_what_was_sent_is_checked_and_then_the_masked_result_when_it_differs(monkeypatch) -> None:
     real = structured.validate_mcp_tool_arguments
     calls: list[Any] = []
 
-    def counted(arguments: Any, schema: Any) -> None:
+    def counted(arguments: Any, schema: Any, **given: Any) -> None:
         calls.append(arguments)
-        real(arguments, schema)
+        real(arguments, schema, **given)
 
     monkeypatch.setattr(structured, "validate_mcp_tool_arguments", counted)
     schema = {"type": "object", "properties": {"t": {"type": "string"}}}
     turn = structured.ResultTurn(structured.parse_format({**FORMAT, "schema": schema}))
-    assert structured.submit(turn, {"t": "plain"}) is None
-    assert len(calls) == 1
+    plain = {"t": "plain"}
+    assert structured.submit(turn, plain) is None
+    assert calls == [plain] and turn.result == plain
     calls.clear()
-    assert structured.submit(turn, {"t": f"token {github_classic(seed=41)}"}) is None
-    assert len(calls) == 2
+    given = {"t": f"token {github_classic(seed=41)}"}
+    assert structured.submit(turn, given) is None
+    assert turn.result is not None and turn.result != given
+    assert calls == [given, turn.result]
 
 
 @pytest.mark.parametrize("extra", [{}, {"const": 1e23}])
@@ -1444,3 +1716,188 @@ def test_a_boolean_subschema_past_five_levels_is_a_400(keyword: str) -> None:
     with pytest.raises(responses.Refusal) as caught:
         parse(_deep_boolean(keyword, 6))
     assert (caught.value.status, caught.value.code) == (400, "invalid_request")
+
+
+# ── a Stop around the end of the first attempt ──────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_stop_between_the_two_attempts_is_taken_and_starts_no_second(
+    client, monkeypatch
+) -> None:
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    turn.stop_reason = "end_turn"
+    real = answers._settled
+    said: list[dict[str, Any]] = []
+
+    async def settled(task: Any) -> Any:
+        ended = await real(task)
+        if not said:
+            slot = turn.entered[0]["slot"]
+            assert not slot.running
+            said.append(await stop_slot_turn(client.state, slot))
+            again = await stop_slot_turn(client.state, slot)
+            assert again["info"] == "not running"
+            # A call whose check outlived its lost connection.
+            assert "stopped" in str(structured.submit(structured.turn_of(slot), GOOD, call=1))
+        return ended
+
+    monkeypatch.setattr(answers, "_settled", settled)
+    _response, body = await _ask(client, ASKED)
+    assert said == [{"ok": True}]
+    assert (body["status"], body["output"]) == ("cancelled", [])
+    assert len(turn.entered) == 1
+    (card,) = [row for row in turn.entered[0]["slot"].messages if is_stop_event_row(row)]
+    assert parse_cls_meta(card["cls"])["state"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_taken_before_a_time_limit_was_read_is_still_the_answer(
+    client, monkeypatch
+) -> None:
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    turn.raises = TurnTimeoutError(1)
+    real = answers._settled
+
+    async def settled(task: Any) -> Any:
+        ended = await real(task)
+        assert await stop_slot_turn(client.state, turn.entered[0]["slot"]) == {"ok": True}
+        return ended
+
+    monkeypatch.setattr(answers, "_settled", settled)
+    _response, body = await _ask(client, ASKED)
+    assert (body["status"], body["incomplete_details"]) == ("cancelled", None)
+    assert len(turn.entered) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ending", "source", "info", "status"),
+    [
+        ("itself", "dashboard", None, "cancelled"),
+        # The /v1 cancel and a revoke mark the request itself; their stop is no press.
+        ("itself", "crew_api", "not running", "completed"),
+        ("stopped", "dashboard", "not running", "cancelled"),
+        ("time limit", "dashboard", "not running", "incomplete"),
+        ("error", "dashboard", "not running", "failed"),
+        ("credits", "dashboard", "not running", "incomplete"),
+    ],
+)
+async def test_a_stop_while_an_ended_attempts_answer_is_built(
+    client, monkeypatch, ending, source, info, status
+) -> None:
+    from kiro_crew.dashboard.chat_api import turn_stop
+
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    turn.stop_reason = "end_turn"
+    if ending == "time limit":
+        turn.raises = TurnTimeoutError(1)
+    elif ending == "error":
+        turn.rows = [("error", "it broke", None)]
+    said: list[dict[str, Any]] = []
+
+    async def run(state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        if ending == "stopped":
+            turn_stop._open_stop_event_card(slot, "stopping")
+            turn_stop._resolve_stop_event(slot, "soft")
+        slot._credit_stopped = ending == "credits"
+        await turn(state, slot, message, **kwargs)
+
+    def pending(_feed: Any) -> set[Any]:
+        if said:
+            return set()
+
+        async def press() -> None:
+            slot = turn.entered[0]["slot"]
+            said.append(await turn_stop.stop_slot_turn(client.state, slot, source=source))
+
+        return {asyncio.ensure_future(press())}
+
+    monkeypatch.setattr(responses, "_run_chat", run)
+    monkeypatch.setattr(answers.Feed, "pending", pending)
+    _response, body = await _ask(client, ASKED)
+    assert [answer.get("info") for answer in said] == [info]
+    assert body["status"] == status
+    assert len(turn.entered) == (2 if status == "completed" else 1)
+    cards = [row for row in turn.entered[0]["slot"].messages if is_stop_event_row(row)]
+    assert len(cards) == (1 if status == "cancelled" else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("results", [[GOOD], [None, None]])
+async def test_a_stop_with_no_attempt_left_still_says_not_running(
+    client, monkeypatch, results
+) -> None:
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    turn = _turn(client, monkeypatch, results)
+    turn.stop_reason = "end_turn"
+    real = answers._settled
+    said: list[dict[str, Any]] = []
+
+    async def settled(task: Any) -> Any:
+        ended = await real(task)
+        if len(turn.entered) == len(results):
+            said.append(await stop_slot_turn(client.state, turn.entered[-1]["slot"]))
+        return ended
+
+    monkeypatch.setattr(answers, "_settled", settled)
+    _response, body = await _ask(client, ASKED)
+    assert [answer["info"] for answer in said] == ["not running"]
+    assert body["status"] == ("completed" if results == [GOOD] else "incomplete")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "status", "attempts"), [("acked", "cancelled", 1), ("compacting", "completed", 2)]
+)
+async def test_a_stop_during_a_first_attempt_that_ends_by_itself(
+    client, monkeypatch, outcome, status, attempts
+) -> None:
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    turn.stop_reason = "end_turn"
+    client.state.sessions.stop_turn = AsyncMock(return_value=outcome)
+
+    async def run(state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        if not turn.entered:
+            slot.task = asyncio.current_task()
+            assert (await stop_slot_turn(state, slot))["ok"] is True
+        await turn(state, slot, message, **kwargs)
+
+    monkeypatch.setattr(responses, "_run_chat", run)
+    _response, body = await _ask(client, ASKED)
+    assert (body["status"], len(turn.entered)) == (status, attempts)
+    assert (body["output"] == []) is (status == "cancelled")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stop", "status", "attempts"),
+    [("", "completed", 2), ("settled", "cancelled", 1), ("pending", "cancelled", 1)],
+)
+async def test_run_now_during_the_first_attempt_is_no_stop_of_the_request(
+    client, monkeypatch, stop, status, attempts
+) -> None:
+    from kiro_crew.dashboard.chat_api import turn_stop
+
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    turn.stop_reason = "end_turn"
+
+    async def run(state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        if not turn.entered:
+            card = turn_stop._open_stop_event_card(slot, "interrupting")
+            if stop:  # a Stop pressed while Run now was still ending the turn
+                slot._stop_escalated_card_id = card
+            if stop != "pending":  # the kill settles the card only once it is done
+                turn_stop._resolve_stop_event(slot, "hard" if stop else "soft")
+        await turn(state, slot, message, **kwargs)
+
+    monkeypatch.setattr(responses, "_run_chat", run)
+    _response, body = await _ask(client, ASKED)
+    assert (body["status"], len(turn.entered)) == (status, attempts)

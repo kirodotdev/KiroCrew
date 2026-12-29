@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 from contextlib import contextmanager
+from contextvars import ContextVar
 from ctypes import c_double, c_int32, c_void_p
 from typing import Any, Iterator
 
@@ -51,8 +52,32 @@ def cf_string(text: str) -> Iterator[c_void_p]:
             libs.cf.CFRelease(ref)
 
 
+class TextTooLong(ValueError):
+    """A text is longer than a :class:`TextLimit` lets a reader take."""
+
+
+#: What bounds the texts :func:`cf_string_value` decodes for the caller.
+_TEXT_LIMIT: "ContextVar[TextLimit | None]" = ContextVar("cf_text_limit", default=None)
+
+
+class TextLimit:
+    """In its block every text an app gives is measured before it is decoded, and one of more
+    than *units* raises :class:`TextTooLong`. ``over`` says afterwards that there was one, also
+    where a reader on the way took the error for an answer. An inner block has its own limit."""
+
+    def __init__(self, units: int) -> None:
+        self.units, self.over = units, False
+
+    def __enter__(self) -> "TextLimit":
+        self._token = _TEXT_LIMIT.set(self)
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        _TEXT_LIMIT.reset(self._token)
+
+
 def cf_string_value(ref: Any) -> str:
-    """Decode a CFString into ``str``, or ``""``.
+    """Decode a CFString into ``str``, or ``""``. In a :class:`TextLimit` a longer one raises.
 
     Sizes the buffer from ``CFStringGetLength`` * 4 + 1: the length is in UTF-16
     code units and a code unit can expand to at most 4 UTF-8 bytes (surrogate
@@ -77,7 +102,12 @@ def cf_string_value(ref: Any) -> str:
     libs = _frameworks()
     if not cf_is(ref, type_ids().string):
         return ""
-    size = int(libs.cf.CFStringGetLength(ref)) * 4 + 1
+    units = int(libs.cf.CFStringGetLength(ref))
+    limit = _TEXT_LIMIT.get()
+    if limit is not None and units > limit.units:
+        limit.over = True
+        raise TextTooLong
+    size = units * 4 + 1
     if size <= 1:
         return ""
     buf = ctypes.create_string_buffer(size)
@@ -165,6 +195,11 @@ def cf_true() -> c_void_p:
     callback STRUCTS, which need :func:`_cf_type_dict`'s ``addressof``.
     """
     return c_void_p.in_dll(_frameworks().cf, "kCFBooleanTrue")
+
+
+def cf_false() -> c_void_p:
+    """``kCFBooleanFalse``, read as :func:`cf_true` is."""
+    return c_void_p.in_dll(_frameworks().cf, "kCFBooleanFalse")
 
 
 def _cf_type_dict() -> c_void_p:

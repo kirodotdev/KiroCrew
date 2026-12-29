@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders, renderHookWithProviders, createTestStore } from './helpers'
 import RelayCrewPaneHost from '../components/RelayCrewPaneHost'
 import { useTheme } from '../hooks/useTheme'
+import { NOTIFICATION_DND_KEY } from '../hooks/useNotificationDnd'
 import { RELAY_PANE_WARM_CAP, relayPaneBridge, relayPaneRect, useRelayTabs, type RelayPaneEvent } from '../lib/relayCrewPanes'
 import { openRelayCrewTab } from '../hooks/useRelayViewerCrews'
 import { NavItem } from '../shell/nav/navRow'
@@ -83,6 +84,19 @@ describe('relay Crew panes in the main window', () => {
     api.openPane.mockResolvedValueOnce({ ok: false, error: 'CREW_OFFLINE' })
     expect(await openRelayCrewTab('r2', 'Two', store.dispatch)).toEqual({ ok: false, error: 'CREW_OFFLINE' })
     expect(store.getState().instances.relayTabs).toEqual([{ id: 'r1', name: 'One' }])
+  })
+
+  it("tells every pane this computer's Do Not Disturb, and again when it changes or a pane opens", async () => {
+    mountMain()
+    const { api } = installBridge()
+    const setPaneDnd = vi.fn(async (..._args: unknown[]) => undefined)
+    Object.assign(api, { setPaneDnd })
+    const store = storeWith(['r1', 'r2'], 'r1')
+    const { queryClient } = renderWithProviders(<RelayCrewPaneHost />, { store })
+    act(() => { queryClient.setQueryData(NOTIFICATION_DND_KEY, { until: null, manual: true }) })
+    await waitFor(() => expect(setPaneDnd.mock.calls.slice(-2).map(c => c.slice()).sort()).toEqual([['r1', null, true], ['r2', null, true]]))
+    act(() => { store.dispatch(relayPaneOpened({ id: 'r3', name: 'R3' })) })
+    await waitFor(() => expect(setPaneDnd).toHaveBeenCalledWith('r3', null, true))
   })
 
   it('the host shows the active pane at <main>, hides the others, and hides it under a menu outside <main>', async () => {

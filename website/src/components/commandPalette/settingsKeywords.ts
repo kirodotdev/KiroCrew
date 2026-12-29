@@ -180,6 +180,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.double-click-to-edit-your-messages': ['edit a sent message', 'edit my message', 'double click edit'],
   'chat.exact-threshold': ['exact compact percent', 'precise compaction threshold', 'compact at exact percent'],
   'chat.fallback-model': ['backup model', 'model when default fails', 'model unavailable', 'retry with another model'],
+  'chat.favorite-sessions': ['favorite agent and model', 'saved new chat presets', 'quick start a chat with an agent', 'new chat with favorite', 'start a temporary chat on a model'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
@@ -415,6 +416,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Notifications
   'notifications.do-not-disturb': ['do not disturb', 'dnd', 'pause all notifications', 'snooze notifications', 'silence notifications for an hour', 'stop notifications until i turn them off'],
+  'notifications.learn-when-to-ping-from-my-answers': ['notification feedback', 'sooner later not needed', 'teach bots when to notify me', 'learned notification rules', 'quieter bot notifications', 'undo a learned rule'],
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],
   'notifications.mute-sounds': ['silence all sounds', 'no sounds', 'turn off sounds'],
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],

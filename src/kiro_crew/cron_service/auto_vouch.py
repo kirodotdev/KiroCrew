@@ -137,6 +137,35 @@ LEGACY_STRIPPED_NOTE = (
 )
 
 
+#: The notes a job carries on the Schedule page when a tool edit turned its grant off,
+#: by the Approval value it had. For the owner: set on the job, never returned to the
+#: model by the edit.
+EDITED_NOTES = {
+    mode: (
+        "Auto approval was turned off: an agent changed what this job does. To turn it "
+        f"back on, open the job on the Schedule page, set its Approval field to {label} "
+        "and save."
+    )
+    for mode, label in (("trust", "Trust"), ("trust_reads", "Reads"))
+}
+
+
+def with_edited_note(mode: str, last_error: str | None) -> str:
+    """The edit note for *mode*, unless the job already carries a failure reason.
+
+    A reason is never rewritten: the Schedule page reads a cancel or a timeout from
+    its exact text.
+    """
+    if without_edited_note(last_error):
+        return str(last_error)
+    return EDITED_NOTES["trust_reads" if mode == "trust_reads" else "trust"]
+
+
+def without_edited_note(last_error: str | None) -> str | None:
+    """*last_error*, or ``None`` when it is an edit note rather than a failure reason."""
+    return None if last_error in EDITED_NOTES.values() else last_error
+
+
 #: The note an auto job carries while the host cannot read its approval record.
 WITHHELD_NOTE = (
     "Auto approval is paused: Kiro Crew cannot read or update its approval record "

@@ -86,9 +86,8 @@ it; after a restart it is refused `crew_target_not_dispatched`, and nothing can
 bind it to an item afterwards. One bound to an open item of yours stays
 drivable across restarts while that item is open, so dispatch work you will
 drive for long with `work_item=`. A session lost that way can still be used and
-closed by the person from that crew's own window. Closing a remote item ends its
-worker's Trust and records its session as pending close (`close_pending` on
-the row). In an owner turn the session is closed for you once its crew is
+closed by the person from that crew's own window. Closing a remote item records
+its worker's session as pending close (`close_pending` on the row). In an owner turn the session is closed for you once its crew is
 connected. On a patrol wake it is closed only once its worker is idle and
 reported `done`; otherwise `session_close(crew=)` it in the next owner turn.
 `session_read_message(crew=)` takes `since` like the local read: pass the
@@ -116,7 +115,7 @@ worker's session for what you missed. A remote worker's `deliverables` reach the
 item on the pull that files its report and wake you as a local worker's do. A path row that carries
 `worker_instance_id` is a file on that crew's machine, not this one: tell the
 person which crew holds it and the path. A path row without it is on this
-machine. Hand a link over as it is. When you leave Trust, a remote worker's grant ends only at the next pull; with no patrol running it lasts until it expires (default 6 h) or the session closes.
+machine. Hand a link over as it is.
 
 **Follow-ups use `reply`.** To ask a finished worker something, keep its item
 open, `session_send` the question with `steer: true` in an owner turn, and tell it to answer with

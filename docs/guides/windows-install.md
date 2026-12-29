@@ -169,8 +169,9 @@ Current status:
   it exceeds 200 seconds.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
-  and any “start with Windows” Run entry left by an earlier custom installer,
-  and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
+  any “start with Windows” Run entry left by an earlier custom installer,
+  the `kirocrew://` link handler when it starts this install (one that another
+  channel holds stays), and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
   (about 420 MB) that nothing else would ever reclaim. An install for all users keeps that
@@ -271,8 +272,8 @@ The source install below remains the fully supported path.
 |------|-----|--------|
 | **Git for Windows** | clone the repo | https://git-scm.com/download/win |
 | **kiro-cli** | the agent backend (ACP); it also relays the default KAS harness; install and sign in separately | https://kiro.dev/cli/ |
-| **Python 3.12-3.13** | the venv runtime. `python_requires` is `>=3.12` and 3.13 is in the supported range, but **3.12 is the tested Windows runtime** (it is what the Windows CI shard runs, and numpy 1.x ships no 3.13 Windows wheel) | https://python.org (install user-scoped), or `winget install Python.Python.3.12`. On a Windows on ARM PC that command installs the native ARM64 build, for which no vector memory library, whisper wheel or decoder is built (see [Per-feature status](#per-feature-status-on-windows)) |
-| **Node.js 22.12+** | required by `make.ps1 build` to build and stage the React dashboard; installed desktop/wheel artifacts already contain the bundle | `winget install OpenJS.NodeJS.LTS` |
+| **Python 3.12-3.13** | the venv runtime. `python_requires` is `>=3.12` and 3.13 is in the supported range, but **3.12 is the tested Windows runtime** (it is what the Windows CI shard runs, and numpy 1.x ships no 3.13 Windows wheel) | https://python.org (install user-scoped), or `winget install --source winget Python.Python.3.12`. On a Windows on ARM PC that command installs the native ARM64 build, for which no vector memory library, whisper wheel or decoder is built (see [Per-feature status](#per-feature-status-on-windows)) |
+| **Node.js 22.12+** | required by `make.ps1 build` to build and stage the React dashboard; installed desktop/wheel artifacts already contain the bundle | `winget install --source winget OpenJS.NodeJS.LTS` |
 
 No admin is required — everything installs user-scoped under `%USERPROFILE%`.
 

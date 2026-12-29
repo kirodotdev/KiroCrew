@@ -69,6 +69,7 @@ def _app(
     )
     from kiro_crew.dashboard.chat_mirror import api_chat_slot_mirror_link
     from kiro_crew.dashboard.chat_slack import api_chat_slot_slack_link
+    from kiro_crew.dashboard.handlers.side import api_side_stop
 
     @web.middleware
     async def _auth(request: web.Request, handler):
@@ -96,6 +97,7 @@ def _app(
     app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
     app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
     app.router.add_post("/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt)
+    app.router.add_post("/api/chat/slots/{slot}/side/stop", api_side_stop)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
     app.router.add_post(f"/api/chat/slots/{{{link_param}}}/slack-link", api_chat_slot_slack_link)
     app.router.add_post(f"/api/chat/slots/{{{link_param}}}/mirror-link", api_chat_slot_mirror_link)
@@ -450,6 +452,7 @@ _ROUTES = [
     ("POST", "/api/chat/slots/{k}/fork", {}),
     ("POST", "/api/chat/slots/{k}/stop", {}),
     ("POST", "/api/chat/slots/{k}/interrupt", {}),
+    ("POST", "/api/chat/slots/{k}/side/stop", {}),
     ("DELETE", "/api/chat/slots/{k}", None),
     ("POST", "/api/chat/slots/{k}/slack-link", {"channel": "C1"}),
     ("POST", "/api/chat/slots/{k}/mirror-link", {}),
@@ -824,6 +827,36 @@ async def test_owner_and_host_callers_are_untouched(tmp_path, mode, method, path
     assert data.get("code") not in ("owner_only", "session_required"), (status, data)
 
 
+# ── the side stop, with a side turn in flight ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "stopped"),
+    [("victim", False), ("mine", True)],
+    ids=["another-chat", "its-own-chat"],
+)
+async def test_a_sandboxed_caller_stops_a_side_turn_only_in_its_own_chat(tmp_path, target, stopped):
+    from kiro_crew.dashboard.side_state import SideState
+
+    state, _ = _state_with_slots(tmp_path)
+    slot = state._slots[target]
+    turn = asyncio.ensure_future(asyncio.Event().wait())
+    slot._side = SideState(open=True, last_run_id="run-1", is_complete=False, task=turn)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/{target}/side/stop",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == ((200, None) if stopped else (403, "owner_only"))
+    assert turn.cancelled() is stopped
+    assert (slot._side.task is turn) is not stopped
+    turn.cancel()
+
+
 # ── a slot rebound after the checkpoint admitted the caller ──
 
 
@@ -962,7 +995,7 @@ async def test_an_owner_close_takes_no_recheck(tmp_path):
         )
     # The close's point-of-no-return hook only counts the slot's background jobs
     # (``JobsAtClose``); it wraps no session recheck for an owner.
-    from kiro_crew.dashboard.background_tasks import JobsAtClose
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
 
     assert status == 200 and len(seen) == 1
     assert isinstance(seen[0], JobsAtClose) and seen[0]._inner is None

@@ -31,10 +31,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk import background_job_moves
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +108,7 @@ CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit",
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
+STOP_SESSION_CLOSE = "session_close"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -465,8 +469,11 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
-        #: Call and job ids a person moved to the background (``background_job_moves``).
-        self.hand_moved: OrderedDict[str, None] = OrderedDict()
+        #: Call and job ids a person moved to the background, when each running call began,
+        #: and how many of those starts the bound dropped (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, background_job_moves.Move] = OrderedDict()
+        self.calls_running: OrderedDict[str, float] = OrderedDict()
+        self.calls_dropped = 0
 
     # ── writes, from adapters ──
 
@@ -1053,6 +1060,15 @@ class BackgroundTaskStore:
             sid for sid, s in self._records.items() if any(t.live for t in s.tasks.values())
         )
 
+    def live_session_keys(self) -> frozenset[str]:
+        """:meth:`live_session_ids` by session key, and those a job's wake runs in or may reach."""
+        live = self.live_session_ids()
+        return frozenset(
+            s.session_key
+            for sid, s in self._records.items()
+            if sid in live or s.wake_running or self.wake_may_follow(sid)
+        )
+
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
         """The jobs of the chat *session_key* that an earlier gateway stop interrupted."""
         return list(self._interrupted.get(session_key, ()))
@@ -1256,6 +1272,31 @@ def provider_running_jobs(provider: Any) -> int:
     if not session_id:
         return 0
     return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
+
+
+def provider_jobs_held(provider: Any) -> bool:
+    """Whether *provider*'s live session runs a background job or holds or awaits its wake.
+
+    A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
+    a job whose wake never comes stops holding the session then. A turn the agent
+    started and nobody read yet (``agent_turn_pending``) holds it too. What ending
+    that session would lose. Unknown reads as held. Never raises; synchronous, so a
+    caller can read it in a lock hold.
+    """
+    if provider is None:
+        return False
+    try:
+        session_id = provider_session(provider)[0]
+        if session_id and (STORE.running(session_id) or STORE.wake_may_follow(session_id)):
+            return True
+    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
+        return True
+    probe = getattr(provider, "agent_turn_pending", None)
+    try:
+        return callable(probe) and probe() is True
+    except Exception:  # noqa: BLE001 -- unknown: no pending turn, as the runner reads it
+        logger.debug("agent_turn_pending probe failed", exc_info=True)
+        return False
 
 
 class JobCallError(Exception):
@@ -1642,6 +1683,7 @@ __all__ = [
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_SESSION_CLOSE",
     "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",

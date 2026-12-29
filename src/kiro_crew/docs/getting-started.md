@@ -290,7 +290,8 @@ kirocrew chat --list                     # your recent terminal chats
 ```
 
 Lightweight mode: no messaging channels, no dashboard, just a terminal
-conversation.
+conversation. The agent works in a folder of its own, whatever folder you start
+the chat in. The interactive chat names it at the start.
 
 ## Verifying Your Setup
 

@@ -693,6 +693,9 @@ turn has claimed is not removed by the pre-warm limit or eviction
 finished one and one with no live process hold nothing.
 The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
 selection and in its re-check before the close), so it never archives such a chat.
+The Crew API's Bot health asks it too, and answers `unknown` for such a Bot, not `idle`;
+it does the same while a reconnect turn after a crash is due (`kas_workflow_triggers.reconnect_due`)
+and, for every Bot, until the boot recovery task has ended, however it ends.
 The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it
@@ -1051,16 +1054,23 @@ The other stand-downs before the claim are settled by the same rule:
    read for the route's own claim). Both starts call them, with their log lines and
    their order, so the route gives the no-session refusal wherever the background
    start stands down on them. A turn refuses there too, or sets up the member's
-   context first.
+   context first. One of them stops the route alone: the owner's return to a Bot's own
+   thread starts its session on the record it has (`bot=True`,
+   `dashboard/bot_thread_start.py`), and the route never asks for that. The stand-downs
+   of that start alone (a start staggered after a crash, a paused Bot, a Bot's channel
+   servers still coming up) never reach the route for the same reason.
 5. The host-memory allowance, the memory-pressure hold
    (`_pressure_hold_blocks_prewarm`), the allowance after a start
    (`_prewarm_start_allowance`), the hold on new pre-warms after a memory trim
    (`PrewarmHold`, `dashboard/prewarm_pressure.py`), the pre-warm registration and
    the resume pre-warm's 600 s limit stay the background start's only. A turn meets
    none of them, and the idle hold keeps the run's session.
-6. Not a stand-down: a turn waits for the gateway's memory preparation before its
+6. A conversation the context cap may trim (`_context_cap_owns_start`). The background
+   start leaves it to the chat's turn. The route has run the cap itself on the idle chat
+   before its claim (row 9 above), so it asks nothing and claims what the cap left.
+7. Not a stand-down: a turn waits for the gateway's memory preparation before its
    claim, and neither the background start nor the route does.
-7. A Bot worker's project. The background start waits out a close of the worker and
+8. A Bot worker's project. The background start waits out a close of the worker and
    puts a project the close moved back in the worker's worktree before it reads it
    (`settle_worker_project`), and stands down for a worker the close ended. The route
    takes the same step before it reads the chat's project, and refuses that worker as

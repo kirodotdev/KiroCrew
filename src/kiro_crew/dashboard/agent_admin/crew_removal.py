@@ -397,7 +397,8 @@ async def _remove_member_leftovers(
 
     The one teardown both deletes run once the record is gone --
     ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, the
-    goal check-in schedules (skipped when *crons* is ``None``), its pinned
+    goal check-in schedules, its own schedules, which are paused and kept (both
+    skipped when *crons* is ``None``), its pinned
     thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
     session manager, is ``None``: only the process that holds the map and the pause
     state in memory may rewrite them), the open sessions its threads still manage
@@ -411,9 +412,10 @@ async def _remove_member_leftovers(
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
-    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
+    ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose),
+    ``"paused"`` (a schedule) or
     ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
-    ``"thread session"``,
+    ``"schedule"``, ``"thread session"``,
     ``"pause"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
@@ -437,6 +439,27 @@ async def _remove_member_leftovers(
         jobs, failed = await _remove_goal_check_ins(crons, name, cfg, actor)
         report.extend(("removed", kind, job) for kind, job in jobs)
         report.extend(("failed", kind, "") for kind in sorted(failed))
+        from kiro_crew.dashboard.member_schedules import pause_member_schedules
+
+        paused, done = await pause_member_schedules(crons, name, cfg)
+        report.extend(("paused", "schedule", job) for job in paused)
+        if not done:
+            report.append(("failed", "schedule", ""))
+    # Its page summaries' rows, apart from the cron store: a store that cannot be
+    # read must not leave them behind. Unless another live crew still derives its
+    # slug; a failure is logged and the delete goes on.
+    try:
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.members import member_slug
+
+        summary_slug = member_slug(name, cfg)
+        if not await asyncio.to_thread(_member_slug_is_claimed, summary_slug):
+            await asyncio.to_thread(page_summaries.forget, summary_slug)
+            from kiro_crew.dashboard import page_upgrade
+
+            await asyncio.to_thread(page_upgrade.forget, summary_slug)
+    except Exception:
+        logger.warning("crew delete: could not drop the page summaries of %r", name, exc_info=True)
 
     # A Bot's pause is keyed by its slug-derived thread keys, the ones
     # :func:`_destroy_member_thread_sessions` names: kept, a Bot re-made under

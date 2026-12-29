@@ -570,6 +570,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _defer_cron_before_dispatch,
     _posttoken_fallback_state,
     _pre_create_cron_slot,
+    _run_cancelled_reader,
     _vet_at_claim_then,
     claim_vet_bound,
     cron_job_env_without_reserved,
@@ -593,6 +594,8 @@ from kiro_crew.slack.gateway_runtime.cron_fire import (
     _job_is_an_apps,
     _job_owning_app,
     _skips_for_paused_bot,
+    _start_scoped_out,
+    _worker_run_pick,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,
@@ -748,6 +751,7 @@ if TYPE_CHECKING:
     from kiro_crew.discord.client import DiscordClient
     from kiro_crew.imessage.client import IMessageClient
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
+    from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
     from kiro_crew.memory_startup import MemoryStartup
     from kiro_crew.messaging.registry import ChannelDescriptor
     from kiro_crew.providers.base import LLMProvider
@@ -937,10 +941,15 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _mcp_event_subscription_task: asyncio.Task[None] | None
+    # The service runs for remote (url) subscriptions alone: no broker is up.
+    _mcp_subscriptions_remote_only: bool = False
+    # Servers the gateway owns and offers its daemon (mcp_gateway/owned_targets.py).
+    _mcp_owned_servers: frozenset[str] = frozenset()
     _channel_host_task: asyncio.Task[None] | None
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
     _mcp_overlay_refresh_lock: asyncio.Lock | None = None
+    _mcp_declaration_wake: DeclarationWake | None = None
     _mcp_rewrite_inputs: dict[str, Any] | None = None
     _mcp_rewrite_policy: dict[str, Any] | None = None
     _mcp_resolve_home: str
@@ -1233,8 +1242,11 @@ class GatewayOrchestrator:
     _schedule_paused_share_note = _mcp_broker._schedule_paused_share_note
     _auto_share_mcp_servers = _mcp_broker._auto_share_mcp_servers
     _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
+    _apply_mcp_declarations_now = _mcp_broker._apply_mcp_declarations_now
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
+    _start_remote_only_subscriptions = _mcp_broker._start_remote_only_subscriptions
+    _start_resource_subscriptions = _mcp_broker._start_resource_subscriptions
     _mcp_gateway_start_retry_delay = _mcp_broker._mcp_gateway_start_retry_delay
     _retry_mcp_gateway_start = _mcp_broker._retry_mcp_gateway_start
 
@@ -1248,6 +1260,7 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch_loop = _mcp_broker._mcp_resolve_prefetch_loop
     _prefetch_mcp_resolutions = _mcp_broker._prefetch_mcp_resolutions
     _refresh_mcp_resolutions = _mcp_broker._refresh_mcp_resolutions
+    _stop_resource_subscriptions = _mcp_broker._stop_resource_subscriptions
     _stop_mcp_broker = _mcp_broker._stop_mcp_broker
     _stop_mcp_broker_for_exit = _mcp_broker._stop_mcp_broker_for_exit
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled

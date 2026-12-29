@@ -252,7 +252,8 @@ async def _watch_mcp_declarations(
     ``(declaration_files_stat, declared_launches, mcp_sources_fingerprint)`` the
     caller read before the apply it ran, so an edit that landed during that apply
     is not taken as already served; without it the watch reads its own. *wait* is
-    the pause between polls (``asyncio.sleep`` when omitted), injectable for a test.
+    the pause between polls, injectable for a test; when omitted it is
+    ``self._mcp_declaration_wake``'s, which a save on the MCP Servers page ends early.
     """
     from kiro_crew.mcp_gateway.auto_share import (
         CensusIncomplete,
@@ -295,8 +296,14 @@ async def _watch_mcp_declarations(
     # The share pass found a source it could not read: it runs again on every
     # poll, past the change gates, until a complete read decides.
     census_pending = False
+    wake = None
+    if wait is None:
+        from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
+
+        self._mcp_declaration_wake = wake = DeclarationWake()
+        wait = wake.pause
     while True:
-        await (wait or asyncio.sleep)(poll_secs)
+        await wait(poll_secs)
         try:
             # Before the gates: an admitted launch the store does not hold yet is
             # refused by gatewayd whatever the declarations do.
@@ -432,9 +439,17 @@ async def _watch_mcp_declarations(
             # Kept only once the pass landed, so a failed one is retried next poll.
             stat, launches, was_on, retry = now, current, True, False
         except asyncio.CancelledError:
+            if wake is not None:
+                wake.stopped()
             raise
         except Exception:  # noqa: BLE001 -- the next poll, or the next start, retries
             logger.warning("mcp auto-share: declaration watch pass failed", exc_info=True)
+
+
+async def _apply_mcp_declarations_now(self: GatewayOrchestrator) -> bool:
+    """Run one declaration pass now; whether it ended in time. No watch: ``False``."""
+    wake = self._mcp_declaration_wake
+    return wake is not None and await wake.run_pass()
 
 
 async def _init_mcp_gateway(
@@ -463,13 +478,18 @@ async def _init_mcp_gateway(
         # No broker, so no approval persist: a note naming servers that left
         # the share list is removed here instead.
         self._schedule_paused_share_note()
+        self._start_remote_only_subscriptions()
         return
     self._mcp_stub_servers_started = stubs
     # Runs on every platform the transport layer covers -- an AF_UNIX socket
     # on POSIX, a named pipe on Windows. Stub delivery is ACP session/new
     # injection, not a bind-mount, so no mount namespace is needed anywhere.
     if not is_gateway_supported():
+        # No broker can ever start here, so a stdio name is not attached, not pending.
+        self._start_remote_only_subscriptions()
         return
+    # A remote-only service keeps serving until a ready broker's replaces it
+    # (``_start_resource_subscriptions``); until then remote holders keep going.
 
     # Off the loop: the edition's per-chat check can read every declaration.
     rewrite_inputs = await asyncio.to_thread(rewrite_kwargs, self._cfg, stubs)
@@ -534,6 +554,7 @@ async def _init_mcp_gateway(
         )
     except Exception:
         logger.exception("mcp-gateway rewriter failed — falling back")
+        self._start_remote_only_subscriptions(stubs)
         return
     # The boot rebuild ran before this overlay existed, so a server routed since
     # the last start is still withheld in the agent spec, with its tool refs
@@ -613,7 +634,26 @@ async def _init_mcp_gateway(
     # before _init_subagents builds the manager, and it must not probe host
     # memory there. The gate needs only the upper bound the cap can reach.
     subagent_ceiling = subagent_count_ceiling(self._cfg)
-    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs))
+    # Servers the gateway owns (``owned_targets``), offered to the daemon only with MCP
+    # event subscriptions on, with backends shared (``mcp_gateway.enabled``: one owned
+    # backend serves every chat), and when no spec or mcp.json of the user takes the
+    # name. Nothing starts here: the daemon starts one at the first holder that asks.
+    owned_offer: dict[str, str] = {}
+    offered_names: frozenset[str] = frozenset()
+    self._mcp_owned_servers = frozenset()
+    if (
+        getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True
+        and getattr(cfg_gw, "enabled", False) is True
+    ):
+        from kiro_crew.mcp_gateway import owned_targets
+
+        taken = await asyncio.to_thread(owned_targets.user_defined_names)
+        offered = frozenset(n for n in owned_targets.OWNED_TARGETS if n not in taken | stubs)
+        owned_offer = owned_targets.offer_env(offered)
+        offered_names = offered
+        self._mcp_owned_servers = offered
+    # One resident slot per server the daemon may start: the routed ones and the owned.
+    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs | offered_names))
     if max_backends > cfg_gw.max_backends:
         logger.info(
             "mcp gateway: max_backends %d raised to %d, one backend per stubbed server",
@@ -625,7 +665,7 @@ async def _init_mcp_gateway(
             socket_path=socket_path,
             idle_timeout_secs=cfg_gw.idle_timeout_secs,
             max_backends=max_backends,
-            mcp_target_env=target_env,
+            mcp_target_env={**target_env, **owned_offer},
             # The exact work dir this rewrite wrote into every stub, so the
             # daemon spawns backends there without resolving it a second time.
             backend_work_dir=str(rewrite_inputs.get("work_dir") or ""),
@@ -683,6 +723,8 @@ async def _init_mcp_gateway(
         self._retry_mcp_gateway_start(manager, approvals, socket_path, stubs, sharing),
         name="mcp-gateway-start-retry",
     )
+    # Remote subscriptions need no broker: they are held meanwhile.
+    self._start_remote_only_subscriptions(stubs)
 
 
 def _mark_mcp_broker_ready(
@@ -713,22 +755,103 @@ def _mark_mcp_broker_ready(
             )
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
-    # Holders for stored MCP resource subscriptions restore once ``run`` marks the
-    # gateway ready, after ``start_dashboard`` and its open-tab restore have
-    # returned, so the startup closure check reads a final ``open_slots_restored``.
-    # On a gateway with no dashboard restore, or with an unknowable open-tab
-    # registry, the flag stays False and every dashboard key is kept: absence is
-    # never closure. With the default-off switch, even the module import stays
-    # off the boot path. Here rather than at the boot start, so a broker a retry
-    # brings up later holds them too.
+    # Here rather than at the boot start, so a broker a retry brings up later
+    # holds stored subscriptions too.
+    self._start_resource_subscriptions(lambda: manager.socket_path)
+    # Read leniently: a section built by hand (an older caller, a test double) has none.
+    events = getattr(self._cfg.mcp_gateway, "event_subscriptions", None)
+    if getattr(events, "enabled", False) is True:
+        from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
+
+        # Held as long as the broker: its holders run on this daemon.
+        hold_mcp_events(self, manager, stubs, getattr(self, "_mcp_owned_servers", frozenset()))
+    # App installs and enables write agent specs after this rewrite; this is
+    # how they reach the overlay without a restart. The hook lives exactly as
+    # long as the broker: ``_stop_mcp_broker`` clears it.
+    from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
+
+    set_overlay_refresher(self._refresh_mcp_overlays)
+    # Admission already uses the in-memory, fail-closed filtered map.
+    # Persistence waits for the process readiness boundary and cannot
+    # extend the boot path.
+    self._schedule_mcp_launch_approval_persist(approvals)
+    # Report the stub set and the sharing decision. There is one
+    # trigger now (something is stubbed), so the useful line is WHAT it
+    # serves: "N routed" beside a live daemon explains itself, and the
+    # sharing suffix stops "sharing: off" next to a running broker from
+    # reading as a contradiction.
+    #
+    # Counts ``stubs``, not the configured list. The two differ whenever a
+    # stub change is recorded for the next gateway start, and this line is
+    # read during exactly that diagnosis ("why is my stub not live?") --
+    # reporting the configured count there would answer it wrongly.
+    logger.info(
+        "mcp-gateway: broker ready (socket=%s) for %d stubbed server(s), backend sharing %s",
+        socket_path,
+        len(stubs),
+        "on" if sharing else "off",
+    )
+
+
+def _start_remote_only_subscriptions(
+    self: GatewayOrchestrator, pending: frozenset[str] = frozenset()
+) -> None:
+    """With no broker to start, still hold remote (url) subscriptions when they are
+    on: they need no stdio backend, so no broker socket. *pending*: the routed stdio
+    servers a broker may still serve (a start retried), whose refusals are retryable."""
+    subs = self._cfg.mcp_gateway.resource_subscriptions
+    if not (subs.enabled and subs.remote_enabled):
+        return
+    # One set, shared with the remote-only service, so a later call updates the
+    # names a service already running reads (it is not restarted for them).
+    shared: set[str] = self.__dict__.setdefault("_mcp_pending_stdio", set())
+    shared.clear()
+    shared.update(pending)
+    if getattr(self, "_mcp_resource_subscription_task", None) is not None:
+        return  # one service per process: a broker's, or this one already
+    self._start_resource_subscriptions(lambda: None, remote_only=True, pending=shared)
+    self._mcp_subscriptions_remote_only = True
+
+
+def _start_resource_subscriptions(
+    self: GatewayOrchestrator,
+    socket_path: Callable[[], Path | None],
+    *,
+    remote_only: bool = False,
+    pending: frozenset[str] | set[str] = frozenset(),
+) -> None:
+    """Start the process's resource subscription service on *socket_path*'s broker.
+
+    Holders for stored MCP resource subscriptions restore once ``run`` marks the
+    gateway ready, after ``start_dashboard`` and its open-tab restore have
+    returned, so the startup closure check reads a final ``open_slots_restored``.
+    On a gateway with no dashboard restore, or with an unknowable open-tab
+    registry, the flag stays False and every dashboard key is kept: absence is
+    never closure. With the default-off switch, even the module import stays
+    off the boot path. *socket_path* answers ``None`` when no stdio server is
+    routed: the service then holds remote (url) subscriptions only.
+    """
     cfg_gw = self._cfg.mcp_gateway
     if cfg_gw.resource_subscriptions.enabled:
         ready = getattr(self, "_mcp_launch_approval_ready", None)
         if ready is None:
             ready = asyncio.Event()
             self._mcp_launch_approval_ready = ready
+        # A remote-only service keeps serving until this one replaces it.
+        replaced = (
+            self._mcp_resource_subscription_task if self._mcp_subscriptions_remote_only else None
+        )
+        self._mcp_subscriptions_remote_only = False
 
-        async def _start_resource_subscriptions() -> None:
+        async def _run_resource_subscriptions() -> None:
+            if replaced is not None:
+                replaced.cancel()
+                # Consumes the old task's cancellation only: one of this task
+                # (a shutdown) still propagates.
+                await asyncio.gather(replaced, return_exceptions=True)
+                from kiro_crew.mcp_gateway.resource_subscriptions import stop_active_service
+
+                await stop_active_service()
             await ready.wait()  # type: ignore[union-attr]  # narrowed above
             from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher
             from kiro_crew.mcp_gateway.resource_subscriptions import (
@@ -791,13 +914,15 @@ def _mark_mcp_broker_ready(
 
             try:
                 await start_active_service(
-                    lambda: manager.socket_path,
+                    socket_path,
                     lambda: (live.snapshot() or self._cfg).mcp_gateway.resource_subscriptions,
                     _wake_sink,
                     session_is_closed=_session_is_closed,
                     backends_shared=lambda: (live.snapshot() or self._cfg).mcp_gateway.enabled,
                     backend_spawn_wait_secs=cfg_gw.spawn_queue_wait_secs,
                     remote_entry=_remote_entry,
+                    remote_only=remote_only,
+                    pending_stdio=pending,
                 )
                 # Held until the broker stops this task.
                 await asyncio.Event().wait()
@@ -810,43 +935,11 @@ def _mark_mcp_broker_ready(
                     await dispatcher.close()
 
         subscription_task = asyncio.create_task(
-            _start_resource_subscriptions(), name="mcp-resource-subscriptions-start"
+            _run_resource_subscriptions(), name="mcp-resource-subscriptions-start"
         )
         self._mcp_resource_subscription_task = subscription_task
         self._background_tasks.add(subscription_task)
         subscription_task.add_done_callback(self._background_tasks.discard)
-    # Read leniently: a section built by hand (an older caller, a test double) has none.
-    if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
-        from kiro_crew.dashboard.mcp_event_holding import hold_mcp_events
-
-        # Held as long as the broker: its holders run on this daemon.
-        hold_mcp_events(self, manager, stubs)
-    # App installs and enables write agent specs after this rewrite; this is
-    # how they reach the overlay without a restart. The hook lives exactly as
-    # long as the broker: ``_stop_mcp_broker`` clears it.
-    from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
-
-    set_overlay_refresher(self._refresh_mcp_overlays)
-    # Admission already uses the in-memory, fail-closed filtered map.
-    # Persistence waits for the process readiness boundary and cannot
-    # extend the boot path.
-    self._schedule_mcp_launch_approval_persist(approvals)
-    # Report the stub set and the sharing decision. There is one
-    # trigger now (something is stubbed), so the useful line is WHAT it
-    # serves: "N routed" beside a live daemon explains itself, and the
-    # sharing suffix stops "sharing: off" next to a running broker from
-    # reading as a contradiction.
-    #
-    # Counts ``stubs``, not the configured list. The two differ whenever a
-    # stub change is recorded for the next gateway start, and this line is
-    # read during exactly that diagnosis ("why is my stub not live?") --
-    # reporting the configured count there would answer it wrongly.
-    logger.info(
-        "mcp-gateway: broker ready (socket=%s) for %d stubbed server(s), backend sharing %s",
-        socket_path,
-        len(stubs),
-        "on" if sharing else "off",
-    )
 
 
 def _mcp_gateway_start_retry_delay(self: GatewayOrchestrator, attempt: int) -> float:
@@ -1001,6 +1094,24 @@ async def _refresh_mcp_resolutions(self: GatewayOrchestrator) -> dict:
     }
 
 
+async def _stop_resource_subscriptions(self: GatewayOrchestrator) -> None:
+    """Stop the resource subscription service and its holders; the record stays."""
+    self._mcp_subscriptions_remote_only = False
+    subscription_task = getattr(self, "_mcp_resource_subscription_task", None)
+    self._mcp_resource_subscription_task = None
+    if subscription_task is not None:
+        if not subscription_task.done():
+            subscription_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await subscription_task
+        from kiro_crew.mcp_gateway.resource_subscriptions import stop_active_service
+
+        try:
+            await stop_active_service()
+        except Exception:
+            logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+
+
 async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     """Stop the MCP gateway broker if running and clear the handle.
 
@@ -1033,19 +1144,7 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
         event_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await event_task
-    subscription_task = getattr(self, "_mcp_resource_subscription_task", None)
-    self._mcp_resource_subscription_task = None
-    if subscription_task is not None:
-        if not subscription_task.done():
-            subscription_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await subscription_task
-        from kiro_crew.mcp_gateway.resource_subscriptions import stop_active_service
-
-        try:
-            await stop_active_service()
-        except Exception:
-            logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+    await self._stop_resource_subscriptions()
     from kiro_crew.mcp_gateway import backend_record
     from kiro_crew.mcp_gateway.live_manager import set_live_manager
 
@@ -1166,6 +1265,8 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
             await self._stop_mcp_broker()
         if serving:
             await self._init_mcp_gateway(stub_servers=serving)
+        else:
+            self._start_remote_only_subscriptions()
         # Judged before the lock is let go: the next writer (a stub apply from the
         # declaration watch) may stop this daemon at once, and a ping after that
         # would report the start this call just made as failed.
@@ -1273,6 +1374,10 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
             self._mcp_stub_servers_started = frozenset()
             if configured:
                 await self._init_mcp_gateway(stub_servers=configured)
+        if not configured:
+            # No broker to serve: remote subscriptions still run, on a boot's
+            # unchanged empty set too (idempotent).
+            self._start_remote_only_subscriptions()
     mgr = self._mcp_gateway_manager
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = mgr
@@ -1564,6 +1669,7 @@ def _wire_mcp_gateway_dashboard(self: GatewayOrchestrator) -> None:
     )
     self.dashboard_state._mcp_gateway_apply = self._apply_mcp_gateway_enabled
     self.dashboard_state._mcp_gateway_apply_stub = self._apply_mcp_stub
+    self.dashboard_state._mcp_declarations_apply = self._apply_mcp_declarations_now
     self.dashboard_state._mcp_resolve_refresh = self._refresh_mcp_resolutions
     # Read by the dashboard restart handler, which execs without running
     # ``_shutdown``: the broker this process owns must still die with it.

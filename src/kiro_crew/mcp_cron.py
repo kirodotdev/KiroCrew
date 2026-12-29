@@ -28,7 +28,6 @@ from zoneinfo import ZoneInfo
 
 from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron_service.approval_modes import is_grant
 from kiro_crew.cron_service.approval_modes import normalize as normalize_job_mode
 from kiro_crew.cron_service.approval_modes import requests_grant
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
@@ -917,13 +916,6 @@ _AUTO_RESETTING_FIELDS = frozenset(
     | {"channel_type", "target_id"}
 )
 
-_AUTO_APPROVAL_RESET_NOTE = (
-    " Its {label} approval was turned off because the job changed; ask the "
-    "user to turn it back on: on the Schedule page, open the job, set its Approval "
-    "field to {label} and save; or run "
-    "`kirocrew cron update {job_id} --approval-mode {flag}`."
-)
-
 
 def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
     """Refuse a tool call that would turn on a job grant (Trust or Reads).
@@ -1443,13 +1435,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # changes what the job does turns it off in the same write, so the owner
         # re-enables it on the Schedule page. Written unconditionally (a no-op on a
         # job that is not auto) so no read-then-write window can keep it on.
-        was_auto = False
-        prior_mode = ""
         if _AUTO_RESETTING_FIELDS.intersection(kwargs):
-            prior = svc.get_job(jid)
-            was_auto = prior is not None and is_grant(prior.approval_mode)
-            prior_mode = prior.approval_mode if prior is not None else ""
             kwargs["approval_mode"] = ""
+            kwargs["approval_reset"] = True
         kwargs["audit_actor"] = _authz_session_key()
         try:
             updated = write_holding_chat_folder(
@@ -1481,13 +1469,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             updated.persistent_session, not (updated.command or updated.script)
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
-        if was_auto:
-            reads = prior_mode == "trust_reads"
-            note += _AUTO_APPROVAL_RESET_NOTE.format(
-                job_id=updated.id,
-                label="Reads" if reads else "Trust",
-                flag="trust_reads" if reads else "trust",
-            )
         note += _never_fires_note(updated)
         from kiro_crew.cron_service.mcp_check import save_warning
 
@@ -1906,9 +1887,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
         _HOST_SIGN_IN_WAIT_PROPERTY,
+        _WAKE_THIS_CHAT_HINT,
         _list_tool_names,
         _offer_host_sign_in_wait,
         _tool_catalog,
+        _wake_this_chat_hint,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,

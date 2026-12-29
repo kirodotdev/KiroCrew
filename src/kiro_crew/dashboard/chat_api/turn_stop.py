@@ -234,13 +234,16 @@ def _open_stop_event_card(slot: _ChatSlot, state_label: str) -> str:
     stop_id = stale_id or f"stop-{uuid.uuid4().hex}"
     slot._stop_event_id = stop_id
     now_ts = datetime.now(tz=timezone.utc).isoformat()
-    stop_data = {
+    stop_data: dict[str, Any] = {
         "kind": "stop_event",
         "id": stop_id,
         "state": state_label,
         "outcome": None,
         "ts_start": now_ts,
     }
+    if state_label == "interrupting":
+        # Its state settles as a Stop's does, so what the press was is kept beside it.
+        stop_data["interrupt"] = True
     # cls must be JSON-encoded so parse_cls_meta() populates meta on the wire.
     # content mirrors the data for backward-compat with any consumer that only
     # reads content.
@@ -508,6 +511,8 @@ async def stop_slot_turn(
     cron_cancel: bool = False,
     spare: Collection[str] = (),
     pressed_at: float | None = None,
+    turn_opened: bool = False,
+    holder: Any = None,
 ) -> dict[str, Any]:
     """Stop the slot's turn: cooperative cancel, hard kill on a second call.
 
@@ -543,7 +548,14 @@ async def stop_slot_turn(
 
     *spare*: ids of queued entries that a hard kill leaves queued, and *pressed_at*: the
     time from which it leaves the messages that wait on disk, where that is not now.
+
+    *turn_opened*: the caller names one turn that has already opened. A send that
+    waits for admission is then a later turn, and this stop leaves it waiting.
+
+    *holder*: the task that holds the session for that turn. ``stop_turn`` then
+    touches the session only while the task still holds it.
     """
+    fence: dict[str, Any] = {} if holder is None else {"holder": holder}
     name = slot.key
     cancel_key = cancel_key or _cancel_target(slot)
 
@@ -858,7 +870,9 @@ async def stop_slot_turn(
             "hard" if hard else "cooperative",
             name,
         )
-        outcome = await state.sessions.stop_turn(cancel_key, force=hard, preserve_queue=True)
+        outcome = await state.sessions.stop_turn(
+            cancel_key, force=hard, preserve_queue=True, **fence
+        )
         if outcome != "compacting":
             _reject_pending_approvals(slot, open_cards_only=True)
         if hard:
@@ -890,6 +904,28 @@ async def stop_slot_turn(
             # The turn may have ended while the press was on its way: its open cards still
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
+            from kiro_crew.dashboard import failed_job_turns
+            from kiro_crew.dashboard.crew_api_structured_output import claim_stop
+
+            failed_job_turns.drop(state, name)
+            # The Crew API's own stops mark the request itself (``STOP_ASKED``).
+            if source != "crew_api" and claim_stop(slot):
+                # Between the two attempts of a request that wants its answer as data: the
+                # second one does not start.
+                stop_id = _open_stop_event_card(slot, "stopping")
+                _resolve_stop_event(slot, "soft")
+                slot._stop_event_id = None
+                state.push_slots_update()
+                sel().log_tool_invocation(
+                    session_key=_history_key_for(name),
+                    agent=getattr(slot, "agent", "") or "kirocrew",
+                    source="dashboard",
+                    tool_name="dashboard_stop",
+                    tool_kind="command",
+                    outcome="between_attempts",
+                    metadata={"slot": name, "via": source, "force": force, "stop_id": stop_id},
+                )
+                return {"ok": True}
             _info = "not running"
         else:
             _info = "stop already in progress"
@@ -986,6 +1022,7 @@ async def stop_slot_turn(
         preserve_queue=True,
         on_soft=_on_soft,
         on_hard=_on_hard,
+        **fence,
         **compact_command_stop_wait(
             state, slot, pressed=source in ("dashboard", "desktop_agent") and escalate
         ),
@@ -1002,7 +1039,8 @@ async def stop_slot_turn(
     # provider turn here to report as "stopped", and no provider turn to kill.
     _idle_running = outcome == "idle" and slot.running
     if outcome == "idle" and (
-        _cancel_preparing_runner(slot, preparing) or await _cancel_admission_wait(slot)
+        _cancel_preparing_runner(slot, preparing)
+        or (not turn_opened and await _cancel_admission_wait(slot))
     ):
         # The turn had no provider turn yet: this press stopped it.
         _idle_running = False

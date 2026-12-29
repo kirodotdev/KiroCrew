@@ -1,4 +1,4 @@
-import { composerDraftStoreFor, hasComposerDraft } from '../utils/composerDraftStore'
+import { composerDraftStoreFor, hasComposerDraft, type ComposerDraftSnapshot } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
@@ -28,7 +28,7 @@ import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
 import { codePassagePosition, codeQuoteRange, shadowSelectionRange, watchText } from '../utils/pierreShadow'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn } from './MarkdownPanelHeader'
+import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn, lineNumsApply } from './MarkdownPanelHeader'
 import { printPreview } from './markdownPanelPrint'
 import { useFileKnowledgeState, useFileArtifactState, type ReportError } from './useMarkdownPanelFileState'
 import { useCommentHint } from './useCommentHint'
@@ -97,7 +97,9 @@ interface Props {
    *  travels the same way, for the same read. */
   onDiskContent?: (c: string, binary?: boolean, partial?: PartialCause | false) => void
   onSave: (filePath: string, content: string) => Promise<void>
-  onClose: () => void
+  /** `commentAsked` is true when the close guard already asked about, and the
+   *  user confirmed discarding, a comment, so a host need not ask again. */
+  onClose: (commentAsked: boolean) => void | boolean | Promise<void | boolean>
   liveWatch?: boolean
   /** Hands the comment batch to chat. Returning (or resolving) `false`, or
    *  throwing, means the send was refused and the batch stays pending; any
@@ -245,12 +247,13 @@ export interface MarkdownPanelHandle {
    *  disk first, the way the close does, so a file deleted under a live stream
    *  is found before the buffer -- then its only copy -- is replaced. */
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
-  /** Whether this panel holds comments nothing else has: an open comment draft,
-   *  or added comments a full localStorage refused to store. For a host that
+  /** Whether this panel holds comments nothing else has: a comment draft (the
+   *  open box's, or one stored for this file by a teardown), or added comments
+   *  a full localStorage refused to store. For a host that
    *  closes the tab without `requestClose` (a batch close asks once for many). */
   hasUnsavedComments: () => boolean
   /** Drop what `hasUnsavedComments` reports, after the host's own confirmation:
-   *  the open draft's saved copy and the refused-save record. */
+   *  every saved draft and the refused-save record. */
   discardComments: () => void
 }
 
@@ -686,18 +689,41 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // The image box being commented on (see `useImageBoxComments`), declared
   // here because the draft guards discard it.
   const imageBox = useImageBoxDraft(filePath, readOnly, commentsKey)
-  const { hasText: hasImageDraftText, discard: discardImageDraft } = imageBox
+  const { hasText: hasImageDraftText, hasKeptText: hasKeptImageDraftText, discard: discardImageDraft } = imageBox
   const hasCommentDraft = useCallback(() => composerDraftRef.current || hasImageDraftText(), [hasImageDraftText])
   const handleComposerDraftChange = useCallback((hasDraft: boolean, passage: { anchor: string; start: number } | null) => {
     composerDraftRef.current = hasDraft
     composerDraftPassageRef.current = hasDraft ? passage : null
   }, [])
-  const clearActiveDraftSlot = useCallback(() => {
+  const clearActiveDraftSlot = useCallback((clearTextDraft = true) => {
     const p = composerDraftPassageRef.current
-    if (p) composerDraftStore.clear(p.anchor, p.start)
+    if (clearTextDraft && p) composerDraftStore.clear(p.anchor, p.start)
+    composerDraftRef.current = false
     composerDraftPassageRef.current = null
     if (hasImageDraftText()) discardImageDraft()
   }, [composerDraftStore, hasImageDraftText, discardImageDraft])
+  // What closing the tab leaves behind: the open box's draft, and any text
+  // draft a teardown (a chat switch) stored for this file with no box open,
+  // which comes back the next time its passage is selected; a draft a post in
+  // flight holds is that flight's to settle. (A stored image
+  // box comes back on mount and guards a close through
+  // `hasKeptImageDraftText`, placed or not.) A
+  // read-only panel shares the store with the file's own tab and leaves it to
+  // that tab.
+  const snapshotCloseDrafts = useCallback(
+    (): ComposerDraftSnapshot => readOnly ? {} : composerDraftStore.snapshotUnheld(),
+    [readOnly, composerDraftStore],
+  )
+  const batchCloseDraftSnapshotRef = useRef<ComposerDraftSnapshot>({})
+  const discardCloseDrafts = useCallback((snapshot: ComposerDraftSnapshot) => {
+    if (!readOnly) composerDraftStore.clearAll(snapshot)
+    // The snapshot clears text conditionally. This still resets the open-box
+    // bookkeeping. An image box the close asked about goes too, placed or not,
+    // so a confirmed discard does not come back on reopen. One it did not ask
+    // about (drawn here, its image edited away) stays stored, as on main.
+    clearActiveDraftSlot(false)
+    if (hasKeptImageDraftText()) discardImageDraft()
+  }, [clearActiveDraftSlot, hasKeptImageDraftText, discardImageDraft, readOnly, composerDraftStore])
   /** Run `proceed` unless an unsaved comment draft would be lost, in which case
    *  ask first — in the draft's own words, since "unsaved changes" would read as
    *  file edits at risk. */
@@ -1244,28 +1270,32 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.close_unverified_button'),
       }))) return
     } else if (dirtyNow) {
-      // An open comment draft is unsaved work too: closing discards it. The
-      // prompt names what is at risk — file edits take precedence when both are.
+      // File edits take precedence when both kinds of work are at risk. The
+      // comment gets its own prompt below because this one does not name it.
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_changes'),
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
-    } else if (hasCommentDraft() || (!readOnly && commentsSaveFailed(commentsKey))) {
-      // Added comments are safe to close over only once stored: a full
-      // localStorage leaves them in this panel alone.
+    }
+    const closeDraftSnapshot = snapshotCloseDrafts()
+    const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
+    // Added comments are safe to close over only once stored: a full
+    // localStorage leaves them in this panel alone.
+    const commentAsked = commentDraftAtStake || (!readOnly && commentsSaveFailed(commentsKey))
+    if (commentAsked) {
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_comment'),
         confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
         // A host close can land while the panel is full screen.
         layer: 'top',
       }))) return
-      clearActiveDraftSlot()
     }
-    // Every branch above that asked was answered "discard": what a refused
-    // save left in this panel goes with it.
+    // A host such as the file pop-out can still decline its own final close.
+    // Do not clear drafts until that callback confirms the document is gone.
+    if ((await onClose(commentAsked)) === false) return
+    discardCloseDrafts(closeDraftSnapshot)
     if (!readOnly) forgetCommentsSaveFailure(commentsKey)
-    onClose()
-  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft, readOnly, commentsKey])
+  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
   // after its own await.
   const lastCopyRef = useRef(lastCopy)
@@ -1317,12 +1347,17 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   useImperativeHandle(ref, () => ({
     requestClose: (opts) => { void guardedClose(opts?.beforePrompt) },
     requestNavigate: (nav) => { void guardedNavigate(nav) },
-    hasUnsavedComments: () => hasCommentDraft() || (!readOnly && commentsSaveFailed(commentsKey)),
+    hasUnsavedComments: () => {
+      const snapshot = snapshotCloseDrafts()
+      batchCloseDraftSnapshotRef.current = snapshot
+      return hasCommentDraft() || hasKeptImageDraftText() || Object.keys(snapshot).length > 0 || (!readOnly && commentsSaveFailed(commentsKey))
+    },
     discardComments: () => {
-      clearActiveDraftSlot()
+      discardCloseDrafts(batchCloseDraftSnapshotRef.current)
+      batchCloseDraftSnapshotRef.current = {}
       if (!readOnly) forgetCommentsSaveFailure(commentsKey)
     },
-  }), [guardedClose, guardedNavigate, hasCommentDraft, clearActiveDraftSlot, readOnly, commentsKey])
+  }), [guardedClose, guardedNavigate, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, discardCloseDrafts, readOnly, commentsKey])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -1529,7 +1564,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onPopout={onPopout} popoutDisabled={dirty}
               onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
-              lineNums={lineNums} onToggleLineNums={() => setLineNums(!lineNums)}
+              {...(lineNumsApply({ diffShown: diffViewShown && !showBinaryCard && !zeroDiff && !diffUnavailable, previewShown, showsEditor, isRichType, isMarkdown, truncated: partial === 'truncated', fileType }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
               diffSplit={diffSplit} onToggleDiffSplit={diffMode ? () => setDiffSplit(!diffSplit) : undefined}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}

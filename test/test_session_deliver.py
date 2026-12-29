@@ -74,7 +74,7 @@ def _wake_dispatcher(state, slot) -> tuple[MagicMock, rw.ResourceWakeDispatcher,
     session_key = effective_session_key(slot)
     service = _resource_service(session_key, RESOURCE_ID)
     service.subscription.side_effect = lambda *_args: service.record.subscriptions.get(RESOURCE_URI)
-    service.charge_wake = AsyncMock(return_value=1)
+    service.charge_wake = AsyncMock(return_value=(1, None))
     service.refund_wake = AsyncMock()
     dispatcher = rw.ResourceWakeDispatcher(service, lambda: state, today=lambda: RESOURCE_DAY)
     key = (session_key, "srv", RESOURCE_URI)

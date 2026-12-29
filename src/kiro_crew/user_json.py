@@ -213,6 +213,16 @@ def loads_user_jsonc(text: str) -> Any:
             raise exc from None
 
 
+def jsonc_error_line(exc: json.JSONDecodeError) -> int | None:
+    """The line a :func:`loads_user_jsonc` failure is on, or ``None`` when it is not known.
+
+    *exc* is the strict parser's error, and that parser stops at the first comment or
+    trailing comma, which is valid here. The line is right only for a text with neither.
+    """
+    plain = _drop_trailing_commas(strip_json_comments(exc.doc)) == exc.doc
+    return exc.lineno if plain else None
+
+
 def has_json_comments(text: str) -> bool:
     """Whether *text* parses only as JSONC (see :func:`loads_user_jsonc`).
 

@@ -83,6 +83,12 @@ describe('task dashboard input routing', () => {
     await waitFor(() => expect(decide).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve'))
   })
 
+  it('warns on a cloud command that cannot be undone outside Trust too', () => {
+    renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, soft_confirm: 'aws-s3-rb' } }} title="Worker" />)
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toHaveClass('bg-accent')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+  })
+
   it.each([true, false])('rejects only this request without changing permission mode (native=%s)', async (native) => {
     const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, native }} title="Worker" />)

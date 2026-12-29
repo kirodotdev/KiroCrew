@@ -192,7 +192,8 @@ and rendered like the loader art through `PackLoaderImage`, so an animated image
 plays in place and holds its first frame under `prefers-reduced-motion: reduce`).
 Precedence: compiled `registerThemeBranding()` `logo` → pack welcome image →
 pack `logo` → the stock ghost. So a pack that ships only a logo shows it there
-too, matching the left rail. The left rail and the narrow-screen header draw the
+too, matching the left rail. The mark floats while the window has the focus and holds still,
+where it is, while it has not (`useWindowAway`): an endless animation keeps the page painting. The left rail and the narrow-screen header draw the
 logo through `PackLoaderImage` as well, so an animated logo holds its first frame
 under reduced motion.
 
