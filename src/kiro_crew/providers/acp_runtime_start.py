@@ -201,9 +201,9 @@ def credential_mask_auth_note(backend: str, hidden: tuple) -> str:
 
 # What codex writes when its own ``credential_export`` command (the provider's
 # ``aws.credential_export`` in ~/.codex/config.toml) fails. The command runs
-# under the same mask. A turn that fails on it is answered with the bare
-# ``Codex turn failed.``, so the turn path reads it from the turn's
-# ``_meta.codex.error`` (``name_codex_turn_reason``).
+# under the same mask. codex-acp 2.15.0 with codex 0.177.4 or 0.179.0 writes
+# the reason as the turn's text, and the turn's error carries it
+# (captured frames in test_codex_terminal_error_fidelity).
 _MASKED_CREDENTIAL_EXPORT_RE = re.compile(
     r"aws credential export command (?:timed out|exited)", re.IGNORECASE
 )
@@ -236,9 +236,10 @@ def _with_credential_mask_note(
 
     Added only when all three hold: this spawn ran under a credential mask, that
     mask re-exposes ``~/.aws/config`` (so ``~/.aws`` itself is hidden), and the
-    failure or the child's stderr says the AWS SDK could not load a credential.
-    A failed credential export gets :func:`credential_mask_export_note`, any
-    other such failure :func:`credential_mask_auth_note`. Never added twice.
+    failure or the child's stderr says codex's credential export timed out or
+    exited (:func:`credential_mask_export_note`) or, failing that, that the AWS
+    SDK could not load a credential (:func:`credential_mask_auth_note`). Never
+    added twice.
     ``read_stderr=False`` matches *cause* alone: the stderr tail lives as long
     as the runtime, so a turn must not inherit an old line.
     """

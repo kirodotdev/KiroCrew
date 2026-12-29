@@ -313,31 +313,23 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
 @pytest.mark.parametrize(
     "reason",
     [
-        "AWS credential export command timed out after 30s",
-        "AWS credential export command exited with exit status: 1",
-        "failed to load AWS credentials: AWS credential export command timed out",
+        # Captured from codex-acp 2.15.0 over codex 0.177.4 and 0.179.0, with
+        # ``aws.credential_export`` exiting 3 or never answering.
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command exited with exit status: 3",
+        "stream disconnected before completion: failed to load AWS credentials: "
+        "AWS credential export command timed out after 30000 ms",
     ],
+    ids=["exit", "hang"],
 )
 async def test_a_failed_credential_export_at_a_turn_gets_the_export_note_once(reason):
-    # The bare ``Codex turn failed.``, reworded with the turn's retried reason
-    # the way the session handle does (``name_codex_turn_reason``, covered in
-    # test_codex_terminal_error_fidelity): codex runs the export under the mask.
-    frame = {"code": -32603, "message": "Codex turn failed."}
-    provider = _turn_provider(frame, hidden=_COOKIE_MASK)
-
-    async def prompt(_message: str):
-        try:
-            _raise_acp_error(frame, backend=ACP_BACKEND_CODEX)
-        except AcpError as exc:
-            exc.args = (f"Codex turn failed: {reason}",)
-            raise
-        yield  # pragma: no cover - makes this an async generator
-
-    provider._handle.prompt = prompt
-    error = await _turn_error(provider)
+    # The error the session handle raises for that turn (the reason, written as
+    # the turn's text; test_codex_terminal_error_fidelity replays the frames).
+    frame = {"code": -32603, "message": "Internal error", "data": reason}
+    error = await _turn_error(_turn_provider(frame, hidden=_COOKIE_MASK))
     text = str(error)
     export_note = acp_runtime_start.credential_mask_export_note(ACP_BACKEND_CODEX, _COOKIE_MASK)
-    assert text.startswith(f"Codex turn failed: {reason}")
+    assert text.startswith(reason)
     assert text.count(export_note) == 1
     # The credential_process advice is not this user's fix.
     assert _note(hidden=_COOKIE_MASK) not in text
