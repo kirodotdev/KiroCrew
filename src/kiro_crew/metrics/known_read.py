@@ -62,7 +62,7 @@ def stat(
         return Known(None) if nothing else UNKNOWN
 
 
-def lexists(path: Path) -> Read[bool]:
+def anything_at(path: Path) -> Read[bool]:
     """Whether anything (a link included) is at *path*; :data:`UNKNOWN` when that cannot be
     told. Unlike ``os.path.lexists``, which answers false for any error."""
     found = stat(path, follow=False)
@@ -72,7 +72,7 @@ def lexists(path: Path) -> Read[bool]:
 def gone(path: Path) -> bool:
     """Whether *path* is known to hold nothing: false when anything is there or that
     cannot be told, so a read that fails never reads as gone."""
-    return lexists(path) == Known(False)
+    return anything_at(path) == Known(False)
 
 
 def maybe_there(path: Path) -> bool:

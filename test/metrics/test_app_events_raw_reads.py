@@ -150,7 +150,7 @@ def test_a_failed_read_is_unknown_and_only_a_missing_name_is_gone(
         raise OSError(err, "probe")
 
     monkeypatch.setattr(known_read, "os", SimpleNamespace(lstat=fail, stat=fail))  # its own
-    read = known_read.lexists(tmp_path / "x")
+    read = known_read.anything_at(tmp_path / "x")
     assert (read is known_read.UNKNOWN) is (answer == "unknown")
     assert known_read.gone(tmp_path / "x") is (answer == "gone")
     with pytest.raises(TypeError):
