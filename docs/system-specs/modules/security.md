@@ -6453,7 +6453,14 @@ Every child Crew spawns carries `KIRO_TRUST_CLASSIFIER_MODE=off`; only an opted-
 session's own `extra_env` carries `enforce` (`session_env`), which also keys it onto
 a process of its own (`apply_runtime_env`). The option is written `on` or `off` at
 session open and before each turn (`settle`). A mode change never resets a session a
-turn holds or that waits on a person; the restart waits for idle.
+turn holds or that waits on a person; the restart waits for idle. A Trust or Reads
+picked on an approval card outranks approve-for-me and leaves its key recorded.
+Picking approve-for-me again is then a change, not a repeat, whichever slot of the
+session holds that grant: it takes the route's whole path, as after a Trust picked in
+the menu. The route ends the idle session, then ends the grant and the chat's own YOLO
+and records the key in one step, which asks for a running turn right before it. A turn
+that began meanwhile refuses the pick and the chat keeps its mode; one that begins later
+starts on approve-for-me.
 
 **KAS spec built-in grant** (`spec-builtin-grant`, the fifth grant row of
 `GATE_TIERS`, after `operator-grants`) — a built-in the KAS session's agent spec

@@ -712,6 +712,196 @@ def test_re_picking_the_mode_it_already_holds_succeeds_during_a_turn(monkeypatch
     assert slot._mode_own_pick is True
 
 
+@pytest.mark.parametrize("old_key", [True, False])
+@pytest.mark.parametrize(
+    "flag, card", [("_trust", "test"), ("_trust_reads", "other"), ("_trust_scope", "test")]
+)
+@pytest.mark.parametrize(
+    "turn", ["", "before", "save", "restart", "normal", "timed", "after", "over", "access ends"]
+)
+def test_a_pick_takes_over_from_a_cards_trust(monkeypatch, turn, flag, card, old_key):
+    """A turn that begins at any await of the pick refuses it, or finds the new mode."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, deny_override, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    app = _route_app(_ChatSlot("test"))
+    state = app["state"]
+    key = chat_handlers.effective_session_key(state._slots["test"])
+    state._slots["other"] = other = _ChatSlot("other")
+    other.linked_session_key = key
+    idle, acting, found = [object()], [True], []
+    state.sessions.get_provider = lambda _key: idle[0] if idle else None
+    state.is_yolo_active.return_value = False
+    holder = state._slots[card]
+    setattr(holder, flag, "work:test" if flag == "_trust_scope" else True)
+    if old_key:
+        state._approve_for_me_keys.add(key)
+
+    def _now() -> tuple[bool, bool]:
+        return bool(getattr(holder, flag)), key in state._approve_for_me_keys
+
+    def _reached(moment: str) -> None:
+        if moment == turn:
+            # Dispatched, its engine not registered yet: ``running`` alone tells.
+            holder._turn_admission_reserved = turn != "over"
+            found.append(_now())
+            if turn == "over":
+                idle.append(object())
+
+    def _await(moment: str, real):
+        async def _step(*args, **kwargs):
+            _reached(moment)
+            return await real(*args, **kwargs)
+
+        return _step
+
+    async def _saved(*_args, **_kwargs) -> bool:
+        acting[0] = turn != "access ends"
+        return True
+
+    async def _ended(*_args, **_kwargs) -> bool:
+        idle.clear()
+        return True
+
+    backend = next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_profile_binds", lambda *_a: False)
+    monkeypatch.setattr(
+        slot_effort, "_configured_backend_for_slot", AsyncMock(return_value=backend)
+    )
+    monkeypatch.setattr(chat_handlers, "_shared_crew_teammate", lambda _r: turn == "access ends")
+    monkeypatch.setattr(deny_override, "teammate_still_acting", lambda *_a: acting[0])
+    monkeypatch.setattr(mode_scope, "save_widening", _await("save", _saved))
+    monkeypatch.setattr(chat_handlers, "_reset_slot_session", _await("restart", _ended))
+    ended: list[str] = []
+
+    def _end_timed(scope: str) -> None:
+        ended.append(scope)
+        _reached("timed")
+
+    grants = SimpleNamespace(
+        deactivate=lambda _who: _reached("normal"), deactivate_scope=_end_timed
+    )
+    monkeypatch.setattr(chat_handlers, "safety_override", lambda: grants)
+    monkeypatch.setattr(mode_scope, "_holds_trust", lambda one: one is holder and _now()[0])
+    before = _now()
+    _reached("before")
+
+    async def _first_chance_after() -> None:
+        while getattr(holder, flag):
+            await asyncio.sleep(0)
+        _reached("after")
+        _reached("over")
+
+    async def _run() -> tuple[int, dict]:
+        async with TestClient(TestServer(app)) as client:
+            watch = asyncio.create_task(_first_chance_after())
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            watch.cancel()
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(_run())
+    if turn in ("", "timed", "after", "over"):
+        assert (status, body) == (200, {"ok": True, "approve_for_me": True})
+        assert {*found, _now()} == {(False, True)}
+        assert ended == (["work:test"] if flag == "_trust_scope" else [])
+    else:
+        refused = (409, "turn_in_flight") if acting[0] else (403, "teammate_access_ended")
+        assert (status, body["code"]) == refused
+        assert (_now(), ended) == (before, [])
+    if turn == "over":
+        assert idle  # its session ran on the new mode and stays
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_chats_own_yolo_ends_in_the_step_that_sets_the_key(monkeypatch, busy):
+    """A turn that begins once the key is in finds no YOLO; a refused step leaves it on."""
+    from kiro_crew.dashboard import chat_handlers, chat_yolo
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    slot = _ChatSlot("test")
+    state = _route_app(slot)["state"]
+    key = chat_handlers.effective_session_key(slot)
+    chat_yolo._reset_for_tests()
+    monkeypatch.setattr(chat_yolo._store, "available", True)
+    monkeypatch.setitem(
+        chat_yolo._store.grants, key, chat_yolo.ChatGrant(key, "test", 0.0, 0.0, 0.0)
+    )
+    monkeypatch.setattr(chat_yolo, "_deadline", lambda _grant: 0.0)
+    seen: list[tuple[bool, bool]] = []
+
+    def _flush() -> bool:
+        # The first await after the step: a turn can begin here.
+        seen.append((chat_yolo.held(key), key in state._approve_for_me_keys))
+        return True
+
+    monkeypatch.setattr(chat_yolo, "_flush", _flush)
+    answer = asyncio.run(
+        chat_handlers.apply_approval_mode(
+            state,
+            mode="normal",
+            slot=slot,
+            slot_key="test",
+            request_app="",
+            cron_creator="",
+            audit_caller=lambda label: label,
+            still_live=lambda: not busy,
+            approve_for_me_key=key,
+        )
+    )
+    assert answer.status == (409 if busy else 200)
+    assert seen == ([] if busy else [(False, True)])
+    assert chat_yolo.held(key) is busy
+    chat_yolo._reset_for_tests()
+
+
+@pytest.mark.parametrize("teammate", [False, True])
+def test_a_refused_turn_off_keeps_the_mode(monkeypatch, teammate):
+    """A turn that began after the busy check, or a teammate whose access ended, leaves it on."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, deny_override, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    acting, busy = [True], iter([False, True])
+
+    async def _access_ends(_state) -> None:
+        acting[0] = not teammate
+
+    backend = next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        slot_effort, "_configured_backend_for_slot", AsyncMock(return_value=backend)
+    )
+    monkeypatch.setattr(chat_handlers, "_shared_crew_teammate", lambda _r: teammate)
+    monkeypatch.setattr(deny_override, "teammate_still_acting", lambda *_a: acting[0])
+    monkeypatch.setattr(mode_scope, "until_kept_is_read", _access_ends)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: next(busy))
+    app = _route_app(_ChatSlot("test"))
+    key = chat_handlers.effective_session_key(app["state"]._slots["test"])
+    app["state"]._approve_for_me_keys.add(key)
+
+    async def _run() -> tuple[int, dict]:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": False})
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(_run())
+    refused = (403, "teammate_access_ended") if teammate else (409, "turn_in_flight")
+    assert (status, body["code"]) == refused
+    assert app["state"]._approve_for_me_keys == {key}
+
+
 def test_a_task_profile_bound_to_the_slots_agent_holds_it_off(_permitted, monkeypatch):
     monkeypatch.setattr(_permitted, "profile_binds", lambda _key, agent="": agent == "researcher")
     slot = _slot("dashboard:1")

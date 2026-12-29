@@ -603,13 +603,9 @@ def end(
         held = _store.grants.get(session)
         if after_pick is not None and held is not None and held.pick > after_pick:
             return False
-        _store.ends[session] = _store.ends.get(session, 0) + 1
-        grant = _store.grants.pop(session, None)
+        write = end_now(session, reason=reason, saved=saved)
         armed = _store.armed
-        if grant is not None:
-            _ended(session)
-            _changed()
-    if grant is None:
+    if write is None:
         if not armed and session:
             # Before the boot read the previous record: the ``ends`` bump fences the
             # restore in this process, and the chat's row leaves the record too, so a
@@ -618,9 +614,29 @@ def end(
         elif armed:
             _note_unsettled(saved)
         return False
-    _note(saved, _flush())
-    _audit("mode_change:yolo", "disabled", f"{grant.slot}, scope:chat, reason:{reason}")
+    write()
     return True
+
+
+def end_now(
+    session: str, *, reason: str = "picked", saved: Saved | None = None
+) -> Callable[[], None] | None:
+    """:func:`end` in memory alone, for a caller on the loop that ends it in one step with
+    its own change. Returns the record write and the audit, to run off the loop; ``None``
+    when no grant was held."""
+    with _store.lock:
+        _store.ends[session] = _store.ends.get(session, 0) + 1
+        grant = _store.grants.pop(session, None)
+        if grant is None:
+            return None
+        _ended(session)
+        _changed()
+
+    def _write() -> None:
+        _note(saved, _flush())
+        _audit("mode_change:yolo", "disabled", f"{grant.slot}, scope:chat, reason:{reason}")
+
+    return _write
 
 
 def end_all(*, reason: str, off_thread: bool = False, saved: Saved | None = None) -> int:

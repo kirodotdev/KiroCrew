@@ -964,10 +964,10 @@ async def _restart_for_approve_for_me(
     no), and the restart waits for an idle session.
     """
     provider = state.sessions.get_provider(session_key)
-    if provider is None:
-        return True
     if _switch_target_busy(state, slot, session_key, provider):
         return False
+    if provider is None:
+        return True
     return bool(await _reset_slot_session(state, slot, session_key, skip_if_busy=True))
 
 
@@ -1093,6 +1093,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 resource=slot.key,
             )
         from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard.slot_approval_seed import _slots_on
 
         if enabled and await mode_scope.overtaken(request, state, slot, mode):
             return mode_scope.superseded_response()
@@ -1105,7 +1106,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         await mode_scope.until_kept_is_read(state)
         keys = approve_for_me_keys(state)
-        was_on = session_key in keys
+        # A card's Trust or Reads leaves the key and outranks it, given on any slot of the
+        # session: the pick then has work to do.
+        was_on = session_key in keys and not (
+            enabled and any(map(mode_scope._holds_trust, _slots_on(state, session_key)))
+        )
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
@@ -1138,6 +1143,29 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
 
         _stack.push(_undo_on_raise)
         if enabled:
+            if admitted is not None and not admitted():
+                undo_pick()
+                return teammate_access_ended()
+            # The idle session ends first: a turn that begins later opens its own, on the
+            # mode the chat has by then.
+            if not await _restart_for_approve_for_me(state, slot, session_key):
+                undo_pick()
+                return web.json_response(
+                    {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
+                )
+
+            chat, turn_began, opened = slot, False, None
+
+            def _may_write() -> bool:
+                nonlocal turn_began, opened
+                if not undo_pick.is_newest():
+                    return False
+                opened = state.sessions.get_provider(session_key)
+                turn_began = _switch_target_busy(state, chat, session_key, opened)
+                return not turn_began
+
+            # Ends every grant on the session and sets the key in one step, asked right
+            # before it: refused, the chat keeps its mode; taken, it is on approve-for-me.
             answer = await apply_approval_mode(
                 state,
                 mode="normal",
@@ -1146,11 +1174,16 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 request_app="",
                 cron_creator="",
                 audit_caller=named,
-                still_live=undo_pick.is_newest,
+                still_live=_may_write,
                 admitted=admitted,
+                approve_for_me_key=session_key,
             )
             if answer.status != 200:
                 undo_pick()
+                if turn_began:
+                    return web.json_response(
+                        {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
+                    )
                 return answer
         if not undo_pick.is_newest():
             # A newer pick in this chat began while this one wrote: it decides.
@@ -1158,24 +1191,22 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a newer pick decides", "code": "pick_superseded"}, status=409
             )
-        if admitted is not None and not admitted():
-            undo_pick()
-            return teammate_access_ended()
         if enabled:
-            keys.add(session_key)
+            if opened is not None:
+                # Opened since the restart above, so on the old mode, and idle at that step.
+                await _restart_for_approve_for_me(state, slot, session_key)
         else:
+            if admitted is not None and not admitted():
+                undo_pick()
+                return teammate_access_ended()
             keys.discard(session_key)
-        if not await _restart_for_approve_for_me(state, slot, session_key):
-            # A turn started after the busy check: put the record back.
-            if was_on:
+            if not await _restart_for_approve_for_me(state, slot, session_key):
+                # A turn started after the busy check: put the record back.
                 keys.add(session_key)
-            else:
-                keys.discard(session_key)
-            undo_pick()
-            return web.json_response(
-                {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
-            )
-        if not enabled:
+                undo_pick()
+                return web.json_response(
+                    {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
+                )
             chat_trust_restart.note_mode_pick(state, slot, "normal")
     try:
         sel().log_api_access(

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _ChatSlot,
         _deny_app_yolo,
         _mark_permission_resolved,
+        approve_for_me_keys,
         cron_creator_admission,
         cron_mode_refusal,
         cron_slot_creator,
@@ -521,6 +522,7 @@ async def apply_approval_mode(
     clears_wake_mark: int | None = None,
     ends_yolo: bool = True,
     admitted: Callable[[], bool] | None = None,
+    approve_for_me_key: str = "",
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -553,6 +555,9 @@ async def apply_approval_mode(
 
     *ends_yolo* False leaves the gateway's YOLO on, for a mode chosen before it was turned
     on and written only now: the chat has that mode once YOLO ends.
+
+    *approve_for_me_key*, with ``normal`` on one slot, is the session the pick puts on
+    approve-for-me, in the step that ends its grants.
     """
     if admitted is not None:
         fence, admitted_now = still_live, admitted
@@ -572,6 +577,8 @@ async def apply_approval_mode(
     note_mode_pick(state, slot, mode)
     #: Channels this request turned trusted, so a late refusal can undo just those.
     _granted_channels: list[object] = []
+    #: The timed trusts an Approve for me pick took off its slots, ended after that step.
+    _timed_trusts: list[str] = []
     # The safety override (YOLO) is PROCESS-GLOBAL while an approval mode is
     # per-slot, so revoking it on behalf of a request that named ONE slot drops
     # every OTHER slot out of YOLO too. That is how a programmatic per-slot
@@ -827,7 +834,10 @@ async def apply_approval_mode(
             _revoked = [
                 s for s in list(state._slots.values()) if effective_session_key(s) == _revoked_key
             ]
-            ended = await _end_trust_scopes(_revoked, audit_caller, still_live)
+            # An Approve for me pick can still be refused here, so its timed trusts end later.
+            ended = bool(approve_for_me_key) or await _end_trust_scopes(
+                _revoked, audit_caller, still_live
+            )
             # Asked again past that await, as the ``trust_reads`` branch does.
             if not ended or (still_live is not None and not still_live()):
                 return web.json_response(
@@ -839,6 +849,8 @@ async def apply_approval_mode(
                     status=409,
                 )
             _revoked_live = _still_owning(state, _revoked, _revoked_key)
+            if approve_for_me_key:
+                _timed_trusts = [s._trust_scope for s in _revoked_live if s._trust_scope]
             for _sharing in _revoked_live:
                 _sharing._trust = False
                 _sharing._trust_reads = False
@@ -1048,9 +1060,22 @@ async def apply_approval_mode(
         from kiro_crew.dashboard.chat_trust_restart import end_in_missing_chats
 
         end_in_missing_chats(state, frozenset({"approve_for_me"}))
-    await end_approve_for_me(
-        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
-    )
+    if approve_for_me_key:
+        # In one step with the flags that the ``normal`` branch cleared: keep every await out
+        # of here. A turn that began between the two would start its engine without the switch.
+        # The chat's own YOLO ends here too, so no later turn runs on it.
+        from kiro_crew.dashboard import chat_yolo
+
+        write_yolo_end = chat_yolo.end_now(approve_for_me_key)
+        approve_for_me_keys(state).add(approve_for_me_key)
+        for scope in _timed_trusts:
+            await _end_trust_scope(scope, audit_caller("dashboard:mode"))
+        if write_yolo_end is not None:
+            await asyncio.to_thread(write_yolo_end)
+    else:
+        await end_approve_for_me(
+            state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
+        )
 
     await finish_approval_change(state)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
