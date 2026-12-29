@@ -5159,7 +5159,15 @@ tail of declaration order, gives back (in declaration order) each one that still
 fits, and names each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
 when the names do not fit), logging a warning; folder steering is then fitted
-into what is left. Only a core that alone exceeds the envelope, or a refused
+into what is left. When the engine already loaded some guides word for word (the
+session's launch record, `native_context_documents`), the native form the session
+receives is fitted apart, on their source headers only: those guides leave only
+after every other guide, are never named or counted in the notice, and folder
+steering gets the room they leave. The complete form, sent to a session that does
+not hold them, is still fitted on full bodies, and its drops are logged at debug
+and not recorded; a core that does not fit beside even its short notice still
+refuses the turn, since a replacement session may hold none of them. The delivery receipt
+digests both forms, so an edit only the native form carries is sent again. Only a core that alone exceeds the envelope, or a refused
 source, aborts context construction with a named reason; nothing is truncated
 mid-document. Ordinary session context yields space
 first. On a small model window, this envelope can exceed the smaller ordinary
