@@ -1064,7 +1064,12 @@ have its schema type. Any other object is dropped and the session-start notice
 names it as `resources[<index>]`, because one KAS refuses drops the whole agent.
 A KAS session offers the `knowledge` tool, which searches these bases, when the agent's `tools` list covers it
 and kiro-cli's `chat.enableKnowledge` is not `false` (unset means on); the handshake carries that setting once per
-process, so a change applies to the next one.
+process, so a change applies to the next one. The value is read from the workspace that started the process,
+so a sub-agent sharing it gets that value even if its own workspace sets another.
+Engine 0.66.179 asks for approval only for an `add` of an existing path and for an `update`. `search`, `show`,
+`status`, a text `add`, `remove`, `clear` and `cancel` run without `session/request_permission`, so Crew's
+approval gate does not see them; a search reads the indexed content with no prompt, filtered only by
+`fs_read` deny rules.
 In capability management (`agent_capabilities._rows`) each object is a
 `resources` row of its own, keyed `<type>:<name>` (`<type>:<source>` when it has
 no name; `agent_capabilities_resources.py`). The key comes from the object's
