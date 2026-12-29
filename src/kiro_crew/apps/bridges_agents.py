@@ -850,13 +850,119 @@ def _template_record(
 
     A key the user owns stays out even when the new template happens to equal
     their value, so a later template that changes it again cannot take it back.
+    ``permissions`` is the exception: the template and the user share its rules
+    (:func:`_merge_agent_permissions`), so the record always keeps the template's
+    block, which is how a later update tells the template's rules from the user's.
     """
     owned = _user_owned_agent_keys(prior, record)
     return {
         key: value
         for key, value in fresh.items()
-        if key not in _FRAMEWORK_OWNED_AGENT_KEYS and key not in owned
+        if key not in _FRAMEWORK_OWNED_AGENT_KEYS and (key not in owned or key == _PERMISSIONS_KEY)
     }
+
+
+#: The agent key whose rules the template and the user share
+#: (:func:`_merge_agent_permissions`).
+_PERMISSIONS_KEY = "permissions"
+_RULE_FIELDS = frozenset({"capability", "effect", "match", "exclude"})
+
+#: One ``match`` item of one rule: ``(capability, effect, exclude as JSON, item as
+#: JSON)``. A rule with no ``match`` (every resource) is one entry with item None.
+_RuleEntry = tuple[str, str, str, str | None]
+
+
+def _rule_entries(block: object) -> list[_RuleEntry] | None:
+    """Every rule of a ``{"rules": [...]}`` block, one entry per ``match`` item, or
+    None when the block is not exactly that shape."""
+    if not isinstance(block, dict) or set(block) != {"rules"}:
+        return None
+    rules = block["rules"]
+    if not isinstance(rules, list):
+        return None
+    entries: list[_RuleEntry] = []
+    for rule in rules:
+        if not (
+            isinstance(rule, dict)
+            and set(rule) <= _RULE_FIELDS
+            and isinstance(rule.get("capability"), str)
+            and isinstance(rule.get("effect"), str)
+        ):
+            return None
+        exclude = json.dumps(rule.get("exclude"), sort_keys=True)
+        match = rule.get("match")
+        if match is None:
+            entries.append((rule["capability"], rule["effect"], exclude, None))
+        elif isinstance(match, list):
+            entries.extend(
+                (rule["capability"], rule["effect"], exclude, json.dumps(item, sort_keys=True))
+                for item in match
+            )
+        else:
+            return None
+    return entries
+
+
+def _rules_from_entries(entries: list[_RuleEntry]) -> list[dict[str, Any]]:
+    """The rules *entries* came from, one per capability, effect and exclude, in the
+    order each first appears. An entry with no item stays its own rule: folding it
+    into a ``match`` list would narrow "every resource" to the listed ones."""
+    rules: dict[tuple[str, str, str, bool], dict[str, Any]] = {}
+    for capability, effect, exclude, item in entries:
+        rule = rules.get((capability, effect, exclude, item is None))
+        if rule is None:
+            rule = {"capability": capability, "effect": effect}
+            if exclude != "null":
+                rule["exclude"] = json.loads(exclude)
+            rules[(capability, effect, exclude, item is None)] = rule
+        if item is not None:
+            rule.setdefault("match", []).append(json.loads(item))
+    return list(rules.values())
+
+
+def _merge_agent_permissions(
+    prior: object, fresh: object, record: Mapping[str, Any] | None
+) -> object:
+    """The installed ``permissions`` block after a refresh: the template's *fresh*
+    block, plus each rule the user added on disk (*prior*) that no template had.
+
+    The block mixes the template's rules with rules the user (or a tool acting for
+    them) adds, so neither side owns it whole. Kept whole, one added rule froze every
+    template rule beside it: a rule the template later dropped or narrowed stayed in
+    the install. Rules are compared one ``match`` item at a time, so a line added to a
+    template rule is the user's, and the template's old lines still follow it.
+
+    What the template had is the record's block (:func:`_template_record`) and the
+    fresh one. A *prior* block of another shape is returned unchanged: there is no rule
+    to tell apart, and KAS refuses such a block whole (``parse_user_permissions``).
+    """
+    prior_entries = _rule_entries(prior)
+    if prior_entries is None:
+        return prior
+    fresh_entries = [] if fresh is None else _rule_entries(fresh)
+    if fresh_entries is None:
+        return fresh
+    template_had = set(fresh_entries)
+    recorded = record is not None and _PERMISSIONS_KEY in record
+    if recorded:
+        template_had.update(_rule_entries(record[_PERMISSIONS_KEY]) or [])
+    # shortcut: a record without the block (written before records kept it, or a
+    # template that shipped none) cannot say which older rules were the template's.
+    # An allow is taken as the template's where the new template allows the same
+    # capability; every deny and ask stays, since keeping one only narrows. A user's
+    # allow of such a capability is dropped once; the record holds the block after.
+    template_allows = {entry[0] for entry in fresh_entries if entry[1] == "allow"}
+    added = [
+        entry
+        for entry in dict.fromkeys(prior_entries)
+        if entry not in template_had
+        and (recorded or not (entry[1] == "allow" and entry[0] in template_allows))
+    ]
+    if not added:
+        return fresh
+    merged = dict(fresh) if isinstance(fresh, dict) else {}
+    merged["rules"] = [*merged.get("rules", []), *_rules_from_entries(added)]
+    return merged
 
 
 def _preserve_user_agent_edits(
@@ -895,6 +1001,8 @@ def _preserve_user_agent_edits(
       deletion forever. These are not user preferences to honour; they are the
       reason the app agent cannot reach ``spawn_run``/``cron_*``/``task_run`` or
       inherit the global mcp.json.
+    * ``permissions`` is shared: the template's rules follow the new template and
+      only the rules the user added stay on top (:func:`_merge_agent_permissions`).
 
     ``prior`` is the snapshot taken BEFORE the file was replaced; None (missing,
     unreadable, or not an object) means "nothing to preserve" and the fresh
@@ -909,6 +1017,11 @@ def _preserve_user_agent_edits(
     for key, value in prior.items():
         if key not in owned:
             continue
+        if key == _PERMISSIONS_KEY:
+            value = _merge_agent_permissions(value, fresh.get(key), template_record)
+            if value is None:
+                merged.pop(key, None)
+                continue
         if merged.get(key) != value:
             merged[key] = value
             kept.append(key)
