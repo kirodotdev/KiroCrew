@@ -512,8 +512,10 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   `{deviceCode, clientId:"Kiro-CLI"}` until `status:"authorized"`.
 
 Response (camelCase): `{accessToken, refreshToken, expiresIn, profileArn}`. A non-empty
-`profileArn` is mandatory. **Device poll may omit `expiresIn`** — default to 3600s (as
-kiro-cli does) or parse the JWT `exp`.
+`profileArn` is mandatory. **Device poll may omit `expiresIn`**: the sign-in is saved with
+3600s, then renewed once at once, and the renewal's `expiresIn` is the real lifetime
+(`KasLoginService._learn_lifetime`). A failed renewal keeps the saved sign-in and leaves
+no refresh-rejected marker.
 
 **Allowlisted callback ports (do not change without auth-service coordination):**
 `[3128, 4649, 6588, 8008, 9091, 49153, 50153, 51153, 52153, 53153]`.
@@ -869,9 +871,10 @@ cross-process lock** (mirror kiro-cli's `refresh_coordinator`) so concurrent ses
 don't stampede the refresh endpoint; re-read the store inside the lock and skip the
 HTTP call if a peer already refreshed.
 
-Two callers renew a stored identity, both through `auth/refresh.ensure_fresh`, so
+Three callers renew a stored identity, all through `auth/refresh.ensure_fresh`, so
 the lock above orders them: the engine's `_kiro/auth/getAccessToken` callback
-(`KasAuthProvider.current`), and a gateway tick
+(`KasAuthProvider.current`), a code sign-in that named no lifetime (above), and a
+gateway tick
 (`dashboard/sign_in_refresher.run_sign_in_refresher`, started beside the
 stale-asset watchdog) that sleeps until the highest-priority stored identity
 enters the margin and renews it then, so the stored expiry the sign-in card and

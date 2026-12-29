@@ -284,6 +284,7 @@ async def ensure_fresh(
     *,
     session: aiohttp.ClientSession,
     rejected_access_token: str | None = None,
+    record_refusal: bool = True,
 ) -> KasToken:
     """Return a token satisfying the KAS refresh margin, refreshing under lock if needed.
 
@@ -294,6 +295,9 @@ async def ensure_fresh(
     *rejected_access_token* is an access token a service refused before its expiry. It
     forces a refresh only while the stored token is still that one. A stored token that
     differs is treated as usual: a peer already replaced the refused one.
+
+    *record_refusal* False is for a renewal tried while the token is still good: a
+    refusal raises as usual but leaves no mark, so the stored sign-in stays signed in.
     """
 
     def _keep(stored: KasToken) -> bool:
@@ -369,9 +373,10 @@ async def ensure_fresh(
                     # sign-in that replaces that token (save clears it in the
                     # same lock). Recorded, then re-raised unchanged: callers see
                     # the same failure they always did.
-                    await asyncio.to_thread(
-                        store.mark_refresh_rejected, token.identity, current.refresh_token
-                    )
+                    if record_refusal:
+                        await asyncio.to_thread(
+                            store.mark_refresh_rejected, token.identity, current.refresh_token
+                        )
                     raise
                 except RefreshError as exc:
                     if exc.status is not None and _is_kept_status(exc.status):
@@ -426,11 +431,15 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
             body = await _error_body(resp)
             raise _http_failure("social", resp.status, body)
         data = await resp.json()
+    # An answer with no token must never be saved over the sign-in it was meant to renew.
+    access_token = data.get("accessToken") if isinstance(data, dict) else None
+    if not isinstance(access_token, str) or not access_token:
+        raise RefreshError("social refresh returned no access token")
     profile_arn = data.get("profileArn") or token.profile_arn
     if not profile_arn:
         raise RefreshError("social refresh returned no profile ARN")
     return KasToken(
-        access_token=data["accessToken"],
+        access_token=access_token,
         expires_at=_expiry(data.get("expiresIn")),
         provider=token.provider,
         identity=token.identity,
