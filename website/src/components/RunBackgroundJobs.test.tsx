@@ -106,6 +106,7 @@ describe('RunBackgroundJobs', () => {
     fireEvent.click(await screen.findByTestId('background-task-stop'))
     const expected = unchecked ? L('stop_left_unchecked') : L('stop_left_running', { processes: '42 (sleep), 43, +3' })
     expect((await screen.findByTestId('run-background-jobs-stop-left')).textContent).toBe(expected)
+    await waitFor(() => expect(screen.queryByTestId('background-task-stop')).toBeNull())
     expect(screen.queryByTestId('run-background-jobs-stop-unconfirmed')).toBeNull()
     list.mockResolvedValue({ enabled: true, jobs: [job({ status: 'cancelled', stop_reason: 'user', can_cancel: false })] })
     await vi.advanceTimersByTimeAsync(4100)

@@ -4892,7 +4892,7 @@
       "dismiss_failed": "Could not save that you closed this notice. It may show again."
     },
     "runBackgroundJobs": {
-      "stop_left_running": "Stopped, but these processes may still run: {{processes}}. End one with kill <pid> if it should not keep running.",
+      "stop_left_running": "Stopped. Still running: {{processes}}. End one with kill <pid> if it should not keep running.",
       "stop_left_unchecked": "Stopped. {{productName}} could not check whether it left a process running.",
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",

@@ -143,7 +143,7 @@ function RunJobsList({ source, id, askAgent, className }: Props) {
       const hasLeft = Boolean(answer?.left_running?.length || answer?.left_unchecked)
       if (hasLeft) setStopLeft(prev => new Map(prev).set(taskId, answer))
       setUnconfirmed(prev => toggled(prev, taskId, !confirmed && !hasLeft))
-      if (confirmed) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
+      if (confirmed || hasLeft) setConfirmedAt(prev => new Map(prev).set(taskId, readSeq.current))
     } catch (e: unknown) {
       const unknown = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AcceptedBodyUnreadable')
       setStopFailed(prev => new Map(prev).set(taskId, { name, unknown, report: reportForError(e) }))

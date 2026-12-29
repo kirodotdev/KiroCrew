@@ -8131,7 +8131,7 @@
       "dismiss_failed": "Dass du diesen Hinweis geschlossen hast, konnte nicht gespeichert werden. Er kann wieder erscheinen."
     },
     "runBackgroundJobs": {
-      "stop_left_running": "Gestoppt, aber diese Prozesse laufen möglicherweise noch: {{processes}}. Beende einen Prozess mit kill <pid>, wenn er nicht weiterlaufen soll.",
+      "stop_left_running": "Gestoppt. Noch aktiv: {{processes}}. Beende einen Prozess mit kill <pid>, wenn er nicht weiterlaufen soll.",
       "stop_left_unchecked": "Gestoppt. {{productName}} konnte nicht prüfen, ob ein Prozess weiterläuft.",
       "list_failed": "Die Hintergrundaufgaben dieses Laufs konnten nicht gelesen werden",
       "scope_note": "Stop beendet nur diese Aufgabe. Der Lauf geht weiter.",

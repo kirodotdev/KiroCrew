@@ -8285,7 +8285,7 @@
       "dismiss_failed": "No se pudo guardar que cerraste este aviso, así que puede volver a aparecer."
     },
     "runBackgroundJobs": {
-      "stop_left_running": "Se detuvo, pero estos procesos podrían seguir ejecutándose: {{processes}}. Termina un proceso con kill <pid> si no debe seguir ejecutándose.",
+      "stop_left_running": "Se detuvo. Siguen ejecutándose: {{processes}}. Termina un proceso con kill <pid> si no debe seguir ejecutándose.",
       "stop_left_unchecked": "Se detuvo. {{productName}} no pudo comprobar si dejó algún proceso en ejecución.",
       "list_failed": "No se pudieron leer las tareas en segundo plano de esta ejecución",
       "scope_note": "Stop solo termina esa tarea. La ejecución sigue.",

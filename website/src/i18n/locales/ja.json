@@ -7977,7 +7977,7 @@
       "dismiss_failed": "この通知を閉じたことを保存できませんでした。再び表示される場合があります。"
     },
     "runBackgroundJobs": {
-      "stop_left_running": "停止しましたが、これらのプロセスはまだ実行中の可能性があります：{{processes}}。実行を続ける必要がないプロセスは kill <pid> で終了してください。",
+      "stop_left_running": "停止しました。まだ実行中：{{processes}}。実行を続ける必要がないプロセスは kill <pid> で終了してください。",
       "stop_left_unchecked": "停止しました。{{productName}} は、実行中のプロセスが残っているか確認できませんでした。",
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
