@@ -2029,7 +2029,10 @@ Until that turn is handed back, whatever starts or queues without a person (a lo
 finished terminal command, another chat's or an app's message, a job's or a sub-agent's
 report) waits behind it and then runs once, in order. All of them ask one question,
 `crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
-and carry the thread on in place of a Continue. A person's Stop ends what is owed, before,
+and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+turn had queued for itself, so the turn is continued in its place, by Resume all and by the
+member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
+queued without a person, as Resume all does. A person's Stop ends what is owed, before,
 during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
 already idle; in memory only). It names that one turn: Pause all still records a later one it
 stops. The debt ends with the
@@ -3045,7 +3048,9 @@ It is the shared `ChatInput` (text, attachments, Stop while work runs and the
 composer is empty, and an ordinary Send icon -- never the steer/queue split --
 once the person types), in responsive mode without the session toolbar line: no agent, model or effort chip, no context
 meter, no approval picker, and no prompt optimizer (as in the pop-out crew
-window). With that line gone the toolbar holds only attach, mic and send, so
+window). What is typed, attached or quoted and not sent is parked per slot
+(`useChatPaneDraft`) and comes back with the chat, after a reload too. With that
+line gone the toolbar holds only attach, mic and send, so
 the box is ONE row -- a capsule: attach, the text, mic, send on a single line
 -- while the draft fits on that line (`ChatInput`'s `inlineToolbarWhileFits`).
 The text wrapping, a newline, or a staged file, quote or session ref moves the

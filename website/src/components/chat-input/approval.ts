@@ -341,6 +341,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** Server word that a reason typed with a rejection reaches the model (the
    *  backend reads one). Without it the reject menu asks for none. */
   const approvalTakesReason = approvalMeta?.rejection_reason_accepted === '1'
+  /** The job-wake hold that kept this chat's Trust or YOLO off the call, or empty. */
+  const approvalModeSetAside = typeof approvalMeta?.mode_set_aside === 'string' ? approvalMeta.mode_set_aside : ''
   /** Set when the card is a security-rule override (the server refused the
    *  command by this rule): the bar offers the override scopes and a reject,
    *  and no Allow once / Trust, which the server would read as a refusal. */
@@ -755,7 +757,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
-    approvalActionsRef, approvalSpawnReason,
+    approvalActionsRef, approvalSpawnReason, approvalModeSetAside,
   }
 }
 
@@ -845,11 +847,10 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
       // on a WebSocket round trip. The slot-scoped `approval_resolved` frame
       // converges this state idempotently when it arrives. An approved spawn
       // also converges through its spawn/chunk/done stream, while a rejected
-      // spawn emits no lifecycle events beyond the resolution frame. The card
-      // renders this value verbatim under its error label, so it carries the
-      // same catalog sentence the WS retire path uses, not the raw token.
+      // spawn emits no lifecycle events beyond the resolution frame. A person's
+      // no is a stop, not a failure, as the WS retire path records it.
       if (action === 'reject' && slotId) {
-        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_rejected') }))
+        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, outcome: 'stopped', start_rejected: true }))
       }
     }).catch((err: unknown) => {
       if (isTerminalApprovalRefusal(err)) {

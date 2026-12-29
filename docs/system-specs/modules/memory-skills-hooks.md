@@ -11639,7 +11639,9 @@ before writing its existing `hooks.json` entry. That entry owns the member/store
 template, app and privacy snapshot alongside its context summary; there is no
 separate protected binding registry. Incognito and Temporary callers cannot
 register persistent hooks: the tool refuses before writing the summary, lock or
-session record. A persistent delivery captures the registration before queueing,
+session record. A local grant's session registers none either
+(`crew_api_app_turn.is_grants` on the captured app), and a delivery to a stored
+registration that names a grant is refused before a turn starts. A persistent delivery captures the registration before queueing,
 then passes that immutable context to its worker and prompt. Closing the parent
 or editing the member's template does not reinterpret an existing registration.
 Malformed identity refuses instead of falling back to Global. A webhook connection
@@ -12223,6 +12225,30 @@ only `other` to it, so it is not logged unless `other` alone is 1 s or more; a
 slow hook among several still logs both. An event in which no hook ran never
 logs it. The per-event line changes no hook's behaviour, order or verdict.
 `test_hook_fire_timing.py` pins both lines on both sides of the threshold.
+
+**The Hooks page's edit form sends only the fields the person changed.**
+`HookForm` (`website/src/pages/HooksPage.tsx`) keeps the body it opened with and,
+on Save, sends `PUT /api/hooks/{id}` only the fields that differ from it;
+`ScriptHookStore.update` sets each key present, so a form opened before another tab
+or an agent changed the hook leaves the fields it never touched (command, matcher,
+timeout, skills, scope) as they are now. A Save that changes nothing sends no request
+and closes the form; the create form sends every field. An event, its matcher and
+its matcher mode travel together, and so do the scope's bot and folder: when one
+changed, its whole group is sent, so a stale tab cannot pair its value with another
+tab's and two tabs cannot clear one scope field each into every chat. A Save that
+sends a group rereads the hook first and is refused, draft kept, if any field it sends
+moved since the form opened, or if the hook was deleted (its row leaves the list, and
+the form stays open on the draft until closed); after a refusal Save stays off and
+the notice stays up until the form closes, since a second Save would be refused again; the page's list takes that hook from
+the reread, and a reread that lands after Cancel is dropped, while one whose page
+closed meanwhile still sends a save it clears. Opening another hook or
+New hook while that reread runs waits for it: the other editor opens once the save is
+sent, and a refused save keeps its own form and draft on screen. A tool hook always
+saves the glob mode, so one stored with another mode sends its group on any save. A change landing between that reread and the update still goes
+through, leaving one editor's whole group, as a full save does.
+Each hook's update is held and reported on its own, so another hook's Save hides
+none, and closing one hook's failure leaves the next on screen. Two tabs that
+change the same field still keep the last save: the update carries no revision.
 
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 

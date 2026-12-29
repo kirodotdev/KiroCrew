@@ -110,6 +110,19 @@ The electron-builder configuration lives in
   on the same Electron, so any other Electron app's rpm (and the nightly rpm)
   claims the same link paths and rpm refuses the second install, in-app
   updates included, as a file conflict.
+  In an update rpm runs the old package's removal script after the new package's
+  post-install, and electron-builder's removal script takes the
+  `/usr/bin/kirocrew-desktop` link and the AppArmor profile away without asking
+  whether this is an update. The `build.afterPack` step
+  `website/electron/scripts/rpm-update-scripts.js` therefore gives fpm two more
+  scripts. `--rpm-posttrans` runs after the old package's removal script and does
+  the post-install again when the command is gone, which also repairs an update
+  from a package without this step. `--after-upgrade` makes fpm run our own
+  removal script at an uninstall only, so a downgrade keeps the command too. A
+  deb needs neither: dpkg runs the old package's removal script before the new
+  package's post-install. `website/electron/test/rpm-update-scripts.test.js` runs
+  the scripts in rpm's order, and `scripts/smoke-linux-packages.sh` updates and
+  downgrades a real rpm.
   Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
   binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
   Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
@@ -2732,7 +2745,10 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only

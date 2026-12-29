@@ -169,10 +169,16 @@ def session_memory_mode(setting: str) -> str:
     return _SESSION_MODES.get(setting, "temporary")
 
 
+def is_grants(app: str) -> bool:
+    """Whether *app*, the app a session, a stored job or a hook names, is a local grant's
+    claim. What such a session may not leave behind is refused by this one test."""
+    return app.startswith(LOCAL_GRANT_APP_PREFIX)
+
+
 def grant_of_request(request: Any) -> str:
     """The grant id an internal request's calling session belongs to, or ``""``."""
     owner = str(request.get("app") or "")
-    if not owner.startswith(LOCAL_GRANT_APP_PREFIX):
+    if not is_grants(owner):
         return ""
     return owner[len(LOCAL_GRANT_APP_PREFIX) :]
 

@@ -464,6 +464,9 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     // bundle as the placement it promises, so an older shell omits it by not
     // having this line.
     pinsPanelOrigin: true,
+    // A run nobody at the panel started: this shell shows a hidden panel with the report of it
+    // (`show`) and says whether it is there. An older one would drop `show` and still answer yes.
+    bringsUpRuns: true,
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
       const request = {};
@@ -486,6 +489,7 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       const state = { live: s?.live === true, listening: s?.listening === true };
       if (typeof s?.tray === "string") state.tray = s.tray;
       if (s?.askFirst === true) state.askFirst = true;
+      if (s?.show === true) state.show = true;
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),

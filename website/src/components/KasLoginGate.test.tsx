@@ -1078,7 +1078,7 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('github', undefined)
     // The switch is explained, and the 409 is never shown as an error.
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     expect(screen.queryByText(/loopback_unavailable/)).not.toBeInTheDocument()
   })
@@ -1091,7 +1091,7 @@ describe('KasLoginGate', () => {
     // Not the expired-code problem screen: the code screen, with the reason.
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     // Nothing failed, so the line stays status, not an alert.
     expect(screen.getByTestId('kas-login-fell-back')).toHaveAttribute('role', 'status')
@@ -1100,9 +1100,9 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
-    ['loopback_wrong_address', "The sign-in came back to an address this computer doesn't handle, so here's a code instead."],
-    ['loopback_exchange_failed', "The sign-in service couldn't finish signing you in, so here's a code instead."],
-    ['loopback_failed', "The sign-in didn't finish in the browser, so here's a code instead."],
+    ['loopback_wrong_address', "The sign-in came back to an address this computer doesn't handle. Sign in with the code below instead."],
+    ['loopback_exchange_failed', "The sign-in service couldn't finish signing you in. Sign in with the code below instead."],
+    ['loopback_failed', "The sign-in didn't finish in the browser. Sign in with the code below instead."],
   ])('a loopback failure %s still switches to a code and says why, not that the browser never came back', async (code, line) => {
     loopbackShape()
     kasLoginPoll.mockResolvedValueOnce({ status: 'error', code, error: 'x' })
@@ -1116,8 +1116,8 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
-    ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in, so here's a code instead.", 'alert'],
-    ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly, so here's a code instead.", 'status'],
+    ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in. Sign in with the code below instead.", 'alert'],
+    ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.", 'status'],
   ] as const)('in card chrome a loopback that ends in %s says why on the code screen too', async (_code, answer, line, role) => {
     loopbackShape()
     kasLoginPoll.mockResolvedValueOnce(answer)
@@ -1128,6 +1128,20 @@ describe('KasLoginGate', () => {
     expect(screen.getByTestId('kas-login-fell-back')).toHaveAttribute('role', role)
   })
 
+  it.each([
+    ['gate', KasLoginGate],
+    ['card', KasLoginEmbedded],
+  ] as const)('a refused account gets a code with a link to Support beside it (%s)', async (_chrome, Flow) => {
+    loopbackShape()
+    kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'account_refused' })
+    renderWithProviders(<Flow />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('github', undefined)
+    expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent("Kiro couldn't sign in with this account. Try the code below, or contact Support.")
+    expect(screen.getByRole('link', { name: 'https://support.aws.amazon.com/#/contacts/kiro' })).toBeInTheDocument()
+  })
+
   it('"Use a code instead" cancels the listener and starts the device flow', async () => {
     loopbackShape()
     renderWithProviders(<KasLoginGate />)
@@ -1135,7 +1149,7 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Use a code instead' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('google', undefined)
@@ -1370,6 +1384,37 @@ describe('KasLoginGate', () => {
       await screen.findByRole('heading', { name: 'Something went wrong while waiting for approval' }),
     ).toBeInTheDocument()
     expect(screen.getByTestId('kas-login-problem-detail')).toHaveTextContent('Kiro auth service is unreachable.')
+  })
+
+  it.each(['begin', 'poll'])('a proxy Kiro Crew cannot use is named by a failed %s', async step => {
+    const detail = 'gateway detail'
+    const refused = new ApiError(
+      502,
+      detail,
+      JSON.stringify({ error: detail, code: 'proxy_unsupported', proxy: 'socks5://proxy.example:1080' }),
+    )
+    if (step === 'begin') kasLoginBeginDevice.mockRejectedValueOnce(refused)
+    else kasLoginPoll.mockRejectedValue(refused)
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    const notice = await screen.findByTestId(step === 'begin' ? 'kas-login-begin-error' : 'kas-login-problem-detail')
+    expect(notice).toHaveTextContent(
+      "Set an HTTP or HTTPS proxy, then try again. Kiro Crew can't use socks5://proxy.example:1080.",
+    )
+    expect(notice).not.toHaveTextContent('Check your connection')
+    if (step === 'begin') expect(notice).toHaveTextContent('Could not start the sign-in')
+    expect(notice).not.toHaveTextContent(detail)
+  })
+
+  it('a proxy whose address the gateway could not read still gets the step, not the gateway text', async () => {
+    const body = JSON.stringify({ error: 'gateway detail', code: 'proxy_unsupported', proxy: '' })
+    kasLoginBeginDevice.mockRejectedValueOnce(new ApiError(502, 'gateway detail', body))
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    const notice = await screen.findByTestId('kas-login-begin-error')
+    expect(notice).toHaveTextContent('Set an HTTP or HTTPS proxy, then try again.')
+    expect(notice).not.toHaveTextContent("can't use")
+    expect(notice).not.toHaveTextContent('gateway detail')
   })
 
   it('a dashboard not served from loopback uses the device flow even on a loopback shape', async () => {

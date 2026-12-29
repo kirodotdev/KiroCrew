@@ -1440,6 +1440,29 @@ class OwnerBotRemoved(BaseModel):
     ok: bool
 
 
+class OwnerBotRestart(BaseModel):
+    bot: str
+    """
+    The Bot's name.
+    """
+    object: str
+    """
+    Known values: bot.restart. Open set: a later server may send others.
+    """
+    queued: int
+    """
+    Messages waiting in the chat's queue; they run in order once the restart ends.
+    """
+    replaced: bool
+    """
+    Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200.
+    """
+    stopped: bool
+    """
+    Whether a running turn was stopped. A stopped turn is not sent again.
+    """
+
+
 class OwnerBotWake(BaseModel):
     bot: str
     """
