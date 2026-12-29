@@ -9,6 +9,7 @@
  *
  * Query string: ?theme=dark|light&path=/settings/agent&lang=en|zh-CN|...&missing=goose
  * &recheck=unread (with missing=goose) presses Check again, which cannot read the PATH Windows saved.
+ * &missing=opencode-version opens an installed OpenCode whose release the gateway cannot read.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -29,7 +30,9 @@ const path = params.get('path') || '/settings/agent'
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 // ?missing=goose needs no capture script: a Linux host with neither goose nor bzip2.
-if (params.get('missing') === 'goose') {
+// Nor does ?missing=opencode-version.
+const missing = params.get('missing')
+if (missing === 'goose' || missing === 'opencode-version') {
   const row = (id: string, over: object = {}) => ({
     id, policy_id: id, selectable: true, independent_setup: id !== 'kas', installed: 'installed',
     missing_components: [], install_command: '', restart_required: false, capabilities: [], details: [],
@@ -40,11 +43,12 @@ if (params.get('missing') === 'goose') {
     installed: 'missing', missing_components: ['goose'], ...(!unread && { install_tool_missing: 'bzip2',
       install_command: 'curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh | GOOSE_VERSION=1.63.0 bash' }),
   })
+  const shown = missing === 'goose' ? goose : row('opencode', { required_version: '1.x' })
   const bodies: Record<string, unknown> = {
-    '/api/config/kirocrew': { agents: {}, agent: { acp_backend: 'goose' }, session: { pool_size: 0, pool_agent: '', pool_ttl_secs: 0 } },
-    '/api/config/schema': { entries: [{ path: 'agent.acp_backend', type: 'enum', enumValues: ['kas', 'claude', 'goose'] }] },
-    '/api/acp-backends': { backends: [row('kas'), row('claude'), goose] },
-    '/api/acp-backends/recheck': { backend: goose },
+    '/api/config/kirocrew': { agents: {}, agent: { acp_backend: shown.id }, session: { pool_size: 0, pool_agent: '', pool_ttl_secs: 0 } },
+    '/api/config/schema': { entries: [{ path: 'agent.acp_backend', type: 'enum', enumValues: ['kas', 'claude', shown.id] }] },
+    '/api/acp-backends': { backends: [row('kas'), row('claude'), shown] },
+    '/api/acp-backends/recheck': { backend: shown },
   }
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init) => {

@@ -387,7 +387,7 @@ async def test_meta_keys_are_redacted_and_the_export_stays_valid_jsonl(served) -
 
 
 def test_the_generic_config_editor_cannot_switch_memory() -> None:
-    from kiro_crew.dashboard.handlers.config_all_settings import READONLY_REASONS
+    from kiro_crew.dashboard.config_all_settings import READONLY_REASONS
 
     for key in ("mode", "id", "switched_at", "stop_learning_ack"):
         assert f"memory.provider.{key}" in READONLY_REASONS
