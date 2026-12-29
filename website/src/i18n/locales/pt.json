@@ -133,7 +133,7 @@
     "worker_status_closed": "Fechado",
     "worker_untitled": "Membro da equipe sem título",
     "workers_description": "Os chats que um chat do Conductor mode abriu, agrupados pelo que precisa de você.",
-    "workers_not_crew": "Somente um chat em modo conductor tem uma crew.",
+    "workers_not_crew": "Somente um chat em Conductor mode tem uma crew.",
     "worker_group_working": "Trabalhando",
     "worker_group_waiting": "Esperando",
     "worker_group_done": "Feito",
@@ -6354,7 +6354,7 @@
     "awsConsentGate": {
       "confirm_title": "Confirme o uso da AWS antes da primeira solicitacao",
       "confirmed_title": "Uso da AWS confirmado",
-      "account_changed": "Isto foi confirmado para outra conta AWS. Revise a conta abaixo e confirme novamente.",
+      "account_changed": "Isto foi confirmado para outra conta AWS. Revise a conta e confirme novamente.",
       "service": "Servico",
       "region": "Regiao",
       "credential_source": "Origem das credenciais",

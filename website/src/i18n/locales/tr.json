@@ -1200,7 +1200,7 @@
     "workers_description": "Bir Conductor mode sohbetinin açtığı sohbetler, sizden ne beklediklerine göre gruplanır.",
     "workers_error": "Ekip yüklenemedi.",
     "workers_error_live": "Ekip listesi yenilenemedi. Açık ekip üyeleri gösterilmeye devam ediyor; yeniden deneniyor.",
-    "workers_not_crew": "Yalnızca conductor modundaki bir sohbetin ekibi olur.",
+    "workers_not_crew": "Yalnızca Conductor mode kullanan bir sohbetin ekibi olur.",
     "workers_search_clear": "Aramayı temizle",
     "workers_search_empty": "“{{query}}” ile eşleşen ekip üyesi yok.",
     "workers_search_label": "Ekipte ara",
@@ -2075,7 +2075,7 @@
       "use_original_look": "{{name}} için özgün görünüme dön"
     },
     "awsConsentGate": {
-      "account_changed": "Bu, farklı bir AWS hesabı için onaylanmıştı. Aşağıdaki hesabı inceleyip yeniden onaylayın.",
+      "account_changed": "Bu, farklı bir AWS hesabı için onaylanmıştı. Hesabı inceleyip yeniden onaylayın.",
       "aws_account": "AWS hesabı",
       "aws_pricing_link": "AWS fiyatlandırması",
       "badge_confirmed": "Onaylandı",

@@ -142,7 +142,7 @@
     "worker_status_closed": "Закрыт",
     "worker_untitled": "Участник команды без названия",
     "workers_description": "Чаты, которые открыл чат Conductor mode, по группам: что ждёт тебя.",
-    "workers_not_crew": "Команда есть только у чата в режиме дирижёра.",
+    "workers_not_crew": "Команда есть только у чата в режиме Conductor mode.",
     "worker_group_working": "Работает",
     "worker_group_waiting": "Ждёт",
     "worker_group_done": "Готово",
@@ -6463,7 +6463,7 @@
     "awsConsentGate": {
       "confirm_title": "Подтвердите использование AWS до первого запроса",
       "confirmed_title": "Использование AWS подтверждено",
-      "account_changed": "Это было подтверждено для другого аккаунта AWS. Проверь аккаунт ниже и подтверди снова.",
+      "account_changed": "Это было подтверждено для другого аккаунта AWS. Проверь аккаунт и подтверди снова.",
       "service": "Сервис",
       "region": "Регион",
       "credential_source": "Источник учётных данных",

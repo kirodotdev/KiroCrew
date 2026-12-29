@@ -124,7 +124,7 @@
     "worker_status_closed": "बंद",
     "worker_untitled": "बिना शीर्षक का टीम सदस्य",
     "workers_description": "Conductor mode चैट ने जो चैट खोलीं, वे इस हिसाब से बँटी हैं कि किसे तुम्हारी ज़रूरत है।",
-    "workers_not_crew": "केवल कंडक्टर मोड वाली चैट के पास क्रू होता है।",
+    "workers_not_crew": "केवल Conductor mode वाली चैट के पास क्रू होता है।",
     "worker_group_working": "चल रहा है",
     "worker_group_waiting": "इंतज़ार में",
     "worker_group_done": "पूरा",
@@ -1501,7 +1501,7 @@
     "crewWakeSection": {
       "active": "चालू",
       "cancel_new_schedule": "नया शेड्यूल रद्द करें",
-      "could_not_load_this_crew_s_schedules_so_what_wak": "इस एजेंट के शेड्यूल लोड नहीं हो सके। इसे क्या जगाता है यह देखने के लिए पुन: प्रयास करो दबाओ।",
+      "could_not_load_this_crew_s_schedules_so_what_wak": "इस एजेंट के शेड्यूल लोड नहीं हो सके। इसे क्या जगाता है यह देखने के लिए “पुन: प्रयास करें” दबाओ।",
       "new_schedule": "नया शेड्यूल",
       "no_schedules_run_this_crew_automatically": "कोई शेड्यूल इस एजेंट को अपने आप नहीं चलाता।",
       "open_schedule": "शेड्यूल खोलो",
@@ -4177,7 +4177,7 @@
       "filter_models": "मॉडल फ़िल्टर करें",
       "model_list": "मॉडल सूची",
       "models_failed": "इंस्टेंस के मॉडल लोड नहीं हो सके।",
-      "harness_models_failed": "{{harness}} के मॉडल लोड नहीं हो सके। उन्हें देखने के लिए फिर कोशिश करो दबाओ।",
+      "harness_models_failed": "{{harness}} के मॉडल लोड नहीं हो सके। उन्हें देखने के लिए “फिर कोशिश करें” दबाओ।",
       "pin_model_unavailable": "<model/> अभी पेश नहीं किया जा रहा है",
       "set_default_for_agent": "<model/> को <agent/> एजेंट पर पिन करो (ग्लोबल डिफ़ॉल्ट की जगह लेता है)",
       "set_default_for_new_sessions": "नए सेशन के लिए ग्लोबल डिफ़ॉल्ट…",
@@ -6245,7 +6245,7 @@
     "awsConsentGate": {
       "confirm_title": "पहले अनुरोध से पहले AWS उपयोग की पुष्टि करें",
       "confirmed_title": "AWS उपयोग की पुष्टि हो गई",
-      "account_changed": "इसकी पुष्टि किसी दूसरे AWS खाते के लिए की गई थी। नीचे खाते की समीक्षा करो और फिर से पुष्टि करो।",
+      "account_changed": "इसकी पुष्टि किसी दूसरे AWS खाते के लिए की गई थी। खाते की समीक्षा करो और फिर से पुष्टि करो।",
       "service": "सेवा",
       "region": "क्षेत्र",
       "credential_source": "क्रेडेंशियल स्रोत",
@@ -6272,7 +6272,7 @@
       "cancel": "रद्द करें"
     },
     "crewWebhookSection": {
-      "could_not_load_webhooks": "वेबहुक लोड नहीं हो सके। इस एजेंट को क्या जगाता है यह देखने के लिए फिर कोशिश करो दबाओ।",
+      "could_not_load_webhooks": "वेबहुक लोड नहीं हो सके। इस एजेंट को क्या जगाता है यह देखने के लिए “फिर कोशिश करें” दबाओ।",
       "inbound_webhooks_are_switched_off": "इनबाउंड वेबहुक बंद हैं। बाहर से कुछ भी कॉल नहीं कर सकता, बाउंड टोकन भी नहीं।",
       "last_used_ago": "{{time}} इस्तेमाल हुआ",
       "no_tokens_are_bound_to_this_crew": "इस एजेंट से कोई webhook टोकन बंधा नहीं है।",

@@ -6354,7 +6354,7 @@
     "awsConsentGate": {
       "confirm_title": "Confirmer l'utilisation d'AWS avant la premiere requete",
       "confirmed_title": "Utilisation d'AWS confirmee",
-      "account_changed": "Ceci a été confirmé pour un autre compte AWS. Vérifie le compte ci-dessous et confirme à nouveau.",
+      "account_changed": "Ceci a été confirmé pour un autre compte AWS. Vérifie le compte et confirme à nouveau.",
       "service": "Service",
       "region": "Region",
       "credential_source": "Source des identifiants",

@@ -6136,7 +6136,7 @@
     "awsConsentGate": {
       "confirm_title": "最初のリクエスト前に AWS の利用を確認",
       "confirmed_title": "AWS の利用を確認済み",
-      "account_changed": "これは別の AWS アカウントで確認されたものです。下のアカウントを確認して、もう一度確認してください。",
+      "account_changed": "これは別の AWS アカウントで確認されたものです。アカウントを確認して、もう一度確認してください。",
       "service": "サービス",
       "region": "リージョン",
       "credential_source": "認証情報のソース",
