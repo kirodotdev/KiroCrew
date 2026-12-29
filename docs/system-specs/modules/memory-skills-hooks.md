@@ -8448,7 +8448,16 @@ contract onto today's functions (lessons via `write_lesson` / `delete_lesson`, f
 with ids `lesson:<key>`, `lesson:jsonl.<n>` (Global V1's lessons file), `fact:<key>`,
 `episode:<id>`, `doc:preferences` / `doc:projects` (one `document` item per Global V1
 file) and `doc:history.<date>` (one `summary` per history day, `created_at` that day).
-`list` returns timestamps and provenance in reserved meta; `revisions` reads the
+`list` returns timestamps and provenance in reserved meta. It lists the sections lessons,
+the lessons file, facts, episodes and documents: lessons and facts by key and episodes by
+id, which no edit changes, and the two file-backed sections in their files' order, where
+an edit keeps a row's place. Its cursor is `<section>>` plus the key or id of the last row
+a page read; a file-backed section's cursor holds the count and a digest of the ids of the
+rows read instead, and the next page starts after them while those ids are as read, else
+from the section's start. So a move resumed after rows were edited or deleted still reads every row
+that was there when it paused and still is. A `<section>:<offset>` cursor saved before
+reads its section again from the start (the move replays those keys); any other cursor
+lists the first page. `revisions` reads the
 accepted rows of `memory_revisions` (a `conflict` row is a proposal awaiting review,
 not a change the item took). A move writes a document into an empty file and refuses a different
 one with `document_differs`; an explicit edit replaces it. A Memory V2 store lists no

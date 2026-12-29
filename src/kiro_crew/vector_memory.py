@@ -1520,9 +1520,11 @@ class VectorMemoryStore:
         """Whether any active row decodes to RENDERABLE lesson data, ignoring scope."""
         return _lessons.has_any_lesson(self)
 
-    def get_lessons(self, limit: int | None = None, offset: int = 0) -> list[dict]:
-        """Return lesson.* entries ordered by most recently updated."""
-        return _lessons.get_lessons(self, limit, offset)
+    def get_lessons(
+        self, limit: int | None = None, offset: int = 0, *, after_key: str | None = None
+    ) -> list[dict]:
+        """Return lesson.* entries ordered by most recently updated, or by key after one."""
+        return _lessons.get_lessons(self, limit, offset, after_key=after_key)
 
     def count_lessons(self) -> int:
         """Return the number of live lessons without materializing them."""
