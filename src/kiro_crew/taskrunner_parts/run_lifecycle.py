@@ -771,6 +771,7 @@ async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str)
     returned; the caller must return without dispatching any steps.
     """
     if not run.branch_name or await git_coord.workspace_is_valid(run):
+        run.left_branch = False
         return True
     if await git_coord.reinit_workspace_for_retry(run):
         return True

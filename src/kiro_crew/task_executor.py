@@ -428,6 +428,8 @@ async def execute_single_task(
     run.last_task_time = _time.time()
 
     review_unverified = False
+    if success and await git_coord.left_run_branch(run, task):
+        success, review_unverified = False, True
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -450,6 +452,8 @@ async def execute_single_task(
             task.status = TaskStatus.FAILED
             success = False
             review_unverified = True
+        elif not review_ok and await git_coord.left_run_branch(run, task):
+            success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
             if committed and run.branch_name:
@@ -474,19 +478,24 @@ async def execute_single_task(
                 session_key,
                 **_exec_kw,
             )
+            if success and await git_coord.left_run_branch(run, task):
+                success, review_unverified = False, True
             if success and run.branch_name:
+                again = ""
                 try:
-                    await git_coord.commit_step(run, task)
+                    again = await git_coord.commit_step(run, task)
                 except Exception:
                     pass
-                if await git_coord.adds_nothing(run, task, before):
-                    # Rejected, and the re-run added nothing to that: it passes only when
+                if await git_coord.re_run_needs_review(run, task, before):
+                    # Rejected, and the re-run may still lack the work: it passes only when
                     # the reviewer finds the task done in the files as they are.
                     task.status = TaskStatus.REVIEWING
                     success = await self_review(
                         run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
                     )
                     if not success:
+                        if again:  # this commit stays, so its changes are not gone
+                            hint = rejected_step_hint(task.error)
                         task.status, task.resume_hint = TaskStatus.FAILED, hint
                         review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
@@ -1640,12 +1649,6 @@ async def self_review(
     try:
         diff = ""
         if run.branch_name:
-            if not await git_coord.on_run_branch(run):
-                task.error = (
-                    f"{_REVIEW_UNVERIFIED}: it left the run's git branch, so its commits are "
-                    f"not in the result. Look in {run.worktree_path}"
-                )
-                return False
             try:
                 diff = await git_coord.get_step_diff(run, task)
             except Exception:
@@ -1656,8 +1659,7 @@ async def self_review(
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
-        ignored = [] if diff.strip() else await git_coord.ignored_paths(run)
-        prompt = step_review_prompt(task, diff, ignored)
+        prompt = step_review_prompt(task, diff, await git_coord.ignored_paths(run))
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",

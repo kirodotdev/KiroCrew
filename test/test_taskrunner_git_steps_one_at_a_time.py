@@ -24,6 +24,8 @@ from conftest import requires_git
 from kiro_crew import context as context_mod
 from kiro_crew import git_coord, task_executor
 from kiro_crew.task_executor import build_task_prompt
+from kiro_crew.task_reporter import format_completion_summary
+from kiro_crew.task_review_verdict import step_review_prompt
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 
 Turn = Callable[[Step], Awaitable[None]]
@@ -57,6 +59,12 @@ async def _git_run(tmp_path: Path, *steps: Step) -> TaskRun:
     await git_coord.init_workspace(run)
     assert run.git_enabled and run.branch_name
     return run
+
+
+def _ignore(run: TaskRun, *patterns: str) -> None:
+    exclude = Path(run.repo_root) / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("".join(f"{pattern}\n" for pattern in patterns))
 
 
 async def _execute(
@@ -155,24 +163,138 @@ async def test_a_step_that_changed_nothing_is_reviewed_without_someone_elses_dif
 
 @requires_git
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tracked_edit", [True, False])
 async def test_the_reviewer_is_asked_about_files_that_go_away_with_the_worktree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tracked_edit: bool
 ) -> None:
     run = await _git_run(tmp_path, Step(index=1, title="report", description="out/report.txt"))
-    exclude = Path(run.repo_root) / ".git" / "info" / "exclude"
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    exclude.write_text("out/\n")
+    _ignore(run, "out/", "*.log")
     # A display setting that also hides ignored paths from a plain ``git status``.
     await git_coord._git(run.repo_root, "config", "status.showUntrackedFiles", "no")
 
     async def turn(_step: Step) -> None:
         (Path(run.work_dir) / "out").mkdir(exist_ok=True)
         (Path(run.work_dir) / "out" / "report.txt").write_text("made")
+        (Path(run.work_dir) / "report.log").write_text("made")
+        if tracked_edit:
+            (Path(run.work_dir) / "seed.txt").write_text("edited")
 
     prompts = await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
 
-    assert "deleted when the\nrun ends:\n- out/\n" in prompts[0]
-    assert "answer false and name the file" in prompts[0]
+    assert ("## Actual Diff" in prompts[0]) is tracked_edit
+    assert "deleted when the\nrun ends:\n- report.log\n- out/\n" in prompts[0]
+    assert "inside a folder listed there" in prompts[0]
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("force_add", [True, False])
+async def test_a_re_run_that_leaves_the_file_ignored_is_reviewed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force_add: bool
+) -> None:
+    step = Step(index=1, title="report", description="out/report.txt and a line in seed.txt")
+    run = await _git_run(tmp_path, step)
+    _ignore(run, "out/")
+    turns: list[int] = []
+
+    async def turn(_step: Step) -> None:
+        turns.append(1)
+        (Path(run.work_dir) / "seed.txt").write_text("edited")
+        (Path(run.work_dir) / "out").mkdir(exist_ok=True)
+        (Path(run.work_dir) / "out" / "report.txt").write_text("made")
+        if len(turns) == 2 and force_add:
+            await git_coord._git(run.work_dir, "add", "-f", "out/report.txt")
+
+    def judge(prompt: str) -> dict:
+        return {"ok": "- out/\n" not in prompt, "issue": "git ignores out/report.txt"}
+
+    prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
+
+    assert len(turns) == 2 and len(prompts) == (1 if force_add else 2)
+    assert step.status is (StepStatus.PASSED if force_add else StepStatus.FAILED)
+    assert ("out/report.txt" in await _branch_files(run)) is force_add
+    if not force_add:
+        assert "`git add -f <path>`" in step.resume_hint
+        assert "nothing it did was undone" in step.resume_hint
+    await git_coord.finalize(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_file_only_forced_into_the_index_counts_as_the_re_runs_work(
+    tmp_path: Path,
+) -> None:
+    step = Step(index=1, title="report", description="report.txt")
+    run = await _git_run(tmp_path, step)
+    _ignore(run, "report.txt")
+    await git_coord.mark_step_start(run, step)
+    (Path(run.work_dir) / "report.txt").write_text("made")
+    before = await git_coord.snapshot(run)
+    assert before == step.start_tree
+    await git_coord._git(run.work_dir, "add", "-f", "report.txt")
+
+    assert not await git_coord.re_run_needs_review(run, step, before)
+    await git_coord.finalize(run)
+
+
+@pytest.mark.parametrize(
+    ("ignored", "shown"),
+    [
+        ([], None),
+        (None, "the list could not be read"),
+        ([f"{n}.csv" for n in range(25)], "- 19.csv\n- and 5 more: run"),
+    ],
+)
+def test_the_reviewer_is_told_what_the_list_leaves_out(
+    ignored: list[str] | None, shown: str | None
+) -> None:
+    prompt = step_review_prompt(Step(index=1, title="t", description="d"), "+x", ignored)
+    assert (shown in prompt) if shown else ("Git ignores these paths" not in prompt)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_what_git_cannot_tell_is_never_taken_for_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = Step(index=1, title="write a", description="a.txt")
+    run = await _git_run(tmp_path, step)
+    await git_coord.mark_step_start(run, step)
+    before, start = await git_coord.snapshot(run), step.start_tree
+    (Path(run.work_dir) / "a.txt").write_text("made")
+    assert not await git_coord.re_run_needs_review(run, step, before)
+    assert await git_coord.re_run_needs_review(run, step, "")
+    step.start_tree = ""
+    assert await git_coord.re_run_needs_review(run, step, before)
+
+    step.start_tree = start
+    monkeypatch.setattr(git_coord, "_git", AsyncMock(side_effect=RuntimeError("no git")))
+    assert await git_coord.ignored_paths(run) is None
+    assert await git_coord.re_run_needs_review(run, step, before)
+    assert await git_coord.left_run_branch(run, step)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_snapshot_leaves_an_open_merge_conflict_as_it_is(tmp_path: Path) -> None:
+    run = await _git_run(tmp_path, Step(index=1, title="merge", description="d"))
+    seed = Path(run.work_dir) / "seed.txt"
+    for branch, text in (("side", "theirs"), (run.branch_name, "ours")):
+        await git_coord._git(
+            run.work_dir, "checkout", *(["-b"] if text == "theirs" else []), branch
+        )
+        seed.write_text(text)
+        await git_coord._git(run.work_dir, "commit", "-am", text)
+    with pytest.raises(RuntimeError):
+        await git_coord._git(run.work_dir, "merge", "side")
+    unmerged = await git_coord._git(run.work_dir, "ls-files", "-u")
+
+    assert unmerged and await git_coord.snapshot(run)
+
+    assert await git_coord._git(run.work_dir, "ls-files", "-u") == unmerged
+    git_dir = Path((await git_coord._git(run.work_dir, "rev-parse", "--absolute-git-dir")).strip())
+    assert not list(git_dir.glob("*.kirocrew-*"))
     await git_coord.finalize(run)
 
 
@@ -283,30 +405,42 @@ async def test_a_commit_of_the_first_attempt_does_not_hide_a_re_run_that_made_no
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attempt", [1, 2])
 @pytest.mark.parametrize("edits", [True, False])
-async def test_a_step_that_leaves_the_runs_branch_fails_and_keeps_its_folder(
+async def test_a_step_that_leaves_the_runs_branch_ends_the_run_and_a_retry_gets_past_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempt: int, edits: bool
 ) -> None:
-    """What it commits is on no branch, also when the review would accept it."""
     step = Step(index=1, title="write a", description="a.txt")
-    run = await _git_run(tmp_path, step)
+    after = Step(index=2, title="write b", description="b.txt")
+    run = await _git_run(tmp_path, step, after)
     turns: list[int] = []
 
-    async def turn(_step: Step) -> None:
+    async def turn(at: Step) -> None:
+        assert at is step, "a later step ran in a folder that left the run's branch"
         turns.append(1)
         if len(turns) == attempt:
             await git_coord._git(run.work_dir, "checkout", "--detach")
         if edits or len(turns) != attempt:
             (Path(run.work_dir) / "a.txt").write_text(f"made {len(turns)}")
 
-    def judge(_prompt: str) -> dict:
-        return {"ok": len(turns) == attempt, "issue": "wrong"}
+    prompts = await _execute(
+        monkeypatch, tmp_path, run, turn, lambda _p: {"ok": False, "issue": "wrong"}
+    )
 
-    await _execute(monkeypatch, tmp_path, run, turn, judge)
-
-    assert len(turns) == attempt and step.status is StepStatus.FAILED
-    assert run.worktree_path in step.error
+    assert len(turns) == attempt and len(prompts) == attempt - 1
+    assert (step.status, after.status) == (StepStatus.FAILED, StepStatus.PENDING)
+    assert run.status == "failed" and run.worktree_path in run.error
+    assert run.worktree_path in format_completion_summary(run)
+    assert not run.commit_hashes
+    assert await _branch_files(run) == {"seed.txt", "users_last_commit.txt"}
     await git_coord.finalize(run)
     assert (Path(run.worktree_path) / "a.txt").exists() is edits
+
+    runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    assert await runner._ensure_resumable_workspace(run, "retry")
+
+    assert not run.left_branch and not (Path(run.worktree_path) / "a.txt").exists()
+    aside = list(Path(run.worktree_path).parent.glob("*.kirocrew-stale-*"))
+    assert len(aside) == 1 and (aside[0] / "a.txt").exists() is edits
+    await git_coord.finalize(run)
 
 
 @requires_git
