@@ -397,6 +397,8 @@ class _Session:
     wake_running: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
+    #: The prompt that goes on from a failed wake runs, or is about to (``slack.failed_wake``).
+    wake_prompt: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -710,8 +712,15 @@ class BackgroundTaskStore:
         if sess is not None:
             sess.wake_running = running
 
+    def note_wake_prompt(self, session_id: str, running: bool) -> None:
+        """The prompt that goes on from *session_id*'s failed wake opens (*running*) or ended."""
+        sess = self._records.get(session_id)
+        if sess is not None:
+            sess.wake_prompt = running
+
     def unattended_wake_keys(self) -> frozenset[str]:
-        """The native Slack session keys a job's wake turn runs on now, unattended.
+        """The native Slack session keys a job's wake turn, or the prompt that goes on
+        from a failed one, runs on now, unattended.
 
         Only a native Slack thread's own key (``slack:<thread ts>``): a dashboard chat's
         job-end turn keeps main's rules. Read by the owner-data gate
@@ -720,7 +729,8 @@ class BackgroundTaskStore:
         return frozenset(
             sess.session_key
             for sess in list(self._records.values())
-            if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
+            if (sess.wake_running or sess.wake_prompt)
+            and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
 
     def holds_job_wake(self, session_id: str, frame: object) -> bool:

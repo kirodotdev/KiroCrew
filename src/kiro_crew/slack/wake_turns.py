@@ -30,6 +30,8 @@ Wake turns count on the dashboard's wake caps (``dashboard.background_tasks``): 
 thread's own, and the gateway-wide one shared with every chat. Past either a wake turn
 is cancelled unread and the thread is told once.
 
+A wake turn that fails is gone on from in the same reply (``slack.failed_wake``).
+
 Every other channel's sessions start with jobs off, so nothing here runs for them.
 """
 
@@ -1018,7 +1020,9 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     wake stays pending for the next message, which meets the same gate.
     """
     from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.held_job_notices import STOP_FAILED
     from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
+    from kiro_crew.slack import failed_wake
     from kiro_crew.slack import handler as h
     from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
@@ -1081,7 +1085,9 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     completed = False
     stopped = False
     try:
-        async for event in provider.stream_unsolicited():
+        async for event in failed_wake.events(
+            turn, provider, lambda: h.session_stop_generation(sessions, key) != stop_gen
+        ):
             # An in-place agent switch ends a shared user's grant, as in a typed turn.
             end_grants_on_turn_event(key, event)
             if not stopped and h.session_stop_generation(sessions, key) != stop_gen:
@@ -1142,7 +1148,7 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
             # Stopped before anything was shown: the failure says nothing there.
             await turn.clear_working_indicators()
             return False, True
-        turn.answer.accumulated = turn.answer.accumulated or _FAILED_REPLY
+        await _say(answer, _FAILED_REPLY)
         turn.task.fail("wake_turn_failed")
         await _fail_and_recover(turn, "a failed stream", reset=False)
         return True, True
@@ -1155,22 +1161,26 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     if stop == h.STOP_REASON_CANCELLED:
         turn.task.complete()
     elif not completed or stop in h._UNFINISHED_STOP_REASONS:
-        answer.accumulated = (
-            f"{answer.accumulated}\n\n{h._TIMEOUT_REPLY}"
-            if answer.accumulated
-            else h._TIMEOUT_REPLY
-        )
+        await _say(answer, h._TIMEOUT_REPLY)
         turn.task.fail("timeout")
         h.Stats().inc_timeout()
         await _fail_and_recover(turn, "timeout")
     elif stop == h.STOP_REASON_COMPACTION_FAILED:
         # The engine abandoned the turn after a failed compaction and still counts it
         # in progress. There is no prompt to replay.
-        answer.accumulated = (
-            f"{answer.accumulated}\n\n{_FAILED_REPLY}" if answer.accumulated else _FAILED_REPLY
-        )
+        await _say(answer, _FAILED_REPLY)
         turn.task.fail("compaction_failed")
         await _fail_and_recover(turn, "a failed compaction")
+    elif stop == STOP_FAILED:
+        turn.task.fail("wake_turn_failed")
+        if getattr(turn, "_wake_inline", False):
+            # The typed prompt opens next and carries the news this turn lost.
+            if not answer.accumulated:
+                await turn.clear_working_indicators()
+                return False, True
+        else:
+            await _say(answer, _FAILED_REPLY)
+        await _fail_and_recover(turn, "a failed turn", reset=False)
     else:
         turn.task.complete()
         turn._turn_completed_ok = True
@@ -1181,6 +1191,15 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
         # No in-place compaction check here: the next typed turn makes it before its
         # prompt, consuming and forwarding the re-injection flag as its loop must.
     return True, True
+
+
+async def _say(answer: Any, line: str) -> None:
+    """End the reply with *line*, also below text the thread already shows."""
+    if answer.accumulated:
+        await answer.release_quoted_hold()
+        await answer._project_text(f"\n\n{line}", joined=True)
+    else:
+        answer.accumulated = line
 
 
 async def _fail_and_recover(turn: Any, what: str, *, reset: bool = True) -> None:
