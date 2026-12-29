@@ -287,6 +287,13 @@ jobs:
               - 'website/electron/sandbox-profile.js'
               # Loaded by the managed update path: resolves the Windows system root.
               - 'website/electron/find-bin.js'
+              # The afterPack hook and its steps. A fault in any of them stops the package
+              # build, and one of them gives the rpm its scripts at an update.
+              - 'website/electron/scripts/after-pack.js'
+              - 'website/electron/scripts/universal-backend-dist.js'
+              - 'website/electron/scripts/mac-executable-uuid.js'
+              - 'website/electron/scripts/payload-files.js'
+              - 'website/electron/scripts/rpm-update-scripts.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
