@@ -1,9 +1,8 @@
-"""Which agent a queued turn reports to a scheduled job as, and a queued steer's record.
+"""Which agent a queued turn reports to a scheduled job as.
 
 An owner composed by :mod:`kiro_crew.dashboard.chat_runner` (see the package's
 docstring): the queue marks a sub-agent delivery entry with the agent its turn reports
-as, and the turn reads it back while it streams. A person's steer into a Crew Mode
-worker is recorded when the drain hands its queued entry over.
+as, and the turn reads it back while it streams.
 """
 
 from __future__ import annotations

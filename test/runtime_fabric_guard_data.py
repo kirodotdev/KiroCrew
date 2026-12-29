@@ -923,6 +923,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # On, a shown sign-in's end without success also closes that engine to new chats
         # (kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in); off, main's end alone.
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "settle_mid_session_sign_in"),
+        # On, a renewed sign-in also closes the engines served the refused token to new
+        # chats (kas_refused_engines_fabric.close_to_new_chats); off, main's retry alone.
+        ("kiro_crew.acp.kas_refused_sign_in", "_checked"),
         # On, a sign-in that finds the engine's one slot taken waits in line and starts when
         # it is free (kas_mcp_sign_in_line_fabric); off, main's refusal alone.
         ("kiro_crew.acp.runtime_host_requests", "_run_mcp_reattempt"),

@@ -113,3 +113,4 @@ dashboard.chat_turn.acp_recovery	_has_strippable_images	dashboard.chat_turn.over
 dashboard.chat_turn.acp_recovery	_overflow_recovered	dashboard.chat_turn.overflow:_overflow_recovered	moved
 dashboard.chat_turn.acp_recovery	_overflow_superseded	dashboard.chat_turn.overflow:_overflow_superseded	moved
 dashboard.chat_turn.acp_recovery	_strippable_sid	dashboard.chat_turn.overflow:_strippable_sid	moved
+dashboard.chat_turn.queue_drain	_record_queued_crew_steers	dashboard.chat_turn.queue_report:_record_queued_crew_steers	moved

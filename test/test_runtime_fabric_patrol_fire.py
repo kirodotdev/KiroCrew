@@ -141,7 +141,9 @@ def test_every_nudge_body_is_composed_from_the_one_fire_text():
     """Derived from the source: every ``compose_nudge_body`` call in src takes, as the
     loop's text, ``conductor_patrol.fire_text(loop)`` or a name each assignment of which
     in that function is that call. A fire path that hands the stored ``loop.message`` on
-    sends a fixed patrol the text of the switch that armed it."""
+    sends a fixed patrol the text of the switch that armed it. A loop job's wake
+    (``channel_host.wake_receiver._loop_turn``) is no such path: its text comes in the
+    message, and no patrol is stored as a loop job."""
     import ast
     from pathlib import Path
 
@@ -160,7 +162,9 @@ def test_every_nudge_body_is_composed_from_the_one_fire_text():
                 ):
                     continue
                 arg = call.args[0]
-                where = f"{path.relative_to(root)}:{call.lineno}"
+                where = f"{path.relative_to(root).as_posix()}:{call.lineno}"
+                if (path.name, func.name) == ("wake_receiver.py", "_loop_turn"):
+                    continue
                 sites.append(where)
                 if isinstance(arg, ast.Name):
                     values = [
