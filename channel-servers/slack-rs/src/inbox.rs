@@ -115,16 +115,21 @@ impl Inbox {
             let raw = read_state(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let v: Value = serde_json::from_slice(&raw)
                 .map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
+            st.fetched = v["fetched"].as_i64().unwrap_or(0);
+            // An ack saved ahead of the feed (an older build, a hand edit) is dropped:
+            // what is queued is delivered again rather than taken as seen.
             if let Some(a) = v["acked"].as_object() {
                 for (b, c) in a {
-                    st.acked.insert(b.clone(), c.as_i64().unwrap_or(0));
+                    let c = c.as_i64().unwrap_or(0);
+                    if c <= st.fetched {
+                        st.acked.insert(b.clone(), c);
+                    }
                 }
             }
             if let Some(p) = v["pending"].as_array() {
                 st.events = p.iter().map(Pending::new).collect();
                 restored = p.clone();
             }
-            st.fetched = v["fetched"].as_i64().unwrap_or(0);
         }
         let inbox = Inbox {
             channel: channel.into(),
@@ -254,9 +259,11 @@ impl Inbox {
         atomic_write(path, body.to_string().as_bytes()).expect("write inbox state");
     }
 
+    /// Not a cursor past what was fetched: it names no event this inbox gave out, and
+    /// taking it would drop events the host never saw.
     fn ack(&self, bot: &str, cursor: i64) {
         let mut st = self.st.lock().unwrap();
-        if cursor <= *st.acked.get(bot).unwrap_or(&0) {
+        if cursor > st.fetched || cursor <= *st.acked.get(bot).unwrap_or(&0) {
             return;
         }
         st.acked.insert(bot.into(), cursor);
@@ -282,16 +289,17 @@ impl Inbox {
     ///
     /// The start moves past *sent* when this bot's stored ack is past it (the host
     /// lost its cursor file), past rows the queue cap dropped, and past rows older
-    /// than *oldest* (`maxAgeMs`).
+    /// than *oldest* (`maxAgeMs`). A *sent* past the feed (a host that kept one from
+    /// another inbox) names no event here, so delivery starts from this bot's last ack.
     pub fn open(&self, bot: &str, sent: Option<i64>, oldest: Option<f64>) -> (i64, bool) {
         let Some(sent) = sent else {
             return (self.fetched(), false);
         };
-        let begin = {
+        let (begin, sent) = {
             let st = self.st.lock().unwrap();
-            let mut begin = sent
-                .max(*st.acked.get(bot).unwrap_or(&0))
-                .max(st.dropped_to);
+            let acked = *st.acked.get(bot).unwrap_or(&0);
+            let sent = if sent <= st.fetched { sent } else { acked };
+            let mut begin = sent.max(acked).max(st.dropped_to);
             let mut truncated = begin > sent;
             if let Some(oldest) = oldest {
                 let from = begin;
@@ -303,7 +311,7 @@ impl Inbox {
                     truncated = true;
                 }
             }
-            (begin, truncated)
+            ((begin, truncated), sent)
         };
         self.ack(bot, sent);
         begin
