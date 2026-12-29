@@ -4958,7 +4958,9 @@ sync-shaped record the row was judged as. The pass itself:
   workflow gate) and set after the pass (in `finally`). That function's
   middleware holds every request whose method is not `GET`, `HEAD` or
   `OPTIONS` — on any path, so the route table never has to be mirrored — until
-  the event is set (bounded at 60 s, then 503 `prune_in_progress`). Every
+  the event is set (bounded at 60 s, then 503 `prune_in_progress`, which under
+  `/v1/`, except the frozen `/v1/chat/completions`, has the Crew API's error
+  body, `X-Request-Id` and `Crew-API-Version`). Every
   writer that can bind an agent to a session while the gateway is up is such a
   request (chat send, slot create, slot agent switch, member thread, channel
   add, session import under `/api/`, and `POST /v1/chat/completions`), so no
