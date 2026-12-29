@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { streamingFlushHoldMs } from '../lib/streamHold'
 
 /**
  * Smoothing buffer for streamed text.
@@ -80,6 +81,12 @@ const RATE_SLEW_TAU = 0.15
  *  second frame instead of every third. The rate controller runs on every
  *  frame, so the reveal speed does not depend on this. */
 const MIN_EMIT_MS = 1000 / 30 - 4
+/** Least time (ms) between two reveal re-renders while the stream is held
+ *  (lib/streamHold.ts): the user types, or a panel slides. A key or a slide
+ *  frame waits for a reveal commit that is already running, so the reveal
+ *  steps ten times a second until the hold lapses. The rate controller is
+ *  unchanged, so the text does not fall further behind. */
+const HELD_MIN_EMIT_MS = 100
 
 export function useSmoothStream(content: string, streaming: boolean, enabled: boolean, speed: number = 1): string {
   // Emitted (floored) character count. Initialized to full length so already-
@@ -192,9 +199,11 @@ export function useSmoothStream(content: string, streaming: boolean, enabled: bo
       // Emit at char granularity (no word snapping) for smooth per-char reveal.
       const caughtUp = revRef.current >= target
       const snapped = caughtUp ? target : Math.floor(revRef.current)
-      // A frame inside MIN_EMIT_MS of the last re-render skips it; the next one
-      // shows the text revealed meanwhile. The final catch-up always lands.
-      if (snapped !== emitRef.current && (caughtUp || t - lastEmit >= MIN_EMIT_MS)) {
+      // A frame inside MIN_EMIT_MS of the last re-render (HELD_MIN_EMIT_MS while
+      // the stream is held) skips it; the next one shows the text revealed
+      // meanwhile. The final catch-up always lands.
+      const minEmit = streamingFlushHoldMs() > 0 ? HELD_MIN_EMIT_MS : MIN_EMIT_MS
+      if (snapped !== emitRef.current && (caughtUp || t - lastEmit >= minEmit)) {
         emitRef.current = snapped
         lastEmit = t
         setEmitLen(snapped)

@@ -10,6 +10,7 @@
  * Pinned here:
  *  - a chat_chunk arriving under a hold does NOT reach the store within the
  *    frame, and DOES land (whole buffer, one flush) once the hold lapses;
+ *  - a text edit anywhere on the page holds the flush while the user types;
  *  - animateDrawer opens a hold sized to its own duration and releases it on
  *    completion;
  *  - a locked drag keeps a rolling hold alive;
@@ -24,7 +25,7 @@ import { motionValue } from 'framer-motion'
 import { useWebSocket } from '../hooks/useWebSocket'
 import { store } from '../store'
 import { setActiveSlot, clearMessages, clearSlotState } from '../store/chatSlice'
-import { holdStreamingFlushes, releaseStreamingFlushes, streamingFlushHoldMs } from '../lib/streamHold'
+import { holdStreamingFlushes, releaseStreamingFlushes, streamingFlushHoldMs, TYPING_HOLD_MS } from '../lib/streamHold'
 import { animateDrawer, useDrawerSwipe } from '../hooks/useDrawerSwipe'
 
 vi.mock('../api/client', () => ({
@@ -113,6 +114,40 @@ describe('streaming flushes vs the drawer slide', () => {
     await act(async () => { vi.advanceTimersByTime(40) })
     expect(streamedText()).toBe('now')
     hook.unmount()
+  })
+
+  it('a text edit on the page holds the flush while the user types, and drops nothing', async () => {
+    vi.useFakeTimers()
+    const { hook, ws } = renderWs()
+    const box = document.createElement('textarea')
+    document.body.appendChild(box)
+    // Capture phase on the document: an editor that stops the event still holds.
+    box.addEventListener('beforeinput', e => e.stopPropagation())
+    const edit = () => box.dispatchEvent(new Event('beforeinput', { bubbles: true, cancelable: true }))
+
+    // A key every 100 ms and a chunk every 20 ms, for one second.
+    let flushes = 0
+    let seen = ''
+    for (let t = 0; t < 1000; t += 20) {
+      if (t % 100 === 0) edit()
+      act(() => { ws.simulateMessage({ type: 'chat_chunk', data: { slot: 'slot-1', content: 'x' } }) })
+      await act(async () => { vi.advanceTimersByTime(20) })
+      if (streamedText() !== seen) { flushes++; seen = streamedText() }
+    }
+    // Unheld, every one of the 50 chunks lands on its own frame. Held, the
+    // flush lands about every 200 ms.
+    expect(flushes).toBeGreaterThanOrEqual(3)
+    expect(flushes).toBeLessThanOrEqual(5)
+    // A quarter second after the last key the hold lapses and the rest lands.
+    await act(async () => { vi.advanceTimersByTime(TYPING_HOLD_MS + 50) })
+    expect(streamedText()).toBe('x'.repeat(50))
+
+    // The listener leaves with the hook.
+    hook.unmount()
+    releaseStreamingFlushes()
+    edit()
+    expect(streamingFlushHoldMs()).toBe(0)
+    box.remove()
   })
 
   it('animateDrawer holds for its own duration and releases on arrival', async () => {

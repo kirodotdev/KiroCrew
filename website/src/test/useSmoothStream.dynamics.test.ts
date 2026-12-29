@@ -17,6 +17,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useSmoothStream } from '../hooks/useSmoothStream'
+import { holdStreamingFlushes, releaseStreamingFlushes } from '../lib/streamHold'
 
 // ---- Manual rAF pump ----
 let rafQueue: Map<number, FrameRequestCallback>
@@ -107,6 +108,51 @@ describe('useSmoothStream constant-latency dynamics', () => {
     rerender({ c: content, s: false })
     for (let i = 0; i < 400 && result.current.length < content.length; i++) frame(8)
     expect(result.current).toBe(content)
+  })
+
+  it('re-renders at most ~10 times a second while the stream is held, without falling behind', () => {
+    // Typing in the composer holds the stream (lib/streamHold.ts). A key waits
+    // behind a reveal commit that is already running, so the reveal steps less
+    // often while held. The rate controller is unchanged, so the text trails
+    // the live edge by at most one held step more than it does unheld.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000)
+    const feed = (held: boolean) => {
+      releaseStreamingFlushes()
+      let content = ''
+      const { result, rerender, unmount } = renderHook(
+        ({ c, s }) => useSmoothStream(c, s, true, 1),
+        { initialProps: { c: content, s: true } },
+      )
+      let changes = 0
+      let prev = 0
+      for (let i = 0; i < 125; i++) { // 125 frames of 8ms = 1s
+        if (held) holdStreamingFlushes(250) // a key every 8 ms keeps the hold up
+        content += 'xx' // 250 cps
+        rerender({ c: content, s: true })
+        frame(8)
+        if (result.current.length !== prev) { changes++; prev = result.current.length }
+      }
+      const backlog = content.length - result.current.length
+      releaseStreamingFlushes()
+      rerender({ c: content, s: false })
+      for (let i = 0; i < 400 && result.current.length < content.length; i++) frame(8)
+      const finished = result.current === content
+      unmount()
+      return { changes, backlog, finished }
+    }
+    try {
+      const free = feed(false)
+      const held = feed(true)
+      expect(free.changes).toBeGreaterThan(20)
+      expect(held.changes).toBeGreaterThan(5) // still a flowing reveal
+      expect(held.changes).toBeLessThanOrEqual(11)
+      // One held step is 100 ms, 25 characters at 250 cps.
+      expect(held.backlog - free.backlog).toBeLessThanOrEqual(25)
+      expect(held.finished).toBe(true)
+    } finally {
+      releaseStreamingFlushes()
+      clock.mockRestore()
+    }
   })
 
   it('tracks a fast model with bounded, non-growing lag (no runaway backlog)', () => {
