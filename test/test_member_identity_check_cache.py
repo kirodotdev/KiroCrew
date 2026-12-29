@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew import vector_memory_member as member_db
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.vector_memory import (
     create_member_database,
     read_member_database_identity,
@@ -33,6 +34,7 @@ def checks(monkeypatch):
     monkeypatch.setattr(member_db, "_member_identity", counting)
     if hasattr(member_db, "_IDENTITY_CACHE"):
         monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+    monkeypatch.setattr(member_db, "_CHECK_LOCKS", {})
     return seen
 
 
@@ -123,3 +125,84 @@ def test_a_missing_file_still_raises_after_a_good_read(tmp_path, checks):
 
     with pytest.raises(sqlite3.Error):
         read_member_database_identity(path)
+
+
+def test_waiting_callers_take_the_running_check(tmp_path, checks, monkeypatch):
+    """20 callers on one changed file: one check runs, the rest wait for its answer."""
+    import threading
+
+    path = _database(tmp_path).resolve()
+    callers = 20
+    entered, release = threading.Event(), threading.Event()
+    waiting = threading.Semaphore(0)
+    real_check, real_lock = member_db._member_identity, member_db._check_lock
+
+    def blocking_check(db):
+        entered.set()
+        assert release.wait(FALLBACK_TIMEOUT_SECS)
+        return real_check(db)
+
+    class SignallingLock:
+        """Says when a caller found the check taken, then waits for it like the real lock."""
+
+        def __init__(self, lock):
+            self._lock = lock
+
+        def __enter__(self):
+            if not self._lock.acquire(blocking=False):
+                waiting.release()
+                self._lock.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self._lock.release()
+
+    monkeypatch.setattr(member_db, "_member_identity", blocking_check)
+    monkeypatch.setattr(member_db, "_check_lock", lambda p: SignallingLock(real_lock(p)))
+    answers = []
+    threads = [
+        threading.Thread(target=lambda: answers.append(read_member_database_identity(path)))
+        for _ in range(callers)
+    ]
+    threads[0].start()
+    assert entered.wait(FALLBACK_TIMEOUT_SECS)
+    for thread in threads[1:]:
+        thread.start()
+    for _ in range(callers - 1):
+        assert waiting.acquire(
+            timeout=FALLBACK_TIMEOUT_SECS
+        ), "a caller ran a second check instead of waiting"
+    release.set()
+    for thread in threads:
+        thread.join(FALLBACK_TIMEOUT_SECS)
+
+    assert answers == [("m-1", "member-a")] * callers
+    assert checks["checks"] == 1
+
+
+def test_a_waiting_caller_checks_again_when_the_file_moved(tmp_path, checks, monkeypatch):
+    """A caller that waited on a check of an older state does not take its answer."""
+    path = _database(tmp_path).resolve()
+    read_member_database_identity(path)
+    real_kept = member_db._kept_identity
+    calls = {"n": 0}
+
+    def kept_then_write(resolved):
+        calls["n"] += 1
+        found = real_kept(resolved)
+        if calls["n"] == 2:  # inside the lock, as a write lands
+            db = sqlite3.connect(path)
+            try:
+                db.execute("INSERT INTO memory_meta (key,value,updated_at) VALUES ('m','1','now')")
+                db.commit()
+            finally:
+                db.close()
+            _bump(path)
+            return real_kept(resolved)
+        return found
+
+    monkeypatch.setattr(member_db, "_kept_identity", kept_then_write)
+    _bump(path)  # the first look misses
+
+    assert read_member_database_identity(path) == ("m-1", "member-a")
+    assert checks["checks"] == 2

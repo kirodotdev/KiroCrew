@@ -2701,6 +2701,11 @@ the work tool server asks on every `work_report`, and the gateway on every repor
 ledger write, wake push and patrol tick. `apps.routes_static._ui_stream_timeout_secs`
 reads `agent.apps_ui_stream_timeout_secs` through it for every app UI file the
 `/apps/<app>/ui/` route streams.
+A learn_add save (`POST /api/lessons`) reads its four switches through it: the
+writes-off key in `cron_lessons`, `memory_origin_gate.configured_mode`,
+`memory_tier_policy.configured_mode` and `memory_shadow_trace.observing`. An owner's
+change to any of them is seen by the next save. Pinned by
+`test_learn_add_config_reads.py`.
 `hook_scope._member_id_for` keeps the loaded config itself in it, because once a scoped
 hook exists every tool call asks which bot its session belongs to: it only reads the
 `agents` rows, never hands the object out, and reads the session's worker and

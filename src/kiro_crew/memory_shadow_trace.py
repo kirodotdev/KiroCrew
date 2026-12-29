@@ -99,6 +99,28 @@ def control_keys(session_key: object, kept: Iterable[object]) -> list[str]:
     return picked
 
 
+def _stage_on(memory_config: object) -> bool:
+    from kiro_crew.memory_shadow_report import _RECEIPT_STAGES, STAGES
+
+    # A receipt stage is observed only in shadow: its ``enforce`` is what a stored
+    # ``true`` reads as, which never asked for outcome lines.
+    for s in STAGES:
+        mode = s.mode_from(getattr(memory_config, s.name, None))
+        if mode != "off" and not (s.name in _RECEIPT_STAGES and mode == "enforce"):
+            return True
+    return False
+
+
+def _loaded_flags(config: Any) -> tuple[bool, bool]:
+    """``(guessed, on)`` for one config load: did it miss a file or the section."""
+    guessed = bool(
+        config._base_unreadable
+        or config._overlay_unreadable
+        or "memory" in (config._read_degraded_sections or ())
+    )
+    return guessed, _stage_on(config.memory)
+
+
 def observing(memory_config: object = None) -> bool:
     """Whether any memory stage flag is on (``shadow``, ``enforce`` or ``propose``).
 
@@ -109,30 +131,20 @@ def observing(memory_config: object = None) -> bool:
     ``degraded_sections``, which keeps every earlier read's failure for the life of
     the process.
     """
-    from kiro_crew.memory_shadow_report import _RECEIPT_STAGES, STAGES
-
     guessed = False
     if memory_config is None:
         try:
+            from kiro_crew.config import load_memo
             from kiro_crew.config.loader import KiroCrewConfig
 
-            config = KiroCrewConfig.load()
-            guessed = (
-                config._base_unreadable
-                or config._overlay_unreadable
-                or "memory" in (config._read_degraded_sections or ())
+            guessed, on = load_memo.memoized(
+                "memory_shadow_trace.observing", KiroCrewConfig.load, _loaded_flags
             )
-            memory_config = config.memory
         except Exception:
             logger.debug("Could not read the memory stage flags", exc_info=True)
             return False
-    # A receipt stage is observed only in shadow: its ``enforce`` is what a stored
-    # ``true`` reads as, which never asked for outcome lines.
-    on = False
-    for s in STAGES:
-        mode = s.mode_from(getattr(memory_config, s.name, None))
-        if mode != "off" and not (s.name in _RECEIPT_STAGES and mode == "enforce"):
-            on = True
+    else:
+        on = _stage_on(memory_config)
     if guessed and not on:
         logger.info(
             "memory shadow trace: no receipt recorded; this config load could not "

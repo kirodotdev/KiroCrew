@@ -1112,7 +1112,8 @@ def _isolate_context_store_caches(_floor_monkeypatch):
 
 @per_test_guard
 def _isolate_member_identity_cache(_floor_monkeypatch):
-    """Give each test an empty cache of passed member-database identity checks.
+    """Give each test an empty cache of passed member-database identity checks,
+    and no per-file check locks.
 
     A kept answer is keyed on the file's path and stat, and tests reuse temporary
     paths, so a passed check from one test must not answer for another's file.
@@ -1123,6 +1124,7 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
     if member_db is None:
         return
     _floor_monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+    _floor_monkeypatch.setattr(member_db, "_CHECK_LOCKS", {})
 
 
 @per_test_guard

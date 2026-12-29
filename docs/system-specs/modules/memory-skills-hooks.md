@@ -112,7 +112,10 @@ Its full check (`PRAGMA quick_check`, which reads every page) runs once per file
 state: a passed answer is kept per resolved path while the database and its
 non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
 replaced, rewritten or damaged file is checked again; a failure, and an identity
-string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept.
+string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept. One check runs per
+file at a time (`_check_lock`): a caller that arrives while it runs waits, looks
+again, and takes its answer only when the stamp still holds, so 20 concurrent
+saves after a write pay for one full check, not 20.
 Admission normalizes missing or corrupt database errors from the selected SQLite
 driver to member-memory unavailability, without falling back to Global memory.
 Admission uses the identity reader's selected driver, including its stdlib fallback

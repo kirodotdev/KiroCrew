@@ -98,9 +98,14 @@ COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
 def configured_mode() -> str:
     """``memory.lesson_origin_gate`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "lesson_origin_gate", None)
+        raw = load_memo.memoized(
+            "memory.lesson_origin_gate",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "lesson_origin_gate", None),
+        )
     except Exception:
         logger.debug("Could not read memory.lesson_origin_gate; using the default", exc_info=True)
         raw = None

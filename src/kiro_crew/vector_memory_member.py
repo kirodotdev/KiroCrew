@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import math
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -140,7 +141,8 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
     its WAL keep the same device, inode, size, mtime and ctime. A replaced,
     rewritten or damaged file moves the stamp and is checked again. Only a file
     that passed is kept, so a failure raises again on every call. A missing file
-    raises before the cache is read.
+    raises before the cache is read. One check runs per file at a time: callers
+    that arrive while it runs wait, and take its answer when the stamp still holds.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -148,24 +150,48 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
     sqlite3 = vm.sqlite3
 
     resolved = Path(path).resolve()
-    before = _file_stamp(resolved)
-    if before[0] is not None:
-        kept = _IDENTITY_CACHE.get(resolved)
-        if kept is not None and kept[0] == before:
-            return kept[1]
-    db = sqlite3.connect(read_only_uri(resolved), uri=True)
-    try:
-        identity = _member_identity(db)
-    finally:
-        db.close()
-    if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
+    kept = _kept_identity(resolved)
+    if kept is not None:
+        return kept
+    with _check_lock(resolved):
+        kept = _kept_identity(resolved)
+        if kept is not None:
+            return kept
+        before = _file_stamp(resolved)
+        db = sqlite3.connect(read_only_uri(resolved), uri=True)
+        try:
+            identity = _member_identity(db)
+        finally:
+            db.close()
+        if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
+            return identity
+        # Kept only when nothing wrote the file while it was checked.
+        if before[0] is not None and _file_stamp(resolved) == before:
+            if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
+                _IDENTITY_CACHE.clear()
+            _IDENTITY_CACHE[resolved] = (before, identity)
         return identity
-    # Kept only when nothing wrote the file while it was checked.
-    if before[0] is not None and _file_stamp(resolved) == before:
-        if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
-            _IDENTITY_CACHE.clear()
-        _IDENTITY_CACHE[resolved] = (before, identity)
-    return identity
+
+
+def _kept_identity(resolved: Path) -> tuple[str, str] | None:
+    """The kept answer for *resolved* when its stamp still holds, else ``None``."""
+    before = _file_stamp(resolved)
+    if before[0] is None:
+        return None
+    kept = _IDENTITY_CACHE.get(resolved)
+    return kept[1] if kept is not None and kept[0] == before else None
+
+
+#: One identity check per file at a time; the guard makes each file's lock once.
+_CHECK_LOCKS: dict[Path, threading.Lock] = {}
+_CHECK_LOCKS_GUARD = threading.Lock()
+
+
+def _check_lock(path: Path) -> threading.Lock:
+    with _CHECK_LOCKS_GUARD:
+        if len(_CHECK_LOCKS) >= _IDENTITY_CACHE_MAX:
+            _CHECK_LOCKS.clear()
+        return _CHECK_LOCKS.setdefault(path, threading.Lock())
 
 
 def create_member_database(path: Path, *, member_id: str, store_id: str) -> None:

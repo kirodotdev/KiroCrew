@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew.config import load_memo
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.context import ContextBuilder
@@ -333,7 +334,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # transport that posts here (MCP tool, dashboard, direct HTTP) is covered
     # by the one check. Reads and deletions stay available — the right to
     # forget survives the switch.
-    writes_off = memory_writes_off_key(KiroCrewConfig.load().memory)
+    writes_off = load_memo.memoized(
+        "memory.writes_off_key", KiroCrewConfig.load, lambda c: memory_writes_off_key(c.memory)
+    )
     if writes_off is not None:
         code = (
             "persistence_disabled"

@@ -217,6 +217,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
         model_registry,
     )
+    from kiro_crew.config import (  # noqa: F401
+        load_memo,
+    )
     from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import (  # noqa: F401
         KiroCrewConfig,
