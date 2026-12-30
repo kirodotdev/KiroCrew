@@ -2513,11 +2513,14 @@ Triggers in-place ACP `/compact` on the current thread's session (`_handle_compa
    (`sessions.is_retiring`), not the busy text (see [session](session.md),
    "Account-identity retirement")
 2. Posts "Compacting context…"
-3. Runs `provider.compact()` bounded by `wait_for(..., 120)`, then
+3. Runs `messaging.commands.start_compaction(provider)`: `provider.compact()`
+   bounded by `COMPACT_PROMPT_TIMEOUT_SECS` (120 s). For a backend that keeps its
+   session (`keeps_session_on_unhelpful_compaction(provider)`, strands) the turn is
+   cancelled before the bound's `TimeoutError` is raised (see [messaging](messaging.md)). Then
    `provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())`
    (the `session.compact_wait_secs` budget)
 4. Posts result (✅/❌, ⚠ on a timeout) + timing footer (no footer when `slack.show_timing_footer` is false)
-5. On an exception: `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
+5. On an exception: posts "❌ Compaction failed unexpectedly.". For every backend but one that keeps its session it then calls `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. A backend that keeps its session (strands) keeps the conversation: `start_compaction` ended the turn, so nothing is wedged. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
 
 ## Wedged-Session Recovery (`AcpPromptBusy`)
 
