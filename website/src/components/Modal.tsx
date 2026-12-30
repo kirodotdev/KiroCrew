@@ -186,7 +186,11 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-5 min-h-12 py-2 shrink-0 border-b border-border">
-        <span id={titleId} className="text-base font-semibold text-text-strong truncate">{title}</span>
+        {/* Four lines at most, in every window: a question has to name what it is
+            about, and a name of hundreds of letters without a limit would push the
+            buttons off a phone held sideways. A window only about 200px high can
+            still clip them under a four-line title. */}
+        <span id={titleId} className="text-base font-semibold text-text-strong line-clamp-4 break-words">{title}</span>
         <div className="flex items-center gap-1.5 shrink-0">
           {headerActions}
           <button
