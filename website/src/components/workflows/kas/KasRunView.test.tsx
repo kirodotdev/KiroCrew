@@ -59,6 +59,12 @@ describe('KasRunCard — controls', () => {
     expect(steps.some(t => t?.includes('Review'))).toBe(true)
   })
 
+  it('a stopped run offers to retry its stopped steps, not failed ones', () => {
+    renderWithProviders(<KasRunCard row={{ ...kasFailedRow(), status: 'aborted' }} approvals={[]} />)
+    expect(button(/^retry stopped steps$/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /failed steps/i })).toBeNull()
+  })
+
   it('a failed run shows Retry failed steps beside More actions, which holds the rest', async () => {
     // Given: a failed run that offers Retry, Run again, Open chat and Delete
     renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)

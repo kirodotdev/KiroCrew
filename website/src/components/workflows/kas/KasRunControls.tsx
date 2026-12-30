@@ -181,7 +181,8 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     },
     // "Stop run" names what ends, and is the confirm's own button text too.
     stop: { label: i18nT('apps.workflows.kas.stop_run'), Icon: Square, run: () => void stop() },
-    retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => { setSent('retry'); retry.mutate({ workflowId }) } },
+    // Kiro Agent retries the failed and the stopped steps alike; a stopped run has only the latter.
+    retry: { label: i18nT(row.status === 'aborted' ? 'apps.workflows.kas.retry_stopped' : 'apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => { setSent('retry'); retry.mutate({ workflowId }) } },
     restart: { label: i18nT('apps.workflows.kas.run_again'), Icon: RotateCw, run: () => void again() },
     'open-chat': {
       label: i18nT('apps.workflows.kas.open_chat'),
