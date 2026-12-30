@@ -930,7 +930,7 @@ that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner
 function stores it, for a finished pick in that chat that is still the newest one
 (`mode_scope.keep_own_mode`), and every other write of the chat's mode clears it
 (`chat_trust_restart.clear_own_mode`). Its entry
-names the mode the Profile had then (`over`), and says `keep: false`, so a release that does not read
+names the Profile mode last compared with the chat (`over`), and says `keep: false`, so a release that does not read
 `over` keeps no mode it cannot compare with the Profile. The restore gives the pick back while the Profile
 still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
 changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next

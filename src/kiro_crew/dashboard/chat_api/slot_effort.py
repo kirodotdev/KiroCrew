@@ -1098,6 +1098,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 resource=slot.key,
             )
         from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard.crewmate_approval import seed_before_pick
 
         if enabled and await mode_scope.overtaken(request, state, slot, mode):
             return mode_scope.superseded_response()
@@ -1109,6 +1110,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         await mode_scope.until_kept_is_read(state)
+        if enabled:
+            await seed_before_pick(state, [slot])
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:

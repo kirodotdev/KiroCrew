@@ -498,7 +498,9 @@ def _hold_loops(slot: Any) -> None:
 
 async def _trust_reads(state: Any, slot: Any) -> None:
     """Turn on the chat's read-only auto-approve, as a card's "trust reads" answer asks."""
+    own = slot._own_mode  # the owner's press on the card (``mode_scope.keep_own_mode``)
     slot._trust_reads = True
+    slot._own_mode = own if own == "trust_reads" else ""
     # A person chose this slot's mode: its creator's changes stop reaching it.
     slot._posture_inherited = False
     from kiro_crew.dashboard import mode_scope

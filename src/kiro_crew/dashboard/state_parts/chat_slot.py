@@ -755,7 +755,7 @@ class _ChatSlot:
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
-    _own_mode: tuple[str, str] | None
+    _own_mode: str
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -1410,7 +1410,7 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
-        clear_own_mode(self, "trust" if value else "")
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
@@ -1424,7 +1424,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
-        clear_own_mode(self, "trust_reads" if value else "")
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:

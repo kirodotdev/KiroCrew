@@ -220,28 +220,28 @@ NO_PROFILE_MODE = "unset"
 
 
 def _picked_over(slot: Any, mode: str) -> str:
-    """The Profile mode the owner picked *mode*, which *slot* holds, over; ``""``: no such pick."""
-    picked, over = getattr(slot, "_own_mode", None) or ("", "")
+    """The Profile mode the owner's pick of *mode*, which *slot* holds, stands over; ``""``: it
+    is no such pick."""
     owners = mode != "trust" or getattr(slot, "_trust_owner_set", False) is True
-    return over if picked == mode and owners else ""
+    return _stands_over(slot) if getattr(slot, "_own_mode", "") == mode and owners else ""
 
 
-def clear_own_mode(slot: Any, mode: str) -> None:
-    """Called by a slot's mode setters on every write, *mode* ``""`` for one that turns a mode
-    off: it ends the owner's kept pick, unless it writes the mode of that pick."""
-    own = getattr(slot, "_own_mode", None)
-    if own is None or own[0] != mode:
-        slot._own_mode = None
+def _stands_over(slot: Any) -> str:
+    """The Profile mode a pick in *slot* stands over, the one last compared with the chat;
+    ``""``: not a Bot's chat."""
+    if not getattr(slot, "_member_approval_seeded", False):
+        return ""
+    return slot._member_approval_from or NO_PROFILE_MODE
 
 
-def _over_to_be(slot: Any) -> str:
-    """:func:`_picked_over` for a pick of the owner's that is about to take effect. File IO."""
-    from kiro_crew.dashboard.crewmate_approval import file_mode_of
+def clear_own_mode(slot: Any, flag: str, on: bool) -> None:
+    """Called by a slot's setters on every write of a mode *flag*: the owner's kept pick ends.
 
-    if getattr(slot, "_member_approval_seeded", False):
-        return slot._member_approval_from or NO_PROFILE_MODE
-    now = file_mode_of(slot)
-    return "" if now is None else now or NO_PROFILE_MODE
+    Turning off the flag the pick does not rest on (Reads under a Trust) ends nothing.
+    """
+    own = getattr(slot, "_own_mode", "")
+    if on or own == flag or own not in _MODE_LABELS:
+        slot._own_mode = ""
 
 
 def _keepable(slot: Any, own_mode: bool = False) -> bool:
@@ -603,7 +603,6 @@ def propose(
     writer = getattr(state, _WRITER_ATTR, None)
     building = getattr(state, "_slots_under_construction", ())
     own = owner_set and in_chat and own_pick is not False
-    over = {slot.key: _over_to_be(slot) if own else "" for slot in slots}
     entries = {
         slot.key: HeldMode(
             slot.key,
@@ -617,7 +616,7 @@ def propose(
                 else own_pick
             ),
             wake_clean=_wake_clean(slot, own),
-            over=over[slot.key],
+            over=_stands_over(slot) if own else "",
         )
         for slot in slots
         if getattr(slot, "memory_mode", "persistent") == "persistent"

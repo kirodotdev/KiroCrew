@@ -622,7 +622,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_on_message": ("value", "None"),
     "_on_question_retired": ("value", "None"),
     "_on_row": ("value", "None"),
-    "_own_mode": ("value", "None"),
+    "_own_mode": ("value", "''"),
     "_origin": ("value", "''"),
     "_owed_segment_cut": ("value", "None"),
     "_pending": ("value", "[]"),

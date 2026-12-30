@@ -71,6 +71,38 @@ def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
     return True
 
 
+async def seed_before_pick(state: Any, slots: list[Any]) -> None:
+    """Seed the Bots' chats among *slots* that had no turn yet, as that turn would.
+
+    A mode picked now then stands over the Profile's, as one picked after a turn does: the
+    first turn seeds nothing over it, and a restart compares the Profile with what it was.
+    """
+    waiting = [s for s in slots if getattr(s, "_member_approval_seeded", True) is False]
+    if not waiting:
+        return
+    import asyncio
+
+    from kiro_crew.approval_mode_policy import ensure_resolved
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.execution_context import read_session_execution
+
+    def _read() -> tuple[Any, list[tuple[Any, Any]]]:
+        ensure_resolved()
+        found = []
+        for slot in waiting:
+            try:
+                found.append((slot, read_session_execution(slot_history_key(slot))))
+            except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+                logger.debug("No record to seed %s from", slot.key, exc_info=True)
+        return KiroCrewConfig.load(), found
+
+    config, found = await asyncio.to_thread(_read)
+    for slot, execution in found:
+        if state._slots.get(slot.key) is slot:
+            seed_for_turn(state, slot, config, execution)
+
+
 #: The Profile modes from the one that asks most. Approve for me (2) is between the last two.
 _WIDTH = {"normal": 0, "trust_reads": 1, "trust": 3}
 

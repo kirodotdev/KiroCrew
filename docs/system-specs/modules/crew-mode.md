@@ -3068,8 +3068,8 @@ A mode cleared or misspelt changes no open chat, nor does a file that cannot be
 read; a chat opened again, or restored after a restart with no mode the owner picked in it, starts
 from the record as before. A mode the owner picked in a chat that a restart gives back
 (`chat_trust_restart.py`) is compared with an edit made while the gateway was down: one that changed the
-value ends the pick. A pick made before the chat's first turn is compared from the Profile mode read as
-it took effect (`mode_scope.after_pick`).
+value ends the pick. A pick made before the chat's first turn is compared the same way: the
+pick first seeds the chat as that turn would (`crewmate_approval.seed_before_pick`).
 A YOLO turned on in one chat stays on whatever the mode becomes. A hand edit does not end YOLO for
 the whole gateway, which a Profile save of Normal does, and sessions a chat created are lowered with it, never
 raised. Where hand edits wait for the owner's Apply, all this starts once it is applied. The
