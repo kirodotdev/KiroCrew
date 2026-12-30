@@ -813,6 +813,8 @@ reads `installed` with `restart_required` rather than promising something that
 then fails. The opposite skew needs no row state: when the file a spawn cached is
 gone (a harness moved or reinstalled elsewhere), the spawn resolves again
 (`acp.launch.resolution_gone`), and it caches the new answer only if it found one.
+An OpenCode start refused for its version counts the path as gone too: the release that
+the refusal names can lie in another folder, and the next start finds it there.
 
 The owner's **Check again** (`POST /api/acp-backends/recheck`) clears both
 caches for one harness and re-probes. On Windows it first reads the PATH saved in
