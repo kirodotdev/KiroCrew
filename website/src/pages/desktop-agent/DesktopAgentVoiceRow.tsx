@@ -22,6 +22,8 @@ import { SlotGlyph, VoiceStop } from './DesktopAgentSlot'
 import { buttonIn, type FaceLine, type FaceRow } from './faceRuling'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import { actAs } from './desktopAgentActs'
+import { TalkingWords } from './LiveTalkCard'
+import { useVoiceTalks } from '../../lib/liveConversation'
 import { carryAs } from './useFocusCarry'
 
 /** Each bar's height in pt at full voice; every bar is a 3 pt dot in silence. */
@@ -50,6 +52,8 @@ export function SendingWord() {
 /** What a listening face shows in the field's place: the reply being read
  *  aloud. Null when the words heard, which are the field's, show there. */
 export function VoiceWords({ line }: { line: FaceLine }) {
+  const talks = useVoiceTalks()
+  if (talks && line === 'speaking') return <TalkingWords />
   if (line === 'speaking') {
     return (
       <>

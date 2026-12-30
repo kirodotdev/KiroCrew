@@ -135,6 +135,15 @@ async def crew(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             await ws.close()
 
 
+def test_the_page_knows_each_state_by_one_word() -> None:
+    states = (mod.RUNNING, mod.PAUSED, *mod._ENDED, *mod._WAITS, mod.JOB)
+    words = {mod._SHOWN.get(state, state) for state in states}
+    assert words == {
+        *("running", "paused", "finished", "failed", "stopped", "closed"),
+        *("permission", "question", "job"),
+    }
+
+
 def _prompt(crew: _Desk) -> str:
     return crew.engine.prompts[-1]
 
@@ -220,6 +229,8 @@ async def test_a_card_is_told_and_no_message_answers_it(crew: _Desk) -> None:
     )
     (news,) = await crew.desk.look()
     assert news.waits and crew.state_of(task_id) == mod.PERMISSION
+    row = {"id": task_id, "slot": slot.key, "identity": mod.sessions.slot_identity(slot)}
+    assert crew.desk.shown() == [{**row, "name": "Fix the link.", "state": "permission"}]
     answer = await crew.call("send_message", "yes, allow it", task_id=task_id, message="Allow it.")
     assert "once the permission is answered" in answer["state"]
     assert not card.done() and crew.engine.steers == [] and len(slot._queue) == 1

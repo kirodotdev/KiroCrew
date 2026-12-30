@@ -37,6 +37,7 @@ from kiro_crew.platform.interfaces import (
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     DuplexEvent,
     Ended,
     ProviderStatus,
@@ -251,6 +252,8 @@ class _Stream:
         if status == 200:
             return
         self._body.close()
+        if status == 429:
+            raise Refused(DUPLEX_TOO_MANY)
         body = await self._response.consume_body()
         # Read for this one name, and never shown or logged: it holds the caller's ARN.
         denied = status == 403 and b"bedrock:InvokeModel" in body
@@ -642,7 +645,7 @@ class NovaProvider:
     name = NAME
     label = LABEL
     description = (
-        "Your voice and the replies go to Amazon Bedrock in your AWS account, which bills you. "
+        "Your voice, chat names and replies go to Amazon Bedrock, billed to your AWS account. "
         "Kiro Crew keeps no sound."
     )
     learn_more_url = "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html"

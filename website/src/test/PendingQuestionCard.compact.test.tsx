@@ -26,7 +26,7 @@ import { i18nT } from '../i18n/t'
 import { edgeMask } from '../components/chat-input/CuedScrollBox'
 import { installInitialResizeObserver } from './initialResizeObserver'
 
-type Q = { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }
+type Q = { question: string; header?: string; options: { label: string; description?: string; short?: string }[]; multiSelect?: boolean; choicesOnly?: boolean }
 
 const ONE: Q[] = [{ question: 'Which note should I add it to?', header: 'Note', options: [{ label: 'Groceries' }, { label: 'Weekend list', description: 'Shared with the family' }] }]
 const MANY: Q[] = [{ question: 'Which lists?', options: [{ label: 'Groceries' }, { label: 'Weekend' }, { label: 'Work' }], multiSelect: true }]
@@ -116,6 +116,21 @@ describe('PendingQuestionCard compact: one question', () => {
     expect(submit()).toBeDisabled()
     // No pager on one question.
     expect(screen.queryByRole('button', { name: i18nT('components.questionCard.next_question') })).toBeNull()
+  })
+
+  it("a browser step's card is choices with round marks and Submit, with little text; the chat's card says all of it", () => {
+    const step: Q[] = [{ question: 'Run a script?', options: [{ label: 'Allow', description: 'This step runs a script. It asks each time.', short: 'This step runs a script.' }, { label: 'Trust the site', description: 'It holds until this chat ends.', short: '' }, { label: 'Deny' }], choicesOnly: true }]
+    const { view } = mount(step)
+    expect(within(choice('Allow')).getByTestId('compact-question-description')).toHaveTextContent(/^This step runs a script\.$/)
+    expect(choice('Allow')).toHaveAccessibleDescription('This step runs a script.')
+    expect(screen.getAllByTestId('compact-question-description')).toHaveLength(1)
+    for (const label of ['Allow', 'Trust the site', 'Deny']) expect(choice(label).querySelector('.rounded-full')).not.toBeNull()
+    expect(screen.queryByTestId('compact-question-dismiss')).toBeNull()
+    expect(screen.queryByTestId('compact-question-dismiss-hint')).toBeNull()
+    view.unmount()
+    mount(step, { compact: false })
+    expect(screen.getByText('This step runs a script. It asks each time.')).toBeInTheDocument()
+    expect(screen.getByText('It holds until this chat ends.')).toBeInTheDocument()
   })
 
   it('a body the window cuts off fades its foot at rest, and its top once scrolled to the end, so the person sees which way the answers lie', () => {
