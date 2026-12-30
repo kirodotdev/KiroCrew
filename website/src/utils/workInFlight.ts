@@ -16,7 +16,8 @@ import { i18nT } from '../i18n/t'
 /** One thing a restart would cut, as the gateway names it. */
 export interface WorkHolder {
   kind: string
-  /** A slot key or a cron job name; empty for work the gateway counts unnamed. */
+  /** A slot key or a cron job name; empty for work the gateway counts unnamed. The
+   *  restart question shows a chat's title instead of its key (`workHolderTitles.ts`). */
   name: string
   /** How long it has run, or `null` where no start was recorded. */
   sinceSecs: number | null

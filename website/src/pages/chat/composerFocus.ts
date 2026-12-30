@@ -8,11 +8,12 @@ import { chromeClosest, chromeQueryAll } from './appChrome'
  * Putting the caret in the chat composer after creating a session.
  *
  * The single-chat surface renders ONE composer bound to whichever slot is
- * currently active. That is what makes the ordering load-bearing: focusing the
- * composer while a `createSlot` is still in flight puts the caret on the OLD
- * session, so anything the user types in that window becomes the old slot's
- * draft and is lost the moment the new slot activates. Slow creation makes the
- * window real rather than theoretical.
+ * currently active, so while a `createSlot` is in flight it still belongs to the
+ * OLD session. A plain New focuses it at once all the same
+ * (`focusComposerDuringCreate`): what is typed after the press moves to the new
+ * chat when that opens (`composerDrafts.ts`, the create carry), and with the
+ * focus left on the New button those letters went nowhere. A create the carry
+ * does not cover waits for the new slot (`focusComposerAfter`).
  *
  * The session-grid split view breaks the one-composer assumption: each
  * `ChatPane` mounts its own composer, so N composers coexist and a
@@ -323,6 +324,22 @@ export function revealComposerElement(ta: HTMLElement): void {
  */
 export function focusComposerAfter(created: Promise<unknown>): void {
   void created.then(focusComposer).catch(() => {})
+}
+
+/**
+ * Put the caret in the composer as a plain New is sent, before the new chat is there.
+ *
+ * Call it right after dispatching the `createSlot`: the page notes the draft as it
+ * stood before the next key can arrive, and moves only what was added after it. The
+ * caret goes to the end for the same reason: text typed inside an old draft stays there.
+ * With split panes mounted no composer is the create's, so nothing is focused.
+ */
+export function focusComposerDuringCreate(): void {
+  if (isTouchDevice() || activeElementIsEditable()) return
+  const el = queryComposerForSlot(undefined)
+  if (!el) return
+  focusComposerElement(el)
+  if (el instanceof HTMLTextAreaElement) el.setSelectionRange(el.value.length, el.value.length)
 }
 
 /**

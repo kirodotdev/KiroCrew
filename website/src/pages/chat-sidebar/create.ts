@@ -6,7 +6,7 @@ import { type ErrorReport, findReport } from '../../utils/errorReport'
 import { isStaleProjectDirError, resolveFolderAgent, resolveFolderProjectDir } from '../../utils/folderAgent'
 import { unwrapResult } from '@reduxjs/toolkit'
 import { captureForkOrigin, createSlot, forkMayOpen, forkOpenSettled, forkOpenStarted, type ForkOrigin, requestSlotFolderOpen, switchSlot } from '../../store/chatSlice'
-import { focusComposer } from '../chat/composerFocus'
+import { focusComposer, focusComposerDuringCreate } from '../chat/composerFocus'
 import { i18nT } from '../../i18n/t'
 import type { Slot } from './types'
 import type { SessionFavorite } from '../../lib/sessionFavoritesWire'
@@ -151,10 +151,7 @@ export function useFolderChatCreate({ folders, mode, dispatch, dropSlotMutation,
       if (attempt === folderCreateAttemptRef.current) {
         setFolderCreateError(prev => (prev && prev.folderId === folderId ? null : prev))
       }
-      // Focus only after the create fulfils: the composer is bound to the
-      // active slot, so focusing while createSlot is still in flight puts the
-      // caret on the OLD session and anything typed lands in its draft. A tab
-      // gesture focuses below, after the switch, and only in the foreground.
+      // A tab gesture focuses below, after the switch, and only in the foreground.
       if (focus && !inNewTab) focusComposer()
       // A plain create activated the new slot, so leave Split View and show it,
       // the same answer a row click gets (#21935). The background-tab gesture
@@ -314,6 +311,14 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
   const queryClient = useQueryClient()
   const store = useStore<RootState>()
 
+  // A create that opens here takes the keys typed until it has; one for another tab
+  // leaves this chat's focus alone.
+  const createFromNew = (args: Exclude<Parameters<typeof createSlot>[0], string>) => {
+    const created = createSlotWithOrigin(dispatch, args)
+    if (args?.activate !== false) focusComposerDuringCreate()
+    return created
+  }
+
   // What a person's own New does once the chat exists: open it where the
   // gesture asked (this tab, or a background or foreground tab) and hand it the
   // composer. Shared by the plain New and a favorite's New.
@@ -363,7 +368,7 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
       setNewChatError('')
       setNewChatNotice(null)
       const type = conductor === undefined ? { crewModeDefault: true } : conductor ? { conductor: true, startModeDefault: true } : { startModeDefault: true }
-      return createSlotWithOrigin(dispatch, { mode: mode || '', activate: !inNewTab, defaultFolder: true, previousProject: true, ...type })
+      return createFromNew({ mode: mode || '', activate: !inNewTab, defaultFolder: true, previousProject: true, ...type })
     },
     onSuccess: (created, { inNewTab: requested, conductor }) => {
       const { slot } = created
@@ -431,7 +436,9 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
   const createEphemeralChatMutation = useMutation({
     mutationFn: (memoryMode: 'incognito' | 'temporary') => {
       setNewChatError('')
-      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
+      const created = dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
+      focusComposerDuringCreate()
+      return created
     },
     // Incognito/temporary always activate the new slot, so always leave Split
     // View and show it, then focus the composer (#21935). Guard on the live
@@ -456,7 +463,7 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
     mutationFn: ({ favorite, inNewTab }: { favorite: SessionFavorite; inNewTab: NewTabMode }) => {
       setNewChatError('')
       setNewChatNotice(null)
-      return createSlotWithOrigin(dispatch, {
+      return createFromNew({
         mode: mode || '',
         ...(favorite.agent ? { agent: favorite.agent } : {}),
         ...(favorite.agent && favorite.agent_kind ? { agent_kind: favorite.agent_kind } : {}),

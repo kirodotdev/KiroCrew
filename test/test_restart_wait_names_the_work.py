@@ -244,10 +244,9 @@ def test_a_running_chat_turn_is_one_entry_under_its_slot_key(orch, monkeypatch):
 
     census = quiescence.assess(orch, quiet_window_secs=0.0, now=0.0)
 
-    # The census counts a chat turn at its provider and at its task, as before.
-    assert census.turns == 2
+    assert census.turns == 1
     assert _named(census) == [
-        {"kind": "turn", "name": "chat-95", "since_secs": None, "count": 2},
+        {"kind": "turn", "name": "chat-95", "since_secs": None, "count": 1},
         {"kind": "queued", "name": "chat-95", "since_secs": None, "count": 2},
     ]
     assert _said(census) == "chat-95 turn, chat-95 queued"
@@ -267,7 +266,7 @@ def test_a_channel_born_slot_and_its_channel_turn_are_one_entry(orch, monkeypatc
 
     census = quiescence.assess(orch, quiet_window_secs=0.0, now=0.0)
 
-    assert census.turns == 2
+    assert census.turns == 1
     assert _said(census) == "slack-1700 turn"
 
 
@@ -284,9 +283,31 @@ def test_a_channel_turn_with_no_slot_is_counted_unnamed(orch):
 
     census = quiescence.assess(orch, quiet_window_secs=0.0, now=0.0)
 
-    assert census.turns == 2
+    assert census.turns == 1
     # No list shows this caller a session with no slot, so it has no name here.
-    assert _said(census) == "turn x2"
+    assert _said(census) == "turn"
+
+
+def test_two_chats_and_a_turn_no_session_is_known_for_each_count(orch):
+    """One turn for each session, and one for a provider the allocation table does not list."""
+    slots = {key: SimpleNamespace(key=key, task=_Task(), _queue=[]) for key in ("chat-1", "chat-2")}
+    busy = [SimpleNamespace(has_active_turn=lambda: True) for _ in range(3)]
+    table = {
+        f"dashboard:{key}": SimpleNamespace(provider=provider, queue=[])
+        for key, provider in zip(slots, busy)
+    }
+    orch.sessions = SimpleNamespace(
+        active_providers=lambda: busy,
+        inbound_callback_count=0,
+        _allocation_boundary=lambda: SimpleNamespace(_sessions=table),
+    )
+    orch.dashboard_state = SimpleNamespace(
+        _slots=slots, sessions=orch.sessions, workflow_service=None
+    )
+
+    held = orch._in_flight_work_census()
+
+    assert sorted((h.name, h.count) for h in held) == [("", 1), ("chat-1", 1), ("chat-2", 1)]
 
 
 def test_work_of_different_kinds_stays_separate(orch):
