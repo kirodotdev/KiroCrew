@@ -192,7 +192,7 @@ async def _sync(
     registry = CloudMemory(records.INSTANCES_NAMESPACE, session.call)
     # Open stores before touching the cloud. An inaccessible index must not be
     # mistaken for an empty store or advance a checkpoint.
-    stores = await _open_stores()
+    stores, held_stores = await _open_stores(state.private_stores)
     initial = not (state.sign_in or state.rows or state.cursor or status.get("instance_record_at"))
     update_revision = await _verify_registration(
         instance, sign_in, session, registry, status, initial
@@ -214,6 +214,8 @@ async def _sync(
         await _put_instance_record(instance, registry, status, expected_revision=update_revision)
         update_revision = None
         result = await sync_instance(local, memory, state)
+    if held_stores:
+        result.held["private_store_limit"] = held_stores
     status["stores_with_more_inventory"] = len(local.next_cursors)
     if not result.pending and local.next_cursors != state.inventory_cursors:
         state.inventory_cursors = local.next_cursors
@@ -325,16 +327,24 @@ def _round_instance(
     ) or sync_instance_id.load_or_create(_dir(), credential_pin=credential_pin, sign_in=sign_in)
 
 
-async def _open_stores() -> list[StoreLocal]:
-    """Every store a round covers, opened. An index that is not ready is not an empty store."""
+async def _open_stores(reserved: set[str]) -> tuple[list[StoreLocal], int]:
+    """Keep existing namespace labels first, even those absent from today's config."""
     from kiro_crew.context import ContextBuilder
 
     stores: list[StoreLocal] = []
-    for store, member_id, label in await asyncio.to_thread(targets):
+    candidates = await asyncio.to_thread(targets)
+    labels = {label for _, _, label in candidates} - {records.GLOBAL_STORE}
+    available = max(0, records.MAX_PRIVATE_STORES - len(reserved))
+    # An older, already over-limit namespace cannot be repaired by deleting its records.
+    admitted = set(sorted(reserved)[: records.MAX_PRIVATE_STORES])
+    admitted.update(sorted(labels - reserved)[:available])
+    for store, member_id, label in candidates:
+        if label != records.GLOBAL_STORE and label not in admitted:
+            continue
         if store and await ContextBuilder.ensure_store(store) is None:
             raise ProviderError("Crew's memory index is not ready")
         stores.append(StoreLocal(store, label, member_id))
-    return stores
+    return stores, len(labels - admitted)
 
 
 def _state_path(instance: sync_instance_id.Instance) -> Path:

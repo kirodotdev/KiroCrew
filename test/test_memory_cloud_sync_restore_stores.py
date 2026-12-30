@@ -513,5 +513,14 @@ def test_history_never_uses_an_arbitrary_title_as_a_path(stage, name):
         writer.add(row)
 
 
+def test_global_does_not_spend_a_private_store_slot(stage):
+    with pytest.raises(ValueError, match="aborted"), RestoreStores(stage) as writer:
+        writer.add(_fact())
+        for n in range(128):
+            writer.add(_fact(f"member:m{n}"))
+        with pytest.raises(ValueError, match="Too many private stores"):
+            writer.add(_fact("member:overflow"))
+
+
 if __name__ == "__main__":
     print(json.dumps(_normal_reads(json.load(sys.stdin))))

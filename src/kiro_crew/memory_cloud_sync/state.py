@@ -31,6 +31,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.memory_cloud_sync import records
+
 logger = logging.getLogger("kiro_crew.memory_cloud_sync")
 
 STATE_VERSION = 1
@@ -96,6 +98,9 @@ class SyncState:
 
     inventory_cursors: dict[str, str] = field(default_factory=dict)
 
+    #: Labels reserved before their first possible cloud write in this namespace.
+    private_stores: set[str] = field(default_factory=set)
+
     def __post_init__(self) -> None:
         self._by_local = {
             row.local_id: row.record_id
@@ -153,6 +158,7 @@ class SyncState:
         """Forget everything: the state now belongs to the sign-in *sign_in*."""
         self.sign_in = sign_in
         self.inventory_cursors.clear()
+        self.private_stores.clear()
         self.cursor = None
         self.listing_check = None
         self.rows = {}
@@ -168,6 +174,7 @@ class SyncState:
             "cursor": self.cursor,
             "rows": [asdict(row) for row in self.rows.values()],
         }
+        body["private_stores"] = sorted(self.private_stores)
         if self.inventory_cursors:
             body["inventory_cursors"] = self.inventory_cursors
         if self.listing_check is not None:
@@ -240,6 +247,22 @@ def load(path: Path) -> SyncState:
         if row is None:
             raise ValueError("the sync state holds a row that cannot be read")
         rows[row.record_id] = row
+    if "private_stores" in raw:
+        saved_labels = raw["private_stores"]
+        if not isinstance(saved_labels, list) or not all(
+            isinstance(label, str) and label.startswith(records.MEMBER_STORE_PREFIX)
+            for label in saved_labels
+        ):
+            raise ValueError("the sync state holds invalid private store reservations")
+        private_stores = set(saved_labels)
+    else:
+        # Older checkpoints kept store labels in their paired and original item IDs.
+        private_stores = {
+            item_id.partition("|")[0]
+            for row in rows.values()
+            for item_id in (row.local_id, row.origin_id)
+            if item_id.startswith(records.MEMBER_STORE_PREFIX)
+        }
     check = None
     if "listing_check" in raw:
         saved = raw["listing_check"]
@@ -267,4 +290,5 @@ def load(path: Path) -> SyncState:
         rows=rows,
         listing_check=check,
         inventory_cursors=inventory,
+        private_stores=private_stores,
     )

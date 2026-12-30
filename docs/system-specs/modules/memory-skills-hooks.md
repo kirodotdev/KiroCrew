@@ -8773,6 +8773,13 @@ on is not sent; a day sent while it was inside the window stays in the account a
 leaves it. The module has no write: a pass never adds, changes, clears or deletes local
 memory.
 
+Upload and restore share a limit of 128 private store labels per namespace, in addition
+to the global store. Existing reservations count even when a member leaves the config.
+A round fills the remaining slots in label order and skips excess stores without opening
+them. Its status reports the number of skipped stores in `pass.held.private_store_limit`.
+A nonempty admitted store reserves its slot before any item write; a failed or unconfirmed
+write does not release it. Older checkpoints supply the labels from their item IDs.
+
 A round takes up to eight provider pages from each store. When its writes are drained, it
 checkpoints the next cursor for each unfinished store. A later round resumes there; the
 status counts these stores as `stores_with_more_inventory`. Absence from a page never
@@ -8980,7 +8987,7 @@ The loader verifies UTF-8 JSONL, the v1 header, source ID, UUIDv7 version, count
 cloud/local IDs, stores, metadata, and local projections. A duplicate, malformed or unsupported
 row rejects the **whole** copy; the loader never skips it. Limits: Files' 64 MiB download
 cap, 200,000 rows (about what that cap admits of the smallest rows; the live comparison
-lists one slot per row) and 128 member stores. Upload has no cap of its own, so an
+lists one slot per row) and 128 member stores. Upload has no corresponding total byte or row cap, so an
 instance whose snapshot is larger than Files serves cannot be restored. It builds native databases and minimal config in private, same-filesystem
 staging. The terminal home starts with `memory.migrated` set: its Markdown documents remain
 readable, but first boot does not turn their contents into facts or episodes absent from the snapshot.

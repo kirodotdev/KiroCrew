@@ -103,6 +103,67 @@ def test_every_store_of_the_home_is_in_the_instances_namespace_under_its_own_lab
     assert sorted(home.bff.records) == sorted(["CREW-INSTANCES", home.namespace])
 
 
+def _private_target(number: int) -> tuple[str, str, str]:
+    # Reuse one native fact as the inventory for each independent cloud label.
+    return ("member-alice", "alice", f"member:m{number:03}")
+
+
+def test_private_store_limit_keeps_global_and_first_labels(home, monkeypatch) -> None:
+    _put("default", NewItem(kind="fact", text="global fact", title="user.global"))
+    _put("member-alice", NewItem(kind="fact", text="private fact", title="user.private"))
+    targets = [_private_target(n) for n in reversed(range(129))] + [("", "", "global")]
+    monkeypatch.setattr(service, "targets", lambda: targets)
+
+    home.run()
+
+    assert set(_by_store(home)) == {"global", *(_private_target(n)[2] for n in range(128))}
+    assert service.read_status()["pass"]["held"] == {"private_store_limit": 1}
+    targets.reverse()
+    assert home.run()["held"] == {"private_store_limit": 1}
+    assert "member:m128" not in _by_store(home)
+
+
+def test_removed_targets_still_count_in_an_existing_namespaces_budget(home, monkeypatch) -> None:
+    _put("member-alice", NewItem(kind="fact", text="private fact", title="user.private"))
+    targets = [_private_target(n) for n in range(1, 129)]
+    monkeypatch.setattr(service, "targets", lambda: targets)
+    assert home.run()["pushed"] == 128
+    # An existing installation has item checkpoints but no store reservations.
+    path = service._dir() / f"{home.namespace}.json"
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    checkpoint.pop("private_stores", None)
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    targets[:] = [_private_target(0), _private_target(128)]
+
+    result = home.run()
+
+    assert result["pushed"] == result["pushed_removed"] == 0
+    assert result["held"] == {"private_store_limit": 1}
+    assert set(_by_store(home)) == {_private_target(n)[2] for n in range(1, 129)}
+
+
+def test_unacknowledged_private_put_reserves_its_slot_across_rounds(home, monkeypatch) -> None:
+    from kiro_crew.memory_cloud_sync.cloud import KIND_UNAVAILABLE, CloudError, CloudMemory
+
+    monkeypatch.setattr(records, "MAX_PRIVATE_STORES", 1)
+    targets = [_private_target(1)]
+    monkeypatch.setattr(service, "targets", lambda: targets)
+    _put("member-alice", NewItem(kind="fact", text="private fact", title="user.private"))
+    put = CloudMemory.put
+
+    async def lose_reply(memory, payload):
+        await put(memory, payload)
+        raise CloudError("PutMemory", KIND_UNAVAILABLE)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudMemory, "put", lose_reply)
+        assert asyncio.run(service.run_round())["error"] == KIND_UNAVAILABLE
+    targets[:] = [_private_target(0)]
+
+    assert home.run()["held"] == {"private_store_limit": 1}
+    assert _by_store(home) == {"member:m001": ["private fact"]}
+
+
 def test_large_inventory_resumes_without_blocking_other_stores(home, monkeypatch) -> None:
     from dataclasses import replace
 

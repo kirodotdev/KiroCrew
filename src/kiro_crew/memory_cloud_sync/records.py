@@ -40,6 +40,8 @@ INSTANCES_NAMESPACE = "CREW-INSTANCES"
 INSTANCE_NAMESPACE_PREFIX = "CREW-"
 GLOBAL_STORE = "global"
 MEMBER_STORE_PREFIX = "member:"
+#: Each distinct private label materializes a separate SQLite schema on restore.
+MAX_PRIVATE_STORES = 128
 
 #: Record metadata this module writes beside the item's own meta.
 META_OWNER_BINDING = "kms.crewOwnerBinding"  # Read-only on a registry GetMemory.

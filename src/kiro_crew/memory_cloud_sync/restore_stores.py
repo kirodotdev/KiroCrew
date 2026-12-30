@@ -68,9 +68,6 @@ _ENVELOPE = {
     records.META_CREATED_AT,
     records.META_UPDATED_AT,
 }
-# A single row can allocate an entire SQLite schema. Bound the disk amplification
-# separately from the caller's NDJSON byte and row limits.
-_MAX_MEMBERS = 128
 _LOCAL_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)", re.ASCII)
 
 
@@ -512,7 +509,10 @@ class RestoreStores:
         except (KeyError, TypeError, RecursionError, OverflowError) as exc:
             raise ValueError("Malformed native record") from exc
         if label not in self._groups:
-            _require(len(self._groups) <= _MAX_MEMBERS, "Too many private stores to materialize")
+            _require(
+                len(self._groups) - 1 < records.MAX_PRIVATE_STORES,
+                "Too many private stores to materialize",
+            )
         group = self._groups.setdefault(label, {})
         _require(key not in group, "Duplicate native item in a store")
         group[key] = record

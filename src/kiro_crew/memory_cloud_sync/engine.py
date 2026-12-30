@@ -193,7 +193,12 @@ class _Pass:
             if not check.remaining:
                 self.state.cursor = check.cursor
                 self.state.listing_check = None
-        # One write: the cursor and the removals it covers.
+        # Reserve nonempty stores before any put: a lost reply must not leave a
+        # cloud record whose label can be displaced by a later configuration.
+        self.state.private_stores.update(
+            entry.store for entry in self.entries.values() if entry.store != records.GLOBAL_STORE
+        )
+        # One write: the reservations, cursor and the removals it covers.
         await self._save(force=True)
 
     async def _check_unlisted(self, check: ListingCheck) -> None:
