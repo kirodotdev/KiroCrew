@@ -1,0 +1,2 @@
+#63026
+POST /api/chat/slots takes kas_session {mode, settings} on an app's own chat, held to permissions.kasSession {modes, settings}: the chat's KAS session starts with those settings and switches to that mode when the session offers it.

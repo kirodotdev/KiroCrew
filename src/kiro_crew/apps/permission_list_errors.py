@@ -16,6 +16,7 @@ from kiro_crew.apps.browser_sites import browser_site_errors
 from kiro_crew.apps.connection_call_grants import connection_call_errors
 from kiro_crew.apps.harness_requirements import harness_requirements_errors
 from kiro_crew.apps.host_data_grants import host_data_errors
+from kiro_crew.apps.kas_session_grant import kas_session_errors
 from kiro_crew.apps.kiro_operations import kiro_operation_errors
 
 
@@ -52,6 +53,11 @@ def list_grant_errors(permissions: Any) -> list[str]:
             [bad.format("harnessRequirements")]
             if permissions.bad_harness_requirements
             else harness_requirements_errors(permissions.harnessRequirements)
+        ),
+        *(
+            ["permissions.kasSession must be an object of modes and settings"]
+            if permissions.bad_kas_session
+            else kas_session_errors(permissions.kasSession or None)
         ),
         *(
             ["permissions.browserRecipes must be an array of recipes"]

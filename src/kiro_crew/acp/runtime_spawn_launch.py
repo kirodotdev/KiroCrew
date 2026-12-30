@@ -86,6 +86,7 @@ from kiro_crew.acp.install_removed import (
     is_own_install_removed,
     restart_available,
 )
+from kiro_crew.acp.kas_cli_settings import CODE_INTELLIGENCE_SETTING, KNOWLEDGE_SETTING
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
@@ -1529,12 +1530,14 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
         code_intel_on = await asyncio.to_thread(
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
-        base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
+        base = with_client_meta_settings(
+            base, {CODE_INTELLIGENCE_SETTING: {"enabled": code_intel_on}}
+        )
         # Read once per process, as ``codeIntelligence`` is, so it is judged on no spec.
         knowledge_on = await asyncio.to_thread(
             kas_cli_settings.kiro_cli_knowledge_enabled, self._work_dir
         )
-        base = with_client_meta_settings(base, {"knowledge": {"enabled": knowledge_on}})
+        base = with_client_meta_settings(base, {KNOWLEDGE_SETTING: {"enabled": knowledge_on}})
         # Background jobs on. Each session's own start states it again for itself
         # (``kas_background_jobs.session_gets_jobs``).
         base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))

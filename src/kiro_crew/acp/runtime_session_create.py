@@ -36,7 +36,7 @@ from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head
+from kiro_crew import kas_registry_loopback, kas_session_request, session_head
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
@@ -769,6 +769,10 @@ async def create_session(
         # The Auto background switch, as this start's jobs record read it (``kas_jobs_on``).
         auto = moves_long_calls(session_key or "") if kas_jobs else True
         params = with_client_meta_settings(params, jobs_settings(kas_jobs, auto_move=auto))
+        # The app's own settings for its chat, beneath every key Kiro Crew set above.
+        params = kas_session_request.under_settings(
+            params, await asyncio.to_thread(kas_session_request.request_for, session_key or "")
+        )
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
     # that KAS names the customAgents batch's first entry, the session's own
@@ -1644,6 +1648,15 @@ async def _finish_create_session(
         set_mode_ran = True
         handle.active_agent = mode_agent
         await self._served_default_after_mode(handle, session_id)
+        if self._harness.client_meta_settings:
+            await kas_session_request.switch_to_requested_mode(
+                self,
+                handle,
+                session_id,
+                await asyncio.to_thread(kas_session_request.request_for, session_key or ""),
+                resp,
+                budget,
+            )
         # Whether set_mode actually SWITCHED modes: the servers that
         # initialized during session/new belong to the mode kiro-cli
         # started the session on. If the requested agent differs, those

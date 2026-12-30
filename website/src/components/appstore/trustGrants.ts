@@ -1,4 +1,5 @@
 import type { TrustAppTarget } from './TrustAppModal'
+import { knownKasSession } from './kasSession'
 import { knownChatLaunch } from './chatLaunch'
 import { declaredAgentTools } from './agentTools'
 import { declaredOwnerActions } from './ownerActions'
@@ -30,6 +31,8 @@ export interface DisclosedPermissions {
   crewApi?: string[]
   awsCli?: string[]
   workflows?: string[]
+  /** `{modes, settings}`: the KAS modes and settings keys its own chats may ask for. */
+  kasSession?: unknown
   members?: boolean
   unattended?: boolean
   slack?: boolean
@@ -42,7 +45,7 @@ export interface DisclosedPermissions {
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'connectionCalls' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'ownerActions' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hosts' | 'webhookConnections' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'connectionCalls' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'ownerActions' | 'githubCli' | 'crewApi' | 'awsCli' | 'workflows' | 'kasSession' | 'members' | 'unattended' | 'slack' | 'pods' | 'pullRequests' | 'hosts' | 'webhookConnections' | 'hostData'
 >
 
 /**
@@ -98,6 +101,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     crewApi: permissions?.crewApi,
     awsCli: permissions?.awsCli,
     workflows: permissions?.workflows,
+    kasSession: knownKasSession(permissions?.kasSession),
     hostData: permissions?.hostData,
   }
 }

@@ -600,8 +600,9 @@ def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
     entries (``apps/connection_call_grants.py``), ``harnessRequirements`` a list of the guarantee
     names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
     commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
-    (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
-    (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
+    (``apps/crew_api_grant.py``), ``workflows`` a list of the valid workflow ids
+    (``apps/app_workflows.py``) and ``kasSession`` its valid modes and settings keys
+    (``apps/kas_session_grant.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -661,6 +662,12 @@ def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
 
     if workflows := declared_workflows(permissions.get(WORKFLOWS_KEY)):
         disclosed[WORKFLOWS_KEY] = workflows
+    from kiro_crew.apps.kas_session_grant import GRANT_FAMILY as KAS_SESSION_KEY
+    from kiro_crew.apps.kas_session_grant import declared as declared_kas_session
+
+    kas_session = declared_kas_session(permissions.get(KAS_SESSION_KEY))
+    if kas_session["modes"] or kas_session["settings"]:
+        disclosed[KAS_SESSION_KEY] = kas_session
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY
     from kiro_crew.apps.host_data_grants import declared_host_data
 

@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head
+from kiro_crew import kas_registry_loopback, kas_session_request, session_head
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -661,6 +661,11 @@ async def load_session(
             load_params = with_client_meta_settings(
                 load_params, jobs_settings(kas_jobs, auto_move=auto)
             )
+            # The app's own settings for its chat, beneath every key Kiro Crew set above.
+            load_params = kas_session_request.under_settings(
+                load_params,
+                await asyncio.to_thread(kas_session_request.request_for, session_key or ""),
+            )
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.
         load_params, agent = self._harness.session_request(
@@ -1035,7 +1040,8 @@ async def load_session(
         # of a session its start agent fell back from exactly as one a built-in
         # the host or another client left it in (measured, kiro-cli 3.2.1), so
         # that built-in is replaced by the session's own agent too; Kiro Crew
-        # itself offers no way into one (pinned by
+        # itself offers no way into one but the mode an app's approved
+        # ``kas_session`` asks for, switched to after this (pinned by
         # test_kas_reopen_parking.py::test_no_kiro_crew_entry_point_switches_a_running_session).
         # And the start agent is known by its id alone, so a session switched to
         # another agent carrying that id is put back as well. Record the parked
@@ -1078,6 +1084,15 @@ async def load_session(
         set_mode_ran = True
         handle.active_agent = mode_agent
         await self._served_default_after_mode(handle, resume_sid)
+        if self._harness.client_meta_settings:
+            await kas_session_request.switch_to_requested_mode(
+                self,
+                handle,
+                resume_sid,
+                await asyncio.to_thread(kas_session_request.request_for, session_key or ""),
+                resp,
+                budget,
+            )
         # See create_session: after a real mode switch, registration frames
         # staged during session/load describe the pre-switch roster, unless
         # that mode was the host's server-less start agent.

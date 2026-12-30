@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 #: The model ids ``chat.defaultModel`` may carry; anything else is skipped.
 _MODEL_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/\[\]@-]{0,127}\Z")
 
+#: The ``_meta.kiro.settings`` keys of kiro-cli's code intelligence and knowledge switches.
+CODE_INTELLIGENCE_SETTING = "codeIntelligence"
+KNOWLEDGE_SETTING = "knowledge"
+
 #: kiro-cli's environment switches that turn its telemetry off when set to any value.
 TELEMETRY_OFF_ENV = ("KIRO_DISABLE_TELEMETRY", "Q_DISABLE_TELEMETRY")
 

@@ -169,6 +169,45 @@ async def _app_hides_own_mode(request: web.Request, body: dict[str, Any], mode: 
     return await asyncio.to_thread(may_hide_sessions, mode)
 
 
+async def _requested_kas_session(
+    request: web.Request, body: dict[str, Any]
+) -> tuple[Any, web.Response | None]:
+    """The create's ``kas_session`` request, or the 400 that refuses it.
+
+    ``(None, None)`` when the body names none. Only an app's own create may name one,
+    and only modes and settings keys its installed, approved ``permissions.kasSession``
+    holds (``apps/kas_session_grant.py``).
+    """
+    from kiro_crew import kas_session_request
+
+    if kas_session_request.BODY_KEY not in body:
+        return None, None
+    parsed = kas_session_request.parse_request(body[kas_session_request.BODY_KEY])
+    if isinstance(parsed, str):
+        return None, web.json_response({"error": parsed, "code": "invalid_kas_session"}, status=400)
+    request_app = request.get("app", "")
+    if not request_app:
+        return None, web.json_response(
+            {"error": "kas_session is for an app's own chats", "code": "kas_session_not_declared"},
+            status=400,
+        )
+    from kiro_crew.apps.kas_session_grant import undeclared
+
+    missing = await asyncio.to_thread(
+        undeclared, request_app, kas_session_request.grant_entries(parsed)
+    )
+    if missing:
+        return None, web.json_response(
+            {
+                "error": "kas_session asks for what permissions.kasSession does not approve: "
+                + ", ".join(missing),
+                "code": "kas_session_not_declared",
+            },
+            status=400,
+        )
+    return parsed, None
+
+
 async def _resolved_birth_bindings(
     cfg: KiroCrewConfig, agent: str, *, project_dir: str | None, agent_kind: str = ""
 ) -> Any:
@@ -404,6 +443,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     _mode = _coerce_requested_mode(body.get("mode", ""))
     if _mode not in _CREATABLE_MODES and not await _app_hides_own_mode(request, body, _mode):
         return web.json_response({"error": "invalid mode", "code": "invalid_mode"}, status=400)
+    kas_request, kas_refusal = await _requested_kas_session(request, body)
+    if kas_refusal is not None:
+        return kas_refusal
     # A member-* name is RESERVED for DM threads (born only through the member
     # thread endpoint); `get_or_create_slot` below rejects it with a ValueError
     # that becomes a 409; refused here so the error carries its code. Checked on the
@@ -1495,6 +1537,25 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         crew_mode_metrics.record_new_chat(crew_mode=born_crew)
         if born_crew:
             crew_mode_metrics.record_turned_on("create", repeat=crew_repeat)
+    if kas_request is not None:
+        # Kept before the spawn is armed: the session may start as soon as it is.
+        from kiro_crew import kas_session_request
+
+        try:
+            await asyncio.to_thread(
+                kas_session_request.remember, effective_session_key(slot), kas_request
+            )
+        except OSError:
+            logger.warning(
+                "chat_slot_create: kas_session for %s not saved", slot.key, exc_info=True
+            )
+            return web.json_response(
+                {
+                    "error": "Could not save the chat's KAS session request. Try again.",
+                    "code": "kas_session_unpersisted",
+                },
+                status=503,
+            )
     # Speculative session creation: overlap the ACP handshake with the user's
     # think-time before their first message. No-op unless session.eager_spawn.
     #

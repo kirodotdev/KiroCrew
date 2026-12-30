@@ -106,6 +106,8 @@ TOOL_SEARCH_DEFAULT_MIN_TOKENS = 50_000
 #: The built-in that loads a deferred spec. Its spelling is the same in an agent
 #: spec's ``tools`` list on both kiro engines.
 TOOL_SEARCH_LOADER_TOOL = "tool_search"
+#: The ``_meta.kiro.settings`` key KAS reads the Tool Search decision from.
+TOOL_SEARCH_SETTING = "toolSearch"
 
 
 def clamp_min_pct(value: object) -> int:
@@ -581,7 +583,7 @@ def kas_client_meta_settings(
     ids = sorted({t for t in never_defer if isinstance(t, str) and t})
     if ids or not tool_search["enabled"]:
         tool_search["neverDefer"] = ids
-    return {"toolSearch": tool_search}
+    return {TOOL_SEARCH_SETTING: tool_search}
 
 
 def with_client_meta_settings(

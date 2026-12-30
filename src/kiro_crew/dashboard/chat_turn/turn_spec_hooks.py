@@ -1055,7 +1055,8 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
     the ways back. One more on a codex
     session whose spec declares ``"tools": []``, which Crew enforces only at the
     permission request. One more on a session whose adapter release has a known
-    problem a newer release fixes (``KNOWN_LIMITATIONS``)."""
+    problem a newer release fixes (``KNOWN_LIMITATIONS``). One more on a KAS session
+    that did not switch to the mode its app asked for (``kas_session``)."""
     folder = getattr(client, "cwd", "")
     for name in (
         "steer_upgrade_notice",
@@ -1069,6 +1070,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "mode_pinned_notice",
         "listed_model_notice",
         "zero_tool_ban_notice",
+        "kas_session_mode_notice",
     ):
         notice = getattr(client, name, "")
         if not (isinstance(notice, str) and notice):

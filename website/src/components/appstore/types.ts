@@ -127,7 +127,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; kasSession?: unknown; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -214,6 +214,8 @@ export type StagedGrantRows = {
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
   workflowsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.kasSession` entries (`mode:<id>`, `setting:<key>`): approved, and held for the owner (apps/kas_session_grant.py). */
+  kasSessionGrant?: { approved: string[]; staged: string[] }
   /** The `ownerActions` kinds the owner approved, and the ones an install or update holds back. */
   ownerActionsGrant?: { approved: DeclaredOwnerAction[]; staged: DeclaredOwnerAction[] }
   /** `permissions.hostData` entries: approved, and held for the owner (apps/host_data_grants.py). */
@@ -349,6 +351,8 @@ export type InstalledApp = StagedGrantRows & {
       awsCli?: string[]
       /** The workflows it ships and runs as itself (apps/app_workflows.py). */
       workflows?: string[]
+      /** The KAS modes and settings keys its own chats may start with (apps/kas_session_grant.py). */
+      kasSession?: { modes?: string[]; settings?: string[] }
       /** Bots of its own it creates, runs and retires (apps/app_members_sdk.py). */
       members?: boolean
       /** Its own agents' tasks run with nobody watching (apps/agent_turn_unattended.py). */

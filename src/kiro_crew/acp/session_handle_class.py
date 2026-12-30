@@ -1043,6 +1043,9 @@ class AcpSessionHandle:
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # The notice that the KAS mode this chat's app asked for was not switched to
+        # (``kas_session_request.switch_to_requested_mode``); "" otherwise.
+        self.kas_session_mode_notice: str = ""
         # Whether a line of it says a tool or a tool server's setting was refused or
         # withheld (``SessionExtras.notice_names_refusal``).
         self.kas_notice_names_refusal: bool = False
