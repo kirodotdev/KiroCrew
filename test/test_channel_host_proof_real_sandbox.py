@@ -6,7 +6,7 @@ the channel: from outside any sandbox, from inside the real one (Linux namespace
 Seatbelt), and on Windows from Low integrity, where the masked harnesses run.
 
 What the proof does not cover is in ``docs/system-specs/modules/channel-host.md`` ("What
-the proof covers on each system"). The last test only records a fact about macOS.
+the proof covers on each system").
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import json
 import os
 import subprocess
 import sys
-import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -259,31 +258,3 @@ def test_a_low_integrity_harness_gets_no_right_over_another_process(home: Path, 
     ask = [sys.executable, "-c", _RIGHTS, str(idle)]
     assert set(_report(_run(ask, home)).values()) == {True}
     assert set(_report(_run_low(ask, home)).values()) == {False}
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="a fact about macOS")
-def test_record_whether_a_debugger_attaches_from_the_macos_sandbox(
-    home: Path, idle: int, record_property: Callable[[str, object], None]
-) -> None:
-    """Records only: no answer fails it. It attaches to an idle Python of its own, never
-    to a channel server. The answers say whether a Seatbelt rule is worth asking for, and
-    whether this macOS accepts the rule's form."""
-    _require_sandbox()
-    debugger = "/usr/bin/lldb"
-    attach = [debugger, "--batch", "-p", str(idle), "-o", "detach"]
-    rule = "(deny mach-priv-task-port (require-not (target same-sandbox)))"
-    ruled = ["/usr/bin/sandbox-exec", "-p", f"(version 1)(allow default){rule}", *attach]
-    runs: dict[str, Callable[[], str]] = {
-        "no sandbox": lambda: _run(attach, home),
-        "chat sandbox": lambda: _run_sandboxed(attach, home),
-        "with the rule": lambda: _run(ruled, home),
-    }
-    for label, run in runs.items():
-        try:
-            output = run() if os.path.exists(debugger) else "no debugger on this machine"
-        except (OSError, subprocess.SubprocessError) as exc:
-            output = type(exc).__name__
-        attached = f"Process {idle} stopped" in output
-        answer = "attached" if attached else "did not attach: " + output.strip()[-300:]
-        record_property(f"debugger, {label}", answer)
-        warnings.warn(f"recorded: debugger, {label}: {answer}", stacklevel=1)
