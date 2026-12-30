@@ -586,14 +586,19 @@ async def _work_report(request: web.Request) -> web.Response:
                 # The worker's own copy, marked as a mirror of the board's. Nothing reads
                 # it to rebuild the board, so a failure here is logged and the report
                 # stands.
-                mirrored = await asyncio.to_thread(
-                    crew_log_emit.on_work_recorded, own_unit, {**entry, "mirror": True}
-                )
-                if not mirrored:
-                    logger.warning(
-                        "work report for %s landed on the board; the worker's copy did not",
-                        item.item_id,
+                if runtime_fabric_on():
+                    from kiro_crew.dashboard.handlers.work_report_turns_fabric import copy_later
+
+                    copy_later(own_unit, {**entry, "mirror": True}, item.item_id)
+                else:
+                    mirrored = await asyncio.to_thread(
+                        crew_log_emit.on_work_recorded, own_unit, {**entry, "mirror": True}
                     )
+                    if not mirrored:
+                        logger.warning(
+                            "work report for %s landed on the board; the worker's copy did not",
+                            item.item_id,
+                        )
             await asyncio.to_thread(_mark_recorded, conductor_key, item.item_id)
             # Counted from the COMMITTED item, after its record landed: a refused
             # report -- an unknown or closed item, a ``done`` with no evidence, a
@@ -634,6 +639,10 @@ async def _work_report(request: web.Request) -> web.Response:
         # or the snapshot is restored before the cancellation is re-raised.
         return await _drain_before_cancelling(_commit_and_record())
 
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.work_report_turns_fabric import in_turn
+
+        return await in_turn(conductor_key, _board_lock, _under_board)
     async with _board_lock(conductor_key):
         return await _under_board()
 
