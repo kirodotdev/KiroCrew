@@ -243,16 +243,38 @@ def _prepared(tmp_path):
     )
 
 
-@pytest.mark.parametrize("links", [True, False])
-def test_the_hand_off_keeps_the_error_of_a_helper_that_failed_at_once(monkeypatch, tmp_path, links):
+def _volume(monkeypatch, volume):
+    """A data home with hard links, or without them on Windows or elsewhere."""
+    if volume == "links":
+        return
+
+    def no_links(src, dst):
+        raise OSError("no hard links on this volume")
+
+    monkeypatch.setattr(os, "link", no_links)
+    on_windows = volume == "no_links_windows"
+    monkeypatch.setattr(desktop, "_on_windows", lambda: on_windows)
+    if on_windows:
+        rename = os.rename
+
+        def windows_rename(src, dst):
+            if os.path.lexists(dst):
+                raise FileExistsError(dst)
+            rename(src, dst)
+
+        monkeypatch.setattr(os, "rename", windows_rename)
+
+
+_VOLUMES = ["links", "no_links_windows", "no_links_other"]
+
+
+@pytest.mark.parametrize("volume", _VOLUMES)
+def test_the_hand_off_keeps_the_error_of_a_helper_that_failed_at_once(
+    monkeypatch, tmp_path, volume
+):
     """The helper's own record is the reason; the start record must not cover it."""
     monkeypatch.setattr(desktop, "helper_argv", lambda plan: ["helper"])
-    if not links:
-
-        def no_links(src, dst):
-            raise OSError("no hard links on this volume")
-
-        monkeypatch.setattr(os, "link", no_links)
+    _volume(monkeypatch, volume)
     failed = {"version": "0.13.1", "ok": False, "error": "the installer is not signed"}
 
     def spawn(argv, *, env):
@@ -265,18 +287,16 @@ def test_the_hand_off_keeps_the_error_of_a_helper_that_failed_at_once(monkeypatc
     assert sorted(p.name for p in desktop._result_path().parent.glob("*.start")) == []
 
 
-def test_the_hand_off_records_the_start_without_hard_links(monkeypatch, tmp_path):
+@pytest.mark.parametrize("volume", _VOLUMES)
+def test_the_hand_off_records_the_start_on_any_volume(monkeypatch, tmp_path, volume):
     monkeypatch.setattr(desktop, "helper_argv", lambda plan: ["helper"])
-
-    def no_links(src, dst):
-        raise OSError("no hard links on this volume")
-
-    monkeypatch.setattr(os, "link", no_links)
+    _volume(monkeypatch, volume)
     desktop._result_path().parent.mkdir(parents=True, exist_ok=True)
     desktop.hand_off(
         _prepared(tmp_path), wait_pids=(), restart=False, spawn=lambda argv, *, env: _HELPER
     )
     assert desktop.read_result() == {"version": "0.13.1", "phase": "started", "pid": _HELPER}
+    assert sorted(p.name for p in desktop._result_path().parent.glob("*.start")) == []
 
 
 def test_a_script_that_gives_up_on_the_installer_leaves_a_notice(after, install):

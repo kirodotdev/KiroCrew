@@ -1329,9 +1329,15 @@ def _record_started(version: str, pid: int) -> None:
         except FileExistsError:
             pass  # the helper wrote first
         except OSError:
-            # shortcut: no hard links on this volume, so the check and the write can
-            # race the helper by a moment; an exclusive create would close it.
-            if not target.exists():
+            # No hard links on this volume. A Windows rename refuses a taken name too.
+            if _on_windows():
+                try:
+                    os.rename(staging, target)
+                except FileExistsError:
+                    pass
+            # shortcut: elsewhere the check and the write can race the helper by a
+            # moment; the helper runs on Windows only, so no install reaches it.
+            elif not target.exists():
                 replace_with_retry(staging, target)
     except OSError:
         logger.debug("could not record the installer helper's start", exc_info=True)
