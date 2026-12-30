@@ -41,7 +41,7 @@ from enum import Enum  # noqa: F401 - facade re-exports
 from pathlib import Path, PurePosixPath, PureWindowsPath  # noqa: F401 - facade re-exports
 from typing import TYPE_CHECKING, Any, Callable  # noqa: F401 - facade re-exports
 
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import mcp_file_save, pinned_fs, platform_compat
 from kiro_crew.jsonl_util import (  # noqa: F401 - facade re-exports
     RECORD_CAP,
     UndecodableRecord,
@@ -259,6 +259,7 @@ from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _write_merged_crons,
 )
 from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
+    _check_merge_components,
     _copy_notifications,
     _do_merge,
 )
@@ -860,6 +861,7 @@ def snapshot_main(
                     f"{'y' if unreadable == 1 else 'ies'} while estimating the size",
                     file=sys.stderr,
                 )
+        mcp_file_save.finish_interrupted()
         outfile = _build_snapshot(
             mc,
             out,
@@ -901,10 +903,9 @@ def snapshot_main(
         _audit("snapshot_rejected", f"reason=unpinnable_staging detail={exc}")
         print(f"❌ {exc}")
         return 1
-    except UnsafeComponentRoot as e:
-        # Raised before the archive was published, so this is a clean refusal rather than
-        # a crash. Reported as one, for the same reason as the refusal above.
-        _audit("snapshot_rejected", f"reason=unsafe_component_root detail={e}")
+    except (UnsafeComponentRoot, mcp_file_save.HalfSaved, BlockingIOError) as e:
+        reason = "unsafe_component_root" if isinstance(e, UnsafeComponentRoot) else "mcp_unreadable"
+        _audit("snapshot_rejected", f"reason={reason} detail={e}")
         print(f"❌ {e}")
         return 1
     except DatabaseCopyFailed as e:
@@ -1797,6 +1798,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
 
         _strip_host_local_store_state(snap)
         try:
+            if mode == "merge":
+                _check_merge_components(components)
             # Replace installs everything it carries; merge installs only what the
             # destination is missing. Both are validated for exactly what they will put in
             # place, so neither mode can install a database it never checked.
@@ -1805,6 +1808,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 components,
                 mc_for_merge=None if mode == "replace" else mc,
             )
+        except ComponentRefused as e:
+            _audit("state_restore_rejected", f"reason=mode_unsupported detail={e}")
+            print(f"❌ {e}")
+            return 1
         except SourceComponentUnsound as e:
             _audit(
                 "state_restore_rejected",
@@ -1816,6 +1823,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # command on its own is installed switched off -- the same rule the dashboard
         # import applies. Done on the staged copy, after the source checks above have
         # judged the files as the archive carried them, and before either mode reads it.
+        mcp_file_save.finish_interrupted()
         try:
             held_back = _hold_back_executables(snap, mc, components, mode, guard, include_config)
             held_back["agent_config"], held_back["notes"] = _hold_back_agent_config(
@@ -1875,13 +1883,6 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
-            print(f"❌ {e}")
-            return 1
-        except ComponentRefused as e:
-            # A mode that cannot restore what was asked for, raised at the top of the merge
-            # before any mutation. Same clean-refusal contract as the branch above; the
-            # message names the mode that can.
-            _audit("state_restore_rejected", f"reason=mode_unsupported detail={e}")
             print(f"❌ {e}")
             return 1
         except NamedStoresInUse as e:

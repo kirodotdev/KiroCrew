@@ -165,6 +165,7 @@ def _install_dashboard_middlewares(
     """
 
     from kiro_crew.invalid_name import InvalidNameError
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # No-cache: prevents Chrome from caching stale assets
     @web.middleware  # type: ignore[misc]
@@ -184,7 +185,8 @@ def _install_dashboard_middlewares(
     # refresh on e.g. /apps/<name> for an app with no server-side route.
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
-    # frontend translates, instead of a generic 500. And it answers a method a
+    # frontend translates, instead of a generic 500. An MCP settings file whose save was
+    # cut short gets a 409 that names the repair. And it answers a method a
     # routed Crew API path does not serve with that API's own 405. And it answers a
     # name that cannot be one (a NUL, a separator, ``..``) with a 400: the code that
     # builds the path refuses it with ``InvalidNameError``, and a NUL is refused here,
@@ -229,6 +231,8 @@ def _install_dashboard_middlewares(
             # %r: the path is URL-decoded, so it may hold a line break.
             logger.info("save refused: %s has a pending change (%r)", exc.leaf, request.path)
             return web.json_response({"error": str(exc), "code": exc.code}, status=409)
+        except HalfSaved as exc:
+            return web.json_response({"error": str(exc), "code": "config_unreadable"}, status=409)
 
     # SEL: log mutating API operations
     _sel_log_methods = {"POST", "PUT", "DELETE", "PATCH"}

@@ -42,6 +42,14 @@ panel's writers emit plain JSON, so a save over a file that holds comments or
 trailing commas is refused with a `409 mcp_config_has_comments`
 (`_refuse_commented_config` / `McpConfigHasComments`) rather than rewriting the
 file and dropping them; edit such a file by hand, or remove the comments first.
+On Linux, ordinary saves of the Kiro Crew and kiro-cli registries keep the inode that
+running sandboxes hold read-only. The writer marks an unfinished save at byte zero.
+Kiro Crew readers wait for two matching, unmarked reads. An interrupted save that stays
+marked blocks new chats until recovery. The MCP page's saves and its server list answer
+`409 config_unreadable` with the repair, and `GET /api/mcp/unreadable` names the file.
+A snapshot compares pinned copies of the Kiro Crew registry. If it cannot stage a
+complete version, the command refuses the backup and keeps the earlier archives.
+An editor that saves by rename puts a new file at the path.
 
 `rebuild_agent_config()` writes exactly **one** file, `~/.kiro/agents/kirocrew.json`.
 There is no second rendered agent file: Kiro Crew's provider is ACP-only, and
@@ -2106,6 +2114,50 @@ own spec. One record keyed by template name.
   below (`live_sessions_apply_mcp_live`); a session that cannot apply it live picks it
   up on the next session.
 
+### A Bot's servers over the Crew API
+
+`/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
+machine owner list and read the servers of a Bot's own agent file
+(`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
+Bot's Capabilities page and writes nothing.
+
+- **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
+  own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a
+  `POST /v1/responses` turn that names the Bot.
+- **Values.** A read never gives back the value of an environment variable or a header,
+  only whether it is set and where it is kept (`stored_in`): in the vault (`vault`), in
+  the Bot's file (`agent_file`), or, for a server an enabled app brought, in the app's
+  registration (`app_registration`), since the worker starts that server as the app
+  registers it and editing the file would not change the value. A client treats a value
+  it does not know as an unknown source.
+- **A bad file.** The shown fields of every server in the Bot's file are checked, and
+  `autoApprove` must be a list of tool names. One wrong type makes the whole file 409
+  `invalid_spec`. A field no read shows (`_meta`, `timeout`, `disabledTools`) is not
+  looked at. A file the safe read refuses (a link, broken or not, a hard link, a file
+  over the size limit) or one that is not an agent is the same 409. A disk that fails the
+  read (no permission, an I/O error, a Windows link that could not be read, a file that
+  was seen and then was gone) is 503 `capabilities_unavailable`, and so is an unreadable
+  worker template, whose message says the Bot's own file is not at fault. The answer
+  comes from one read: nothing opens the file again to guess why. The gates that answer
+  before routing (the sign-in lock, the prune hold) match the path as sent, so a server
+  name holding `%2F` still gets the contract's error body.
+- **Which file is read.** `mate_capabilities._load_spec` judges the file it opened, not
+  only the name. It has to be the same file as the one at the Bot's name, by identity and
+  not by spelling, and a link at the name is refused, so a link put there after the checks
+  is never read. Every caller of `_load_spec` gets this.
+- **An app's registration.** The app wrote it, so a wrong type there does not refuse the
+  Bot's file. The whole registration is masked first. The row then shows what the launch
+  starts, from the launch's own reader (`acp.session_mcp.acp_server_element`, through
+  `agent_sdk.agent_specs.started_server`): arguments that are not a list read as `[]`, and
+  an `env` that is not a map as `{}`. A `command` that is not text shows no launch line,
+  and neither does a list of arguments that holds anything but text: the launch starts
+  such an argument as its JSON text, where a credential cannot be told from the rest.
+- **Deadline.** Both routes run their read on the Capabilities page's pool
+  (`handlers/_bounded_read.py`), so a drive that hangs is answered 503
+  `capabilities_unavailable` and holds no thread the rest of the gateway shares.
+- **Status.** `disabled`, or `not_checked`: no route tries a server, so an answer never
+  says that one works, nor why one does not start.
+
 ### Live reconcile: when no restart is needed at all
 
 kiro-cli 2.10.0+ watches `~/.kiro/agents` and `mcp.json` and reconciles a
@@ -2965,6 +3017,35 @@ against the host as it is at the moment of the fork. The daemon's drain closes
 admission FIRST -- queued waiters fail with `SpawnGateClosed`, watchers are
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
+
+**Files a call names.** A shared server serves many chats, so the file a call names is
+read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` lists the
+tools that send a file and where their arguments hold the paths. Before the stub forwards
+such a call it runs a short-lived child beside itself. The child checks the arguments as
+the server does, so both mean the same path, and copies nothing for a call the server will
+refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
+`read_chat_file`.
+
+- Every chat can read and write that folder, so the copy is sealed with AES-GCM. The key
+  comes from the connection's tenant nonce: the daemon gives it to the stub as `sent_key`
+  on the `registered` reply, and the server derives it from the nonce injected into the
+  call.
+- The stub draws a token for each call and writes it in the call's `_meta`
+  (`kirocrew.sent-file`). The copy is named after the token and the path, and the seal
+  covers that name, so a copy serves one path in one call.
+- The server opens the folder and the copy without following a link, and reads only a
+  regular file with one name, no larger than a sealed `MAX_FILE_BYTES`. It checks the
+  same descriptor it reads (`PinnedDirectory._read_bytes`).
+- The server removes the copy after reading or refusing it. The daemon's cleanup of
+  `mcp_spill/` removes the rest after 24 hours.
+- The stub waits up to 20 seconds for the child, and forwards the call either way. It
+  notes the request first, so a bridge that ends meanwhile still answers it.
+- A file the chat could not open is refused with the advice to save it in the working
+  folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A server the chat runs for itself is not shared, and `read_chat_file` opens the path
+  directly.
+- This covers a chat whose engine starts its `kirocrew-core` stub.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
 A stub whose `--server` names one of Kiro Crew's own MCP servers and whose
@@ -4081,10 +4162,14 @@ is in no agent spec:
   retained as evidence, and the critical audit before anything is created
   (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
   pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
-  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
-  answer says whether the row is live, waiting for its first read, or paused. The tool
-  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
-  and refuses while the switch is off. Without `deliver` the tool and the applier are as
+  one row, and `start: "current"`, so its first poll carries the current state) as a
+  watch row (`SOURCE_WATCH`, one live per session), which the Event
+  service runs as the structured monitor
+  ([monitor-architecture](../system-specs/modules/monitor-architecture.md), "Opt-in
+  terminal wake"). No monitor loop is armed. A watch row is outside the 48 wakes a day
+  of an event row: its budgets bound it. Its answer says whether the row is live or
+  waiting for its first read. The tool refuses `also_wake_on`, and refuses while the
+  switch is off. A build that polls only `mcp` rows never loads a watch row. Without `deliver` the tool and the applier are as
   before. The generic `subscribe` and `list(kind=event)` refuse the name, and
   `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
   user's own server of that name keeps its own answer.

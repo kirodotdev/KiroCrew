@@ -623,6 +623,18 @@ against the store: the run does not start for a job gone or owned by another app
 by then. Like the Run button it runs a paused job, and the fire-time vet still
 applies. There is no sync form: the run starts as a task on the running loop.
 
+An app's cron run history goes with its jobs. Disable and uninstall
+(`CronSDK.remove_all` and `remove_all_async`) and the boot disarm
+(`disarm_app_crons_for_execution`) call `CronService.remove_jobs_by_owner` with
+`delete_history=True`, so each removed job's `cron-history/<id>.jsonl` and index
+rows are deleted, as for any removal a caller asks for by id. Only the removed
+app's own jobs are touched. An app job's id is random, so a re-enabled job could
+never show the old history and nothing else would ever delete it. The other
+by-owner removals leave `delete_history` off and keep the history: a reload retire
+(`retire_app_crons_for_reload`), whose app stays installed, and a revoked Crew API
+grant's schedules (`remove_grant_schedules`). Pinned by
+`test/test_cron_remove_deletes_history.py`.
+
 `CronSDK.list_jobs_async(include_disabled=False)` (seam level 27) is the service's own
 fresh read, `CronService.list_jobs_async` (the store re-read under its lock on a worker
 thread), held to the jobs `created_by` stamps as the app's, as `list_jobs` holds the
@@ -14971,7 +14983,9 @@ a program that keeps running while the app reads its output, and hands back a
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
   seam the start ran in can stand the credential pass down), and cut into `ChildLine`s
   of at most `max_line_chars` (the rest of a longer line is dropped and the line marked
-  `truncated`). The CPU work runs off the event loop. Output the pass cannot redact (a
+  `truncated`; the carriage return of a CRLF break takes no room, so a line of exactly
+  `max_line_chars` is whole with either ending, even when the pair arrives in two
+  reads). The CPU work runs off the event loop. Output the pass cannot redact (a
   companion that cannot compose raises) never reaches the app: the child is stopped
   (`redaction_failed`) and the rest of the pipe is read and dropped, and a reader that
   fails for any other reason stops the child too. At most `max_buffered_lines` lines

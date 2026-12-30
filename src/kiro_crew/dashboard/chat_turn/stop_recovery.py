@@ -730,6 +730,8 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         and not getattr(turn, "_recovering_provider_artifact", False)
         and not _noticed_leak
         and not _recovering_infra
+        # A background job's turn that ran before a waiting retry: the budgets are that retry's.
+        and not (turn._agent_started and _next_queued_is_recovery_continuation(slot))
     ):
         # A landed turn closes this slot's L1 run of infrastructure failures
         # (a no-op when none was open); the ladder measures the outage. An

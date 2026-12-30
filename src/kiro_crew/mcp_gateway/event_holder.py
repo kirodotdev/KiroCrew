@@ -153,9 +153,13 @@ class EventListener(Protocol):
         """The holder cannot read for *row_ids* now; it keeps trying."""
         ...
 
-    async def on_error(self, row_id: str, reason: str, kind: str) -> bool:
+    async def on_error(
+        self, row_id: str, reason: str, kind: str, provider: str = "", provider_reason: str = ""
+    ) -> bool:
         """A poll for *row_id* got an error of *kind*; True when the row ended (stored),
-        so its poll stops, else it is tried again."""
+        so its poll stops, else it is tried again. *provider* and *provider_reason* are
+        the error's own ``data.kind`` and ``data.reason`` when it names them
+        (``kirocrew-watch``'s provider errors)."""
         ...
 
     async def may_poll(self, row_id: str, *, fresh: bool = False) -> bool:
@@ -658,7 +662,16 @@ class EventHolder:
                 if error.get("code") in _ENDING_CODES
                 else TEMPORARY if temporary else REFUSED
             )
-            ended = await self._listener.on_error(row_id, reason, kind)
+            found = error.get("data")
+            data: dict[str, Any] = found if isinstance(found, dict) else {}
+            provider, said = data.get("kind"), data.get("reason")
+            ended = await self._listener.on_error(
+                row_id,
+                reason,
+                kind,
+                provider=provider if isinstance(provider, str) else "",
+                provider_reason=said if isinstance(said, str) else "",
+            )
             # The subscribe that waits hears it now, either way.
             poll.first.set()
             if ended:

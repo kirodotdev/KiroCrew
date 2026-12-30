@@ -225,13 +225,24 @@ def mask_argv(
     the drive folders they open.
 
     Blocking: resolves every path and writes the plan. Raises ``OSError`` when the
-    plan cannot be written; nothing starts without it.
+    plan cannot be written; nothing starts without it. Raises
+    :class:`~kiro_crew.sandbox_seals.SandboxCeilingUnsealable` when the home folder, a
+    hooks folder or the data home on a network volume did not answer within the
+    sensitive-path resolver's deadline (:mod:`kiro_crew.sandbox_roots_answer`).
     """
     from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_UNHIDDEN_LEAVES
+    from kiro_crew.sandbox_roots_answer import (
+        refuse_unless_paths_answer,
+        refuse_unless_spawn_roots_answer,
+    )
     from kiro_crew.security import crew_home_prefixes
     from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
     from kiro_crew.security.paths_resolver import _own_share_hosts
 
+    # Refuse, within the resolver's bound, when the home folder, a hooks folder or the data
+    # home does not answer: the passes below resolve them with no deadline of their own.
+    refuse_unless_paths_answer([os.path.expanduser("~")])
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     home = os.path.realpath(os.path.expanduser("~"))
     data_home = os.path.realpath(str(config_dir()))
     named = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]

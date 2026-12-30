@@ -94,6 +94,7 @@ from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
 from kirocrew_channel_slack.events import InboxSource
+from kirocrew_channel_slack.status import keep_status
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -498,6 +499,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     @asynccontextmanager
     async def lifespan(_server: Any):  # type: ignore[no-untyped-def]
         async with anyio.create_task_group() as tg:
+            if state_dir is not None:
+                # Before anything listens, so this start's word replaces an earlier run's.
+                await tg.start(keep_status, None if relay else feed, state_dir, log)
             if feed is not None:
                 await anyio.to_thread.run_sync(feed.start)
             if relay:

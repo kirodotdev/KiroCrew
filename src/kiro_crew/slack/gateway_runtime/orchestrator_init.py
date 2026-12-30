@@ -160,6 +160,10 @@ def __init__(
             from kiro_crew.dashboard.webhook_inbox import mark_starting
 
             mark_starting()
+    # The Developer page compares its start-only switches against these values.
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    dev_switches_at_start.record(cfg)
     self._channel_restart_gen = {}
     self._session_environments_ready = False
     self._config_subs = []

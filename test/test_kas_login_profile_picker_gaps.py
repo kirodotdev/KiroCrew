@@ -122,7 +122,10 @@ async def test_external_idp_pick_wait_lasts_the_choice_window_then_stores_nothin
     assert (await _poll_until_terminal(service, login_id))["status"] == "choose_profile"
     assert pending.choice_deadline == deadline
     pending.choice_deadline = datetime.now(timezone.utc) - timedelta(seconds=1)
-    assert await service.poll_device(login_id, _B) == {"status": "expired"}
+    assert await service.poll_device(login_id, _B) == {
+        "status": "expired",
+        "code": "profile_choice_expired",
+    }
     assert _stored(tmp_path, "external_idp") is None
 
 
@@ -132,7 +135,10 @@ async def test_a_first_poll_after_the_choice_window_offers_nothing(tmp_path):
     service, login_id = await _idp_approved(tmp_path, [_p(_A, "Alpha"), _p(_B, "Beta")])
     pending = service._pending[login_id]
     pending.listed.choice_deadline = datetime.now(timezone.utc) - timedelta(seconds=1)
-    assert await _poll_until_terminal(service, login_id) == {"status": "expired"}
+    assert await _poll_until_terminal(service, login_id) == {
+        "status": "expired",
+        "code": "profile_choice_expired",
+    }
     assert login_id not in service._pending
     assert _stored(tmp_path, "external_idp") is None
 
