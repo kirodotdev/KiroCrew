@@ -5,7 +5,7 @@ author: CrysisDeu
 created: 2026-12-31
 last-audited: 2026-12-31
 audited-at: c8361bdded
-doc-pr: null
+doc-pr: 63077
 implementation-prs: []
 tracking-issues: [7577]
 supersedes: []
@@ -41,11 +41,13 @@ Decisions under review:
 
 1. One yes per source chat and crew, for 7 days, asked right after the copy.
 2. Which files that yes covers, and which are asked for by name.
-3. A new change card kind that Trust and YOLO do not press.
+3. A new change card kind that Trust and YOLO do not press, and a new kind of
+   turn that wakes the copy after a send and follows the copy's Trust or YOLO.
 4. A need cannot name a file, folder, branch or command.
 5. File contents go over the tunnel, without git history and never through a Git
    host.
-6. An exception to "uploading source" in the remote dispatch design.
+6. Two exceptions in the remote dispatch design, only for a chat a person copied:
+   to "uploading source", and to "any new transport" for the file upload.
 
 ## Motivation
 
@@ -97,8 +99,16 @@ unfinished work to a branch first.
    its turn.
 5. The hub collects the need, checks it and sends.
 6. The crew's gateway then adds one fixed line to the copy, "Files arrived in
-   `<folder>`", and the copy continues. That turn uses the copy's own approval
-   settings. Only a need that the copy filed can cause this turn.
+   `<folder>`", and the copy continues. Only a need that the copy filed can cause
+   this turn.
+
+**The wake turn** in step 6 is a new kind of turn: the gateway starts it, not a
+person. It uses the copy's own approval settings. Under Trust or YOLO it follows
+the existing table
+([2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)),
+and adds no exception to it. The PR that builds the turn adds its rows to
+`test/test_trust_yolo_rule_table.py`. The turn is part of what bolichen97 decides
+(open question 4).
 
 If no yes exists at step 5 and the first card has expired, it is shown again.
 "Don't allow" stops new cards from that source chat until you open sharing from the
@@ -137,7 +147,8 @@ be one row in `OWNER_RULES` (`shared_crew/teammate_rules.py`), not a check here.
 But this card changes no Crew setting, and a need can raise it without a turn a
 person started. A new card also needs its own decision entry
 ([2026-12-22](../decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
-So maintainer bolichen97 must decide it before any code.
+So maintainer bolichen97 must decide the card, and the wake turn in section 1,
+before any code.
 
 ### 3. What "all the data this chat needs" means
 
@@ -219,9 +230,18 @@ links, and a person handles it.
 
 ### 7. The hub pulls
 
-While a link is live, the hub asks that crew for needs every 30 seconds. The crew
-never calls the hub. The accepted non-goal "pushing anything from the peer to the
-hub" stays.
+While a link is live, the hub asks that crew for needs every 30 seconds.
+
+The remote dispatch design has this accepted non-goal: "Pushing anything from the
+peer to the hub, or any new transport. This includes a long-poll pull and a worker
+writing back to the hub (owner decision 2026-11-20)."
+
+- **What stays.** The crew never calls the hub. The 30 second check is an ordinary
+  short request that the crew answers at once, not a long poll. No dispatched
+  worker writes back to the hub.
+- **What needs an exception.** The streamed file upload from hub to crew uses the
+  existing tunnel, but it counts as a new transport. See
+  [Change to the remote dispatch design](#change-to-the-remote-dispatch-design).
 
 Before a send, the hub checks: the link id and crew match, the yes is active, the
 folder and repository are the same, something is new since the last send, and the
@@ -257,19 +277,26 @@ first builds the queue. The other adds a kind to it.
 
 ## Change to the remote dispatch design
 
-[rfc-conductor-remote-dispatch.md](rfc-conductor-remote-dispatch.md) lists this
-non-goal: "Uploading source to the peer, or moving any large file between
-machines. The worker clones from the repo URL in its seed."
+Two non-goals in
+[rfc-conductor-remote-dispatch.md](rfc-conductor-remote-dispatch.md) need an
+exception. Both stay for dispatched workers. Both exceptions cover only a chat
+that a person copied, after the yes on the card.
 
-It stays for dispatched workers. The exception is a chat that a person copied:
-its own project folder and files may go, after the yes on the card. The first
-implementation PR adds a line there that links here. This RFC does not edit that
-document while it is a draft.
+1. "Uploading source to the peer, or moving any large file between machines. The
+   worker clones from the repo URL in its seed." The exception: that chat's own
+   project folder and files may go.
+2. "Any new transport", from the non-goal quoted in [section 7](#7-the-hub-pulls).
+   The exception: one streamed file upload, from hub to crew, over the existing
+   tunnel. The rest of that non-goal stays.
+
+The first implementation PR adds a line there for each, linking here. This RFC
+does not edit that document while it is a draft.
 
 ## Migration plan
 
 Implementation starts only after this RFC is accepted and maintainer bolichen97
-has decided the card. Maintainer iamwhatever also asked for a yes from houtianlu.
+has decided the card and the wake turn. Maintainer iamwhatever also asked for a
+yes from houtianlu.
 
 | Phase | Ships | Done when |
 |---|---|---|
@@ -347,4 +374,4 @@ with file names and no content.
 | 1 | iamwhatever | Do files ignored by git, and files outside the project folder, ask by name? | Yes. Passwords, keys and `.env` already do |
 | 2 | iamwhatever | Is the card shown right after the copy? | Yes |
 | 3 | iamwhatever | Is 7 days right? | Yes |
-| 4 | bolichen97 | May this card kind exist: once after a copy, again when a need finds it expired, and once per group of named files? Do Trust and YOLO leave it to a person? | Yes to all |
+| 4 | bolichen97 | May this card kind exist: once after a copy, again when a need finds it expired, and once per group of named files? Do Trust and YOLO leave it to a person? May the gateway wake the copy after a send that answers its need, in a turn that follows the copy's own Trust or YOLO by the existing table? | Yes to all |
