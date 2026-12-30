@@ -5786,8 +5786,10 @@ Contract:
   session-requested end, and
   `Wait ended early after …: a message is queued for this session. It reaches
   you only after this turn ends, so end the turn instead of waiting again. If the
-  user asked for this at a set time and you have 'schedule', first schedule it in
-  the <n>s left: else it is lost. Was waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
+  user asked for this at a set time, first call 'schedule' for the <n>s left, or
+  it is lost. If 'schedule' is missing or refuses, 'wait' <n>s more in the turn
+  that message starts. Was waiting for: <reason>` for a queued entry (the <n> is at
+  least 15 for 'schedule' and at least 60 for 'wait'), and `Wait ended early after …: a
   background job of this session ended, and you read its result next. … Was waiting
   for: <reason>` for a job's end. For a job that still runs, `Wait ended at once, after …: a background job of
   this session still runs, and its end reaches you by itself, …` tells the agent to do
@@ -5795,11 +5797,6 @@ Contract:
   Both send a time the user set to `schedule`, as the tool's own description does, since a
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
-  A conductor's spec approves `wait` in advance and not `schedule`, so these three ends
-  carry `{"end_wait_conductor": true}` for it (`live_turn._end_reason_fields`) and their text
-  sends it back to `wait` alone: a card in a patrol nobody watches is answered by nobody.
-  The agent is the one the provider runs, or the session's own record on a harness whose
-  provider names none.
   A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
@@ -10910,7 +10907,11 @@ steer also tells the engine it came from automation, not the person
 from `steer_retract` too): `agent_sdk/steer_origin.steer_params` adds `origin`
 to kiro's `_session/steer` params only when it is not `user`, KAS then frames
 the text as from the host application, and every other steer transport ignores
-it. A running turn whose
+it. When a request limit or a server error cuts the turn after output, a wake it
+never read does not take over from the turn's continue
+(`steer_wire_origin.person_took_over_cut_turn`): the continue runs, then the
+requeued wake. A script cron's and a resource wake's unread steer go behind that
+continue too, in the order they came. A running turn whose
 `steering_consumed` echo settles that steer adopts the wake as its `_wake_cycle`
 (the newest, last-sent one when one echo settles several), replacing a cycle it
 already carries (the steer names the slot's live loop at its current

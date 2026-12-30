@@ -4392,7 +4392,8 @@ spec the same way kiro-cli v2 does where the wire allows it:
   reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
   the clipped `resources` keeps every name. A denied target refused for its own
   limits, hooks or servers (`spawn_runs_instead`) is also named to the model: when
-  the session agent's finished entry declares `kirocrew-core` and keeps
+  the session agent reaches `kirocrew-core` (declared in its finished entry, or
+  as a shared-gateway stub on the session-level array) and its entry keeps
   `@kirocrew-core/spawn_sub_agents` (`kas_subagent_targets.note_spawn_instead`,
   recorded before `with_rendered_prompt`; none for a `subagent:` run, held to its
   parents' denies, or a remote workspace), the operating contract
@@ -5190,9 +5191,9 @@ with background jobs on read such a turn. Design record:
   something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
   end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
   set, a longer pause, or what no command can check), and that a pause of up to about five
-  minutes is a job as well. A conductor's rule has neither the pause nor
-  `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves `wait` and
-  `monitor_start` in advance, and neither that tool nor its shell, so each call would show an
+  minutes is a job as well. A conductor's rule leaves the pause out and sends a pause of
+  any length to `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves
+  `schedule` in advance and not its shell, so a pause that is a job would show an
   approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
   watch or can use `schedule`. An outside
   system a command can check is watched by one such job that

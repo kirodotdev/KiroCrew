@@ -396,6 +396,7 @@ def _keep_last_valid(
         _read_degraded_sections=cfg._read_degraded_sections,
         _base_unreadable=cfg._base_unreadable,
         _overlay_unreadable=cfg._overlay_unreadable,
+        _host_shortage=cfg._host_shortage,
         _config_layer_unread=cfg._config_layer_unread,
     )
 
@@ -998,9 +999,10 @@ class ConfigWatch:
                 self._unread_ticks, self._unread_fingerprint = 0, fingerprint
             self._unread_ticks = self._unread_ticks + 1 if unread else 0
             # Past the bound the hold settles: each file the load could not read is
-            # reported as a tear, and the fingerprint is kept until the file changes.
+            # reported as a tear, and the fingerprint is kept until the file changes. A
+            # host shortage never settles: it ends without the file changing.
             settled: tuple[str, ...] = ()
-            if self._unread_ticks > _UNREAD_RETRY_TICKS:
+            if self._unread_ticks > _UNREAD_RETRY_TICKS and not cfg._host_shortage:
                 from kiro_crew.config.loader import config_local_path, config_path
 
                 settled = tuple(

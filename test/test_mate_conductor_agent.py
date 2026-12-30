@@ -279,8 +279,7 @@ def _goal_conductor_uri() -> str:
 
 
 def test_the_wake_ups_a_bots_chat_is_told_of_ask_for_no_approval(installed):
-    """Its jobs text names ``schedule``, which the crew conductors' text leaves out because
-    their specs do not approve it in advance; this one approves the whole server."""
+    """Its jobs text names ``schedule``; its spec approves the whole server."""
     from kiro_crew.context_assembly import sections
 
     assert "your own `schedule`" in sections.JOBS_RUNTIME_PROCESS_RULE
