@@ -656,6 +656,8 @@ class AutoNudgeService:
         # callers are refused after closure; a lease captured before closure
         # remains valid for one persistence submission in this generation.
         self._accepting_mutations = True
+        # Set by load_for_maintenance: a service that is never started arms no timer.
+        self._maintenance_only = False
         self._mutation_generation = 0
         # A timer callback admitted before closure keeps using the same
         # generation lease for the writes its own task makes, including the
@@ -856,6 +858,7 @@ class AutoNudgeService:
         loop as a side effect.
         """
         service = cls(base_dir=base_dir)
+        service._maintenance_only = True
         await asyncio.get_running_loop().run_in_executor(None, service._load)
         return service
 

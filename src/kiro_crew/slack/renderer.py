@@ -127,6 +127,7 @@ from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _narration_pieces,
     _reply_construct_open,
 )
+from kiro_crew.slack.retry import post_after_rate_limit, post_answer
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import messages_noted, stream_clock
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
@@ -1029,7 +1030,8 @@ class SlackRenderer(
         ``_safe_update`` truncates at Slack's message limit, so an over-limit
         answer would lose its tail with only a notice where the native handler
         splits. Consumes the splitter's contract by sealing chunk 0 into the live
-        message and posting the rest as thread replies, in order.
+        message (a new one when neither stream nor placeholder opened) and posting
+        the rest as thread replies, in order.
 
         Chunk 0 is the answer-carrying delivery on this path. A refused edit
         posts it as its own message (``seal_placeholder``); any other failure
@@ -1038,18 +1040,16 @@ class SlackRenderer(
         best-effort: a 429 is retried once, a lost part leaves a notice.
         """
         chunks = await self._split_for_slack(text)
-        if self._stream_ts is not None:
-            first = chunks[0]
-            first, _ = redact_exfiltration_urls(first)
-            if len(first) > SLACK_MSG_LIMIT:
-                first = first[:SLACK_MSG_LIMIT] + TRUNCATION_NOTICE
-            # A tool-only / reasoning-only turn reaches here with empty text, which
-            # Slack refuses as ``no_text``: send the native path's ``_No response._``
-            # so an empty answer finalizes cleanly instead of failing the turn.
-            await seal_placeholder(
-                self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
-            )
-            self._delivered += chunks[0]
+        first, _ = redact_exfiltration_urls(chunks[0])
+        if len(first) > SLACK_MSG_LIMIT:
+            first = first[:SLACK_MSG_LIMIT] + TRUNCATION_NOTICE
+        # A tool-only / reasoning-only turn reaches here with empty text, which
+        # Slack refuses as ``no_text``: send the native path's ``_No response._``
+        # so an empty answer finalizes cleanly instead of failing the turn.
+        await seal_placeholder(
+            self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
+        )
+        self._delivered += chunks[0]
         for i, part in enumerate(chunks[1:], start=1):
             # Recorded like every other confirmed send: the ledger IS the subject the
             # redaction notice counts, so a part left out of it under-counts the notice.
@@ -1838,15 +1838,11 @@ class SlackRenderer(
                 await self._render_fallback(self._with_sent_at_wait(clean_text or ""))
         elif clean_text:
             # No stream and no placeholder exists (both the stream start and the
-            # placeholder post failed) — post the final answer directly. This is
-            # the answer-carrying call, not decoration: a raise propagates (the
-            # transport catch-all recording a failure is the honest outcome), and
-            # each confirmed part is recorded in the delivery ledger so the rescue
-            # knows what was already shown. The flag below is the sole ``_finalized``
-            # write, so a raise here leaves it False by construction.
-            for part in await self._split_for_slack(clean_text):
-                await post_markdown(self.slack, self.channel, part, self.thread_ts)
-                self._delivered += part
+            # placeholder post failed, a 429 on both most often) — post the final
+            # answer directly, waiting out Slack's 429s. This is the answer-carrying
+            # call: a raise propagates (the transport catch-all recording a failure
+            # is the honest outcome) and leaves ``_finalized``, set below, False.
+            await self._render_fallback(clean_text)
         # The answer is delivered at this point (or there was none to deliver: a
         # tool-only turn with empty ``clean_text`` and no placeholder legitimately
         # sends nothing). Mark the turn finalized so ``close()`` does not re-flip
@@ -1942,8 +1938,11 @@ class SlackRenderer(
         try:
             # An empty footer (timing hidden, no choices) posts nothing.
             if not footer_inline and footer_blocks:
-                footer_ts = await self.slack.post_blocks(
-                    self.channel, footer_blocks, footer_text, self.thread_ts
+                footer_ts = await post_answer(
+                    lambda: self.slack.post_blocks(
+                        self.channel, footer_blocks, footer_text, self.thread_ts
+                    ),
+                    carries_answer=bool(options),
                 )
         except Exception:
             logger.warning("Slack footer post_blocks failed — skipping footer", exc_info=True)
@@ -1954,7 +1953,9 @@ class SlackRenderer(
                     # before reaching Slack — a fallback delivery carries the same
                     # redaction obligation as the answer it stands in for.
                     fallback = _display_safe("*Options:*\n" + "\n".join(f"• {o}" for o in options))
-                    await self.slack.post_message(self.channel, fallback, self.thread_ts)
+                    await post_after_rate_limit(
+                        lambda: self.slack.post_message(self.channel, fallback, self.thread_ts)
+                    )
                 except Exception:
                     logger.warning(
                         "Slack options fallback post failed — choices dropped", exc_info=True

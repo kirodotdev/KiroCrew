@@ -3265,7 +3265,13 @@ finished and failed to report. The wake also carries `worker=closed`,
 wake skips the quiet window, `work_ledger_undelivered.not_started_at`) or `worker=idle`, with
 `closed_by=person` or `stopped_by=person` when a person ended its work (`worker_ended`: that
 wake skips the quiet window, and the conductor asks before it sends the work again; it reads
-`idle`, not `not_started`, when both hold), and for
+`idle`, not `not_started`, when both hold. A Stop on a worker whose turn Pause all had stopped
+counts as well. `worker_ended.save` stores the note before the
+Stop or the close answers, so it outlives a gateway restart. When the disk refuses the write, a
+notice says so (`GATEWAY_NOTICE_WORKER_STOP_UNSAVED`: in the stopped worker's chat, or in its
+conductor's for a close), and the next Stop or turn start writes all notes again. It ends with the worker's next turn,
+a Continue included; that turn does not wait for the delete, so a crash or a full disk at that
+moment can cost one extra question after a restart, never a second run), and for
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still

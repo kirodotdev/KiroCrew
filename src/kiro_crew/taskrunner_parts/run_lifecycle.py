@@ -203,6 +203,7 @@ async def run(
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+    duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
     history_key = ""
     try:
         # Inside the ``try``: the run already reads ``running``, so a failure here must
@@ -282,6 +283,7 @@ async def run(
         if run.status == "running" and not self._stopping():
             run.status = "completed"
             run.finished_at = time.time()
+            duration_s = _MonotonicAge.of_run_start(run).age(run.started_at)
             await self._apersist_runs()
             await self._notify("Task completed", format_completion_summary(run), run=run)
     except asyncio.CancelledError:
@@ -335,7 +337,7 @@ async def run(
                 await self._taskq_end_run(run)
                 if run.branch_name:
                     await self._finalize_git(run)
-                await self._workflow_finalize(run)
+                await self._workflow_finalize(run, duration_s=duration_s)
                 if self._consolidator and history_key:
                     self._consolidator.maybe_consolidate(history_key)
         finally:

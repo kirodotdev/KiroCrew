@@ -456,6 +456,10 @@ def _forget_workers_a_person_ended():
     """
     if mod := sys.modules.get("kiro_crew.worker_ended"):
         mod._ended.clear()
+        # ``getattr``: prove.py runs these tests against the base's module too.
+        getattr(mod, "_ran", set()).clear()
+        mod._loaded_from = None
+        mod._unsaved = False
 
 
 @per_test_guard

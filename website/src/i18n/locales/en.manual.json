@@ -799,6 +799,7 @@
       "account_details_unavailable": "Account details unavailable",
       "credit_usage_sign_in_to_see": "No active Kiro sign-in. Sign in to see your account and credits.",
       "credit_usage_sign_in_lapsed": "Your Kiro sign-in is no longer valid. Sign in again to see your account and credits.",
+      "load_failed": "The Kiro account details couldn't load. Check the connection to the gateway, then try again.",
       "sign_in_in_settings": "Sign in to Kiro in Settings",
       "balance_checked_at": "Checked at {{time}}",
       "forecast_lasts": "At this cycle's pace, your credits should last until the reset.",
@@ -1760,6 +1761,7 @@
       "inherit_named": "Inherit ({{agent}})",
       "inherited_dir": "Leave empty to inherit the nearest parent folder’s directory.",
       "inherited_placeholder": "Inherited: {{path}}",
+      "load_failed": "The folder settings couldn't load. Check the connection to the gateway, then try again.",
       "name": "Name",
       "name_placeholder": "e.g. Payments rewrite",
       "new_folder": "New folder",
@@ -2954,6 +2956,7 @@
     },
     "sessionGridView": {
       "fork_child_session": "Fork {{name}} (child session)",
+      "load_failed": "The split view couldn't load. Check the connection to the gateway, then try again.",
       "no_session_to_fork_yet": "No session to fork yet"
     },
     "settings": {

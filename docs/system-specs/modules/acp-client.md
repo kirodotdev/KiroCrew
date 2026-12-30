@@ -6786,20 +6786,24 @@ flight. The rules below apply while it is on.
   with it. With the switch off, the gate records the
   throttle for the status snapshot and logs it at debug level, with no cool-down
   warning.
-- **Cool-down.** A throttle outside an open cool-down opens one for the process: 30 s,
-  doubled for each throttled window in a row up to 120 s, with equal jitter. The
-  shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 30 s and
-  cap 120 s, the streak as the attempt). A stated `retry-after` that ends later wins, up
+- **Cool-down.** A throttle outside an open cool-down opens one for the process: 5 s,
+  doubled for each throttled window in a row up to 30 s, with equal jitter. The
+  shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 5 s and
+  cap 30 s, the streak as the attempt). A throttle in the 10 s after a cool-down ends
+  is the next one in a row. A stated `retry-after` that ends later wins, up
   to one hour (`STATED_WAIT_MAX_SECS`). A
   throttle inside an open cool-down came from a prompt already in flight: it cuts the cap
   no further, and only a stated `retry-after` that ends later moves the end.
 - **Cap.** The same throttle caps prompts in flight at half the smaller of the cap and
-  the prompts in flight, never below 2. The cap grows by 1 per 60 s without a throttle
-  while it holds work back, and is dropped after 900 s without a throttle and with no
-  waiter. While it applies, non-interactive starts are at least 2 s apart. The cap is
+  the prompts in flight, never below 2. The cap grows by half of itself per 10 s without
+  a throttle while it holds work back, and is dropped after 120 s without a throttle and
+  with no waiter. It grows fast because it can start far too low: the engine retries a
+  refused request for some 6 s before the prompt fails, so the throttle arrives after
+  other prompts have ended. While it applies, non-interactive starts are at least 0.5 s
+  apart. The cap is
   soft: a prompt it alone has held for 180 s starts over it, because a turn in flight
   can wait on a sub-agent that waits at the gate. That start still waits its turn and
-  the 2 s spacing. The cool-down is never soft.
+  the 0.5 s spacing. The cool-down is never soft.
 - **Priority.** Waiters start by priority, then arrival: a turn the session's own person
   sent (`_directive_user_origin`, bound by the chat runner) is never held by the cap,
   only by the cool-down; chat deliveries, fleet wakes, crons and app turns are
@@ -6850,7 +6854,20 @@ flight. The rules below apply while it is on.
   gate would hold it. Resume can record only a message a person typed in the dashboard.
   A message from another session, a wake, a webhook, an app or a linked channel binds no
   expiry, so its re-send waits until the gate lets it go, and no request is lost. A 5xx or
-  connection ladder binds no expiry either, so its re-send waits at the gate as before. The
+  connection ladder binds no expiry either, so its re-send waits at the gate as before.
+  A throttle after output continues the turn on the live session, and while the gate is on
+  each such throttle continues it again (`_on_acp_posttoken_transient`): a long turn makes
+  many model calls, and Kiro can refuse any of them. The output since the last continue came
+  from calls Kiro accepted, so every continue moves the turn forward. Each one starts a
+  new `agent.request_limit_wait_secs` for a refusal before its own output. A 5xx, another
+  provider's throttle, or the gate switched off gets the one continue, and none when the
+  turn already continued. A cron turn
+  (`_cron_stream_with_posttoken_resume`) follows the same rule, and a Slack job-end turn
+  (`slack/failed_wake.py`) continues up to `TRANSIENT_RETRIES` times. A workflow step
+  continues for this limit alone (`stream_and_collect(request_limit_continue=…)`,
+  [workflows.md](workflows.md#agent-execution-adapters)). A cron turn and a step end when
+  more than `TRANSIENT_RETRIES` refusals in a row brought no output. A refused continue is
+  taken out of the engine's history before the next one. The
   throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent

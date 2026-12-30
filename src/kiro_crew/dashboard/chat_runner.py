@@ -1825,7 +1825,11 @@ async def _run_chat(
             await _on_acp_error_card(turn, exc)
         elif await _pre_token_transient_step(turn, exc):
             pass
-        elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
+        elif (
+            turn._turn_emitted
+            and acp_error_is_transient(exc)
+            and (not slot._posttoken_retry_used or request_limit_gate.paces(exc))
+        ):
             await _on_acp_posttoken_transient(turn, exc)
         elif (
             turn._turn_emitted
