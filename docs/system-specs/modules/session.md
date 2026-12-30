@@ -934,7 +934,8 @@ names the Profile mode last compared with the chat (`over`), and says `keep: fal
 `over` keeps no mode it cannot compare with the Profile. The restore gives the pick back while the Profile
 still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
 changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
-turn; one that cannot be read ends nothing. Nothing is written before this process's boot has
+turn; one that cannot be read ends nothing. After a pick made while the settings that name the Bot
+could not be read (`over: "unread"`), only a stricter Profile ends it. Nothing is written before this process's boot has
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the

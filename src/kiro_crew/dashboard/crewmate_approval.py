@@ -26,14 +26,11 @@ def crewmate_name_for(config: Any, execution: Any) -> str:
     a missing one, or an id the config does not hold answers ``""``.
     """
     from kiro_crew.execution_context import member_config_for_id
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT, is_conductor_execution
+    from kiro_crew.mate_worker import is_conductor_execution
 
     if execution is None:
         return ""
-    is_worker = (
-        getattr(execution, "selection_kind", "") == "template"
-        and getattr(execution, "template_id", "") == MATE_WORKER_AGENT
-    )
+    is_worker = _is_worker(execution)
     if not (is_worker or is_conductor_execution(execution, config)):
         return ""
     member_id = getattr(execution, "member_id", None)
@@ -44,6 +41,16 @@ def crewmate_name_for(config: Any, execution: Any) -> str:
             return ""
     name = getattr(execution, "selection_name", "") or ""
     return name if not is_worker and name in getattr(config, "agents", {}) else ""
+
+
+def _is_worker(execution: Any) -> bool:
+    """Whether *execution* is a worker on a crewmate's kit, whatever the config holds."""
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    return (
+        getattr(execution, "selection_kind", "") == "template"
+        and getattr(execution, "template_id", "") == MATE_WORKER_AGENT
+    )
 
 
 def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
@@ -84,8 +91,11 @@ async def seed_before_pick(state: Any, slots: list[Any]) -> None:
 
     from kiro_crew.approval_mode_policy import ensure_resolved
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_trust_restart import UNREAD_PROFILE_MODE
     from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
     from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.members import DM_SLOT_MODE
 
     def _read() -> tuple[Any, list[tuple[Any, Any]]]:
         ensure_resolved()
@@ -99,8 +109,14 @@ async def seed_before_pick(state: Any, slots: list[Any]) -> None:
 
     config, found = await asyncio.to_thread(_read)
     for slot, execution in found:
-        if state._slots.get(slot.key) is slot:
-            seed_for_turn(state, slot, config, execution)
+        if state._slots.get(slot.key) is not slot or seed_for_turn(state, slot, config, execution):
+            continue
+        if grant_of(slot) or slot._member_approval_seeded or not _not_read_whole(config):
+            continue
+        if slot.mode == DM_SLOT_MODE or _is_worker(execution):
+            # A Bot's chat, and the file with the Bot's row cannot be read now. Its next turn
+            # seeds it, unless this pick is the owner's.
+            slot._member_approval_from = UNREAD_PROFILE_MODE
 
 
 #: The Profile modes from the one that asks most. Approve for me (2) is between the last two.
@@ -223,6 +239,11 @@ async def _hold_to(state: Any, slot: Any, value: str) -> None:
     elif not slot._member_approval_seeded:
         return  # its first turn seeds it
     note_taken(slot, value)
+    if slot._own_mode:
+        # The owner's pick stands over *value* now: a crash must not compare the one before.
+        from kiro_crew.dashboard.mode_scope import record_or_notify
+
+        await record_or_notify(state)
 
 
 def value_at_seed(state: Any, slot: Any, name: str, mode: str) -> str:

@@ -217,6 +217,8 @@ def _recorded_mode(state: Any, slot: Any) -> str:
 
 #: :attr:`HeldMode.over` for a Profile that names no mode.
 NO_PROFILE_MODE = "unset"
+#: :attr:`HeldMode.over` for a Profile whose settings could not be read at the pick.
+UNREAD_PROFILE_MODE = "unread"
 
 
 def _picked_over(slot: Any, mode: str) -> str:
@@ -229,9 +231,14 @@ def _picked_over(slot: Any, mode: str) -> str:
 def _stands_over(slot: Any) -> str:
     """The Profile mode a pick in *slot* stands over, the one last compared with the chat;
     ``""``: not a Bot's chat."""
-    if not getattr(slot, "_member_approval_seeded", False):
-        return ""
-    return slot._member_approval_from or NO_PROFILE_MODE
+    return (slot._member_approval_from or NO_PROFILE_MODE) if _is_bots(slot) else ""
+
+
+def _is_bots(slot: Any) -> bool:
+    """Whether a Bot's Profile seeds *slot*: it did, or its settings could not be read yet."""
+    if getattr(slot, "_member_approval_seeded", False):
+        return True
+    return getattr(slot, "_member_approval_from", None) == UNREAD_PROFILE_MODE
 
 
 def clear_own_mode(slot: Any, flag: str, on: bool) -> None:
@@ -248,7 +255,7 @@ def _keepable(slot: Any, own_mode: bool = False) -> bool:
     """Whether *slot*'s mode is the owner's own pick on it (see the module docstring)."""
     return not (
         getattr(slot, "_posture_inherited", False)
-        or (getattr(slot, "_member_approval_seeded", False) and not own_mode)
+        or (_is_bots(slot) and not own_mode)
         or (getattr(slot, "_trust_card_scoped", False) and slot._trust)
     )
 
@@ -1514,7 +1521,8 @@ def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
 async def _pick_stands(state: Any, slot: Any, entry: HeldMode) -> bool:
     """Whether *slot*'s Profile still names the mode the owner picked *entry*'s over.
 
-    A changed one seeds the chat at its next turn. One that cannot be read ends nothing: a
+    A changed one seeds the chat at its next turn. Where the mode at the pick is not known,
+    a stricter Profile ends the pick and no other does. One that cannot be read ends nothing: a
     stricter one lowers the chat once it can (``crewmate_approval.settle_for_turn``).
     """
     if not entry.over:
@@ -1525,7 +1533,11 @@ async def _pick_stands(state: Any, slot: Any, entry: HeldMode) -> bool:
     writer = getattr(state, _WRITER_ATTR, None)
     # Gone from there: a pick or a Profile save ended it during the read.
     still = not isinstance(writer, _Writer) or entry in writer.pending
-    return still and (now is None or (now or NO_PROFILE_MODE) == entry.over)
+    if not still or now is None:
+        return still
+    if entry.over == UNREAD_PROFILE_MODE:
+        return not is_wider(entry, now or "trust")  # a Bot with no mode named runs on Trust
+    return (now or NO_PROFILE_MODE) == entry.over
 
 
 async def _keep(state: Any, slot: Any, entry: HeldMode) -> bool:

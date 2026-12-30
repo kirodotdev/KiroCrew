@@ -457,5 +457,69 @@ async def test_a_profile_edited_while_running_that_leaves_the_pick_does_not_end_
     await asyncio.to_thread(_set_mode, tmp_path, "trust")
     await _seen(state)
     assert _mode(slot) == "normal"
-    state, slot = await _restart(state, slot, tmp_path)
+    # A crash right after: what is on disk is all the next gateway has.
+    state, slot = await _start(slot, tmp_path)
     assert await _runs_on(state, slot) == "normal"
+
+
+def _write_config(tmp_path, text: str) -> None:
+    from kiro_crew.config.loader import _invalidate_config_cache
+
+    (tmp_path / "config.json").write_text(text, encoding="utf-8")
+    _invalidate_config_cache()
+
+
+@BOTH
+@pytest.mark.parametrize("turn", [True, False])
+@pytest.mark.parametrize(
+    "profile, picked, expected",
+    [
+        ("normal", "trust", "normal"),
+        ("normal", "normal", "normal"),
+        ("trust", "normal", "normal"),
+        ("trust", "trust", "trust"),
+        ("", "normal", "normal"),
+        ("", "trust", "trust"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_pick_while_no_settings_name_the_bot_is_compared_later(
+    home, kind, turn, profile, picked, expected
+):
+    """The Bot's row is in a file that cannot be read when the owner picks, and is back later."""
+    state, slot, tmp_path = await _open(home, profile, kind)
+    state, slot = await _restart(state, slot, tmp_path)
+    good = (tmp_path / "config.json").read_text(encoding="utf-8")
+    await asyncio.to_thread(_write_config, tmp_path, "{")
+    await _pick(state, slot, picked)
+    assert _mode(slot) == picked and slot._member_approval_from == "unread"
+    await asyncio.to_thread(_write_config, tmp_path, good)
+    if turn:
+        assert await _runs_on(state, slot) == expected
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
+
+
+@pytest.mark.parametrize("text", [None, "{"])
+@pytest.mark.asyncio
+async def test_a_pick_marks_no_plain_chat_as_a_bots(home, text):
+    state, _slot, _execution, tmp_path = home
+    plain = state.get_or_create_slot("plain")
+    if text is not None:
+        await asyncio.to_thread(_write_config, tmp_path, text)
+    await _pick(state, plain, "trust")
+    assert plain._member_approval_seeded is False and plain._member_approval_from is None
+
+
+@BOTH
+@pytest.mark.asyncio
+async def test_a_mode_the_owner_did_not_pick_there_keeps_no_bots_chat_from_its_seed(home, kind):
+    """A mode for every chat, set while no settings name the Bot, is no pick in its chat."""
+    state, slot, tmp_path = await _open(home, "trust", kind)
+    state, slot = await _restart(state, slot, tmp_path)
+    good = (tmp_path / "config.json").read_text(encoding="utf-8")
+    await asyncio.to_thread(_write_config, tmp_path, "{")
+    refused = await mode_scope.before_pick(state, "normal", None, owner_set=True, audit_caller=str)
+    assert refused is None
+    await asyncio.to_thread(_write_config, tmp_path, good)
+    assert await _runs_on(state, slot) == "trust"
