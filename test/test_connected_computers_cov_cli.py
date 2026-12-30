@@ -347,6 +347,23 @@ class TestResetProtection:
         assert "Cancelled; nothing changed." in out.getvalue()
         assert store.get(grant.grant_id).active
 
+    def test_unreadable_state_is_one_error_line(self, monkeypatch, tmp_path):
+        from kiro_crew.connected_computers import vault_doc
+        from kiro_crew.connected_computers.local_store import LOCAL_ENTRY
+
+        local_vault = SecretVault(tmp_path / "local")
+        local_vault.set_sync(LOCAL_ENTRY, "not json")
+        monkeypatch.setattr(vault_doc, "open_vault", lambda *a, **k: local_vault)
+        out = _Terminal()
+        err = _Terminal(tty=False)
+        monkeypatch.setattr(cli.sys, "stdin", _Terminal())
+        monkeypatch.setattr(cli.sys, "stdout", out)
+        monkeypatch.setattr(cli.sys, "stderr", err)
+        monkeypatch.setattr("builtins.input", lambda _prompt: "reset")
+        assert _exit_code(cli._local_reset_protection) == 2
+        assert err.getvalue() == f"could not reset protection: {UNREADABLE}\n"
+        assert "Turned off" not in out.getvalue()
+
     def test_typing_reset_turns_every_grant_off(self, monkeypatch, store):
         store.install_key()
         grant = store.add(helpers._grant())

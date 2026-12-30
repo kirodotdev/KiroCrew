@@ -393,9 +393,14 @@ def _local_reset_protection() -> int:
     if input("Type reset to continue, anything else to cancel: ").strip() != "reset":
         print("Cancelled; nothing changed.")
         return 1
-    store = _store()
-    with as_caller("cli"):
-        ended = store.reset_protection()
+    from kiro_crew.connected_computers.vault_doc import VaultDocError
+
+    try:
+        store = _store()
+        with as_caller("cli"):
+            ended = store.reset_protection()
+    except VaultDocError as exc:
+        return _unreadable_state(exc, False, "reset protection")
     print(f"Turned off {len(ended)} grant(s) and reset protection. Nothing was deleted.")
     return 0
 
