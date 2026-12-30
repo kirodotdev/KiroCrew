@@ -111,6 +111,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (  # noqa: F401 -- the
     _mcp_write_failed,
     _offload_config_write,
     _offload_named_write,
+    _offload_noted_write,
     _read_global_mcp_text,
     _refuse_commented_config,
     _string_identifier,
@@ -1002,7 +1003,8 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the Kiro Crew store
     # (<data home>/mcp.json); ``removed`` is true when EITHER store held the entry.
-    forget = False  # set once a source file lost the entry, or on success
+    forget = False  # set on success
+    landed: list = []  # each finished write's result: None (global), "removed" (store)
     try:
         async with _get_mcp_lock():
             try:
@@ -1013,15 +1015,13 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
                 return _mcp_config_busy("mcp remove")
             removed_global = data.get("mcpServers", {}).pop(name, None) is not None
             if removed_global:
-                await _offload_named_write(_write_mcp_json, data)
-                forget = True
+                await _offload_noted_write(landed, _write_mcp_json, data)
                 logger.info("MCP remove: removed %r from global mcp.json", name)
             else:
                 logger.warning("MCP remove: %r not found in global mcp.json", name)
 
-            store_result = await _offload_named_write(_remove_kirocrew_entry, name)
+            store_result = await _offload_noted_write(landed, _remove_kirocrew_entry, name)
             removed_store = store_result == "removed"
-            forget = forget or removed_store
             if removed_store:
                 logger.info("MCP remove: removed %r from Kiro Crew store", name)
             removed = removed_global or removed_store
@@ -1048,9 +1048,8 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
         forget = True
         return web.json_response({"ok": True, "name": name, "removed": removed or bool(dropped)})
     finally:
-        # After both locks and on every exit: a later entry with this name and URL must
-        # not be taken for the owner's, and forgetting can wait on a revocation endpoint.
-        if forget:
+        # After both locks, once a source lost the entry (cancelled too) or on success.
+        if forget or None in landed or "removed" in landed:
             await _forget_owner_servers([name])
 
 
@@ -1560,9 +1559,10 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
     # Names whose config the locked loop has already purged — so the
     # guaranteed-cleanup sweep does not redundantly re-purge them.
     purged_names: set[str] = set()
-    # Names whose uninstall landed in full, by the loop or the sweep: their owner
-    # sign-in records go too.
+    # Names whose uninstall landed in full, by the loop or the sweep, and names one took
+    # out of a source scope before it stopped short: their owner sign-ins go too.
     uninstalled: set[str] = set()
+    lost_sources: set[str] = set()
 
     # ── Phase 0: read-only preflight of every change, before any side effect ──
     # Each scope is read once and every change's name resolved against it. A
@@ -1733,13 +1733,13 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                         )
                     except SharedAgentHomeRefused:
                         # Ownership was claimed after Phase 0's preflight. The purge strips
-                        # the scopes before the rendered spec, so the sources are gone while
-                        # the spec still mounts the server with its autoApprove, and this
-                        # rebuild is declined too. Recorded as purged so the cleanup sweep
-                        # does not retry the refused write, and as uninstalled so it forgets
-                        # the owner sign-in and grant; answered as the partial state it is.
+                        # the scopes before the rendered spec, which still mounts the server
+                        # with its autoApprove, and this rebuild is declined too. Recorded as
+                        # purged so the sweep does not retry the refused write; answered as
+                        # the partial state it is.
                         purged_names.add(name)
-                        uninstalled.add(name)
+                        if "removed" in outcome["actions"].values():
+                            lost_sources.add(name)
                         return _agent_home_not_owned_response(name)
                     purged_names.add(name)
                     uninstalled.add(name)
@@ -1863,6 +1863,8 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
         # What the earlier changes saved still goes to new sessions, by the rebuild below.
         write_failed, unsaved = exc, changes[position:]
         partly = name if saved_a_part(outcome["actions"]) else None
+        if change.get("uninstall") and "removed" in outcome["actions"].values():
+            lost_sources.add(name)
         sel().log_api_access(
             caller="dashboard",
             operation="mcp_scope_apply",
@@ -1913,8 +1915,8 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
             # After the MCP lock, as the remove route does, and on every exit:
             # forgetting a removed owner server's grant can wait on its
             # revocation endpoint.
-            if uninstalled:
-                await _forget_owner_servers(sorted(uninstalled))
+            if uninstalled or lost_sources:
+                await _forget_owner_servers(sorted(uninstalled | lost_sources))
 
     # ── Rebuild agent artifacts once all scope writes complete ──
     rebuild_ok = False
