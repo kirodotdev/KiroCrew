@@ -33,7 +33,7 @@ import {
   runBadge,
   runTitle,
   showNeedsYouPill,
-  stepDisplayLabel,
+  stepName,
   stepProgress,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine } from './KasParityControls'
@@ -152,8 +152,8 @@ export function KasRunCard({
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5">
           <AlertTriangle className="lucide-inline" />
           {row.blocking.kind === 'question'
-            ? i18nT('apps.workflows.kas.waiting_question', { step: stepDisplayLabel(row.nodes, row.blocking.nodeId, row.blocking.label) })
-            : i18nT('apps.workflows.kas.waiting_permission', { step: stepDisplayLabel(row.nodes, row.blocking.nodeId, row.blocking.label) })}
+            ? i18nT('apps.workflows.kas.waiting_question', { step: stepName(row.nodes, row.blocking.nodeId) })
+            : i18nT('apps.workflows.kas.waiting_permission', { step: stepName(row.nodes, row.blocking.nodeId) })}
         </p>
       ) : null}
       {pauseLine(row) ? (

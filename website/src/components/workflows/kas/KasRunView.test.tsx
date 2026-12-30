@@ -271,7 +271,7 @@ describe('KasRunCard — reconnect and chat', () => {
   it('a run waiting on a person offers Respond in chat as its primary', () => {
     renderWithProviders(
       <KasRunCard
-        row={kasRow({ blocking: { nodeId: 'review', label: 'Review', kind: 'question', sessionId: 's', toolCallId: null }, controls: kasControls({ primary: 'open', needsAttention: true }) })}
+        row={kasRow({ blocking: { nodeId: 'review', label: 'wf-coder', kind: 'question', sessionId: 's', toolCallId: null }, controls: kasControls({ primary: 'open', needsAttention: true }) })}
         approvals={[]}
       />,
     )

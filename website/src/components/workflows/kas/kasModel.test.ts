@@ -280,6 +280,13 @@ describe('kasModel — IDE run card / rail helpers', () => {
     expect(liveStatusLine(kasRow({ activeSteps: [] }))).toBeNull()
   })
 
+  it('liveStatusLine names the step from the tree, not the agent a row label fell back to', () => {
+    const at = (kind: 'permission' | 'question') =>
+      liveStatusLine(kasRow({ blocking: { nodeId: 'review', label: 'wf-coder', kind, sessionId: null, toolCallId: null } }))
+    expect(at('permission')?.text).toBe('Review — Waiting for approval')
+    expect(at('question')?.text).toContain('Review')
+  })
+
   it('liveStepProgress hides on a finished run', () => {
     expect(liveStepProgress(kasRow())).toEqual({ done: 1, total: 3 })
     expect(liveStepProgress(kasRow({ status: 'completed' }))).toBeNull()
