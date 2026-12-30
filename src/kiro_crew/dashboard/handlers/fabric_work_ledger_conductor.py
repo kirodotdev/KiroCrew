@@ -308,7 +308,10 @@ def _batch_writers(state: DashboardState, key: str, attested_caller: str = "") -
         return str(payload.get("error") or status)
 
     async def _bind(item_id: str, worker: str) -> str:
-        return await _write("bind", {"item_id": item_id, "worker_session_key": worker})
+        from kiro_crew.dashboard.handlers.work_report_turns_fabric import start_turn
+
+        async with start_turn(key):
+            return await _write("bind", {"item_id": item_id, "worker_session_key": worker})
 
     return _write, _bind
 

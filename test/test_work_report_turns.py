@@ -8,12 +8,14 @@ behind every waiting report outlasts its client's 30 seconds, and that worker ne
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import work_ledger_projection_helpers as helpers
 from work_ledger_projection_helpers import CONDUCTOR, WORKER, _board, _report, _req
 
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_report_turns_fabric as turns
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -59,6 +61,50 @@ async def test_a_call_waits_for_one_report_however_many_are_queued() -> None:
     await await_until(asyncio.gather(*calls), what="every call")
 
     assert order == ["report 0", "read", *(f"report {n}" for n in range(1, 6))]
+    assert not turns._TURNS._locks and not routes._BOARD_LOCKS._locks
+
+
+@pytest.mark.asyncio
+async def test_a_batchs_bind_takes_its_turn_behind_the_reports_that_came_first(
+    monkeypatch,
+) -> None:
+    """Binds that went ahead of the queued reports would starve them: each worker whose
+    report waits still holds the slot the next worker needs."""
+    order: list[str] = []
+    first_in, go_on = asyncio.Event(), asyncio.Event()
+
+    async def record(_state: Any, key: str, body: dict[str, Any], **_kw: Any) -> Any:
+        async with routes._board_lock(key):  # as the conductor's write takes it
+            order.append(f"{body['action']} {body['item_id']}")
+        return 200, {}
+
+    def report(name: str) -> Any:
+        async def _file() -> Any:
+            order.append(name)
+            if name == "report 0":
+                first_in.set()
+                await go_on.wait()
+
+        return turns.in_turn(CONDUCTOR, routes._board_lock, _file)
+
+    monkeypatch.setattr(fabric, "_batch_record", record)
+    write, bind = fabric._batch_writers(SimpleNamespace(), CONDUCTOR)
+    calls = [asyncio.ensure_future(report("report 0"))]
+    await await_until(first_in, what="the first report's hold")
+    in_line = [report("report 1"), report("report 2"), bind("it_a", WORKER), report("report 3")]
+    for waiting, call in enumerate(in_line, start=2):
+        calls.append(asyncio.ensure_future(call))
+        await async_wait_until(lambda n=waiting: _queued(turns._TURNS) == n)
+    # A failed start's decide is one short write and skips the line, as any other caller.
+    calls.append(asyncio.ensure_future(write("decide", {"item_id": "it_b", "decision": "x"})))
+    await async_wait_until(lambda: _queued(routes._BOARD_LOCKS) == 2)
+    go_on.set()
+    answers = await await_until(asyncio.gather(*calls), what="every call")
+
+    first, *rest = order
+    assert first == "report 0"
+    assert rest == ["decide it_b", "report 1", "report 2", "bind it_a", "report 3"]
+    assert answers[3] == ""  # the bind landed
     assert not turns._TURNS._locks and not routes._BOARD_LOCKS._locks
 
 

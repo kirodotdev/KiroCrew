@@ -12,6 +12,12 @@ turn it is waits at the board lock. Any other caller waits for the holder and fo
 non-report callers ahead of it. The turn is taken outside the lock and nothing holding
 the lock waits for a turn, so the two cannot deadlock.
 
+A batch's binds take their turn in the same line (:func:`start_turn`). A bind holds the
+lock as long as a report does and a batch has up to 1000 of them, so binds that went
+ahead of the reports would starve them: a worker whose report waits has finished its
+work and still holds its slot, and the sessions the binds open wait for that slot. In
+one line a batch starts workers only as fast as the board takes their reports.
+
 The worker's own copy of a report is written after the lock is released
 (:func:`file_copy`): the board is never rebuilt from it, and a report whose copy fails
 stands, so it needs no hold. On a crew's board it is written at once, because the crew's
@@ -24,6 +30,7 @@ switch and imports this module in its on branches.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 from collections.abc import Awaitable, Callable
@@ -37,7 +44,7 @@ from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
-#: One lock per board, held by the report whose turn it is.
+#: One lock per board, held by the report, or the batch's bind, whose turn it is.
 _TURNS = _KeyedLocks()
 
 #: The worker-log copies of the report being filed: ``(unit, entry, item id)``.
@@ -62,6 +69,11 @@ async def _write_copies(copies: list[tuple[str, dict[str, Any], str]]) -> None:
             logger.warning(
                 "work report for %s landed on the board; the worker's copy did not", item_id
             )
+
+
+def start_turn(slot: str) -> contextlib.AbstractAsyncContextManager[None]:
+    """*slot*'s turn for one bind of a batch, after the reports that came first."""
+    return _TURNS.hold(slot)
 
 
 async def in_turn(
