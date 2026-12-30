@@ -913,7 +913,10 @@ not credential-shaped (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `accessKey` …), a
 credential redactor would not rewrite it. So `FEATURE_X_ENABLED=true` reaches the
 server, and `LOG_LEVEL=debug`, a number, a URL or `API_KEY=…` does not; withheld keys are named in the log. A new chat shows a one-line notice only for a local (command) server Crew and the edition do not ship whose env the local launcher could not carry, and only when turning on Share for it fixes that (no lost key is one the gateway keeps from a shared server): it names the server, never a key, a value or a config term, and points to Share in MCP Servers → Sharing. A remote (url) server whose headers stay withheld (an `sse` entry, below) is named in the log only, since nothing on Crew's side supplies them. A value that is exactly `${NAME}`
 survives on any server when the edition lists `NAME` through
-`McpToolingProvider.kas_relayed_env_references()` (the public build lists none);
+`McpToolingProvider.kas_relayed_env_references()` (the public build lists none),
+or when `NAME` is in the session's own extra environment under a name `agent.env`
+would accept (no credential, no name Crew, the sandbox or the launch owns, such as
+`PATH`, `KIROCREW_*` or `CODEX_HOME`) and the agent env scrub keeps;
 KAS resolves it at spawn, so only the name crosses the wire. Any other reference
 is withheld, because KAS's own environment holds credentials such as
 `KIRO_API_KEY`. A withheld value still reaches a stdio server, as it does on
@@ -937,14 +940,30 @@ pointer (`KRB5CCNAME`) and, when the agent's sandbox forwards your ssh-agent,
 (`type` `http` or `sse`) reach the server the same way: the snapshot holds its `url` and `headers`, and KAS starts
 the launcher as a local stdio server that relays each message to that url with
 the headers added and follows no redirect. Like KAS, it falls back to the older
-`sse` transport when the server refuses streamable HTTP. KAS starts any entry that carries a `command` as a local process, so a
+`sse` transport when the server refuses streamable HTTP. A remote entry can
+also name a `headersHelper`: a command whose stdout is a JSON object of headers,
+written as an argv list or as a string run with `/bin/sh -c` (a string is ignored
+on Windows). It never crosses the KAS wire. The bridge runs it on this machine,
+with `KIROCREW_MCP_TARGET_URL` set to the entry's configured `url`, before the
+first request and once more after a 401, then sends that request again once; the
+older `sse` transport does the same, though it posts to the message path the
+server names, which can differ from that `url`. Its headers are laid over the
+entry's own `headers`. An entry with a helper and no static `headers` is bridged
+too, so the plain-`http://` rule below applies to it as to one with `headers`:
+the helper's headers go in cleartext unless
+`agent.kas_refuse_plain_http_mcp_headers` is `true`.
+One run may take 20 seconds and print at most 16 KB, and its stderr is discarded.
+A failed run, or one header that cannot be sent as printed, refuses the request
+instead of sending it without them. On Windows a bare helper name is looked up on
+`PATH` only, never in the working folder. The project MCP approval card shows a
+helper the way it shows a command. KAS starts any entry that carries a `command` as a local process, so a
 remote entry (a `url` with a `type` of `http` or `sse`, or with a blank
 `command`) is sent without its `command`; the placeholder the agent schema
 requires, such as `"http"`, would otherwise start a program by that name, and
 its `headers` would not reach the bridge. KAS connects only to an `https://` url or `http://` on this machine
 (`localhost`, `127.0.0.1`, `::1`), so a plain `http://` url to another host with no
-`headers` does not run, and the session notice names it. One with `headers` still
-connects through Crew's bridge, which sends the headers in cleartext, unless
+`headers` and no `headersHelper` does not run, and the session notice names it. One
+with either still connects through Crew's bridge, which sends the headers in cleartext, unless
 `agent.kas_refuse_plain_http_mcp_headers` is `true` (off by default); then it does
 not run either, and the notice names it. With
 `agent.mcp_registry_mode` on, Crew withholds every server it did not author, and the
@@ -1078,6 +1097,14 @@ On KAS, `to_client_custom_agent` sends a valid object with only the keys KAS's
 a sensitive location and a relative one may not use `..`; each other key must
 have its schema type. Any other object is dropped and the session-start notice
 names it as `resources[<index>]`, because one KAS refuses drops the whole agent.
+A KAS session offers the `knowledge` tool, which searches these bases, when the agent's `tools` list covers it
+and kiro-cli's `chat.enableKnowledge` is not `false` (unset means on); the handshake carries that setting once per
+process, so a change applies to the next one. The value is read from the workspace that started the process,
+so a sub-agent sharing it gets that value even if its own workspace sets another.
+Engine 0.66.179 asks for approval only for an `add` of an existing path and for an `update`. `search`, `show`,
+`status`, a text `add`, `remove`, `clear` and `cancel` run without `session/request_permission`, so Crew's
+approval gate does not see them; a search reads the indexed content with no prompt, filtered only by
+`fs_read` deny rules.
 In capability management (`agent_capabilities._rows`) each object is a
 `resources` row of its own, keyed `<type>:<name>` (`<type>:<source>` when it has
 no name; `agent_capabilities_resources.py`). The key comes from the object's
@@ -1266,7 +1293,7 @@ every other mirrored harness.
 | `includePowers` | not read | wire field when the spec states a bool | not read |
 | `resources` `skill://` | Crew injects the mapped set; the native launch view carries no `skill://` | forwarded on the wire, and Crew injects the mapped set | Crew injects the mapped set |
 | `resources` `file://` | loaded natively | loaded natively | Crew injects, from `kirocrew.json` only |
-| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice | not read |
+| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice; the `knowledge` tool needs `chat.enableKnowledge` not `false` | not read |
 | `hooks` | honoured | dropped from the wire projection; fired by Crew's turn loop | Crew's gate, renamed events |
 | `toolsSettings` | honoured | no wire slot; session-start notice | not read |
 | `toolAliases` | honoured | no wire slot; session-start notice unless Crew's Connections pass wrote every pair | not read |
@@ -1692,7 +1719,10 @@ read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
 briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;
 `propose_memory_changes`, which only offers a card of deletes and edits to
-them). An existing spec gains
+them; `decision_card`, `decision_card_withdraw` and `decision_card_list`, which open,
+take back and list the Bot's own decision cards, listed only while the
+`decision_cards` Feature Preview is on: a card asks the person nothing by itself and
+spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template

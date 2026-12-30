@@ -22,6 +22,7 @@ import { i18nT } from '../../i18n/t'
 import { layoutFormChangePending } from '../../lib/layoutFormTransition'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
+import { isHiddenBox } from '../../utils/hiddenBox'
 import { TranscriptLiveRegion } from './TranscriptLiveRegion'
 
 /** Inherited custom property carrying the scroller's usable width in px, so a
@@ -61,6 +62,8 @@ function usePaneWidthProperty(scrollerRef: React.RefObject<HTMLDivElement | null
     const publish = () => {
       clearTimeout(resting)
       resting = undefined
+      // One that was queued before the pane was hidden (a slide, the rest timer).
+      if (isHiddenBox(el)) return
       el.style.setProperty(PANE_WIDTH_PROPERTY, `${el.clientWidth}px`)
     }
     if (typeof ResizeObserver === 'undefined') { publish(); return }
@@ -69,6 +72,7 @@ function usePaneWidthProperty(scrollerRef: React.RefObject<HTMLDivElement | null
     // layout of the page inside the commit that opens a session.
     let first = true
     const observer = new ResizeObserver(() => {
+      if (isHiddenBox(el)) return
       if (first) { first = false; publish(); return }
       // While a side panel slides (panelSlide), only the final width is
       // published: each change restyles the whole transcript.
@@ -261,6 +265,9 @@ export function useTranscriptWidth() {
       else timer = setTimeout(settle, WIDTH_SETTLE_MS)
     }
     const observer = new ResizeObserver(() => {
+      // No width scope is the hidden pane's: taken as one, its 0 would price every
+      // row anew for a column of no width, and again when the pane is shown.
+      if (isHiddenBox(scroller)) { clearTimeout(timer); return }
       if (first) { first = false; measure(); setMeasured(scroller); return }
       clearTimeout(timer)
       timer = setTimeout(settle, WIDTH_SETTLE_MS)

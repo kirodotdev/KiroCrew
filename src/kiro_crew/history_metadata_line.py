@@ -23,6 +23,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import history_state_line
+
 logger = logging.getLogger("kiro_crew.history")
 
 #: What :meth:`TranscriptReadProjection.metadata_line_state` answers about a
@@ -96,7 +98,9 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
             # Bytes, decoded by the parser: a first line that is not UTF-8 is a
             # damaged line no retry will ever read, not a read in flight.
             with open(path, "rb") as handle:
-                raw_first = handle.readline()
+                metadata, state = parse_metadata_line(handle.readline())
+                if metadata:
+                    metadata = history_state_line.overlay(metadata, handle, path)
         except OSError as exc:
             if attempt + 1 < METADATA_READ_ATTEMPTS:
                 _pause_between_attempts()
@@ -109,7 +113,7 @@ def read_metadata_state(directory: Path, stems: Sequence[str]) -> tuple[dict[str
                 exc_info=True,
             )
             return {}, METADATA_LINE_TRANSIENT
-        return parse_metadata_line(raw_first)
+        return metadata, state
     return {}, METADATA_LINE_READABLE
 
 
@@ -128,16 +132,21 @@ def wait_out_hold(path: Path, exc: OSError) -> None:
     read until it lets go, which can outlast :data:`METADATA_READ_ATTEMPTS` short pauses.
     Windows only, off the event loop only, at most :data:`METADATA_HELD_WAIT_SECS`, and
     only while ``platform_compat.file_held_open_elsewhere`` sees a hold that refuses reads.
+    The reads of one chat list, or of the start's restore, share that one limit
+    (``history_patience.HeldWait``), so many held files do not add their waits together.
     """
     if not isinstance(exc, PermissionError):
         return
-    from kiro_crew import platform_compat
+    from kiro_crew import history_patience, platform_compat
     from kiro_crew.atomic_write import on_event_loop
 
     if not platform_compat.IS_WINDOWS or on_event_loop():
         return
-    deadline = time.monotonic() + METADATA_HELD_WAIT_SECS
+    shared = history_patience.shared_held_wait() or history_patience.HeldWait()
+    began = time.monotonic()
+    deadline = began + METADATA_HELD_WAIT_SECS - shared.spent
     while time.monotonic() < deadline and platform_compat.file_held_open_elsewhere(
         path, refuses_reads=True
     ):
         time.sleep(METADATA_READ_RETRY_SECS)
+    shared.spent += time.monotonic() - began

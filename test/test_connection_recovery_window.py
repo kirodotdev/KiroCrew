@@ -47,6 +47,21 @@ def test_network_path_drops_are_tagged(data):
     assert acp_error_is_connection_failure(exc)
 
 
+def test_network_unreachable_with_retry_hint_is_a_connection_failure():
+    # A retry hint alone reads as a 5xx, so ENETUNREACH must claim the
+    # connection card before the hint can suggest switching models.
+    # (ENOTFOUND stays terminal by design: a name that does not resolve
+    # is not a momentary drop.)
+    data = "connect ENETUNREACH 203.0.113.1:443, please try again"
+    exc = _raised(data)
+    assert exc.transient is True
+    assert exc.connection_failure is True
+    assert acp_error_is_connection_failure(exc)
+    assert classify_provider_error(data).kind == PROVIDER_ERROR_CONNECTION
+    assert "Could not reach the model backend" in str(exc)
+    assert "switch to a different model" not in str(exc)
+
+
 @pytest.mark.parametrize(
     "data",
     [

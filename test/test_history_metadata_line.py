@@ -18,7 +18,8 @@ from pathlib import Path
 import pytest
 from test_mcp_slim_entry import _child_env
 
-from kiro_crew import execution_context, history_metadata_line, platform_compat
+from kiro_crew import execution_context, history_metadata_line, history_patience, platform_compat
+from kiro_crew.dashboard.restore_files import RestoreFiles
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_files import transcript_stems
 from kiro_crew.history_metadata_line import (
@@ -164,6 +165,38 @@ def test_a_transcript_held_past_the_short_retries_is_still_read(
         _RECORD,
         METADATA_LINE_READABLE,
     )
+
+
+def test_the_reads_of_one_list_share_one_wait_for_held_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat list and the start read many files: held ones must not add their waits."""
+    path = _transcript(tmp_path)
+    clock = _windows_hold(monkeypatch, 60.0)
+    limit = history_metadata_line.METADATA_HELD_WAIT_SECS
+    poll = history_metadata_line.METADATA_READ_RETRY_SECS
+
+    def _wait(held: Path) -> None:
+        history_metadata_line.wait_out_hold(held, PermissionError("held"))
+
+    history_patience.read_each(_wait, [path] * 5)
+    assert sum(clock.sleeps) == pytest.approx(limit, abs=poll)
+
+    async def _restore() -> None:
+        files = RestoreFiles()
+        try:
+            for _ in range(5):
+                await files.read(_wait, path)
+            await files.read(history_patience.read_each, _wait, [path] * 5)
+        finally:
+            files.close()
+
+    asyncio.run(_restore())
+    assert sum(clock.sleeps) == pytest.approx(2 * limit, abs=2 * poll)
+    # A turn's own reads share nothing: each has the whole wait.
+    _wait(path)
+    _wait(path)
+    assert sum(clock.sleeps) == pytest.approx(4 * limit, abs=4 * poll)
 
 
 @pytest.mark.parametrize("case", ["posix", "another_error", "no_hold", "event_loop"])

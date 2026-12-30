@@ -248,20 +248,25 @@ STRANDS_NODE_FLOOR = (22, 12, 0)
 GOOSE_TESTED_VERSION = "1.64.0"
 GOOSE_TESTED_RANGE = ((1, 64, 0), (1, 65, 0))
 
-#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.10.0), which the
+#: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.11.0), which the
 #: live pi captures report. It is 0.0.x, where each patch can break, so the range is that
 #: release. Here, so the pi install command (``acp/harness/pi.py``) and the tested-range
 #: notice read it without an import cycle.
-PI_ACP_TESTED_VERSION = "0.0.35"
-PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
+PI_ACP_TESTED_VERSION = "0.0.36"
+PI_ACP_TESTED_RANGE = ((0, 0, 36), (0, 0, 37))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
-#: it. codex-acp numbers its releases by semver, so the tested range is its major. Here,
-#: so the not-found message (``acp/client_spawn_env.py``) reads the install command
+#: it. codex-acp numbers its releases by semver, so the range runs to its major's end.
+#: It starts at 2.6.0, the first release whose ``stripShellPrefix`` (``CommandUtils.ts``)
+#: is the tested release's: 2.0.0 to 2.5.0 drop the first and last apostrophe of a
+#: wrapped line even when they close different quoted chunks, so a chunked script's
+#: approval names another command than its frame and the reused-call-id guard refuses
+#: it. The install command below still names the major, whose latest release is in range.
+#: Here, so the not-found message (``acp/client_spawn_env.py``) reads the install command
 #: below without importing the turn-control module, which sits above it.
 CODEX_ACP_TESTED_VERSION = "2.15.0"
-CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
+CODEX_ACP_TESTED_RANGE = ((2, 6, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary
 #: serves ACP.

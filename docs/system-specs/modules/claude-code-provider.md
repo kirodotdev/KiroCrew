@@ -485,10 +485,16 @@ with the envelope, and `harness.claude.is_stdin_settings_refusal` for the two te
 Claude client's `_initialize_session` records it on that session at once
 (`client_claude_mode_seams._start_again_with_settings_in_flag`, `_claude_settings_in_flag`),
 so the start's own second attempt, on a fresh process, already sends
-`settingsDelivery: "argv"`, and so does every later start of that session. No refusal is
-kept anywhere else: every other session tries stdin itself, so nothing one session meets
-reaches another, outlives a Claude Code upgrade, or races a start in flight. A refused
-start costs a launcher user about 1.7 seconds on the session's first start (the real-adapter
+`settingsDelivery: "argv"`, and so does every later start of that session. The refusing
+CLI's file is also kept for the gateway process's life
+(`harness.claude.note_stdin_settings_refused`, keyed on `claude_cli_identity`: the
+resolved path with its device, inode, size and modification time; at most 64 paths), so a
+later session that starts the same file sets `_claude_whole_settings_in_flag` from its
+first start and names `settingsDelivery: "argv"` for settings that fit the budget whole,
+with no refused start first (`client_claude_session._claude_session_meta`). Settings
+past the budget still go over stdin with every ask. A replaced or upgraded file has a new
+identity and tries stdin again. A refused start costs a launcher user about 1.7 seconds,
+once per CLI file in a gateway process's life (the real-adapter
 probe at 0.115.0: 5.7 s behind `adds-settings` against 4.0 s with none, median of five).
 claude-agent-acp starts Claude Code for `session/load` through the same
 `createSession` as `session/new` (its v1 agent), so a resumed chat's load is
@@ -510,7 +516,11 @@ refused for stdin settings counts as one past the budget: its request's project 
 (`hold_session_params`) can add a server after the envelope is measured, and the adapter
 sends settings that no longer fit over stdin. Behind a launcher that refuses every start
 the session then takes `_claude_settings_in_flag`; behind a resume-only one the fallback
-opens a fresh session. A refused load past the budget keeps the
+opens a fresh session. One load is retried instead: a session on a remembered CLI names
+the flag from its first start, so its first load can be refused this way, and that load
+alone skips the fallback once (`_claude_load_refusal_retried`), as its load over stdin
+would have, so the next attempt loads the same chat with the flag named again. A retry
+its hold puts past the budget again keeps the fallback. A refused load past the budget keeps the
 fallback, since the flag could carry its settings only by cutting Crew's own ask rules:
 its `session/new` goes over stdin with every rule. Behind a launcher that refuses every start
 that `session/new` is refused too and the session takes `_claude_settings_in_flag`;
@@ -904,8 +914,14 @@ This is documented, intended Claude Code behaviour, not a defect introduced by m
 the harness selectable — the harness was already implemented and reachable by any
 edition that registered it. But it means the guarantee differs per harness, so the
 dashboard states the difference on the Claude row
-(`claude_uses_its_own_permissions`) rather than leaving an operator to discover it
-from a shell command that never asked. Kiro CLI and KAS have no equivalent
+(`claude_uses_its_own_permissions`: file reads and the MCP tools the user's own Claude
+settings allow run unasked, commands, edits and web fetches normally do not; and
+`claude_auto_mode`: in Auto mode Claude can approve those itself). "Normally" stands for
+the cases where Crew's ask rules do not reach Claude Code, such as managed Claude
+settings that take only their own rules. The row says its sign-in once, and leaves out
+the seeded-settings approval sentence, which these two sentences replace, and picking Claude
+Code anywhere in the dashboard is confirmed with the same facts (`useToolUseConfirm`),
+rather than leaving an operator to discover it from a call that never asked. Kiro CLI and KAS have no equivalent
 settings file that can pre-approve past Crew's gate, and deliberately carry no such
 line.
 

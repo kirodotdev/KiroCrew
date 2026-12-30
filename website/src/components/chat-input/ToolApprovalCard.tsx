@@ -6,11 +6,12 @@ import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from '.
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import ModeSetAsideNote from '../ModeSetAsideNote'
 import RejectDropdown from '../RejectDropdown'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
-import { fmtDateFields } from '../../i18n/format'
+import { fmtDateFields, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
@@ -226,7 +227,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -319,6 +320,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           than shrinking to nothing, and the attribution takes its own line. */}
       <div data-testid="approval-header" className="flex flex-wrap items-start gap-x-2 gap-y-1 px-3.5 pt-2.5 shrink-0">
         <ApprovalStatusPill state="waiting" layoutId={approvalPillLayoutId(activeSlot, approvalKey)} />
+        {/* The cards after this one, which each show once this one is answered. */}
+        {openApprovalCount > 1 && <span data-testid="approval-position" className="shrink-0 text-[12px] leading-5 text-muted select-none">{i18nT('components.chatInput.approval_position', { current: fmtNumber(1), total: fmtNumber(openApprovalCount) })}</span>}
         {/* Prose, so the body face: the command itself is below, in the one
             place it is set in mono. */}
         {/* Keyed per request, so the next one opens clamped again. */}
@@ -462,6 +465,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
+      {/* Why the chat's Trust or YOLO did not answer this call: a job wake's hold (#57182). */}
+      <ModeSetAsideNote reason={approvalModeSetAside} className="px-3.5 pb-2 -mt-1" />
       {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended

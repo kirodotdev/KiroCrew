@@ -40,7 +40,7 @@ def _ledger_replays(slot: Any) -> set[str]:
     """The queue ids the recovery-replay ledger tracks: a Stop that moves the stop
     count revokes those at the drain (``_drop_revoked_replays``)."""
     replays = replays_of(slot)
-    return {replays.entry_id(family) for family in ENTRY_FAMILIES} - {""}
+    return {entry for family in ENTRY_FAMILIES for entry in replays.entry_ids(family)}
 
 
 def _reports(slot: Any) -> list[dict[str, Any]]:

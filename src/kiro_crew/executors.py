@@ -22,9 +22,9 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
   cannot starve the orphan sweep that recovers from the wedge.
 * :func:`cron_executor` -- user cron commands and scripts, which run for
   minutes (``job.timeout`` defaults to 300s) with several in flight at once.
-* :func:`discovery_executor` -- browser-triggerable read-only filesystem scans
-  for dashboard list endpoints (``GET /api/skills``, ``/api/agents/installed``,
-  ``/api/prompts``): seconds each on a large catalog, one per open tab.
+* :func:`discovery_executor` -- browser-triggerable read-only filesystem scans for dashboard
+  list endpoints (``/api/agents/installed``, ``/api/prompts``, ``GET /api/skills``'s agent
+  filter; its build runs in :mod:`kiro_crew.skill_list_pool`): seconds each, one per tab.
 * :func:`static_asset_executor` -- the React build's files, so a full default
   executor cannot stop the dashboard's scripts from loading.
 * :func:`local_auth_executor` -- the local-owner process check, for
@@ -608,6 +608,11 @@ def size_cron_pool_for_gateway(size: object) -> None:
     global _MAX_CRON_WORKERS
     if isinstance(size, int) and not isinstance(size, bool) and size >= 1:
         _MAX_CRON_WORKERS = size
+
+
+def cron_pool_size() -> int:
+    """How many cron workers this process runs, or will run once the pool is made."""
+    return _MAX_CRON_WORKERS
 
 
 def cron_queue_depth() -> int:

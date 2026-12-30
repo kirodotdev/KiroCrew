@@ -131,6 +131,7 @@ from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  #
 from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     GateFacts,
     _operator_confirms,
+    _quiet_end_is_crews,
     _rule_exfil,
     _rule_sensitive_bash,
     _rule_sensitive_path,
@@ -142,6 +143,7 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_mcp_auto_deny,
     _tier_operator_grants,
     _tier_param_paths,
+    _tier_quiet_end,
     _tier_read_only,
     _tier_search_target,
     _tier_targets,
@@ -198,6 +200,7 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
+    open_file_nolink,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -1769,6 +1772,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
     GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
     GateTier("desktop-drawing", "grant", _tier_desktop_drawing),
+    GateTier("quiet-end", "grant", _tier_quiet_end),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

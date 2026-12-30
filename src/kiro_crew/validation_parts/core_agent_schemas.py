@@ -595,6 +595,8 @@ MONITOR_START_SCHEMA = ToolSchema(
         # the whole chain carries it: the payload, the applier and the authz forward
         # all pass it through, so a request naming it is never silently discarded.
         _MONITOR_WATCH_FIELD,
+        # "events": the gated watch runs on MCP events (``control_parts.monitor._events_start``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 

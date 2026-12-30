@@ -25,7 +25,13 @@ from chat_test_helpers import _make_app, _make_state, store_unlistable
 from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
 
-from kiro_crew import crew_mode, history_projection_reads, history_search_listing, members
+from kiro_crew import (
+    crew_mode,
+    history_projection_reads,
+    history_search_listing,
+    history_state_places,
+    members,
+)
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard import (
     chat_handlers,
@@ -1066,6 +1072,24 @@ async def test_a_mark_the_listing_has_not_seen_yet_still_spares_the_chat(
     ((status, body),) = await _do(state, _reopen(chat))
 
     assert status == 200, body
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_has_not_found_every_close_yet_lists_the_closed_chats(state) -> None:
+    """The dashboard's list still leaves the close out. This one reads each chat's own."""
+    log = state.conversation_log
+    mark = {"closed": True, "closed_at": 1.0}
+    chat = await asyncio.to_thread(_saved, state, "dashboard:chat-1-1", **mark)
+    history_state_places._folders.clear()
+    history_state_places.search_later(log._dir)
+    log._invalidate_cache("dashboard_chat-1-1")
+    (row,) = await asyncio.to_thread(log.list_sessions_indexed)
+    assert "closed_at" not in row
+
+    listed, back = await _do(state, CLOSED, _reopen(chat))
+
+    assert _ids(listed) == [chat]
+    assert back[0] == 200, back
 
 
 @pytest.mark.asyncio

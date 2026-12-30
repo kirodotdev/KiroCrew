@@ -124,6 +124,34 @@ def _forget_chat_list_event_books():
 
 
 @per_test_guard
+def _forget_pr_watch_turns():
+    """Start and end each test with no watch turn, kept turn fact, stalled slot or bound
+    source (``dashboard.mcp_watch_turns``), and no awake-time anchor
+    (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
+    """
+
+    def clear():
+        for name, attribute in (
+            ("kiro_crew.dashboard.mcp_watch_turns", "_RUNNING"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
+            ("kiro_crew.events.pr_watch", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_REREADS"),
+        ):
+            module = _if_loaded(name)
+            if module is not None:
+                getattr(module, attribute).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_chat_event_streams():
     """Start and end each test with no gateway chat-stream log and no chat-stream
     state (``crew_api_chat_event_records``, ``crew_api_chat_events``).
@@ -221,7 +249,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
     KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
     so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn),
-    its drop counts and the order it holds them in.
+    its drop counts, the order it holds them in and the turns told of a running job.
     Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
@@ -249,6 +277,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     held = sys.modules.get("kiro_crew.agent_sdk.held_job_notices")
     if held is not None:
         _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
+        _floor_monkeypatch.setattr(held, "_TOLD", OrderedDict())
         _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
         _floor_monkeypatch.setattr(held, "_ORDER", itertools.count())
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
@@ -308,7 +337,7 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
-    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
+    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None, "_CLOSED": None},
     _DASH + "handlers_system": _SYSTEM_MEMOS,
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
@@ -429,6 +458,10 @@ def _forget_workers_a_person_ended():
     """
     if mod := sys.modules.get("kiro_crew.worker_ended"):
         mod._ended.clear()
+        # ``getattr``: prove.py runs these tests against the base's module too.
+        getattr(mod, "_ran", set()).clear()
+        mod._loaded_from = None
+        mod._unsaved = False
 
 
 @per_test_guard

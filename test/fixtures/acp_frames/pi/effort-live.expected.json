@@ -12,11 +12,12 @@
         "image": true
       },
       "sessionCapabilities": {
+        "close": {},
         "delete": {},
         "list": {}
       }
     },
-    "agent_version": "0.0.35",
+    "agent_version": "0.0.36",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -111,13 +112,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "pi v1.10.0\n---\n"
+        "text": "pi v1.11.0\n---\n"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "pi v1.10.0\n---\n",
+      "text": "pi v1.11.0\n---\n",
       "thinking": false
     }
   },

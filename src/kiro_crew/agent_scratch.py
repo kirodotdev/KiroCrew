@@ -97,10 +97,9 @@ import re
 import secrets
 import shutil
 import stat
-import tempfile
 import threading
 import time
-from collections.abc import Iterable, MutableMapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -119,7 +118,6 @@ from kiro_crew.config.loader import (
     valid_scratch_root_override,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.work_root import _activity_time
 
 if TYPE_CHECKING:
@@ -913,81 +911,6 @@ SCRATCH_ENV_KEYS = ("TMPDIR", "TMP", "TEMP", "KIROCREW_SCRATCH", KIRO_CHAT_LOG_F
 _ALLOCATED_ENV_KEYS = ("CODEX_SQLITE_HOME",)
 
 
-def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]:
-    """Remove from *env* every scratch export that names a tree under the managed root.
-
-    The gateway's own environment can carry the whole :func:`scratch_env` set
-    of whichever agent shell started it -- a restart run from inside a session
-    hands the gateway that session's ``TMPDIR``/``TMP``/``TEMP``,
-    ``KIROCREW_SCRATCH`` and ``KIRO_CHAT_LOG_FILE``. Those name a directory
-    owned by a pid this gateway is not, which the hourly sweep reclaims once
-    that owner is dead and the tree idle; a child that inherits them names a
-    dead path for its whole life. A spawn whose own allocation succeeds
-    overwrites every key (:func:`scratch_env`); one whose allocation FAILS
-    spawns "with inherited temp", and without this step the inherited temp is
-    that dead tree: ``tempfile`` raises ``ENOENT`` and npm spins. The cron
-    child has the same guard on the same keys
-    (``cron_script_child_env._clean_cron_env``).
-
-    Dropped, not re-pointed: with the key absent the child falls to its own
-    platform default (``/tmp``, ``%SystemRoot%\\Temp``), the same place a spawn
-    with no inherited temp already lands, and nothing here has to know what
-    the platform default is. A value OUTSIDE the managed root is the operator's
-    own temp directory and is kept: it is the right inheritance when scratch
-    cannot be allocated. Lexical, like every other path rule on a scratch
-    name; the root itself counts as under it. The same rule covers the private
-    allocations a spawner names beside that set (:data:`_ALLOCATED_ENV_KEYS`).
-    Mutates *env*; returns the keys dropped, in :data:`SCRATCH_ENV_KEYS` order,
-    then :data:`_ALLOCATED_ENV_KEYS` order.
-    """
-    root = scratch_root()
-    dropped: list[str] = []
-    for key in (*SCRATCH_ENV_KEYS, *_ALLOCATED_ENV_KEYS):
-        value = env.get(key)
-        if not value:
-            continue
-        path = Path(value)
-        if path == root or root in path.parents:
-            del env[key]
-            dropped.append(key)
-            continue
-        # The key only, never the value. Whether the value would count as under
-        # the root once both sides lose ``\\?\`` tells a spelling miss from the
-        # operator's own temp directory.
-        plain = Path(strip_extended_length_prefix(value))
-        plain_root = Path(strip_extended_length_prefix(str(root)))
-        logger.debug(
-            "scratch env kept: key=%s under_root=False equal_after_prefix_strip=%s",
-            key,
-            plain == plain_root or plain_root in plain.parents,
-        )
-    return tuple(dropped)
-
-
-def drop_own_inherited_scratch_env() -> None:
-    """At gateway start: :func:`drop_inherited_scratch_env` on this process's own environment.
-
-    ``tempfile`` caches its default directory once per process, so after a drop the
-    cache is cleared and re-resolved past the tree, instead of every ``tempfile`` write
-    in the gateway raising ``ENOENT`` once the sweep reclaims it. A dropped temp key is
-    re-pointed at that default rather than left unset, as ``_clean_cron_env`` does for a
-    cron child: a native Windows child with no ``TMP``/``TEMP`` puts its temp files in
-    the user's profile directory. A host with no usable temp directory keeps them unset.
-    """
-    dropped = drop_inherited_scratch_env(os.environ)
-    if not dropped:
-        return
-    logger.info("agent-scratch: dropped inherited %s naming the scratch root", ", ".join(dropped))
-    tempfile.tempdir = None
-    try:
-        temp = tempfile.gettempdir()
-    except OSError:
-        return
-    for key in dropped:
-        if key in ("TMPDIR", "TMP", "TEMP"):
-            os.environ[key] = temp
-
-
 def cap_kiro_cli_logs(
     *,
     cap_bytes: int = KIRO_CLI_LOG_CAP_BYTES,
@@ -1309,19 +1232,17 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
             ):
                 stack.append(path)
     if loose is not None:
-        checkouts = [path for path, bare in found if not bare]
         # Tool spools at the top and kiro-cli's logs are not work. A repository under
         # such a name was still found above, so its work is saved.
-        spools = [tree / KIRO_CLI_LOG_SUBDIR]
-        spools += [tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n)]
+        spools = {tree / KIRO_CLI_LOG_SUBDIR}
+        spools.update(tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n))
+        covered = spools.union(path for path, bare in found if not bare)
+        # Set lookups, once per folder: a tree can hold a million files and hundreds of spools.
+        folders = {f.parent for f in files}
+        inside = {d for d in folders if not covered.isdisjoint((d, *d.parents))}
         loose.extend(unsaved)
-        loose.extend(
-            f
-            for f in files
-            if f not in spools
-            and not any(s in f.parents for s in spools)
-            and not any(c in f.parents for c in checkouts)
-        )
+        # No file is compared with a checkout: Windows paths `project` and `Project` are equal.
+        loose.extend(f for f in files if f not in spools and f.parent not in inside)
     return found
 
 
@@ -1786,6 +1707,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       the recorded owner is the launcher pid, and descendants can outlive
       it while still writing (``tempfile`` creates entries directly under
       ``$TMPDIR``, keeping the dir mtime fresh).
+    * A dead owner over a tree a session binding still names
+      (``agent_scratch_trees.bound_tree_names``) waits :data:`_UNOWNED_IDLE_SECONDS`
+      with no write, not the hour: the chat may be resumed and rejoin it. Deleting
+      the chat retires its binding, and the hour applies again.
     * A dead owner over a LIVE USER the marker does not name is kept, however
       idle: a process outside every named group whose exec-time scratch
       exports, working directory or an open descriptor name a path inside the
@@ -1849,6 +1774,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed = 0
     users: dict[str, int] | None = None
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
+    # Trees a chat's binding still names (read once, when an owned tree first needs it):
+    # a resume rejoins one, so its dead owner keeps it for the unowned idle wait.
+    bound: frozenset[str] | None = frozenset()
+    bound_read = False
     for entry in entries:
         if entry.name == QUARANTINE_DIRNAME:
             continue  # the sweep's own holding area: expired below, never swept
@@ -1895,6 +1824,14 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             # subject controls.
             continue
         quiet_for = _UNOWNED_IDLE_SECONDS if not pids else grace
+        if pids and only is None:  # a Codex kill's private state is no chat's tree
+            if not bound_read:
+                from kiro_crew import agent_scratch_trees  # imports this module
+
+                bound, bound_read = agent_scratch_trees.bound_tree_names(), True
+            if bound is None or entry.name in bound:
+                # An unreadable index may name any tree: each waits the longer time.
+                quiet_for = _UNOWNED_IDLE_SECONDS
         if idle < quiet_for:
             continue
         if any(_pgroup_alive(pid) for pid in pids):
@@ -1973,3 +1910,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed += _expire_quarantine(reference, cap)
     _rescue().enforce_limits(rescue_dir(), reference, cap)
     return removed
+
+
+# Split out; re-exported so this stays the import path callers use.
+from kiro_crew.agent_scratch_inherited_env import (  # noqa: E402,F401
+    drop_inherited_scratch_env,
+    drop_own_inherited_scratch_env,
+)

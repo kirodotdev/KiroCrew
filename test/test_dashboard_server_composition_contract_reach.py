@@ -731,6 +731,7 @@ _DASHBOARD_HOOKS = {
     "on_cleanup": (
         "_tunnel_shutdown",
         "_status_sink_shutdown",
+        "_close_remote_shares",
         "_hooks_shutdown",
         "_contrib_shutdown",
         "_stop_direct_tls",
@@ -758,6 +759,7 @@ _DASHBOARD_HOOKS = {
 _API_HOOKS = {
     "on_startup": ("_stt_startup", "_own_host_warm", "_harness_startup"),
     "on_cleanup": (
+        "_close_remote_shares",
         "_kiro_prerequisite_shutdown",
         "_kas_login_shutdown",
         "_stt_shutdown",
@@ -793,7 +795,7 @@ _DASHBOARD_BOOT = tuple("""
     wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
     _wire_status_delta_sink register_status_delta_sink
     _apply_builtin_adoptions
-    _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
+    _register_mcp_routes _deferred _deferred _deferred setup_spawn_resume_routes _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
@@ -812,12 +814,12 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred register_all _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred register_all _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred subprocess_executor subprocess_executor
     _register_deploy_routes
     setup_knowledge_routes setup_weixin_routes setup_feedback_routes
@@ -892,7 +894,7 @@ _API_BOOT = tuple("""
     warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
     make_route_latency_middleware relay_ingress_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
-    _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
+    _insert_lts_gate _register_mcp_routes _deferred _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -912,12 +914,12 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
     _register_listener_guard_shutdown
     _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle

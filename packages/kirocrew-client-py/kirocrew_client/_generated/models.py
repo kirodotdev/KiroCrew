@@ -217,12 +217,24 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
     """
+    chat_message_files: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    gateway_settings: bool | None = None
+    """
+    Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+    """
+    gateway_settings_change: bool | None = None
+    """
+    Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+    """
     inbound_webhooks: bool | None = None
     """
     Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
@@ -232,6 +244,14 @@ class Features(BaseModel):
     mid_turn_question: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+    """
+    owner_bot_mcp_servers: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
+    """
+    owner_bot_mcp_servers_change: bool | None = None
+    """
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.
     """
     tool_call_details: bool | None = None
     """
@@ -334,7 +354,7 @@ class ChatMessage(BaseModel):
     """
     id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
     """
-    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items.
     """
     object: Literal["chat.message"]
     response_id: str | None
@@ -355,9 +375,13 @@ class ChatMessageRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    text: Annotated[str, Field(min_length=1)]
+    files: Annotated[list[str] | None, Field(max_length=20, min_length=1)] = None
     """
-    The message, as typed in the dashboard. Not only white space.
+    The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
+    """
+    text: str
+    """
+    The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
     """
 
 
@@ -1386,6 +1410,161 @@ class OwnerBotGoals(BaseModel):
     spend: dict[str, Any] | None = None
 
 
+class Env(BaseModel):
+    set: bool
+    """
+    Whether it has a value that is not empty.
+    """
+    stored_in: Annotated[str, Field(examples=["agent_file", "app_registration", "vault"])]
+    """
+    Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+    """
+
+
+class Headers(BaseModel):
+    set: bool
+    """
+    Whether it has a value that is not empty.
+    """
+    stored_in: Annotated[str, Field(examples=["agent_file", "app_registration", "vault"])]
+    """
+    Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+    """
+
+
+class OwnerBotMcpServerCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    name: Annotated[
+        str,
+        Field(
+            max_length=128,
+            min_length=1,
+            pattern="^(\\.{0,2}[^/@*?\\[\\]{}.]|\\.{3})[^/@*?\\[\\]{}]*$",
+        ),
+    ]
+    """
+    Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerDeleted(BaseModel):
+    deleted: Literal[True]
+    name: str
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    stopped: bool
+    """
+    Whether nothing runs the server any more. True exactly when the status is 200.
+    """
+
+
+class OwnerBotMcpServerStatus(BaseModel):
+    """
+    What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+    """
+
+    state: Annotated[str, Field(examples=["not_checked", "disabled"])]
+    """
+    Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
+    """
+
+
+class OwnerBotMcpServerUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerWritten(BaseModel):
+    args: list[str] | None = None
+    """
+    Only on a command server.
+    """
+    command: str | None = None
+    """
+    Only on a command server.
+    """
+    env: dict[str, Env] | None = None
+    """
+    Only on a command server.
+    """
+    gateway_restart_required: bool
+    """
+    Whether a server the MCP gateway shares changes only when the gateway restarts.
+    """
+    headers: dict[str, Headers] | None = None
+    """
+    Only on a URL server.
+    """
+    name: str
+    newly_auto_approved: list[str]
+    """
+    Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+    """
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    """
+    The agent file's revision; a write sends it back.
+    """
+    status: OwnerBotMcpServerStatus
+    url: str | None = None
+    """
+    Only on a URL server.
+    """
+    withheld_approvals: list[str]
+    """
+    Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
+    """
+
+
 class OwnerBotRegister(BaseModel):
     """
     The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
@@ -1434,6 +1613,29 @@ class OwnerBotRegistered(BaseModel):
 
 class OwnerBotRemoved(BaseModel):
     ok: bool
+
+
+class OwnerBotRestart(BaseModel):
+    bot: str
+    """
+    The Bot's name.
+    """
+    object: str
+    """
+    Known values: bot.restart. Open set: a later server may send others.
+    """
+    queued: int
+    """
+    Messages waiting in the chat's queue; they run in order once the restart ends.
+    """
+    replaced: bool
+    """
+    Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200.
+    """
+    stopped: bool
+    """
+    Whether a running turn was stopped. A stopped turn is not sent again.
+    """
 
 
 class OwnerBotWake(BaseModel):
@@ -1654,6 +1856,74 @@ class OwnerQuestionItem(BaseModel):
     recommended_reason: str | None = None
     """
     Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+    """
+
+
+class OwnerSetting(BaseModel):
+    """
+    One gateway-wide setting.
+    """
+
+    choices: list[str] | None = None
+    """
+    On agent.acp_backend only, the harnesses this machine's policy allows.
+    """
+    restart_pending: bool
+    """
+    True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+    """
+    saved: Any
+    """
+    What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text.
+    """
+    source: str
+    """
+    Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others.
+    """
+    takes_effect: str | None = None
+    """
+    When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. Known values: now, new_sessions, restart. Open set: a later server may send others.
+    """
+    value: str | int | None
+    """
+    The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+    """
+    writable: bool | None = None
+    """
+    False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine.
+    """
+
+
+class OwnerSettings(BaseModel):
+    """
+    The gateway-wide settings the Owner API serves.
+    """
+
+    settings: dict[str, OwnerSetting]
+    """
+    One entry per setting on the list, by its key, such as agent.model.
+    """
+    version: str | None = None
+    """
+    Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then.
+    """
+
+
+class OwnerSettingsUpdate(BaseModel):
+    """
+    A change to one or more gateway-wide settings.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    settings: Annotated[dict[str, str | int], Field(min_length=1)]
+    """
+    The new value of each setting to change, by its key.
+    """
+    version: Annotated[str, Field(min_length=1)]
+    """
+    The version of the last read.
     """
 
 
@@ -2916,6 +3186,42 @@ class OwnerBotHealth(BaseModel):
     """
     null when no turn runs.
     """
+
+
+class OwnerBotMcpServer(BaseModel):
+    args: list[str] | None = None
+    """
+    Only on a command server.
+    """
+    command: str | None = None
+    """
+    Only on a command server.
+    """
+    env: dict[str, Env] | None = None
+    """
+    Only on a command server.
+    """
+    headers: dict[str, Headers] | None = None
+    """
+    Only on a URL server.
+    """
+    name: str
+    object: Literal["crew.bot_mcp_server"]
+    revision: str
+    """
+    The agent file's revision; a write sends it back.
+    """
+    status: OwnerBotMcpServerStatus
+    url: str | None = None
+    """
+    Only on a URL server.
+    """
+
+
+class OwnerBotMcpServerList(BaseModel):
+    data: list[OwnerBotMcpServer]
+    object: Literal["list"]
+    revision: str
 
 
 class OwnerQuestion(BaseModel):

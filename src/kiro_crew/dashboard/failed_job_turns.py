@@ -81,17 +81,13 @@ def _stopped(turn: Any) -> bool:
 
 
 def _lost_news(turn: Any) -> bool:
-    """Whether *turn*, a job's wake, failed, or ended well with a notice still owed.
-
-    A turn KAS starts carries no owed notice, so one that an earlier failed turn left
-    stays untold after it.
-    """
+    """Whether *turn* is a job's wake that left news untold (``held_job_notices.news_lost``)."""
     if not turn._kas_wake:
         return False
-    if turn._agent_started and turn._stop_reason == held_job_notices.STOP_FAILED:
-        return True
+    # A typed turn that failed is retried or reported as any typed turn is.
+    ended = turn._stop_reason if turn._agent_started else None
     session_id = bt.provider_session(turn.client)[0]
-    return turn._turn_landed and held_job_notices.has_owed(session_id)
+    return held_job_notices.news_lost(session_id, ended, landed=turn._turn_landed)
 
 
 async def _go_on(state: Any, slot: Any, turn: Any) -> None:

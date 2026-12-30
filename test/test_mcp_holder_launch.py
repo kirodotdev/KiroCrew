@@ -20,7 +20,7 @@ from kiro_crew.mcp_gateway.holder_launch import with_current_launch
 from kiro_crew.mcp_gateway.resource_holder import HolderSpec
 from kiro_crew.mcp_gateway.rewriter import rewrite_agents
 from kiro_crew.mcp_gateway.stub import read_stub_flags
-from kiro_crew.mcp_gateway.stub_register import build_register_payload
+from kiro_crew.mcp_gateway.stub_register import build_register_payload, current_launch
 
 _LAUNCH = ("command_args_hash", "effective_env_hash", "work_dir", "binary_version")
 
@@ -145,3 +145,61 @@ def test_a_server_the_overlay_does_not_hold_keeps_its_register(
 
     monkeypatch.setattr(session_servers, "pooled_session_servers", _unreadable)
     assert with_current_launch(held, tmp_path / "overlay") is held
+
+
+def _open_chat_flags(tmp_path: Path) -> Any:
+    (stub,) = session_servers.pooled_session_servers(tmp_path / "overlay", "mine")
+    flags = read_stub_flags(stub["args"])
+    assert flags is not None
+    return flags
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [({}, {"MODE": "1"}), ({"MODE": "1"}, {}), ({"MODE": "1"}, {"MODE": "2"})],
+    ids=["first setting", "last setting removed", "edit"],
+)
+def test_an_open_chats_stub_reads_the_launch_a_new_chat_registers(
+    agents: Path, tmp_path: Path, before: dict[str, str], after: dict[str, str]
+) -> None:
+    """Its flags are from its start, so they must lead it to the env of any later save."""
+    _save(agents, tmp_path, args=["-c", "pass"], env=before)
+    flags = _open_chat_flags(tmp_path)
+    started_with = current_launch(flags)
+
+    _save(agents, tmp_path, args=["-c", "pass"], env=after)
+    new = _new_chat_register(tmp_path)
+    got = current_launch(flags)
+    assert got == {field: new[field] for field in _LAUNCH}
+    assert {f for f in _LAUNCH if got[f] != started_with[f]} == {"effective_env_hash"}
+
+
+def test_a_shared_stub_does_not_follow_a_first_env_that_names_a_secret(
+    agents: Path, tmp_path: Path
+) -> None:
+    """A new chat gets a backend of its own for it; a shared one starts without the key."""
+    _save(agents, tmp_path, args=["-c", "pass"])
+    flags = _open_chat_flags(tmp_path)
+    assert flags.poolable
+    _save(
+        agents,
+        tmp_path,
+        args=["-c", "pass"],
+        env={"MODE": "1", "AWS_ACCESS_NOTE": "secret://some-key"},
+    )
+    assert not _open_chat_flags(tmp_path).poolable
+    with pytest.raises(ValueError) as refused:
+        current_launch(flags)
+    assert "some-key" not in str(refused.value)
+    # A stub that already has a backend of its own is given the whole env.
+    flags.poolable = False
+    assert current_launch(flags)
+
+
+def test_a_damaged_first_env_file_is_not_read_as_no_env(agents: Path, tmp_path: Path) -> None:
+    _save(agents, tmp_path, args=["-c", "pass"])
+    flags = _open_chat_flags(tmp_path)
+    Path(flags.later_env_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(flags.later_env_file).write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):
+        current_launch(flags)

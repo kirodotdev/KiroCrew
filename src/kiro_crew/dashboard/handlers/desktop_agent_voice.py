@@ -94,11 +94,13 @@ async def api_desktop_agent_voice(request: web.Request) -> web.StreamResponse:
         provider, stt = admitted
         _audit(request, OP_VOICE, "started")
         outcome, closing = "error", WSCloseCode.OK
-        watch = asyncio.ensure_future(_end_with_grants(agent, name, ended))
+        watch: "asyncio.Future[None] | None" = None
         try:
+            session = provider.open_session(stt)
+            watch = asyncio.ensure_future(_end_with_grants(agent, name, ended, session))
             outcome = await run_session(
                 ws,
-                provider.open_session(stt),
+                session,
                 ends_utterances=provider.ends_utterances is True,
                 silence_ms=stt.silence_ms,
                 ended=ended,
@@ -110,7 +112,8 @@ async def api_desktop_agent_voice(request: web.Request) -> web.StreamResponse:
             logger.warning("no duplex voice session (%s)", type(exc).__name__)
             await tell_end(ws, CODE_FAILED)
         finally:
-            watch.cancel()
+            if watch is not None:
+                watch.cancel()
             # Before the close, which can wait seconds for a page that has gone.
             _audit(request, OP_VOICE, outcome)
             await _hang_up(request, ws, closing)
@@ -131,37 +134,44 @@ async def _hang_up(
             request.transport.abort()
 
 
-def _withdrawn(agent: DesktopAgent, name: str, admitted: "list[Any]") -> str:
+def _withdrawn(agent: DesktopAgent, name: str, admitted: "list[Any]", session: Any = None) -> str:
     """BLOCKING. The code a session over the provider called *name* ends with now, or ``""``.
     Read from the files as they are, not from a snapshot that follows them. Without Computer
     Use (a policy included), the preview or voice input nothing may listen.
-    *admitted* gets the provider and the ``stt`` config, so nothing is read again after it."""
+    *admitted* gets the provider and the ``stt`` config, so nothing is read again after it.
+    An open *session* of core's own provider runs in the account the owner had confirmed, and
+    only while that very confirmation stands; its start asks for one itself."""
     facts, cfg = agent.read_facts(), KiroCrewConfig.load()
     if not (facts.computer_use_on and panel.preview_on(cfg) and panel.voice_input(cfg)):
         return CODE_OFF
     provider = speech_providers.duplex_provider(name)
     if provider is None or voice_choice.read().name != name:
         return CODE_REVOKED
+    if name == speech_providers.DUPLEX_BUILTIN and session is not None:
+        if not session.still_confirmed():
+            return CODE_REVOKED
     admitted[:] = provider, cfg.stt
     return ""
 
 
-async def _grant(agent: DesktopAgent, name: str, admitted: "list[Any]") -> str:
+async def _grant(agent: DesktopAgent, name: str, admitted: "list[Any]", session: Any = None) -> str:
     """:func:`_withdrawn`, off the loop. A check that raises or does not answer is a no."""
     try:
         return await bounded(
-            lambda: asyncio.to_thread(_withdrawn, agent, name, admitted), ANSWER_SECS
+            lambda: asyncio.to_thread(_withdrawn, agent, name, admitted, session), ANSWER_SECS
         )
     except Exception as exc:
         logger.warning("a microphone check failed (%s); the session ends", type(exc).__name__)
         return CODE_OFF
 
 
-async def _end_with_grants(agent: DesktopAgent, name: str, ended: "asyncio.Future[str]") -> None:
+async def _end_with_grants(
+    agent: DesktopAgent, name: str, ended: "asyncio.Future[str]", session: Any
+) -> None:
     """End the session once :func:`_withdrawn` has a code, or this watch itself ends."""
     code = CODE_OFF
     try:
-        while not (reason := await _grant(agent, name, [])):
+        while not (reason := await _grant(agent, name, [], session)):
             await asyncio.sleep(CHECK_SECS)
         code = reason
     finally:
@@ -179,6 +189,14 @@ def end_open_sessions(code: str, *, keep: str = "") -> None:
     for ended, name in _open.items():
         if not keep or name != keep:
             _end(ended, code)
+
+
+def end_nova_sessions() -> None:
+    """On the loop. The AWS confirmation of core's own provider changed: what listens now does so
+    in the account confirmed before. The owner did it, so the next conversation asks it again."""
+    for ended, name in _open.items():
+        if name == speech_providers.DUPLEX_BUILTIN:
+            _end(ended, CODE_REVOKED)
 
 
 async def api_voice_provider_get(request: web.Request) -> web.Response:

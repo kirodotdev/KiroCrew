@@ -48,7 +48,11 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Callable
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import (  # noqa: F401
+    atomic_write,
+    atomic_write_at,
+    fsync_open_dir,
+)
 from kiro_crew.pinned_fs_dirs import (
     create_and_open_dir_at,
     create_and_open_dir_pinned,

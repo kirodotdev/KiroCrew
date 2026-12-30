@@ -233,10 +233,13 @@ async def _watch_mcp_declarations(
     built from changed (``~/.kiro/crew/mcp.json``, ``~/.kiro/settings/mcp.json``),
     so a hand edit reaches them on every platform, then checks the files the
     rewriter wraps (agent specs, crewmate files, the global settings file) by their stat, and only when one moved re-reads the declared
-    stdio launches. A changed launch set re-runs the auto-share pass and
-    restarts the broker through :func:`_apply_mcp_stub` (``launch_approved``,
-    so an edited command or args takes effect, as the next start would), which
-    also resets the open chats so they pick the new stubs up. A routed server
+    stdio launches. A changed launch set re-runs the auto-share pass, and the
+    servers it added or dropped and the routed ones whose launch changed are
+    changed in the running broker (:func:`_replace_mcp_targets`). When that
+    cannot be done in place the broker is restarted through
+    :func:`_apply_mcp_stub` (``launch_approved``, so an edited command or args
+    takes effect, as the next start would). Either way the open chats that need
+    the change are reset. A routed server
     that only moved between declaring files (the same launch in one more agent
     spec, or one fewer), or whose per-tool grant in a spec's ``tools`` changed
     (its stub's ``--granted-tools``), has its overlays rewritten in place
@@ -354,50 +357,34 @@ async def _watch_mcp_declarations(
                     )
                 census_pending = True
                 shared_now = []
-            # Restart the broker (and reset open chats) only when what it serves
-            # moved: the shared set, or the launch of a server it routes. An edit
-            # to a per-chat server, or sharing turned back on by the Settings
-            # switch (whose applier already started the broker), applies without
-            # a forced restart; a no-op apply changes nothing.
+            # The broker changes only when what it serves moved: the shared set, or
+            # the launch of a server it routes. An edit to a per-chat server, or
+            # sharing turned back on by the Settings switch (whose applier already
+            # started the broker), applies without it; a no-op apply changes nothing.
             routed = {
                 mcp_server_alias(n)
                 for n in (
                     await asyncio.to_thread(live.load_last_valid, self._cfg)
                 ).mcp_gateway.stub_servers
             }
+            edited = _routed_among(edited_launch_names(launches, current), routed)
             why: list[str] = []
+            replaced = False
             if retry:
                 why.append("an earlier apply did not land")
-            if shared_now:
-                why.append(f"shared or dropped: {', '.join(shared_now)}")
-            replaced = False
-            if edited := _routed_among(edited_launch_names(launches, current), routed):
-                # Only the launch of routed servers moved: the running daemon
-                # swaps just their targets and drains just their backends, and
-                # only the chats that used them are reset. Anything it cannot
-                # swap in place (another change in the same pass, a refused
-                # launch, a daemon that cannot prove the sender) keeps the
-                # restart.
-                if not why and (await self._replace_mcp_targets(edited)).get("applied"):
-                    replaced = True
-                else:
+            elif shared_now or edited:
+                # The running daemon takes just these servers' targets, so a call
+                # another chat runs on any other server goes on. What it cannot take
+                # in place (another server moved in the same pass, no broker up yet,
+                # a daemon that cannot prove the sender) keeps the restart.
+                replaced = bool((await self._replace_mcp_targets(edited)).get("applied"))
+            if not replaced:
+                if shared_now:
+                    why.append(f"shared or dropped: {', '.join(shared_now)}")
+                if edited:
                     why.append(f"launch changed: {', '.join(edited)}")
             moved = _routed_among(changed_launch_names(launches, current), routed)
-            if replaced:
-                # The swap's rewrite wrote every overlay, which can also add an
-                # edited server to another agent or carry servers that only moved
-                # between agent specs. Chats that apply an MCP change at their
-                # next turn take it then, as in the branch below; one whose
-                # projection did not change keeps it.
-                try:
-                    if self.sessions is not None:
-                        mark_sessions_for_mcp_change(self.sessions)
-                except Exception:  # noqa: BLE001 -- the overlays already landed
-                    logger.warning(
-                        "mcp auto-share: could not mark live sessions for the change",
-                        exc_info=True,
-                    )
-            # A swap already reset the chats that used the edited servers.
+            # A change in place has written every overlay already.
             if not replaced and not why and moved:
                 # Only WHICH agents declare a routed server, or which of its
                 # tools their ``tools`` grant one by one, moved: the daemon
@@ -457,6 +444,26 @@ async def _apply_mcp_declarations_now(self: GatewayOrchestrator) -> bool:
     """Run one declaration pass now; whether it ended in time. No watch: ``False``."""
     wake = self._mcp_declaration_wake
     return wake is not None and await wake.run_pass()
+
+
+async def _lift_withheld_mcp_servers(self: GatewayOrchestrator) -> None:
+    """Rebuild the agent spec when it still withholds a server the broker now starts."""
+    try:
+        from kiro_crew.agent import (  # circular import
+            rebuild_agent_config,
+            withheld_servers_now_routed,
+        )
+
+        if await asyncio.to_thread(withheld_servers_now_routed):
+            await asyncio.to_thread(rebuild_agent_config, refresh_forks="defer")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # PlatformCompositionError too: boot enforces composition; the withhold stays.
+        logger.warning(
+            "mcp-gateway: could not lift the secret:// withhold for newly routed servers",
+            exc_info=True,
+        )
 
 
 async def _init_mcp_gateway(
@@ -576,22 +583,7 @@ async def _init_mcp_gateway(
 
     async def _lift_newly_routed() -> None:
         await ready.wait()  # type: ignore[union-attr]  # narrowed above
-        try:
-            from kiro_crew.agent import (  # circular import
-                rebuild_agent_config,
-                withheld_servers_now_routed,
-            )
-
-            if await asyncio.to_thread(withheld_servers_now_routed):
-                await asyncio.to_thread(rebuild_agent_config, refresh_forks="defer")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # PlatformCompositionError too: boot enforces composition; the withhold stays.
-            logger.warning(
-                "mcp-gateway: could not lift the secret:// withhold for newly routed servers",
-                exc_info=True,
-            )
+        await self._lift_withheld_mcp_servers()
 
     lift_task = asyncio.create_task(_lift_newly_routed(), name="mcp-withheld-lift")
     self._background_tasks.add(lift_task)
@@ -624,41 +616,21 @@ async def _init_mcp_gateway(
             logger.debug("mcp launch approvals: SEL write failed", exc_info=True)
 
     from kiro_crew.mcp_gateway.admission import derive_resident_ceiling, derive_spawn_gate_ceiling
-    from kiro_crew.mcp_gateway.auto_share import app_servers_kept_alive
+    from kiro_crew.mcp_gateway.auto_share import servers_kept_alive
     from kiro_crew.subagent import subagent_count_ceiling
 
-    try:
-        app_kept = await asyncio.to_thread(app_servers_kept_alive, stubs)
-    except Exception:  # noqa: BLE001 -- an app's server then idles out as any other
-        logger.warning("mcp gateway: could not read which servers apps mount", exc_info=True)
-        app_kept = frozenset()
-    keep_alive_servers = (
-        *cfg_gw.keep_alive_servers,
-        *sorted(app_kept - set(cfg_gw.keep_alive_servers)),
-    )
+    keep_alive_servers = await asyncio.to_thread(servers_kept_alive, cfg_gw, stubs)
 
     # From config alone, not the subagent manager: this runs on the boot path
     # before _init_subagents builds the manager, and it must not probe host
     # memory there. The gate needs only the upper bound the cap can reach.
     subagent_ceiling = subagent_count_ceiling(self._cfg)
-    # Servers the gateway owns (``owned_targets``), offered to the daemon only with MCP
-    # event subscriptions on, with backends shared (``mcp_gateway.enabled``: one owned
-    # backend serves every chat), and when no spec or mcp.json of the user takes the
-    # name. Nothing starts here: the daemon starts one at the first holder that asks.
-    owned_offer: dict[str, str] = {}
-    offered_names: frozenset[str] = frozenset()
-    self._mcp_owned_servers = frozenset()
-    if (
-        getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True
-        and getattr(cfg_gw, "enabled", False) is True
-    ):
-        from kiro_crew.mcp_gateway import owned_targets
+    # Nothing owned starts here: the daemon starts one at the first holder that asks.
+    from kiro_crew.mcp_gateway import owned_targets
 
-        taken = await asyncio.to_thread(owned_targets.user_defined_names)
-        offered = frozenset(n for n in owned_targets.OWNED_TARGETS if n not in taken | stubs)
-        owned_offer = owned_targets.offer_env(offered)
-        offered_names = offered
-        self._mcp_owned_servers = offered
+    offered_names = await asyncio.to_thread(owned_targets.names_to_offer, cfg_gw, stubs)
+    self._mcp_owned_servers = offered_names
+    owned_offer = owned_targets.offer_env(offered_names) if offered_names else {}
     # One resident slot per server the daemon may start: the routed ones and the owned.
     max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs | offered_names))
     if max_backends > cfg_gw.max_backends:
@@ -765,6 +737,10 @@ def _mark_mcp_broker_ready(
     # Here rather than at the boot start, so a broker a retry brings up later
     # holds stored subscriptions too.
     self._start_resource_subscriptions(lambda: manager.socket_path)
+    # A broker restarted from a stub or sharing change re-read these switches.
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    dev_switches_at_start.record_broker(self._cfg)
     # Read leniently: a section built by hand (an older caller, a test double) has none.
     events = getattr(self._cfg.mcp_gateway, "event_subscriptions", None)
     if getattr(events, "enabled", False) is True:
@@ -816,7 +792,10 @@ def _start_remote_only_subscriptions(
     shared.update(pending)
     if getattr(self, "_mcp_resource_subscription_task", None) is not None:
         return  # one service per process: a broker's, or this one already
+    from kiro_crew.dashboard import dev_switches_at_start
+
     self._start_resource_subscriptions(lambda: None, remote_only=True, pending=shared)
+    dev_switches_at_start.record_broker(self._cfg, prefix="mcp_gateway.resource_subscriptions.")
     self._mcp_subscriptions_remote_only = True
 
 
@@ -1326,14 +1305,19 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     }
 
 
-async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = False) -> dict:
+async def _apply_mcp_stub(
+    self: GatewayOrchestrator, *, launch_approved: bool = False, servers: Collection[str] = ()
+) -> dict:
     """Dashboard callback: apply a stub change now, with no gateway restart.
 
-    A routed server's target lives in the daemon's process environment, set at
-    spawn (``daemon.launch.env_target_resolver``), and the agent overlays are
+    A routed server's target lives in the daemon's process environment
+    (``daemon.launch.env_target_resolver``), and the agent overlays are
     written with it (``_init_mcp_gateway``). The two must agree: a new session
     that routes a server through the stub while the daemon holds no target for
-    it gets nothing. So a changed set restarts the BROKER, not the gateway: the
+    it gets nothing. A running broker takes the added and dropped servers in
+    place (:func:`_replace_mcp_targets`), so calls on every other server go on.
+
+    When it cannot, the BROKER is restarted, not the gateway: the
     same stop-then-start the sharing switch runs (``_apply_mcp_gateway_enabled``),
     with the configured set instead of the served one, then the provider factory
     is refreshed so new sessions read the new overlays.
@@ -1347,13 +1331,23 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
     including additions and approved launches, so subscribed stubs are replaced.
     Busy chats reset when their turn ends. The result reports ``sessions_reset``.
     Starting the first broker only refreshes defaults: no attached stub is lost.
-    An unchanged set restarts only when the press approved a launch
-    (``launch_approved``).
+    An unchanged set is applied again only when the press approved a launch
+    (``launch_approved``): of *servers* in place, or with none named by the restart.
     """
     # A torn config.json keeps the settings in force, as the live watcher does: its
     # empty default routed set would stop the broker and reset every open chat.
     self._cfg = live.load_last_valid(self._cfg)
     configured = frozenset(self._cfg.mcp_gateway.stub_servers)
+    if servers or not launch_approved:
+        in_place = await self._replace_mcp_targets(servers)
+        if in_place.get("applied"):
+            return {
+                "applied": True,
+                "restart_required": False,
+                # What that pass applied: it read the config again under its lock.
+                "stub_servers": sorted(self._mcp_stub_servers_started),
+                "sessions_reset": in_place["sessions_reset"],
+            }
     lock = getattr(self, "_mcp_overlay_refresh_lock", None)
     if lock is None:
         lock = asyncio.Lock()
@@ -1500,39 +1494,62 @@ async def _refresh_mcp_overlays(
     return {"applied": True, "restart_required": False, "serving_stub_servers": sorted(serving)}
 
 
-async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[str]) -> dict:
-    """Apply a launch change of routed *servers* to the running daemon, no restart.
+async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[str] = ()) -> dict:
+    """Bring the running daemon to the configured servers and launches, with no restart.
 
-    The declaration watch calls it when only the launch of servers the broker
-    already routes moved. It runs the start's rewrite pass with the start's
+    *servers* are the routed servers whose launch changed; the ones added to or dropped
+    from the routed set since the broker started are found here. It runs the start's
+    rewrite pass with the start's
     policy (sharing records each launch it admits, ``LaunchApprovals.auto``)
-    into a throwaway directory first, and goes on only when that pass names the
-    same routed servers, leaves every other server's target as the daemon holds
-    it, and was built from the inputs and fixed-at-start settings the broker
-    started with. The approvals are saved before the daemon is told, so its
-    spawn check (which reads the store) admits the new launch; the daemon then
-    swaps those targets and drains only their backends (``replace-targets``);
+    into a throwaway directory first, and goes on only when that pass leaves every other
+    server's target as the daemon holds it, and was built from the fixed-at-start
+    settings the broker started with. The approvals are saved before the daemon is told,
+    so its spawn check (which reads the store) admits the new launch; the daemon then
+    takes those targets and drains only their backends (``replace-targets``);
     the real overlays are written last. Any other answer is ``applied: False``,
-    and the caller restarts the broker as before, so no approval, filter or
+    and the caller restarts the broker, so no approval, filter or
     spawn check is skipped by this path.
 
-    An open chat whose stub registered before the swap would re-attach under its
+    An open chat whose stub registered before the change would re-attach under its
     old pool key and keep the old launch, args and env, so the chats the daemon's
-    mount ledger names for those servers are reset, a busy one when its turn ends
-    (``target_replace.chats_to_reset``; a chat it cannot place is reset too).
-    Every other chat keeps its MCP servers. A server declared with different args
-    by two agents, or one with a connection-private backend, is left to the
-    restart.
+    mount ledger names for a changed or dropped server are reset, a busy one when its
+    turn ends (``target_replace.chats_to_reset``; a chat it cannot place is reset too).
+    An added server reaches an open chat at its next turn when its backend applies an MCP
+    change there, and by the same reset otherwise; so does a named server the daemon routes
+    neither before nor after, which each chat runs itself. Left to the restart: a changed
+    server declared with different args by two agents or with a connection-private backend,
+    two names that share a target entry or a slash-free form, more servers than the daemon has backend slots for,
+    and a server that takes the name of one the gateway owns.
     """
+    from dataclasses import dataclass
+
+    from kiro_crew.mcp_gateway import owned_targets
+    from kiro_crew.mcp_gateway.auto_share import servers_kept_alive
     from kiro_crew.mcp_gateway.backend_tmp import allocate_probe_tmp
     from kiro_crew.mcp_gateway.folder_use import mate_vault_stems
-    from kiro_crew.mcp_gateway.overlay_refresh import rewrite_policy
+    from kiro_crew.mcp_gateway.overlay_refresh import (
+        rewrite_policy,
+        same_start_inputs,
+        same_start_policy,
+    )
     from kiro_crew.mcp_gateway.rewriter import take_pass_inputs as rewriter_take_pass_inputs
     from kiro_crew.mcp_gateway.target_replace import (
-        changed_entries,
+        TargetSwap,
         chats_to_reset,
+        chats_without_the_added,
+        plan_swap,
         replace_targets,
     )
+    from kiro_crew.mcp_hot_reload import mark_sessions_for_mcp_change
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    @dataclass(frozen=True)
+    class _Prepared:
+        inputs: dict[str, Any]
+        policy: dict[str, Any]
+        approvals: LaunchApprovals
+        env: dict[str, str]
+        swap: TargetSwap
 
     def _pass(inputs: dict, overlay_dir: Path | None) -> tuple[LaunchApprovals, dict, Any]:
         approvals = load_approvals()
@@ -1544,21 +1561,27 @@ async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[st
         return approvals, env, rewrite_policy(kwargs["overlay_dir"])
 
     def _probe(
-        inputs: dict, policy: dict | None, running: dict[str, str]
-    ) -> tuple[str, LaunchApprovals | None, dict[str, str]]:
+        started: dict,
+        policy: dict | None,
+        running: dict[str, str],
+        names: set[str],
+        others: set[str],
+    ) -> _Prepared | str:
         cfg = live.load_last_valid(self._cfg)
-        if rewrite_kwargs(cfg, frozenset(inputs["stub_servers"])) != inputs:
-            return "a rewrite input changed since the broker started", None, {}
+        inputs = rewrite_kwargs(cfg, configured)
+        if not same_start_inputs(started, inputs):
+            return "a rewrite input changed since the broker started"
         scratch = allocate_probe_tmp()
         try:
             approvals, env, probe_policy = _pass(inputs, scratch / "agents")
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        if policy is None or probe_policy != policy:
-            return "a setting fixed at gateway start has changed", None, {}
-        if changed_entries(running, env, servers) is None:
-            return "the routed set or another server's target moved", None, {}
-        return "", approvals, env
+        if not same_start_policy(policy, probe_policy):
+            return "a setting fixed at gateway start has changed"
+        swap = plan_swap(running, env, names, others)
+        if swap is None:
+            return "another server's target moved, or a changed server's target is not its own"
+        return _Prepared(inputs, probe_policy, approvals, env, swap)
 
     def _rewrite(inputs: dict) -> dict[str, str]:
         _approvals, env, _policy = _pass(inputs, None)
@@ -1571,43 +1594,87 @@ async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[st
         self._mcp_overlay_refresh_lock = lock
     async with lock:
         manager = self._mcp_gateway_manager
-        inputs = getattr(self, "_mcp_rewrite_inputs", None)
+        started = getattr(self, "_mcp_rewrite_inputs", None)
         serving = self._mcp_stub_servers_started
-        cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
-        configured = frozenset(cfg.mcp_gateway.stub_servers)
-        if manager is None or not serving or not inputs or configured != serving:
+        if manager is None or not serving or not started:
             return {"applied": False}
+        cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+        cfg_gw = cfg.mcp_gateway
+        configured = frozenset(cfg_gw.stub_servers)
+        before, after = ({mcp_server_alias(n) for n in names} for names in (serving, configured))
+        moved = {mcp_server_alias(n) for n in servers} | (before ^ after)
+        if not configured or not (moved or configured != serving):
+            return {"applied": False}
+        # A target is keyed by the name in the spec, which can be either form.
+        forms = {(n, mcp_server_alias(n)) for n in (*serving, *configured, *servers)}
+        named = {n for form in forms if form[1] in moved for n in form}
+        others = {n for form in forms if form[1] not in moved for n in form}
         loop = asyncio.get_running_loop()
         try:
-            reason, approvals, new_env = await loop.run_in_executor(
+            owned = await asyncio.to_thread(owned_targets.names_to_offer, cfg_gw, configured)
+            if owned != getattr(self, "_mcp_owned_servers", frozenset()):
+                logger.info("mcp-gateway: restarting the broker: the servers it is offered changed")
+                return {"applied": False}
+            if len(configured | owned) > manager._spec.max_backends:
+                logger.info(
+                    "mcp-gateway: restarting the broker: %d servers need more than its %d "
+                    "backend slots",
+                    len(configured | owned),
+                    manager._spec.max_backends,
+                )
+                return {"applied": False}
+            prepared = await loop.run_in_executor(
                 maintenance_executor(),
                 _probe,
-                dict(inputs),
+                dict(started),
                 getattr(self, "_mcp_rewrite_policy", None),
                 dict(self._mcp_target_env),
+                named,
+                others,
             )
-            if approvals is None:
-                logger.info("mcp-gateway: restarting the broker for a launch change: %s", reason)
+            if isinstance(prepared, str):
+                logger.info("mcp-gateway: restarting the broker for a server change: %s", prepared)
                 return {"applied": False}
+            swap, approvals, new_env = prepared.swap, prepared.approvals, prepared.env
+            added, dropped = (
+                {mcp_server_alias(n) for n in names} for names in (swap.added, swap.dropped)
+            )
             if not await self._save_launch_approvals(approvals):
                 return {"applied": False}
+            kept = {
+                n for n in manager._spec.keep_alive_servers if mcp_server_alias(n) not in dropped
+            }
+            if added:
+                kept |= {
+                    n
+                    for n in await asyncio.to_thread(servers_kept_alive, cfg_gw, configured)
+                    if mcp_server_alias(n) in added
+                }
             # A chat that opens from here until the overlays are rewritten may
             # register after the daemon's ledger read; it is reset too.
             open_before = set(self.sessions.session_keys()) if self.sessions is not None else set()
-            reply = await replace_targets(manager, servers, new_env)
+            reply = await replace_targets(
+                manager,
+                swap,
+                new_env,
+                keep_alive=kept if kept != set(manager._spec.keep_alive_servers) else None,
+            )
             if reply is None:
                 return {"applied": False}
-            written = await loop.run_in_executor(maintenance_executor(), _rewrite, dict(inputs))
+            written = await loop.run_in_executor(maintenance_executor(), _rewrite, prepared.inputs)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 -- the restart rebuilds everything from one pass
-            logger.warning("mcp-gateway: in-place launch replace failed", exc_info=True)
+            logger.warning("mcp-gateway: in-place server change failed", exc_info=True)
             return {"applied": False}
         if written != new_env:
             # The daemon took the probe's map but the overlays now describe
             # another: the restart rebuilds both from one pass.
             logger.warning("mcp-gateway: the overlay rewrite disagreed with its probe")
             return {"applied": False}
+        self._mcp_stub_servers_started = configured
+        self._mcp_rewrite_inputs = dict(prepared.inputs)
+        self._mcp_rewrite_policy = prepared.policy
         self._mcp_target_env = dict(new_env)
         # The pre-resolve loop holds the map it started with.
         task = self._mcp_resolve_prefetch
@@ -1618,21 +1685,51 @@ async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[st
         self._mcp_resolve_prefetch = asyncio.create_task(
             self._mcp_resolve_prefetch_loop(dict(new_env))
         )
-    # Only the chats that may hold a stub of a swapped server are reset (a busy
-    # one when its turn ends); every other chat keeps its MCP servers. The warm
-    # pool's processes read the old overlays, so the pool is refilled first.
-    reset: list[str] = []
+    if swap.added:
+        # The overlay holds the added server's stub now, so the agent spec may show its
+        # tools; before the resets, so a chat starts on the rebuilt spec.
+        await self._lift_withheld_mcp_servers()
+        events = getattr(self.dashboard_state, "_mcp_events", None)
+        if events is not None:
+            # A subscription kept while its server was off polls again now.
+            events.holders.kick({n for n in configured if mcp_server_alias(n) in added})
+    # Only the chats that need it are reset (a busy one when its turn ends); every other
+    # chat keeps its MCP servers. The warm pool's processes read the old overlays, so the
+    # pool is refilled first.
+    reset: set[str] = set()
     if self.sessions is not None:
         await self.sessions.refresh_defaults()
-        opened = set(self.sessions.session_keys()) - open_before
-        reset = sorted(set(chats_to_reset(self.sessions, reply)) | opened)
-        if reply.get("complete") is not True:
+        reset = set(self.sessions.session_keys()) - open_before
+        if swap.changed or swap.dropped:
+            reset.update(chats_to_reset(self.sessions, reply))
+            if reply.get("complete") is not True:
+                logger.warning(
+                    "mcp-gateway: gatewayd's mount ledger may have lost a chat; "
+                    "resetting every open chat for this server change"
+                )
+        # A moved server in no list has no target: each chat runs it itself.
+        if added or moved - {mcp_server_alias(n) for n in swap.servers}:
+            reset.update(chats_without_the_added(self.sessions))
+        await self.sessions.reset_after_turns(sorted(reset))
+        # The rewrite wrote every overlay, which can also add a server to another agent.
+        # Chats that apply an MCP change at their next turn take it then; one whose
+        # projection did not change keeps it.
+        try:
+            mark_sessions_for_mcp_change(self.sessions)
+        except Exception:  # noqa: BLE001 -- the overlays already landed
             logger.warning(
-                "mcp-gateway: gatewayd's mount ledger may have lost a chat; "
-                "resetting every open chat for this launch change"
+                "mcp-gateway: could not mark live sessions for the change", exc_info=True
             )
-        await self.sessions.reset_after_turns(reset)
-    # The row the start writes for its pass, plus which servers were swapped.
+    kinds = " ".join(
+        f"{kind}={','.join(names)}"
+        for kind, names in (
+            ("replaced", swap.changed),
+            ("added", swap.added),
+            ("dropped", swap.dropped),
+        )
+        if names
+    )
+    # The row the start writes for its pass, plus which servers were changed.
     # Names only; a launch's args and env may carry tokens.
     try:
         sel().log_api_access(
@@ -1641,7 +1738,7 @@ async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[st
             outcome="denied" if approvals.refused else "recorded",
             source="gateway",
             resources=(
-                f"replaced={','.join(sorted(servers))} "
+                f"{kinds} "
                 f"recorded={','.join(sorted(approvals.names.get(s, s) for s in approvals.captured))} "
                 f"refused={','.join(sorted(approvals.names.get(s, s) for s in approvals.refused))}"
             ),
@@ -1649,9 +1746,9 @@ async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[st
     except Exception:
         logger.debug("mcp launch approvals: SEL write failed", exc_info=True)
     logger.info(
-        "mcp-gateway: replaced the launch of %s in the running broker; "
-        "%d chat(s) that used it reset, the rest keep their MCP servers",
-        ", ".join(sorted(servers)),
+        "mcp-gateway: changed servers in the running broker (%s); %d chat(s) reset, "
+        "the rest keep their MCP servers",
+        kinds or "no target",
         len(reset),
     )
     return {"applied": True, "sessions_reset": len(reset)}

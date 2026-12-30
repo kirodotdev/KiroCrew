@@ -89,6 +89,7 @@ class _StubConn:
         "describe_refusal",
         "oversized_server",
         "resource_holder",
+        "writer",
         "bound_agents",
         "attested_pids",
         "control_plane_target",
@@ -145,6 +146,9 @@ class _StubConn:
         #: the Register before an oversized one is dropped, so a holder is
         #: never taken for the session's own stub.
         self.resource_holder = False
+        #: The connection itself, so a holder of a dropped server can be hung up on
+        #: (``session_describe.close_holders``).
+        self.writer: Optional[asyncio.StreamWriter] = None
         #: The agents the owning gateway said this connection's session token
         #: runs stubs for (:func:`_token_agents`). Empty when nothing the gateway
         #: sent names the token, and then the Register's ``agent_name`` is not
