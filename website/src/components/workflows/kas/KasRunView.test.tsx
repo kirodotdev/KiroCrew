@@ -59,6 +59,12 @@ describe('KasRunCard — controls', () => {
     expect(steps.some(t => t?.includes('Review'))).toBe(true)
   })
 
+  it('a stopped run offers to retry its stopped steps, not failed ones', () => {
+    renderWithProviders(<KasRunCard row={{ ...kasFailedRow(), status: 'aborted' }} approvals={[]} />)
+    expect(button(/^retry stopped steps$/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /failed steps/i })).toBeNull()
+  })
+
   it('a failed run shows Retry failed steps beside More actions, which holds the rest', async () => {
     // Given: a failed run that offers Retry, Run again, Open chat and Delete
     renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
@@ -186,6 +192,14 @@ describe('KasRunCard — approvals', () => {
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-always'))
   })
 
+  it('names the file a Read File request asks for, and the command of a shell one', () => {
+    // Given: two requests, one whose title does not name its file
+    const read = kasApproval({ key: 'ap-2', title: 'Read File', command: null, path: 'docs/note.txt' })
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[read, kasApproval()]} />)
+    // Then: each card says what its Allow would let the step do
+    expect(screen.getAllByTestId('kas-approval-subject').map(e => e.textContent)).toEqual(['docs/note.txt', 'npm test -- --run'])
+  })
+
   it('a plan approval lists its plan steps', () => {
     renderWithProviders(
       <KasRunCard
@@ -257,7 +271,7 @@ describe('KasRunCard — reconnect and chat', () => {
   it('a run waiting on a person offers Respond in chat as its primary', () => {
     renderWithProviders(
       <KasRunCard
-        row={kasRow({ blocking: { nodeId: 'review', label: 'Review', kind: 'question', sessionId: 's', toolCallId: null }, controls: kasControls({ primary: 'open', needsAttention: true }) })}
+        row={kasRow({ blocking: { nodeId: 'review', label: 'wf-coder', kind: 'question', sessionId: 's', toolCallId: null }, controls: kasControls({ primary: 'open', needsAttention: true }) })}
         approvals={[]}
       />,
     )
@@ -294,8 +308,7 @@ describe('KasRunCard: each failure under the notice, titled', () => {
     await press(/^retry failed steps$/i)
     expect(await screen.findByText('Nothing to retry.')).toBeInTheDocument()
     // When: the device's clock is set back, and the person runs it again, which is taken
-    const now = Date.now()
-    vi.spyOn(Date, 'now').mockReturnValue(now - 3_600_000)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2020, 0, 1))
     await press(/^run again$/i)
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /run again/i }))
     await waitFor(() => expect(again).toHaveBeenCalledTimes(1))
