@@ -781,9 +781,6 @@ class TestShutdown:
         orch = _make_orchestrator()
         await orch._shutdown()
         assert orch._memory_repair_stop.is_set()
-        from kiro_crew.vector_memory_runtime import lesson_embed_after
-
-        assert lesson_embed_after._stopping.is_set()  # its lesson embeds end with it
 
     @pytest.mark.asyncio
     async def test_shutdown_awaits_autonudge_drain(self):

@@ -565,7 +565,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         tier_mode = _tier_policy.configured_mode()
         # A private store's write compares no vectors (its only duplicate pass is
         # the exact rule), so unless a shadow signal below reads one, the lesson
-        # is written first and embedded after the answer (lesson_embed_after).
+        # is written first; the gateway's repair visit embeds it after the answer.
         embed_after = (
             vs.algorithm_version == "v2"
             and tier_mode != _tier_policy.MODE_SHADOW
@@ -647,9 +647,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # The row this write landed on, so the chat's saved-lesson row can open it.
         saved_key = result.key
         if embed_after and result.wrote and saved_key:
-            from kiro_crew.vector_memory_runtime import lesson_embed_after
+            from kiro_crew.vector_memory_runtime.embedding_repair import queue_fresh_vectors
 
-            await asyncio.to_thread(lesson_embed_after.schedule, vs, saved_key)
+            # Off the loop: the queue sits under the store's lock.
+            await asyncio.to_thread(queue_fresh_vectors, vs, "directive", [saved_key])
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
         proposal_id, proposal_restores = result.proposal_id, result.proposal_restores

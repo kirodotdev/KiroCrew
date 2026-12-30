@@ -202,9 +202,6 @@ def _initialize_memory_worker(self: GatewayOrchestrator, dashboard_state: Any = 
 def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
-    from kiro_crew.vector_memory_runtime import lesson_embed_after
-
-    lesson_embed_after.stop()
     # End the memory graph's build children now and remove their files. Only for
     # promptness: a child this misses exits when its stdin pipe closes, on Windows
     # when this gateway's pid is gone.
@@ -227,9 +224,6 @@ def _start_memory_after_ready(self: GatewayOrchestrator) -> None:
     startup = self._memory_startup
     if startup is None or startup.stopped or not startup.ready:
         return
-    from kiro_crew.vector_memory_runtime import lesson_embed_after
-
-    lesson_embed_after.resume()
     if "default" not in startup.store_errors and self._auto_migrate_task is None:
         self._auto_migrate_task = asyncio.create_task(self._auto_migrate_memory())
         self._background_tasks.add(self._auto_migrate_task)
@@ -398,23 +392,37 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
             store.reopen_if_wal_unlinked()
         except Exception:  # one store's failure must not stop every store's repair
             logger.warning("Memory store %s: write-ahead log check failed", name, exc_info=True)
-    # A store holding rows just written without a vector (a V2 consolidation)
-    # gets every other visit, its own cursor rotating among such stores, so new
-    # rows wait about two visits and a busy store cannot starve the rotation.
+    # Rows just written without a vector (a V2 consolidation, a private lesson)
+    # get every other visit. That visit serves every store holding such rows, one
+    # bounded batch each, so new rows wait about two visits however many stores
+    # have them, and the old-row rotation keeps the other half of the visits. The
+    # embedder serves a waiting interactive search before each bulk row.
     fresh_cursor = getattr(self, "_memory_repair_fresh_cursor", "")
     fresh = [entry for entry in entries if has_fresh_vectors(entry[1])]
     if fresh and getattr(self, "_memory_repair_fresh_turn", True):
         self._memory_repair_fresh_turn = False
-        name, store = next((entry for entry in fresh if entry[0] > fresh_cursor), fresh[0])
-        self._memory_repair_fresh_cursor = name
-        swept = False
-        try:
-            swept = self._repair_store_once(name, store, fresh=True)
-        finally:
-            if not swept:
-                # Turned away (unavailable, provider-owned, no model): its rows
-                # keep NULL for the paged sweep and stop jumping the rotation.
-                drop_fresh_vectors(store)
+        # Start after the store served last, so a turn cut by a stop resumes there.
+        later = [entry for entry in fresh if entry[0] > fresh_cursor]
+        for name, store in later + fresh[: len(fresh) - len(later)]:
+            if self._memory_repair_stop.is_set():
+                return
+            self._memory_repair_fresh_cursor = name
+            swept = False
+            try:
+                swept = self._repair_store_once(name, store, fresh=True)
+            except Exception:  # one store's failure must not stop the others
+                logger.warning("Memory store %s: new-row embedding deferred", name, exc_info=True)
+            finally:
+                if not swept:
+                    # Turned away (unavailable, provider-owned, no model, failed):
+                    # its rows keep NULL for the paged sweep and stop jumping the rotation.
+                    drop_fresh_vectors(store)
+            if not swept and peek_ready_shared_embedder() is None:
+                # No model after a turn-away: end the turn rather than wait out a
+                # cold load for every store; the rest keep their rows queued.
+                # shortcut: a provider-owned store with the model unloaded also
+                # ends it; the rest then wait one more turn.
+                return
         return
     name, store = next(
         (entry for entry in entries if entry[0] > self._memory_repair_cursor), entries[0]

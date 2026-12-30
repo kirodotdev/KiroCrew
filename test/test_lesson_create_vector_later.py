@@ -1,10 +1,10 @@
-"""A private store's ``learn_add`` answers first and embeds after.
+"""A private store's ``learn_add`` answers first; the repair visit embeds it later.
 
 ``POST /api/lessons`` on a V2 store writes the row with no vector, answers, and
-hands the key to ``vector_memory_runtime.lesson_embed_after``. These pin what the
-person sees: the answer does not wait on the model, the row is on disk when it
-comes, the vector lands later through the repair sweep's own step, and nothing a
-save taught is folded away or left pointing at nothing.
+queues the key in the store (``queue_fresh_vectors``). The gateway's standing
+repair visit embeds it. These pin what the person sees: the answer does not wait
+on the model, the row is on disk when it comes, the vector lands through that
+visit, and nothing a save taught is folded away or left pointing at nothing.
 """
 
 from __future__ import annotations
@@ -16,16 +16,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from test_v2_fresh_vectors import _gateway, _patch_visit
 
 from kiro_crew import memory_recall_tools, pinned_memory
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers import cron
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 from kiro_crew.vector_memory import create_member_database, open_member_database
-from kiro_crew.vector_memory_runtime import lesson_embed_after
-from kiro_crew.vector_memory_runtime.embedding_repair import backfill_missing_embeddings
+from kiro_crew.vector_memory_runtime.embedding_repair import has_fresh_vectors
 
 RULE = "Run the release checklist before tagging a build"
+NAME = "member-store"
 
 
 class _Model:
@@ -35,14 +36,9 @@ class _Model:
         self.gate = threading.Event()
         self.entered = threading.Event()
         self.calls: list[str] = []
-        #: Threads that asked, other than the embed job's own.
-        self.elsewhere: list[str] = []
 
     def __call__(self, text: str) -> list[float]:
         self.calls.append(text)
-        name = threading.current_thread().name
-        if not name.startswith("mc-lesson-embed"):
-            self.elsewhere.append(name)
         self.entered.set()
         assert self.gate.wait(FALLBACK_TIMEOUT_SECS), "the test never opened the gate"
         # The same vector for every text: any cosine pass would call them duplicates.
@@ -58,16 +54,15 @@ def store(tmp_path, monkeypatch):
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "memory_stores")
-    path = tmp_path / "memory_stores" / "member-store" / "memory.db"
-    create_member_database(path, member_id="member-id", store_id="member-store")
-    opened = open_member_database(path, member_id="member-id", store_id="member-store")
+    path = tmp_path / "memory_stores" / NAME / "memory.db"
+    create_member_database(path, member_id="member-id", store_id=NAME)
+    opened = open_member_database(path, member_id="member-id", store_id=NAME)
     opened.embed_fn = _Model()
+    _patch_visit(monkeypatch, ((NAME, opened),), lambda: True)
     try:
         yield opened
     finally:
         opened.embed_fn.gate.set()
-        lesson_embed_after.stop(wait=True)
-        lesson_embed_after.resume()
         opened.close()
 
 
@@ -112,65 +107,43 @@ def _on_disk(store, key: str) -> tuple[int, bool] | None:
     return None if row is None else (row[0], bool(row[1]))
 
 
-async def _wait_idle(store) -> None:
-    """Until *store*'s job has left of its own accord: nothing stops it."""
-    await async_wait_until(
-        lambda: id(store) not in lesson_embed_after._running,
-        off_loop=True,
-        describe=lambda: f"jobs still running: {len(lesson_embed_after._running)}",
-    )
-
-
-async def _entered(model) -> None:
-    await async_wait_until(model.entered.is_set, describe=lambda: "the job never asked the model")
+async def _visit(gateway) -> None:
+    """One standing repair visit, off the loop as the gateway runs it."""
+    await asyncio.to_thread(gateway._repair_member_memory_once)
 
 
 @pytest.mark.asyncio
-async def test_the_answer_comes_while_the_embed_is_held_and_the_row_is_on_disk(store) -> None:
+async def test_the_answer_comes_without_the_model_and_the_row_is_on_disk(store) -> None:
+    # The gate stays shut: an embed on the request path would hold the answer.
     (answer,) = await _save(store, [RULE])
 
     assert answer["outcome"] == "inserted" and answer["superseded"] == []
+    assert store.embed_fn.calls == []
     assert _on_disk(store, answer["key"]) == (0, False)
-    assert store.embed_fn.elsewhere == []
-    # The answer came before the model was asked; the job asks it after.
-    await _entered(store.embed_fn)
+    assert answer["key"] in store._fresh_vectors["directive"]
+
+
+@pytest.mark.asyncio
+async def test_the_vector_lands_through_the_gateways_repair_visit(store) -> None:
+    (answer,) = await _save(store, [RULE])
     store.embed_fn.gate.set()
-    await _wait_for_vector(store, answer["key"])
 
+    await _visit(_gateway())
 
-async def _wait_for_vector(store, key: str) -> None:
-    await async_wait_until(
-        lambda: _on_disk(store, key) == (0, True),
-        off_loop=True,
-        describe=lambda: f"{key} on disk: {_on_disk(store, key)}",
-    )
+    assert _on_disk(store, answer["key"]) == (0, True)
+    assert not has_fresh_vectors(store)
 
 
 @pytest.mark.asyncio
 async def test_a_word_search_finds_the_lesson_before_its_vector(store) -> None:
     (answer,) = await _save(store, [RULE])
 
-    assert store.embed_fn.elsewhere == []
     found = await asyncio.to_thread(
         memory_recall_tools.run, store, "words", "release checklist", None, lambda t: t
     )
     assert RULE in str(found)
-    assert _on_disk(store, answer["key"]) == (0, False)
-    store.embed_fn.gate.set()
-
-
-@pytest.mark.asyncio
-async def test_a_stop_between_the_answer_and_the_embed_leaves_it_to_the_repair_sweep(
-    store,
-) -> None:
-    await asyncio.to_thread(lesson_embed_after.stop, wait=True)  # the gateway stopped first
-    (answer,) = await _save(store, [RULE])
     assert store.embed_fn.calls == []
     assert _on_disk(store, answer["key"]) == (0, False)
-
-    store.embed_fn.gate.set()
-    await asyncio.to_thread(backfill_missing_embeddings, store, pace=False)
-    assert _on_disk(store, answer["key"]) == (0, True)
 
 
 @pytest.mark.asyncio
@@ -182,7 +155,8 @@ async def test_a_pin_made_right_after_the_save_still_points_at_the_row(store) ->
     assert before.live and before.incarnation
 
     store.embed_fn.gate.set()
-    await _wait_for_vector(store, key)
+    await _visit(_gateway())
+    assert _on_disk(store, key) == (0, True)
 
     after = await asyncio.to_thread(pinned_memory.read_record, store, "directive", key)
     assert after.live and after.incarnation == before.incarnation and after.text == before.text
@@ -193,13 +167,13 @@ async def test_a_pin_made_right_after_the_save_still_points_at_the_row(store) ->
 async def test_a_lesson_deleted_before_its_vector_lands_stays_deleted(store) -> None:
     (answer,) = await _save(store, [RULE])
     key = answer["key"]
-    await _entered(store.embed_fn)
+    visit = asyncio.ensure_future(_visit(_gateway()))
+    await async_wait_until(store.embed_fn.entered.is_set, describe=lambda: "no embed asked")
 
+    # Deleted while the visit holds the rule's vector, before it writes it.
     assert await asyncio.to_thread(store.delete_semantic, key, "user_explicit")
     store.embed_fn.gate.set()
-    await _wait_idle(store)
-
-    assert store.embed_fn.elsewhere == []
+    await asyncio.wait_for(visit, FALLBACK_TIMEOUT_SECS)
 
     assert _on_disk(store, key) in (None, (1, False))
     assert await asyncio.to_thread(store.get_lessons) == []
@@ -210,45 +184,18 @@ async def test_twenty_saves_keep_twenty_rows(store) -> None:
     rules = [f"{RULE} number {index}" for index in range(20)]
     answers = await _save(store, rules)
     store.embed_fn.gate.set()
-    for answer in answers:
-        await _wait_for_vector(store, answer["key"])
+    gateway = _gateway()
+    # One page of 16 a fresh visit, every other visit: four visits serve 20.
+    for _ in range(4):
+        await _visit(gateway)
 
+    assert all(_on_disk(store, a["key"]) == (0, True) for a in answers)
     assert [a["outcome"] for a in answers] == ["inserted"] * 20
     assert all(a["superseded"] == [] and "winner" not in a for a in answers)
     keys = {row["key"] for row in await asyncio.to_thread(store.get_lessons)}
     assert keys == {a["key"] for a in answers}
     # Each lesson's key is its own text's: none was folded into another.
     assert len({hashlib.md5(r.encode()).hexdigest() for r in rules}) == len(keys) == 20
-
-
-@pytest.mark.asyncio
-async def test_a_save_during_a_running_job_is_served_by_that_job(store) -> None:
-    (first,) = await _save(store, [RULE])
-    await _entered(store.embed_fn)
-    (running,) = lesson_embed_after._running.values()
-
-    (second,) = await _save(store, [f"{RULE} twice"])
-    assert list(lesson_embed_after._running.values()) == [running]
-
-    store.embed_fn.gate.set()
-    await _wait_for_vector(store, first["key"])
-    await _wait_for_vector(store, second["key"])
-    assert store.embed_fn.elsewhere == []
-
-
-@pytest.mark.asyncio
-async def test_a_job_a_stop_left_running_writes_nothing_after_a_restart(store) -> None:
-    (first,) = await _save(store, [RULE])
-    await _entered(store.embed_fn)
-    lesson_embed_after.stop()  # the gateway does not wait for its jobs
-    lesson_embed_after.resume()  # and a new one starts in this process
-
-    (second,) = await _save(store, [f"{RULE} again"])
-    store.embed_fn.gate.set()
-    await _wait_for_vector(store, second["key"])
-    await _wait_idle(store)
-    # The old job took the first key and left at the stop; the repair visit fills it.
-    assert _on_disk(store, first["key"]) == (0, False)
 
 
 @pytest.mark.asyncio
@@ -272,29 +219,8 @@ async def test_a_save_that_needs_its_vector_still_embeds_before_the_write(
     try:
         (answer,) = await _save(target, [RULE])
         assert answer["outcome"] == "inserted"
-        assert target.embed_fn.elsewhere  # asked on the request path
-        assert lesson_embed_after._running == {}
+        assert target.embed_fn.calls  # asked on the request path
+        assert not has_fresh_vectors(target)
     finally:
         if target is not store:
             target.close()
-
-
-def test_the_gateway_stop_ends_the_jobs() -> None:
-    from kiro_crew.slack.gateway_runtime import memory_lifecycle
-
-    gateway = SimpleNamespace(_memory_repair_stop=threading.Event(), _memory_startup=None)
-    memory_lifecycle._stop_memory_startup(gateway)
-    assert lesson_embed_after._stopping.is_set()
-
-
-def test_a_gateway_that_becomes_ready_accepts_jobs_again() -> None:
-    from kiro_crew.slack.gateway_runtime import memory_lifecycle
-
-    lesson_embed_after.stop()
-    gateway = SimpleNamespace(
-        _memory_startup=SimpleNamespace(stopped=False, ready=True, store_errors={"default": "x"}),
-        _auto_migrate_task=None,
-        _memory_repair_task=object(),  # already running: nothing else starts
-    )
-    memory_lifecycle._start_memory_after_ready(gateway)
-    assert not lesson_embed_after._stopping.is_set()
