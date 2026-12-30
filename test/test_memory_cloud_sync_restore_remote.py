@@ -356,7 +356,8 @@ async def test_a_failed_check_ends_the_checks_still_out(monkeypatch):
 
     monkeypatch.setattr(signed, "_memory_pages", pages, raising=False)
     with pytest.raises(cloud.CloudError) as failed:
-        await signed.catalog()
+        # The ceiling only names a hang (a check that was never cancelled); it decides nothing.
+        await asyncio.wait_for(signed.catalog(), 60)
     assert failed.value.kind == cloud.KIND_UNAVAILABLE
     assert sorted(ended) == sorted(started[1:]) and len(started) == 3
 
