@@ -403,9 +403,17 @@ def _repair_member_memory_once(self: GatewayOrchestrator) -> None:
         self._memory_repair_fresh_turn = False
         # Start after the store served last, so a turn cut by a stop resumes there.
         later = [entry for entry in fresh if entry[0] > fresh_cursor]
-        for name, store in later + fresh[: len(fresh) - len(later)]:
+        for index, (name, store) in enumerate(later + fresh[: len(fresh) - len(later)]):
             if self._memory_repair_stop.is_set():
                 return
+            if index:
+                from kiro_crew import resource_status
+
+                # The pressure that stops the backlog sweep between rows: one
+                # store a turn then, as before, and the rest stay queued.
+                status = resource_status.probe()
+                if status.under_pressure or status.memory_pressure_held or status.gateway_cap_low:
+                    return
             self._memory_repair_fresh_cursor = name
             swept = False
             try:

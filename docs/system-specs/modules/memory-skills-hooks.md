@@ -7005,7 +7005,8 @@ starting after the store it served last; the other half of the visits keeps the
 rotation, whose cursor does not move for them. So new memories are embedded within
 about two visits however many stores have them, and a store with a big import takes
 one page and waits for the next such visit. Between stores the visit stops at the
-gateway's stop; the embedder serves a waiting interactive search before each bulk
+gateway's stop, and under memory pressure (the backlog sweep's own test) it serves
+only its first store; the embedder serves a waiting interactive search before each bulk
 row. A store the visit turns away (unavailable, provider-owned, no model, an error)
 has its queue dropped; those rows keep their NULL vector for the paged sweep, and the
 other stores are still served. When a turn-away leaves no model ready, the visit

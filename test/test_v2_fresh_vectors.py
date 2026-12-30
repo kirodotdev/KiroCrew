@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from member_memory_helpers import env as _member_env
 
-from kiro_crew import embeddings
+from kiro_crew import embeddings, resource_status
 from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.vector_memory_runtime import embedding_repair
 
@@ -77,6 +77,16 @@ def _patch_visit(monkeypatch, entries, ready):
     )
     monkeypatch.setattr("kiro_crew.slack.gateway.reconcile_store_embedding_space", lambda s: 0)
     monkeypatch.setattr("kiro_crew.memory_stores.require_memory_store", lambda name: name)
+    # The visit reads memory pressure; a test's verdict must not hang on its host's.
+    monkeypatch.setattr(resource_status, "probe", lambda *a, **k: _AMPLE)
+
+
+_AMPLE = SimpleNamespace(
+    decision_posture=resource_status.POSTURE_AMPLE,
+    under_pressure=False,
+    memory_pressure_held=False,
+    gateway_cap_low=False,
+)
 
 
 def test_a_written_fact_gets_its_vector_at_the_next_visit(env, monkeypatch):
@@ -198,6 +208,26 @@ def test_a_big_import_in_one_store_does_not_hold_the_others(env, monkeypatch):
     assert filled and len(filled) < len(imported)
     assert bob.get_semantic("project.zfresh")["embedding"] is not None
     assert embedding_repair.has_fresh_vectors(alice)
+
+
+def test_memory_pressure_serves_one_store_a_visit(monkeypatch):
+    stores = _fresh_stubs(monkeypatch, 3)
+    pressed = SimpleNamespace(**dict(vars(_AMPLE), memory_pressure_held=True))
+    monkeypatch.setattr(resource_status, "probe", lambda *a, **k: pressed)
+    served = []
+    monkeypatch.setattr(
+        GatewayOrchestrator,
+        "_repair_store_once",
+        lambda self, name, store, *, fresh: served.append(name) or True,
+    )
+    gateway = _gateway()
+    gateway._repair_member_memory_once()
+    assert served == ["member-00"]
+    assert embedding_repair.has_fresh_vectors(stores["member-01"])
+    # The next such visit goes on after the store it served.
+    gateway._repair_member_memory_once()  # the rotation's turn
+    gateway._repair_member_memory_once()
+    assert served[-1] == "member-01"
 
 
 def test_a_stop_ends_the_visit_between_stores(monkeypatch):
