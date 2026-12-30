@@ -36,7 +36,7 @@ import {
   stepDisplayLabel,
   stepProgress,
 } from './kasModel'
-import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine } from './KasParityControls'
 import { KasStepsTree } from './KasStepsTree'
 import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
@@ -161,6 +161,7 @@ export function KasRunCard({
       ) : row.pauseReason && row.controls.display !== 'running' ? (
         <p className="m-0 text-[12px] text-muted">{row.pauseReason}</p>
       ) : null}
+      <KasPlanUpdateLine row={row} testId="kas-plan-update" />
       <KasLoopExhaustedControls row={row} />
 
       {approvals.map(approval => (

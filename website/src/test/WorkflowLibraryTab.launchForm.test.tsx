@@ -202,6 +202,112 @@ describe('the launch form in Customize > Workflows', () => {
   })
 })
 
+describe('a name typed under New workflow', () => {
+  const nameField = () => document.getElementById('kas-new-recipe-name') as HTMLInputElement
+  const typeName = async (value: string) => {
+    await openCustomize()
+    fireEvent.click(screen.getByTestId('kas-recipe-new'))
+    fireEvent.change(nameField(), { target: { value } })
+  }
+
+  it('is asked about on the switch, and kept on Cancel', async () => {
+    await typeName('my-flow')
+    fireEvent.click(engine('crew_scripts'))
+    await answer(CANCEL)
+    expect(nameField()).toHaveValue('my-flow')
+    await waitFor(noDialog)
+    fireEvent.click(engine('crew_scripts'))
+    await answer(DISCARD_BUTTON)
+    await waitFor(() => expect(engine('crew_scripts')).toBeChecked())
+  })
+
+  it('stays, with no question, when another workflow is picked', async () => {
+    await typeName('my-flow')
+    pickRecipe('Deploy')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Deploy/ })).toHaveAttribute('aria-pressed', 'true'))
+    noDialog()
+    expect(nameField()).toHaveValue('my-flow')
+  })
+
+  it('opens the workflow it created with no question about the name', async () => {
+    const created = recipe('my-flow')
+    vi.spyOn(api, 'kasCreateRecipe').mockImplementation(async () => {
+      vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [REVIEW, DEPLOY, created] })
+      return { source: created.source as string } as never
+    })
+    await typeName('my-flow')
+    fireEvent.click(screen.getByTestId('kas-recipe-create'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^my-flow/ })).toHaveAttribute('aria-pressed', 'true'))
+    noDialog()
+  })
+})
+
+describe('the launch form while the list under it is read again', () => {
+  const readAgain = async (recipes: KasRecipe[]) => {
+    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes })
+    await act(async () => { fireEvent.click(screen.getByTestId('kas-recipe-refresh')) })
+  }
+
+  it('keeps the typed text when the file is gone, with Run off, until another workflow is picked', async () => {
+    // Given: text typed for Review
+    await openCustomize()
+    fill('fix the login page')
+    // When: its file was renamed and the list is read again
+    await readAgain([recipe('Audit'), DEPLOY])
+    // Then: the text stays, and Run says there is no file
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Review/ })).toBeNull())
+    expect(task()).toHaveValue('fix the login page')
+    expect(launchButton()).toBeDisabled()
+    expect(within(form()).getByText(i18nT('apps.workflows.kas.not_launchable'))).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-recipe-delete')).toBeNull()
+    // When: another workflow is picked and the text discarded
+    pickRecipe('Deploy')
+    await answer(DISCARD_BUTTON)
+    // Then: its own empty form is there, and works
+    await waitFor(() => expect(task()).toHaveValue(''))
+    fill('deploy it')
+    expect(launchButton()).toBeEnabled()
+  })
+
+  it('keeps the typed text when another workflow now comes first', async () => {
+    await openCustomize()
+    fill('fix the login page')
+    await readAgain([recipe('Audit'), REVIEW, DEPLOY])
+    expect(await screen.findByRole('button', { name: /^Audit/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(task()).toHaveValue('fix the login page')
+    expect(launchButton()).toBeEnabled()
+  })
+
+  it('sends only the inputs the workflow has now', async () => {
+    const branch = { name: 'branch', type: 'string' }
+    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
+    await openCustomize()
+    fill('fix the login page')
+    fireEvent.change(within(form()).getByRole('textbox', { name: /branch/i }), { target: { value: 'old-branch' } })
+    await readAgain([REVIEW])
+    await waitFor(() => expect(within(form()).queryByRole('textbox', { name: /branch/i })).toBeNull())
+    fireEvent.click(launchButton())
+    await waitFor(() => expect(api.kasLaunchRun).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.kasLaunchRun).mock.calls[0][0].inputs).toEqual({ task: 'fix the login page' })
+  })
+
+  it('a finished Delete leaves the workflow picked meanwhile, and its text', async () => {
+    let finish: () => void = () => {}
+    vi.spyOn(api, 'kasDeleteRecipe').mockReturnValue(new Promise(resolve => { finish = () => resolve({ deleted: true } as never) }))
+    await openCustomize()
+    fireEvent.click(screen.getByTestId('kas-recipe-delete'))
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /delete/i })) })
+    await waitFor(noDialog)
+    pickRecipe('Deploy')
+    fill('deploy it')
+    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [recipe('Audit'), DEPLOY] })
+    await act(async () => { finish() })
+    expect(await screen.findByRole('button', { name: /^Audit/ })).toBeInTheDocument()
+    expect(task()).toHaveValue('deploy it')
+  })
+})
+
 describe('the launch form around a launch', () => {
   it('no longer asks about text a run has taken, and asks again once it is changed', async () => {
     await openCustomize()

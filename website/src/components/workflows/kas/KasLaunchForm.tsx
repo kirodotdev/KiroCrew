@@ -2,14 +2,12 @@
  * The pieces a KAS launch is built from: the project directory field and the
  * per-recipe input form with its Launch button.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquare, Play } from 'lucide-react'
 
 import { KAS_EFFORT_LEVELS, type KasRecipe } from '../../../api/client'
 import { Btn, Input } from '../../../components/ui'
-import { useConfirm } from '../../../components/ConfirmDialog'
-import { useSidePanelLeaveGuard } from '../../../components/SidePanelLayout'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { useAvailableModels } from '../../../hooks/useAvailableModels'
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -19,7 +17,9 @@ import { cleanInputs, useKasLaunch, type KasLaunchResult } from './launchKasWork
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
 import { useImeGuard } from '../../../hooks/useImeGuard'
+import { useDiscardGuard } from './useDiscardGuard'
 import { KAS_QUERY_PREFIX } from './useKasWorkflows'
+import type { LaunchFormHold } from './useRecipePick'
 
 /**
  * The project directory a recipe list and a launch are scoped to. The same
@@ -109,16 +109,31 @@ export function KasLaunchForm({
   recipe,
   project,
   idPrefix,
+  gone = false,
+  hold,
   onLaunched,
 }: {
   recipe: KasRecipe
   project: string
   idPrefix: string
+  /** The recipe is no longer in the list: its text stays here and Run is off. */
+  gone?: boolean
+  /** Given by a surface that can put another recipe in this one's place. */
+  hold?: LaunchFormHold
   onLaunched?: (result: KasLaunchResult) => void
 }) {
   const launch = useKasLaunch()
   const openChat = useOpenChat()
-  const [draft, setDraft] = useState(EMPTY_DRAFT)
+  const [typedDraft, setDraft] = useState(EMPTY_DRAFT)
+  // Only what the form shows is launched or asked about: an input the recipe
+  // dropped since it was typed has no field left to clear it in.
+  const draft = useMemo<LaunchDraft>(
+    () => ({
+      ...typedDraft,
+      inputs: Object.fromEntries(recipe.inputs.map(i => [i.name, typedInput(typedDraft.inputs, i.name)])),
+    }),
+    [typedDraft, recipe.inputs],
+  )
   const { inputs, options } = draft
   const queryClient = useQueryClient()
   const mutation = useMutation({
@@ -135,32 +150,20 @@ export function KasLaunchForm({
   // and a blank would otherwise be dropped and the run fail after its chat was
   // already created. Launch stays blocked until each declared input is filled.
   const missingInputs = recipe.inputs.filter(input => !typedInput(inputs, input.name).trim())
-  const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !recipe.launchable
+  const launchable = recipe.launchable && !gone
+  const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !launchable
   const submit = () => mutation.mutate(draft)
 
   // A launch that is out can still be refused, so its text counts until a run has it.
   const unsaved = !sameDraft(draft, EMPTY_DRAFT) && !(mutation.isSuccess && sameDraft(draft, mutation.variables))
-  const { confirm, confirmDialog } = useConfirm()
-  // One registration for the Customize tabs and, in the Task Runner, the app shell.
-  useSidePanelLeaveGuard(proceed => {
-    if (!unsaved) return true
-    void confirm({
-      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
-      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
-    }).then(discard => {
-      if (!discard) return
-      setDraft(EMPTY_DRAFT)
-      proceed?.()
-    })
-    return false
-  }, unsaved, true)
-  // A reload or a tab close never passes the guard above.
+  const { ask, confirmDialog } = useDiscardGuard(unsaved, () => setDraft(EMPTY_DRAFT))
+  const { ask: heldAsk, onUnsaved } = hold ?? {}
   useEffect(() => {
-    if (!unsaved) return
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [unsaved])
+    if (!heldAsk) return
+    heldAsk.current = ask
+    return () => { heldAsk.current = null }
+  })
+  useEffect(() => { onUnsaved?.(unsaved) }, [unsaved, onUnsaved])
 
   return (
     <form
@@ -208,7 +211,7 @@ export function KasLaunchForm({
         </Btn>
         {!project.trim() ? (
           <span className="text-[12px] text-muted">{i18nT('apps.workflows.kas.project_required')}</span>
-        ) : !recipe.launchable ? (
+        ) : !launchable ? (
           <span className="text-[12px] text-muted" data-testid="kas-not-launchable">
             {i18nT('apps.workflows.kas.not_launchable')}
           </span>

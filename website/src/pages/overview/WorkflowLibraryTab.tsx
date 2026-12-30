@@ -673,11 +673,19 @@ function CrewWorkflowLibrary({
     : saveDraft.isPending
       ? saveDraft.variables.editorSnapshot
       : null
+  // A typed run input no run of the workflow on screen has taken.
+  const runInputUnsent =
+    runInput.trim() !== '' &&
+    !(runDefinition.isSuccess && runDefinition.variables.input === runInput)
   // The other side takes this editor's place. While a save runs, the text can
   // match the definition the library still holds and yet differ from the one it
   // is about to hold: a change undone by hand after Save.
   const pickEngine = async (view: WorkflowEngineView, checked: HTMLElement | null) => {
-    const unsaved = editorDirty || (saving !== null && !editorsMatch(editor, saving))
+    const unsaved =
+      editorDirty ||
+      (saving !== null && !editorsMatch(editor, saving)) ||
+      (creating && intent.trim() !== '') ||
+      runInputUnsent
     // Safari does not focus a button on a press, so the question is told where
     // the focus goes back to.
     if (view !== 'crew' && unsaved && !(await askDiscardEdits({ current: checked }))) return

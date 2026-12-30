@@ -7,7 +7,7 @@ import GoLink from '../../guide/GoLink'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight } from 'lucide-react'
 
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsField, SettingsToggle } from '../../components/settings'
 import { useDesktopAgentOffered, useDesktopAgentWorksHere } from '../../hooks/useDesktopAgent'
 import { usePreviewFlag, useRemoteCrewChat } from '../../hooks/usePreviewFlag'
 import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSaved } from '../../hooks/usePreviewFlagServerSync'
@@ -923,30 +923,33 @@ export function FeaturePreviewsSection() {
             `configKey` and is reached from Settings search like any other setting.
             When the backend is not Kiro Agent the switch still saves (gateway-wide,
             each chat picks it up on its next session) but says it has no effect
-            until the backend is Kiro Agent. */}
-        <div>
-          <SettingsToggle
-            label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')}
-            description={
-              kasWorkflows.loaded && !kasWorkflows.kasBackend
-                ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')
-                : i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc_summary')
-            }
-            hint={i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')}
-            checked={kasWorkflows.on}
-            disabled={kasWorkflows.save.isPending}
-            configKey={KAS_WORKFLOWS_CONFIG_KEY}
-            onChange={v => kasWorkflows.save.mutate(v)}
-          />
-          {/* One notice for the card: a failed save, else a failed read of the
-              switch's state, which then draws Off whatever is saved. */}
-          <ErrorNotice
-            title={kasSaveError ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed') : i18nT('settings.advanced.load_error')}
-            message={kasSaveError ? saveFailureText(kasSaveError, kasSaveError.message) : kasWorkflows.readError}
-            report={kasSaveError ? reportForError(kasSaveError) : undefined}
-            askAgent
-          />
-        </div>
+            until the backend is Kiro Agent.
+
+            A failed read draws no switch: Off would say the saved value is Off. */}
+        {!previewsOff && (kasWorkflows.readError && !kasWorkflows.known ? (
+          <SettingsField label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')} configKey={KAS_WORKFLOWS_CONFIG_KEY}>
+            <ErrorNotice title={i18nT('settings.advanced.load_error')} message={kasWorkflows.readError} askAgent />
+          </SettingsField>
+        ) : (
+          <div>
+            <SettingsToggle
+              label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')}
+              description={kasWorkflows.known && !kasWorkflows.kasBackend && i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')}
+              hint={i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')}
+              checked={kasWorkflows.on}
+              disabled={!kasWorkflows.known}
+              busy={kasWorkflows.save.isPending}
+              configKey={KAS_WORKFLOWS_CONFIG_KEY}
+              onChange={v => kasWorkflows.save.mutate(v)}
+            />
+            <ErrorNotice
+              title={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')}
+              message={kasSaveError && saveFailureText(kasSaveError, kasSaveError.message)}
+              report={kasSaveError ? reportForError(kasSaveError) : undefined}
+              askAgent
+            />
+          </div>
+        ))}
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_publishing_and_sign_in')}>

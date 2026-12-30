@@ -280,6 +280,32 @@ describe('KasRunCard: each failure under the notice, titled', () => {
     expect(within(card).getByText('The run is not running.')).toBeInTheDocument()
   })
 
+  it("an earlier control's failure goes once the next one is sent", async () => {
+    // Given: a failed run whose Retry comes back refused
+    vi.spyOn(api, 'kasRetryRun').mockRejectedValue(new Error('Nothing to retry.'))
+    const again = vi.spyOn(api, 'kasRestartRun').mockResolvedValue({} as never)
+    renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
+    const press = async (name: RegExp) => {
+      const shown = screen.queryByRole('button', { name })
+      if (shown) return fireEvent.click(shown)
+      fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name }))
+    }
+    await press(/^retry failed steps$/i)
+    expect(await screen.findByText('Nothing to retry.')).toBeInTheDocument()
+    // When: the person runs it again, which is taken
+    await press(/^run again$/i)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /run again/i }))
+    await waitFor(() => expect(again).toHaveBeenCalledTimes(1))
+    // Then: the card no longer shows the retry's failure
+    await waitFor(() => expect(screen.queryByText('Nothing to retry.')).toBeNull())
+  })
+
+  it('a rejected plan change says so, and why', () => {
+    renderWithProviders(<KasRunCard row={kasRow({ lastPlanUpdate: { outcome: 'rejected', reason: 'The step is already running.' } as never })} approvals={[]} />)
+    expect(screen.getByTestId('kas-plan-update')).toHaveTextContent('The step is already running.')
+  })
+
   it('a refused approval answer is titled Could not send that decision., then why', async () => {
     // Given: a blocked run's card whose approval answer comes back refused
     answer.mockRejectedValue(new Error('That approval was already answered.'))

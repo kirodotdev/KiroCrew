@@ -213,8 +213,8 @@ export const KAS_WORKFLOWS_CONFIG_KEY = 'agent.kas_workflows'
  * `on` is the stored `agent.kas_workflows` value (reflected even off a Kiro
  * Agent backend, so the toggle shows what is saved); `kasBackend` is whether the
  * backend could serve KAS workflows at all, so the UI can say the switch has no
- * effect until the backend is Kiro Agent; `readError` is why the probe failed,
- * or null. Written through the ordinary config PATCH, which re-reads the probe
+ * effect until the backend is Kiro Agent; `known` is whether the saved value has
+ * been read at all; `readError` is why the last probe failed, or null. Written through the ordinary config PATCH, which re-reads the probe
  * after.
  */
 export function useKasWorkflowsSetting() {
@@ -232,7 +232,7 @@ export function useKasWorkflowsSetting() {
   return {
     on: save.isPending ? !!save.variables : !!engine.data?.kas_workflows,
     kasBackend: !!engine.data?.kas_backend,
-    loaded: engine.isSuccess,
+    known: engine.data !== undefined,
     readError: engine.error ? (engine.error instanceof Error ? engine.error.message : String(engine.error)) : null,
     save,
   }

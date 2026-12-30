@@ -92,8 +92,9 @@ export function KasPlanUpdateLine({ row, className = '', testId }: { row: KasRun
     const reason = row.lastPlanUpdate?.reason?.trim() || null
     return (
       <div className={className} data-testid={testId}>
-        {/* No hand-off: both surfaces that draw this line hold a draft beside
-            it: the in-chat card's question forms and the run view's step reply. */}
+        {/* No hand-off: every surface that draws this line holds a draft beside
+            it: the in-chat card's question forms, the run view's step reply,
+            or the launch form's inputs (Customize, Task Runner). */}
         <ErrorNotice
           title={reason ? i18nT('apps.workflows.kas.plan_update_rejected_plain') : undefined}
           message={reason ?? line}
