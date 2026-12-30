@@ -892,7 +892,7 @@ async def test_the_route_reads_its_memory_flags_off_the_event_loop(tmp_path, mon
         patch.object(cron, "_surface_lesson_saved", new=AsyncMock()),
         patch.object(memory_changes, "crew_is_shared", return_value=False),
         patch.object(cron_lessons, "_embed_lesson_bounded", return_value=[0.99, 0.05, 0, 0]),
-        patch.object(cron_lessons, "KiroCrewConfig", SimpleNamespace(load=load)),
+        patch.object(cron, "KiroCrewConfig", SimpleNamespace(load=load)),
     ]
     for p in patches:
         p.start()
