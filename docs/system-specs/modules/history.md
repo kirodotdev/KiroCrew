@@ -3085,8 +3085,12 @@ no longer destroy older turns.
   name them, else by their texts when both hold the whole file. A joined pair of ids
   carries no text, since each run's text is a cut or the lines around its own edit. A
   second write that failed, or is proven the same way to have changed nothing, leaves
-  the first. A file not read at the end of the second run (`after_read` false: removed
-  or unreadable) is no proof that nothing changed. When that run also found nothing to
+  the first one's sides. A file not read at the end of the second run (`after_read`
+  false: removed or unreadable) is no proof that nothing changed, nor are two empty
+  texts for a file that was not read at the end of the first run and was at the end of
+  the second: it is there again. The path and the `file_key` of the one entry are the
+  second run's, and the first run's `file_key` stays where the second has none.
+  When that run also found nothing to
   read, a first entry that already ended so stays, and one that left the file there and
   empty is marked `after_read` false, so it shows as removed. Otherwise the newest stands
   alone, so what someone else wrote between the runs is not shown as the agent's. A

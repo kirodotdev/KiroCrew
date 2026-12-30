@@ -232,7 +232,14 @@ def _recorded_change(
         return "changing", None, target
     clog = getattr(state, "conversation_log", None)
     rows = session_files._read_rows(clog, slot_history_key(slot), whole=True) if clog else []
-    change = session_files.latest_change(rows, target, project, same=same, change_id=change_id)
+    change = session_files.latest_change(
+        rows,
+        target,
+        project,
+        same=same,
+        change_id=change_id,
+        now=lambda: session_files.file_key_now(target),
+    )
     if change is None:
         return ("expired" if change_id is not None else "not_edited"), None, target
     if session_files.change_is_storing(change):

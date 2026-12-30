@@ -23,6 +23,7 @@ from file_change_snapshots_helpers import short_tmp_dir_fixture  # noqa: F401
 from redaction_structured_cases import github_classic
 from test_file_snapshot_store_capture import (  # noqa: F401
     _create_event,
+    _diff,
     _flush,
     _recorded,
     _text,
@@ -198,6 +199,36 @@ def test_a_relative_path_gets_no_field() -> None:
     assert "file_key" not in entry
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the link is made without developer mode")
+def test_a_rerun_that_changes_nothing_leaves_a_path_that_still_opens(short_tmp_dir: Path) -> None:
+    release, current = short_tmp_dir / "release", short_tmp_dir / "current"
+    real = release / "notes"
+    release.mkdir()
+    current.symlink_to(release, target_is_directory=True)
+    first = _captured_run(current / "notes", "one", "two")
+    current.unlink()
+    last = _captured_run(real, "two", "two")
+
+    [entry] = _carried(first, last)
+
+    assert (entry["path"], entry["before"], entry["after"]) == (str(real), "one", "two")
+
+
+def test_an_identity_outlives_a_run_that_recorded_none() -> None:
+    real, alias = os.path.join(_ROOT, "a.txt"), os.path.join(_ROOT, "alias", "a.txt")
+    first = _recorded_run(real, "one", "two")
+    relative = _recorded_run("a.txt", "two", "three", canonical=real)
+    last = _recorded_run(alias, "three", "four", canonical=real)
+    assert "file_key" in first and "file_key" not in relative
+
+    [joined] = carried_file_changes([_row(first)], _row(relative), _ROOT)["file_changes"]
+    both = [_row(first), _row(relative)]
+    [entry] = carried_file_changes(both, _row(last), _ROOT)["file_changes"]
+
+    assert (joined["path"], joined["file_key"]) == ("a.txt", first["file_key"])
+    assert (entry["path"], entry["before"], entry["after"]) == (alias, "one", "four")
+
+
 def test_the_redaction_of_a_saved_record_keeps_the_field() -> None:
     entries = [_recorded_run(os.path.join(_ROOT, f"f{n}"), "one", "two") for n in range(200)]
 
@@ -298,6 +329,13 @@ def test_two_runs_texts_give_the_entry_the_table_names(
         assert entry == before
     else:
         assert _sides(entry) == wanted
+
+
+def test_a_deleted_file_made_again_empty_is_there_again() -> None:
+    # Two empty texts, and still a change: the file was gone and is there.
+    [entry] = _carried(_text_change("X", "", read=False), _text_change("", ""))
+
+    assert _sides(entry) == ("X", "", True)
 
 
 @pytest.mark.parametrize("what", _RERUNS)
@@ -504,3 +542,69 @@ def test_an_id_that_cannot_tell_two_files_apart_shows_neither(held: dict) -> Non
 
     assert _looked_up(row, f"{row['ts']}||") is None
     assert _looked_up(row) == plain
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows folds '..' before it follows a link")
+@pytest.mark.asyncio
+async def test_an_older_spelling_does_not_hide_an_edit_behind_a_switched_link(
+    short_tmp_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_session: None,  # noqa: F811
+    mock_sel: MagicMock,  # noqa: F811
+) -> None:
+    """Through each of the three places that look a change up."""
+    current = short_tmp_dir / "current"
+    target = str(current / "notes")
+
+    def lead_to(name: str) -> None:
+        current.unlink(missing_ok=True)
+        current.symlink_to(short_tmp_dir / name, target_is_directory=True)
+
+    def two_releases() -> tuple[dict, dict]:
+        for name in "ab":
+            (short_tmp_dir / name / "src").mkdir(parents=True)
+        lead_to("a")
+        older = _captured_run(target, "one", "two")
+        lead_to("b")
+        return older, _captured_run(f"{current}/src/../notes", "three", "four")
+
+    older, newer = await asyncio.to_thread(two_releases)
+    state, slot = _recorded(tmp_path, target, older)
+    rows = [_row(older), _row(newer, ts="2026-01-01T00:00:02")]
+    monkeypatch.setattr(session_files, "_read_rows", lambda *_a, **_k: rows)
+
+    async def shown() -> list:
+        sides = await asyncio.to_thread(session_files.snapshot_sides, "s", target, state=state)
+        _why, change, _spelling = await asyncio.to_thread(
+            routes._recorded_change, state, slot, target
+        )
+        _status, body = await _diff(state, target)
+        return [sides[:2], (change["before"], change["after"]), (body["before"], body["after"])]
+
+    assert await shown() == [("three", "four")] * 3
+    # A link that leads nowhere says nothing: the older spelling decides, as before.
+    lead_to("gone")
+    assert await shown() == [("one", "two")] * 3
+    lead_to("current")
+    assert await asyncio.to_thread(session_files.file_key_now, target) is None
+
+
+def test_the_identity_now_is_the_one_capture_finds(short_tmp_dir: Path) -> None:
+    path = short_tmp_dir / "notes"
+    entry = _captured_run(path, "one", "two")
+
+    assert session_files.file_key_now(str(path)) == entry["file_key"]
+    path.unlink()
+    assert session_files.file_key_now(str(path)) is None
+
+
+@pytest.mark.parametrize("key", [None, "3"], ids=["not told", "a third file"])
+def test_only_the_file_the_path_leads_to_now_is_let_in(key: str | None) -> None:
+    today = key and _named(_PLAIN, key)["file_key"]
+    plain = _named(_PLAIN, "1", before="one", after="two")
+    other = _named(_PAST_A_LINK, "2", before="three", after="four")
+
+    found = session_files.latest_change([_row(plain, other)], _PLAIN, _ROOT, now=lambda: today)
+
+    assert found == plain

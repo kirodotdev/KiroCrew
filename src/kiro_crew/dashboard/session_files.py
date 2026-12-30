@@ -214,8 +214,9 @@ def latest_change(
     *,
     same: Callable[[str], bool] | None = None,
     change_id: str | None = None,
+    now: Callable[[], str | None] | None = None,
 ) -> Mapping[str, Any] | None:
-    """The newest recorded change to the file *target* names, or None. Pure.
+    """The newest recorded change to the file *target* names, or None. Pure but for *now*.
 
     *target* is an absolute, normalized path; a row's recorded path is resolved
     against *project* the way the list resolves it, so the two name one file.
@@ -229,6 +230,10 @@ def latest_change(
     edit lookup, so its ``ts`` may come from a list one poll older); only a change
     with no stored side is named by its row time. A view opened on one edit never
     reads another edit of the same file. None when that change is not on record.
+
+    *now*, when given, says which file *target* leads to at this moment
+    (:func:`file_key_now`). It is asked only when an older spelling would leave a
+    change out: a link in that spelling can have been switched since.
     """
     want_ts, want_blobs = _parse_change_id(change_id)
     if want_blobs not in (None, ("", "")):
@@ -276,10 +281,13 @@ def latest_change(
         return bool(same_signer) and key not in same_signer
 
     ours = [change for change in matches if not another_file(change)]
-    # An id that names no stored side pins only the row time. Where two files share
-    # it, which one was asked for is not known.
-    if want_blobs == ("", "") and len(ours) != len(matches):
-        return None
+    if len(ours) != len(matches):
+        # An id that names no stored side pins only the row time. Where two files share
+        # it, which one was asked for is not known.
+        if want_blobs == ("", ""):
+            return None
+        today = now() if now is not None else None
+        ours = [c for c in matches if not another_file(c) or file_key_of(c) == today]
     return ours[-1] if ours else None
 
 
@@ -330,6 +338,21 @@ def file_key_of(change: Mapping[str, Any]) -> str | None:
     """
     key = change.get("file_key")
     return key if isinstance(key, str) and _FILE_KEY_SHAPE.fullmatch(key) else None
+
+
+def file_key_now(path: str) -> str | None:
+    """The identity of the file *path* leads to at this moment, made as capture makes it.
+
+    None when it leads to none that can be told: the file is gone, may not be looked
+    at or is a sensitive one, or its links run in a circle. Worker threads only.
+    """
+    # The runner's names, which capture itself runs on.
+    from kiro_crew.dashboard.chat_runner import _file_key, _share_as_drive, validate_file_path
+
+    canonical = validate_file_path(_share_as_drive(path))
+    if canonical is None or not os.path.exists(_share_as_drive(canonical)):
+        return None
+    return _file_key(canonical)
 
 
 def climbs(path: str) -> bool:
@@ -497,7 +520,7 @@ def snapshot_sides(
     clog = getattr(state, "conversation_log", None)
     if change is None:
         rows = _read_rows(clog, slot_history_key(slot), whole=True) if clog is not None else []
-        change = latest_change(rows, target, project)
+        change = latest_change(rows, target, project, now=lambda: file_key_now(target))
     if change is None:
         return None, None, "not_edited"
     # The stored whole sides first. A large edit's inline pair can be windows
@@ -644,7 +667,7 @@ async def api_project_session_file_diff(request: web.Request) -> web.Response:
         if any(_resolve(p, project) == target for p in pending):
             return True, None, None, None, False
         rows = _read_rows(clog, history_key, whole=True) if clog is not None else []
-        change = latest_change(rows, target, project)
+        change = latest_change(rows, target, project, now=lambda: file_key_now(target))
         # Stored whole sides win over the inline pair, as in ``snapshot_sides``:
         # a large edit's inline pair can be excerpt windows that read as whole.
         blobs = change_blobs(change) if change is not None else None

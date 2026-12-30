@@ -710,12 +710,16 @@ def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any
     the first ended, are one: the first before, the last after. Otherwise the last
     stands alone: what someone else wrote between the runs is not the agent's change,
     and a side that is not known whole proves nothing. A file not read at the end of
-    a run is recorded with an empty after, which is no proof that nothing changed.
+    a run is recorded with an empty after, which is no proof that nothing changed;
+    nor are two empty texts when the file was gone before the rerun and is there after
+    it. What the entry says about the file itself is not decided here
+    (:func:`_about_the_file`).
     """
     failed = "unverified_write"
     one, two = _whole_sides(first), _whole_sides(last)
     unread = last.get("after_read") is False
-    idle = two is not None and two[1] == two[2] and not unread
+    back = first.get("after_read") is False and last.get("after_read") is True
+    idle = two is not None and two[1] == two[2] and not unread and not back
     if first.get("omitted_reason") != failed:
         if idle or last.get("omitted_reason") == failed:
             return first
@@ -730,10 +734,23 @@ def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any
         return {**last, "before": first["before"]}
     # The ids alone: each entry's text is a cut, or the lines around its own run's edit,
     # so one run's before and the other's after are no pair to show.
-    joined = {key: last[key] for key in ("path", "after_read") if key in last}
+    joined = {"after_read": last["after_read"]} if "after_read" in last else {}
     joined.update(before="", after="", before_fragment=False)
     joined.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
     return {**joined, "before_blob": one[1], "after_blob": two[2]}
+
+
+def _about_the_file(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
+    """What the joined entry of two runs says about the file itself: its path and identity.
+
+    The later run's, whichever run's sides the entry shows: an earlier path can be gone
+    by then. The earlier identity stays where the later run has none (a relative path).
+    Every other field of an entry describes its two sides (:func:`_joined_change`).
+    """
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    key = file_key_of(last) or file_key_of(first)
+    return {"path": last["path"], **({"file_key": key} if key else {})}
 
 
 def _file_named(path: str, project: str) -> str:
@@ -825,10 +842,8 @@ def carried_file_changes(
             spelling = _file_named(path, project)
             at = _same_file_at(kept_by_file, spelling, entry)
             if at is not None:
-                joined = _joined_change(kept_by_file.pop(at)[2], entry)
-                if "file_key" in entry:
-                    joined = {**joined, "file_key": entry["file_key"]}
-                entry = joined
+                earlier = kept_by_file.pop(at)[2]
+                entry = {**_joined_change(earlier, entry), **_about_the_file(earlier, entry)}
             kept_by_file.append((spelling, file_key_of(entry), entry))
     merged = [entry for _, _, entry in kept_by_file]
     kept, _demoted, dropped = _apply_turn_snapshot_budget(merged)
