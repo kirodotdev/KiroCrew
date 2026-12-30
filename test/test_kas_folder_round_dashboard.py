@@ -225,8 +225,6 @@ async def test_the_command_output_stays_on_the_command_row(project, tmp_path):
     assert of_call and all(_COMMAND in str(meta.get("input", "")) for meta in of_call)
     assert any(meta.get("output") == "command-output" for meta in of_call)
     assert all(meta.get("done") for meta in rows if meta.get("tool_call_id") == own)
-    listed = [d for kind, d in frames if kind == "tool_call" and d.get("tool") == "List Directory"]
-    assert listed and all(d["tool_call_id"] == own for d in listed)
-    results = [d for kind, d in frames if kind == "tool_result"]
-    assert {"tool_call_id": own, "output": "", "final": True}.items() <= results[0].items()
-    assert all(d["output"] == "" for d in results if d["tool_call_id"] == own)
+    live = [(kind, d) for kind, d in frames if kind in ("tool_call", "tool_result")]
+    assert not [d for _, d in live if d.get("tool") == "List Directory"]
+    assert not [d for _, d in live if d.get("tool_call_id") == own]

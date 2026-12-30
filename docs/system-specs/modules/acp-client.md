@@ -1670,7 +1670,8 @@ settled (the engine names `list_directory`, and the folder is the call's cached
 `cwd`), so it reads as any KAS listing. It carries `folder_round`: what a
 consumer keeps per call (the PostToolUse input, a sub-agent's in-flight tool and
 card row, the dashboard's tool row) keeps the command's (the dashboard draws the
-listing as a done row of its own id, `<call id>#folder`), and no path
+listing as a done row of its own id, `<call id>#folder`, and sends it no live
+frame, so the live view keeps the command as the running call), and no path
 grant binds to it (`AcpEvent.path_scope_trusted` is false), so its card saves
 none and no saved one answers it. It is also the
 event the security floor in `approve_tool` judges. Every consumer then

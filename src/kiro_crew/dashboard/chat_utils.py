@@ -449,10 +449,11 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
+    if getattr(event, "folder_round", False) is True:
+        # KAS's folder round of a shell call is part of that call: the live view keeps
+        # the command as the running call, and the round's own row is drawn done.
+        return title
     tcid = redact(event.tool_call_id or "")
-    folder_round = getattr(event, "folder_round", False) is True
-    if folder_round:
-        tcid = folder_round_row_id(tcid)
     state.broadcast_ws(
         "tool_call",
         {
@@ -466,11 +467,6 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
             **_tool_identity_fields(event),
         },
     )
-    if folder_round:
-        # The listing sends no result of its own: it is done once it is approved.
-        state.broadcast_ws(
-            "tool_result", {"slot": slot.key, "tool_call_id": tcid, "output": "", "final": True}
-        )
     return title
 
 
