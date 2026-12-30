@@ -137,6 +137,8 @@ def _forget_pr_watch_turns():
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_HELD"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_HELD_READ"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_WANTED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_HOLDING"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_HELD_NOTICE"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_ENDS"),

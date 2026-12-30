@@ -1,6 +1,6 @@
 """Pull request watches on the Event service keep their wake turns whole.
 
-Each test pins one case where a watch on Event used to stop, double-deliver or miscount: a
+Each test pins one case where a watch on Event could stop, double-deliver or miscount: a
 turn's end lost by a restart, a wake the inbox delivered again, a turn that took the wakes
 of two watches, an approval nobody answered, and a settlement timer meeting a watch armed
 again. A real ``events.db`` holds the rows; the turn observer is
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,9 +23,11 @@ from test_kirocrew_watch_observation import facts
 from test_monitor_start_events import RED, _change, _Forge, _loop, _reading, _state
 from test_monitor_start_events_review import TWO_RED
 
+from kiro_crew.autonudge_service.model import SUBJECT_READ_SECS
 from kiro_crew.dashboard import mcp_watch_turns
 from kiro_crew.events import pr_watch, pr_watch_gated
 from kiro_crew.events.api import HEALTH_GONE, SOURCE_WATCH
+from kiro_crew.events.mcp_watch_rows import SourceClosed
 from kiro_crew.events.pr_watch import FLIGHT
 from kiro_crew.monitoring.models import MonitorActionDisposition, MonitorOutcome, MonitorState
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
@@ -76,6 +79,8 @@ def _restart(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
         mcp_watch_turns._KEPT,
         mcp_watch_turns._SOURCE,
         mcp_watch_turns._HELD,
+        mcp_watch_turns._HELD_READ,
+        mcp_watch_turns._WANTED,
         mcp_watch_turns._ENDS,
         mcp_watch_turns._ENDS_READ,
         mcp_watch_turns._ENDS_WRITER,
@@ -112,7 +117,7 @@ class _World:
         self.holder = _Holder(LISTED)
         self.forge = forge or _Forge(*[_reading(checks=RED)] * 8)
         self.stopped: list[MonitorState] = []
-        self.held: list[tuple[str, bool]] = []
+        self.told: list[tuple[Any, ...]] = []
         self.made = 0
         self.source = self.start()
 
@@ -132,12 +137,20 @@ class _World:
             on_watch_stop=told,
             fetch_reading=self.forge,
             turn_running=mcp_watch_turns.holds,
+            on_watch_ended=mcp_watch_turns.watch_ended,
         )
 
     async def bind(self) -> None:
-        await mcp_watch_turns.bind(
-            self.source, self.ends, lambda row, held: self.held.append((row["id"], held))
-        )
+        await mcp_watch_turns.bind(self.source, self.ends, lambda *args: self.told.append(args))
+
+    @property
+    def held(self) -> list[tuple[str, bool]]:
+        """What the owner was told: ``(row id, True)`` for a row held, ``(chat, False)``
+        for the chat's note withdrawn."""
+        return [
+            (next((a["id"] for a in args if isinstance(a, dict)), args[0]), args[-1])
+            for args in self.told
+        ]
 
     async def arm_typed(self, interval: int = 60) -> str:
         state = {**pr_watch.new_state(_monitor()), "slot": SLOT}
@@ -202,7 +215,7 @@ class _World:
         return _loop(self.row(row_id)["state"])
 
     def kept(self) -> Any:
-        return json.loads(self.ends.read_text(encoding="utf-8"))["ends"]
+        return [json.loads(line) for line in self.ends.read_text(encoding="utf-8").splitlines()]
 
 
 def _slot(generation: int = 1, stop: str = "end_turn") -> Any:
@@ -260,20 +273,21 @@ async def test_a_turn_end_a_restart_cut_off_is_replayed_and_counted_once(
     assert world.kept() == []
 
 
+_GOOD = {"chat": ADDRESS, "billed": [0, 0], "taken": [], "end": ["failure", None, None]}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "written",
     [
-        b'{"ends": [{"chat": "inbox:chat", "wakes": [["evs_1"',
+        b'{"chat": "inbox:chat", "wakes": [["evs_1"',
         b"\xff\xfe not json",
-        b'{"ends": [{"chat": 3}, {"chat": "inbox:chat", "wakes": [], "taken": [], '
-        b'"end": ["success", 1, 1], "billed": [0, 0]}, {"chat": "inbox:chat", '
-        b'"wakes": [["evs_1", "w1"]], "taken": [], "end": ["not-a-disposition", 1, 1], '
-        b'"billed": [0, 0]}]}',
-        b'["ends"]',
+        b'{"chat": 3}\n{"chat": "inbox:chat", "wakes": [], "taken": [], "end": ["success", 1, 1], '
+        b'"billed": [0, 0]}\n{"chat": "inbox:chat", "wakes": [["evs_1", "w1"]], "taken": [], '
+        b'"end": ["not-a-disposition", 1, 1], "billed": [0, 0]}\n["ends"]\n',
     ],
 )
-async def test_a_torn_or_unknown_ends_file_is_passed_over(tmp_path: Path, written: bytes) -> None:
+async def test_a_torn_or_unknown_kept_end_is_passed_over(tmp_path: Path, written: bytes) -> None:
     world = _World(tmp_path)
     world.ends.write_bytes(written)
     await world.bind()
@@ -288,14 +302,21 @@ async def test_a_torn_or_unknown_ends_file_is_passed_over(tmp_path: Path, writte
 
 
 @pytest.mark.asyncio
-async def test_an_oversized_ends_file_is_passed_over(
+async def test_every_kept_end_is_kept_and_a_bad_line_costs_only_itself(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mcp_watch_turns, "ENDS_BYTES_MAX", 8)
+    """No count or file size drops a kept end: an overlong line is passed over alone."""
+    monkeypatch.setattr(mcp_watch_turns, "ENDS_LINE_MAX", 400)
     world = _World(tmp_path)
-    world.ends.write_text(json.dumps({"ends": []}), encoding="utf-8")
-    await world.bind()
-    assert mcp_watch_turns._KEPT == []
+    many = [{**_GOOD, "wakes": [[f"evs_{n:012x}", "w1"]]} for n in range(600)]
+    overlong = {**_GOOD, "wakes": [[f"evs_{n:012x}", "w1"] for n in range(20)]}
+    lines = [json.dumps(record) for record in (*many[:300], overlong, *many[300:])]
+    world.ends.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert len(mcp_watch_turns._read_ends(world.ends)) == 600
+    mcp_watch_turns._KEPT.extend(mcp_watch_turns._read_ends(world.ends))
+    mcp_watch_turns._ENDS[:] = [world.ends]
+    await mcp_watch_turns._save_ends()
+    assert len(world.kept()) == 600, "all 600 written back"
 
 
 # -- the same wake delivered again ----------------------------------------------------
@@ -425,7 +446,9 @@ async def _held_world(tmp_path: Path, **loop: Any) -> tuple[_World, str, Any]:
     slot = _slot()
     await mcp_watch_turns.admitted(slot, _took((gated, occurrence)))
     mcp_watch_turns.approval_stalled(SLOT)
-    await async_wait_until(lambda: pr_watch_gated.is_held(world.row(gated)["state"]))
+    # The owner is told once the hold is stored: wait for the telling, not the row.
+    await async_wait_until(lambda: (gated, True) in world.held)
+    assert pr_watch_gated.is_held(world.row(gated)["state"])
     return world, gated, slot
 
 
@@ -450,7 +473,7 @@ async def test_an_unanswered_approval_holds_the_watch_and_an_answer_resumes_it(
     assert world.loop(gated).consecutive_failed_cycles == 0, "the stall counts neither way"
     # Held past its whole budget: no wake, no stop.
     asked = len(world.forge.asked)
-    world.wall[0] += pr_watch_gated.HELD_READ_SECS
+    world.wall[0] += SUBJECT_READ_SECS
     await world.source.on_page(gated, [], "c-held", False)
     world.wall[0] += 3 * 3600
     clock.advance(3 * 3600)
@@ -461,7 +484,7 @@ async def test_an_unanswered_approval_holds_the_watch_and_an_answer_resumes_it(
     assert len(world.forge.asked) == asked + 2, "held, it still reads the pull request"
     mcp_watch_turns.approval_answered(SLOT)
     await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(gated)["state"]))
-    assert world.held[-1] == (gated, False)
+    await async_wait_until(lambda: world.held[-1] == (SLOT, False))
     assert world.loop(gated).created_ts >= created + 3 * 3600, "the hold spent no budget"
     world.forge.readings[:] = [_reading(checks=TWO_RED)]
     await world.wake_gated(gated)
@@ -474,7 +497,7 @@ async def test_a_merge_while_held_settles_the_watch(tmp_path: Path) -> None:
     mcp_watch_turns.retired(slot)
     await _settled()
     world.forge.readings[:] = [_reading(state="MERGED")]
-    world.wall[0] += pr_watch_gated.HELD_READ_SECS
+    world.wall[0] += SUBJECT_READ_SECS
     await world.source.on_page(gated, [], "c-merged", False)
     assert world.row(gated)["health"] == HEALTH_GONE
     [stopped] = world.stopped
@@ -551,3 +574,262 @@ async def test_a_settlement_timer_leaves_a_watch_armed_again_alone(tmp_path: Pat
     state = world.row(again)["state"]
     assert pr_watch_gated.LAST_TICK not in state and len(world.forge.asked) == asked
     assert world.row(again)["health"] != HEALTH_GONE
+
+
+# -- a hold whose release or read fails, and the waiting note -------------------------
+
+
+def _failing(world: _World, *, hold: bool, times: int, row_id: str = "") -> list[int]:
+    """Make the next *times* writes of a hold (or release) fail, for *row_id* alone when
+    named; the count left is returned, so a test can see they were used."""
+    left = [times]
+    take = world.source._events.take
+
+    def flaky(rid: str, *args: Any, **kw: Any) -> Any:
+        state = kw.get("state") or {}
+        if (
+            left[0]
+            and (not row_id or rid == row_id)
+            and (pr_watch_gated.HELD in state) is hold
+            and pr_watch_gated.is_gated(state)
+            and pr_watch_gated.is_held(world.row(rid)["state"]) is not hold
+        ):
+            left[0] -= 1
+            raise OSError("the store is busy")
+        return take(rid, *args, **kw)
+
+    world.source._events.take = flaky  # type: ignore[method-assign]
+    return left
+
+
+@pytest.mark.asyncio
+async def test_a_release_whose_write_fails_is_tried_again(tmp_path: Path) -> None:
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    left = _failing(world, hold=False, times=1)
+    mcp_watch_turns.approval_answered(SLOT)
+    await async_wait_until(lambda: left == [0])
+    # No other sign comes: the failed release is tried again by itself.
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(gated)["state"]))
+
+
+@pytest.mark.asyncio
+async def test_a_release_with_no_source_bound_lands_at_the_next_bind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_watch_turns, "RETRY_SECS", ())  # flake-ok: no retry, the bind lands it
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    mcp_watch_turns.unbind(world.source)
+    mcp_watch_turns.approval_answered(SLOT)  # Answered while MCP sharing restarts.
+    await asyncio.sleep(0)
+    world.source = world.start()
+    await world.bind()
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(gated)["state"]))
+
+
+@pytest.mark.asyncio
+async def test_a_held_set_never_read_does_not_count_as_nothing_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    mcp_watch_turns.unbind(world.source)
+    await world.source.close()
+    _restart(monkeypatch, "second")
+    world.source = world.start()
+
+    async def unread() -> set[str]:
+        raise OSError("the store is busy")
+
+    world.source.held_slots = unread  # type: ignore[method-assign]
+    await world.bind()
+    await mcp_watch_turns.admitted(_slot(generation=2), {"meta": {}})
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(gated)["state"]))
+
+
+@pytest.mark.asyncio
+async def test_one_rows_failed_release_does_not_keep_the_chats_other_row_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_watch_turns, "RETRY_SECS", ())  # flake-ok: one try, no retry hides it
+    world = _World(tmp_path)
+    await world.bind()
+    rows = [await world.arm("gated", 60), await world.arm("gated", 120)]
+    for row_id in rows:
+        await world.wake_gated(row_id)
+    mcp_watch_turns.approval_stalled(SLOT)
+    await async_wait_until(lambda: all(pr_watch_gated.is_held(world.row(r)["state"]) for r in rows))
+    left = _failing(world, hold=False, times=1, row_id=rows[0])
+    mcp_watch_turns.approval_answered(SLOT)
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(rows[1])["state"]))
+    assert left == [0] and pr_watch_gated.is_held(world.row(rows[0])["state"])
+    # The retries are spent: the chat still counts as held, so the next sign releases it.
+    await mcp_watch_turns.admitted(_slot(generation=3), {"meta": {}})
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(rows[0])["state"]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["merged", "cancelled", "denied"])
+async def test_the_waiting_note_goes_when_the_held_row_ends(tmp_path: Path, how: str) -> None:
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    assert world.held == [(gated, True)]
+    if how == "merged":
+        world.forge.readings[:] = [_reading(state="MERGED")]
+        world.wall[0] += SUBJECT_READ_SECS
+        await world.source.on_page(gated, [], "c-merged", False)
+    elif how == "cancelled":
+        assert await world.source.cancel(SESSION, ADDRESS, gated)
+    else:
+        await world.source._stop(world.row(gated), "denied", "the policy says no")
+    await async_wait_until(lambda: world.held[-1] == (SLOT, False))
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_note_stays_while_another_held_row_needs_it(tmp_path: Path) -> None:
+    world = _World(tmp_path)
+    await world.bind()
+    rows = [await world.arm("gated", 60), await world.arm("gated", 120)]
+    for row_id in rows:
+        await world.wake_gated(row_id)
+    mcp_watch_turns.approval_stalled(SLOT)
+    await async_wait_until(lambda: all(pr_watch_gated.is_held(world.row(r)["state"]) for r in rows))
+    world.made = 0
+    assert await world.source.cancel(SESSION, ADDRESS, rows[0])
+    await asyncio.wait_for(asyncio.gather(*mcp_watch_turns._HOLDING), FALLBACK_TIMEOUT_SECS)
+    assert (SLOT, False) not in world.held, "the other row is still held"
+    mcp_watch_turns.approval_answered(SLOT)
+    await async_wait_until(lambda: world.held[-1] == (SLOT, False))
+
+
+@pytest.mark.asyncio
+async def test_a_stall_while_no_source_is_bound_holds_at_the_next_bind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_watch_turns, "RETRY_SECS", ())  # flake-ok: no retry, the bind lands it
+    world = _World(tmp_path)
+    await world.bind()
+    gated = await world.arm_gated()
+    await world.wake_gated(gated)
+    mcp_watch_turns.unbind(world.source)
+    mcp_watch_turns.approval_stalled(SLOT)  # MCP sharing restarts as the approval times out.
+    await asyncio.sleep(0)
+    assert not pr_watch_gated.is_held(world.row(gated)["state"])
+    world.source = world.start()
+    await world.bind()
+    await async_wait_until(lambda: world.held == [(gated, True)])
+    assert pr_watch_gated.is_held(world.row(gated)["state"])
+
+
+@pytest.mark.asyncio
+async def test_a_typed_wake_taken_over_after_its_deadline_owes_a_new_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.monitoring.models import MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS
+
+    world = _World(tmp_path)
+    await world.bind()
+    typed = await world.arm_typed()
+    occurrence = await world.wake_typed(typed)
+    await mcp_watch_turns.admitted(_slot(), _took((typed, occurrence)))
+    mcp_watch_turns.unbind(world.source)
+    await world.source.close()
+    # The gateway is down past the first turn's completion deadline.
+    world.wall[0] += MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS + 600
+    _restart(monkeypatch, "second")
+    world.source = world.start()
+    await world.bind()
+    again = _slot(generation=5)
+    await mcp_watch_turns.admitted(again, _took((typed, occurrence)))
+    assert world.watch(typed).wake_count == 1, "dispatched once"
+    await world.source.on_page(typed, [], "c-after", False)
+    assert world.stopped == [] and world.watch(typed).wake_in_flight, "the new turn is owed"
+    mcp_watch_turns.retired(again)
+    await _settled()
+    assert world.watch(typed).agent_turns == 1 and not world.watch(typed).wake_in_flight
+
+
+# -- no event source bound, and a note withdrawal that fails ---------------------------
+
+_TURNS_LOG = "kiro_crew.dashboard.mcp_watch_turns"
+
+
+@pytest.mark.asyncio
+async def test_with_no_source_ever_bound_approvals_schedule_and_log_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """MCP event subscriptions off: no source is ever bound, and approvals go on."""
+    with caplog.at_level(logging.WARNING, logger=_TURNS_LOG):
+        mcp_watch_turns.approval_stalled(SLOT)
+        mcp_watch_turns.approval_answered(SLOT)  # An answer, or a person's steer.
+        mcp_watch_turns.approval_answered(SLOT)
+        await mcp_watch_turns.admitted(_slot(), {"meta": {}})
+        await asyncio.sleep(0)
+    assert mcp_watch_turns._HOLDING == [], "no task was scheduled"
+    assert [r for r in caplog.records if r.name == _TURNS_LOG] == []
+    assert mcp_watch_turns._WANTED == {SLOT: False}, "the latest intent is kept for a bind"
+
+
+@pytest.mark.asyncio
+async def test_a_stall_before_the_first_bind_holds_the_row_at_bind(tmp_path: Path) -> None:
+    world = _World(tmp_path)
+    gated = await world.arm_gated()
+    await world.wake_gated(gated)
+    mcp_watch_turns.approval_stalled(SLOT)  # The source is still starting.
+    assert mcp_watch_turns._HOLDING == []
+    await world.bind()
+    await async_wait_until(lambda: pr_watch_gated.is_held(world.row(gated)["state"]))
+
+
+@pytest.mark.asyncio
+async def test_a_source_closed_under_a_release_keeps_it_quietly_for_the_next_bind(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    old = world.source
+
+    async def closing(*args: Any, **kw: Any) -> Any:
+        mcp_watch_turns.unbind(old)
+        await old.close()
+        raise SourceClosed("the event source is closed")
+
+    old.hold_watches = closing  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING, logger=_TURNS_LOG):
+        mcp_watch_turns.approval_answered(SLOT)
+        await asyncio.wait_for(asyncio.gather(*mcp_watch_turns._HOLDING), FALLBACK_TIMEOUT_SECS)
+    assert [r for r in caplog.records if r.name == _TURNS_LOG] == []
+    assert mcp_watch_turns._WANTED == {SLOT: False}
+    world.source = world.start()
+    await world.bind()
+    await async_wait_until(lambda: not pr_watch_gated.is_held(world.row(gated)["state"]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["released", "ended"])
+async def test_a_failed_note_withdrawal_is_tried_again(tmp_path: Path, how: str) -> None:
+    world, gated, slot = await _held_world(tmp_path)
+    mcp_watch_turns.retired(slot)
+    await _settled()
+    asked = world.source.held_slots
+    left = [1]
+
+    async def flaky() -> set[str]:
+        if left[0]:
+            left[0] -= 1
+            raise OSError("the store is busy")
+        return await asked()
+
+    world.source.held_slots = flaky  # type: ignore[method-assign]
+    if how == "released":
+        mcp_watch_turns.approval_answered(SLOT)
+    else:
+        assert await world.source.cancel(SESSION, ADDRESS, gated)
+    await async_wait_until(lambda: left == [0])
+    await async_wait_until(lambda: world.held[-1] == (SLOT, False))

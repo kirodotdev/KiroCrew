@@ -45,6 +45,7 @@ class WatchRows:
     _turn_running: Optional[Callable[[str, str], bool]]
     _sleep: Callable[[float], Awaitable[None]]
     _on_watch_notice: Optional[Callable[[dict[str, Any], str], Awaitable[None]]]
+    _on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]]
 
     if TYPE_CHECKING:
 
@@ -128,6 +129,7 @@ class WatchRows:
         pr_watch.release(step.state)
         pr_watch_gated.release(step.state)
         await self._told(row, step)
+        await self._watch_ended(row)
         if self.holders is not None:
             self.holders.remove(row["id"])
         self._release_later(row)
@@ -137,6 +139,16 @@ class WatchRows:
             except Exception:  # noqa: BLE001 - the stop is stored; only its notice is lost
                 logger.warning("events: the stop notice of %s failed", row["id"], exc_info=True)
         return True
+
+    async def _watch_ended(self, row: dict[str, Any]) -> None:
+        """Tell the gateway that the gated watch *row* (as it was while live) ended, so a
+        note waiting on its hold can go. A failure is logged: the end is stored."""
+        if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
+            return
+        try:
+            await self._on_watch_ended(row)
+        except Exception:  # noqa: BLE001 - the end is stored; only the note may stay
+            logger.warning("events: the end of %s was not told", row["id"], exc_info=True)
 
     def _turn_running_of(self, row_id: str) -> Optional[Callable[[str], bool]]:
         """Whether the turn that took one of *row_id*'s wakes still runs here, or None
@@ -202,7 +214,9 @@ class WatchRows:
                 step = (
                     pr_watch_gated.turn_reowned(current["state"], occurrence, chat)
                     if gated
-                    else pr_watch.turn_reowned(current["state"], occurrence, chat, billed=billed)
+                    else pr_watch.turn_reowned(
+                        current["state"], occurrence, chat, now=self._now(), billed=billed
+                    )
                 )
                 await self._apply_watch(current, step)
                 return True
@@ -273,30 +287,38 @@ class WatchRows:
             )
             await self._apply_watch(row, step)
 
-    async def hold_watches(self, slot_key: str, *, hold: bool) -> list[dict[str, Any]]:
+    async def hold_watches(self, slot_key: str, *, hold: bool) -> tuple[list[dict[str, Any]], bool]:
         """Hold every live gated row that wakes the chat *slot_key*, or (*hold* False)
-        release it (``pr_watch_gated.hold``, ``unhold``). The rows that changed, as
-        stored. :class:`SourceClosed` when this source closed."""
+        release it (``pr_watch_gated.hold``, ``unhold``), each row on its own. The rows
+        that changed, as stored, and whether every row was written: one row's failed write
+        is logged and the others still change. :class:`SourceClosed` when this source
+        closed."""
         if self._closed:
             raise SourceClosed("the event source is closed")
         found = await asyncio.to_thread(self._events.rows_of_kind, SOURCE_WATCH)
-        changed = []
+        changed, complete = [], True
         for row in found:
             if _src()._terminal(row) or pr_watch_gated.slot_of(row["state"]) != slot_key:
                 continue
-            async with self._lock(row["id"]):
-                current = await asyncio.to_thread(self._events.get, row["id"])
-                if current is None or _src()._terminal(current):
-                    continue
-                if pr_watch_gated.slot_of(current["state"]) != slot_key:
-                    continue
-                change = pr_watch_gated.hold if hold else pr_watch_gated.unhold
-                step = change(current["state"], now=self._now())
-                if step is None:
-                    continue
-                await self._apply_watch(current, step)
-                changed.append({**current, "state": step.state})
-        return changed
+            try:
+                async with self._lock(row["id"]):
+                    current = await asyncio.to_thread(self._events.get, row["id"])
+                    if current is None or _src()._terminal(current):
+                        continue
+                    if pr_watch_gated.slot_of(current["state"]) != slot_key:
+                        continue
+                    change = pr_watch_gated.hold if hold else pr_watch_gated.unhold
+                    step = change(current["state"], now=self._now())
+                    if step is None:
+                        continue
+                    await self._apply_watch(current, step)
+                    changed.append({**current, "state": step.state})
+            except Exception:  # noqa: BLE001 - the chat's other rows still change
+                complete = False
+                logger.warning(
+                    "events: watch %s was not held or released", row["id"], exc_info=True
+                )
+        return changed, complete
 
     async def held_slots(self) -> set[str]:
         """The chats a live gated row is held for, by slot key."""

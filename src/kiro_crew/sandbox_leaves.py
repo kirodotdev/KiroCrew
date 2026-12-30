@@ -242,7 +242,7 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     "mcp-resource-subscriptions",
     # The Event service's rows (``events/events.db``), the MCP event holders'
     # Registers (``events/mcp-event-holders.json``) and the pull request watches' kept
-    # turn ends (``events/mcp-watch-turn-ends.json``): a row picks which session/server
+    # turn ends (``events/mcp-watch-turn-ends.jsonl``): a row picks which session/server
     # holder the unsandboxed gateway restores, a Register carries a server's launch
     # environment, and a kept end is replayed onto its row. Only the gateway reads or
     # writes them, so the whole directory is HIDDEN, as the resource-subscription store is.

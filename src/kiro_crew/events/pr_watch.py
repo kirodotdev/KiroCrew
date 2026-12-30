@@ -269,22 +269,29 @@ def turn_reowned(
     occurrence: str,
     chat: str,
     *,
+    now: float,
     billed: tuple[int | None, int | None] = (None, None),
 ) -> Step:
     """*chat* started the wake *occurrence* again in this process, after a process that is
     gone started it (the inbox delivered it again, its receipt not saved): the dispatch
-    stays counted once, and this turn's end is charged from *billed*, this process's
-    totals, as the first turn's end will never be told."""
+    stays counted once (``transitions.mark_dispatched`` counts an already dispatched wake
+    once), its completion is owed by a deadline from this start, and this turn's end is
+    charged from *billed*, this process's totals, as the first turn's end will never be
+    told."""
     kept = dict(state)
+    monitor = watch_of(kept)
     flight = kept.get(FLIGHT)
     if (
-        not isinstance(flight, dict)
+        monitor is None
+        or not isinstance(flight, dict)
         or flight.get("occurrence") != occurrence
         or flight.get("chat") != chat
         or flight.get("process") == PROCESS
     ):
         return Step(kept)
+    transitions.mark_dispatched(monitor, now=now)
     kept[FLIGHT] = {**flight, "billed": list(billed), "process": PROCESS}
+    kept[STATE] = _dumped(monitor)
     return Step(kept)
 
 

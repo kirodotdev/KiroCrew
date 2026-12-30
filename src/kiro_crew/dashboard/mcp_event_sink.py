@@ -239,6 +239,7 @@ async def start_mcp_events(
         on_watch_notice=mcp_watch_turns.watch_notice(orch),
         compose_wake=mcp_watch_turns.wake_body,
         turn_running=mcp_watch_turns.holds,
+        on_watch_ended=mcp_watch_turns.watch_ended,
     )
     holders = EventHolders(
         socket_path,

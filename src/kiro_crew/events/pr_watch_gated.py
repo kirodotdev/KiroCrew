@@ -56,9 +56,6 @@ TURN_END = "turn_end"
 #: The row state's key for its approval hold, ``{"at": wall time}``: a tool approval in
 #: its chat went unanswered (:func:`hold`) and nobody has come back yet (:func:`unhold`).
 HELD = "held"
-#: How often a held row reads its pull request, as a held loop's tick does
-#: (``autonudge_service.model.SUBJECT_READ_SECS``).
-HELD_READ_SECS = 300.0
 #: The tool whose ceiling a gated row is judged by (``mcp_owned_watch``).
 TOOL = "kirocrew-core/monitor_start"
 #: How soon after a turn a row at its cycle cap settles, as the loop's
@@ -834,10 +831,12 @@ async def _held_tick(
     last: float,
     fetch: Callable[[str], Awaitable[Any]],
 ) -> Step:
-    """One page of a held row: no wake and no bound. Every :data:`HELD_READ_SECS`, or at
-    a page that names a change, the pull request is read, and a merged or closed one
-    settles the row, as a held loop's tick (``subject_reads.hold_tick``) settles it."""
-    if not _changed(events, target) and now - last < HELD_READ_SECS:
+    """One page of a held row: no wake and no bound. Every ``SUBJECT_READ_SECS``, as a
+    held loop's tick reads (``subject_reads.hold_tick``), or at a page that names a
+    change, the pull request is read, and a merged or closed one settles the row."""
+    from kiro_crew.autonudge_service.model import SUBJECT_READ_SECS
+
+    if not _changed(events, target) and now - last < SUBJECT_READ_SECS:
         return Step(dict(state))
     kept = {**state, LAST_TICK: now}
     observation = await fetch(str(kept.get(PROBE) or ""))

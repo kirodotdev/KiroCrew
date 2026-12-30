@@ -476,6 +476,7 @@ class McpSource(WatchRows):
         fetch_reading: Optional[Callable[[str], Awaitable[Any]]] = None,
         compose_wake: Optional[Callable[[str, str], Awaitable[str]]] = None,
         turn_running: Optional[Callable[[str, str], bool]] = None,
+        on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> None:
         from kiro_crew.events import pr_watch_gated
 
@@ -487,6 +488,8 @@ class McpSource(WatchRows):
         self._compose_wake = compose_wake
         #: Whether a watch wake's turn still runs here; the gateway passes its turn facts.
         self._turn_running = turn_running
+        #: Told when a gated watch row ends, however it ends (``WatchRows._watch_ended``).
+        self._on_watch_ended = on_watch_ended
         self._async_send = async_send
         self._build = build_event
         self._permitted = permitted
@@ -1292,6 +1295,8 @@ class McpSource(WatchRows):
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
         self._drained.pop(row["id"], None)
+        if source_kind(row) == SOURCE_WATCH and not _terminal(row):
+            await self._watch_ended(row)
 
     # -- what the holders hand over (``EventListener``) --------------------
 
@@ -1544,6 +1549,8 @@ class McpSource(WatchRows):
         if notice:
             self._send_soon(row["id"])
         self._release_later(row)
+        if source_kind(row) == SOURCE_WATCH:
+            await self._watch_ended(row)
 
     async def _polled_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
