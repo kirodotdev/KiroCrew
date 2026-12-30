@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -42,6 +42,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS,
     CHAT_SHARING_MIN_VERSIONS,
 )
+from kiro_crew.engine_skill_folders_fabric import object_at
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP
 
@@ -614,10 +615,11 @@ class ChatRuntimeKey:
     closed; keyed, the engine ends with it (``runtime_spare`` keeps none there).
     ``sealed_paths``
         What the spawn's sandbox covers only because it exists now. On Linux, the
-        home credential folders and files its tier hides (:func:`hidden_home_paths`):
+        credential folders and files its tier hides (:func:`hidden_credential_paths`):
         one made after an engine started, such as a first ``docker login``'s
-        ``~/.docker``, is open in that engine, so a chat starting then takes one that
-        hides it, as a process of its own would.
+        ``~/.docker``, is open in that engine, and so is one that replaced what the
+        engine hides. A chat starting then takes an engine that hides it, as a process
+        of its own would.
 
         And the project MCP files of the session's folder: the files
         the founder's spawn seals read-only (``project_mcp_targets``; the Linux
@@ -701,7 +703,7 @@ class ChatRuntimeKey:
 
         *tool_surface_pinned* (:func:`agent_pins_tool_surface`) keys ``agent`` and
         ``spec_generation`` even where the harness takes them per session.
-        *sealed_paths* is :func:`hidden_home_paths`, and :func:`project_seal_of` for
+        *sealed_paths* is :func:`hidden_credential_paths`, and :func:`project_seal_of` for
         *work_dir* where that is not keyed, read by the caller off the event loop.
         """
         per_session = per_session_fields(acp_backend)
@@ -745,6 +747,16 @@ KAS_PER_SESSION_FIELDS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _covered(paths: Iterable[str]) -> tuple[str, ...]:
+    """Those of *paths* that exist, each with the object it reaches now.
+
+    A bind covers that object. One put in its place by a rename, or made again after a
+    delete, is open in an engine that started before.
+    """
+    found = ((path, object_at(path)) for path in dict.fromkeys(paths))
+    return tuple(f"{path}\0{there}" for path, there in found if there is not None)
+
+
 def project_seal_of(work_dir: str | Path | None) -> tuple[str, ...]:
     """The project MCP files of *work_dir* a spawn there would seal: those that exist.
 
@@ -755,11 +767,15 @@ def project_seal_of(work_dir: str | Path | None) -> tuple[str, ...]:
 
     if not work_dir:
         return ()
-    return tuple(t for t in project_mcp_targets(os.fspath(work_dir)) if os.path.isfile(t))
+    return _covered(t for t in project_mcp_targets(os.fspath(work_dir)) if os.path.isfile(t))
 
 
-def hidden_home_paths(sandbox_mode: str) -> tuple[str, ...]:
-    """The home credential folders and files a *sandbox_mode* spawn hides that exist now.
+def hidden_credential_paths(sandbox_mode: str) -> tuple[str, ...]:
+    """The credential folders and files a *sandbox_mode* spawn hides that exist now.
+
+    The tier's own in the home, ``~/.ssh`` at the strict tier, and the stores the gateway's
+    environment moves elsewhere (``sandbox_moved_stores``). A store the spawn then leaves
+    open is named too: that costs an engine when it is replaced, never a mask.
 
     Part of the key's ``sealed_paths`` (:class:`ChatRuntimeKey`). Linux only: Seatbelt
     denies a path that does not exist yet too. The data home's own entries are left out:
@@ -778,9 +794,22 @@ def hidden_home_paths(sandbox_mode: str) -> tuple[str, ...]:
     else:
         policy = tiers._sandbox_policy()
         names = [*(policy.cc_dirs() if tier == "cc" else policy.strict_dirs()), *tiers._CC_FILES]
+    if tier == "strict":
+        names.append(".ssh")
     crew = tuple(f"{prefix}/" for prefix in tiers._CREW_HOME_PREFIXES)
-    paths = (os.path.join(Path.home(), n) for n in names if not n.startswith(crew))
-    return tuple(p for p in paths if os.path.exists(p))
+    paths = [os.path.join(Path.home(), n) for n in names if not n.startswith(crew)]
+    return _covered([*paths, *_moved_stores(names)])
+
+
+def _moved_stores(names: Container[str]) -> Iterator[str]:
+    """Where the gateway's environment says the stores *names* hides at home are."""
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for entry, variable, leaf, _is_file in _MOVED_STORE_VARS:
+        value = os.environ.get(variable, "") if entry in names else ""
+        for path in value.split(os.pathsep) if variable == "KUBECONFIG" else (value,):
+            if path:
+                yield os.path.join(path, leaf) if leaf else path
 
 
 #: Per harness: the key fields its sessions carry per session, so sessions that

@@ -52,7 +52,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
-    hidden_home_paths,
+    hidden_credential_paths,
     kas_chat_sharing_ready,
     member_scope_of,
     note_kas_ready,
@@ -1015,7 +1015,7 @@ def _folder_inputs(
 
     return (
         (
-            *hidden_home_paths(sandbox_mode),
+            *hidden_credential_paths(sandbox_mode),
             *(project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else ()),
         ),
         kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,

@@ -36,10 +36,11 @@ def read_skill_folders(work_dir: str | Path) -> dict[str, FolderId | None]:
         Path(work_dir) / ".kiro" / "skills",
         Path(work_dir) / ".agents" / "skills",
     )
-    return {str(root): _folder_id(root) for root in roots}
+    return {str(root): object_at(root) for root in roots}
 
 
-def _folder_id(root: Path) -> FolderId | None:
+def object_at(root: str | Path) -> FolderId | None:
+    """Which folder or file *root* reaches now, or ``None`` for none. Blocking."""
     try:
         real = os.path.realpath(root)
         info = os.stat(real)

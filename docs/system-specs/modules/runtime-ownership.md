@@ -398,9 +398,12 @@ sub-agent targets, skills, spec gates and the scheduled batch's stale check
 its `cwd`, and the folder its hooks fire from (`kas_hook_checkout`), stay its own. The
 OS sandbox hides the same credential paths whatever the folder, so the pool's
 sessions in different folders share one process. On Linux it covers only the paths
-that exist at the spawn, so the key carries the home credential folders and files the
-session's tier hides that exist now (`hidden_home_paths`, in `sealed_paths` on every
-shared harness): after a first `docker login` makes `~/.docker`, a new chat starts an
+that exist at the spawn, and a mask covers what was there then, so the key carries the
+credential folders and files the session's tier hides that exist now, each with its
+device, file number and creation time (`hidden_credential_paths`, in `sealed_paths` on
+every shared harness; `~/.ssh` at the strict tier and the stores the gateway's environment
+moves out of the home are among them). After a first `docker login` makes `~/.docker`, or
+`git credential-store` puts a new file in the place of the hidden one, a new chat starts an
 engine that hides it, and the chats already open keep theirs, as each keeps its own
 process with sharing off. The one per-folder OS rule, the
 read-only seal on the folder's existing project MCP files, is made once at spawn, so the

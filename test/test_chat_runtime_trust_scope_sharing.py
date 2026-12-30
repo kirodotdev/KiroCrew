@@ -18,6 +18,7 @@ Each rule below has a test that reddens without it:
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -280,7 +281,7 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     plain.mkdir()
     assert sharing_fabric.project_seal_of(plain) == ()
     seal = sharing_fabric.project_seal_of(project)
-    assert seal and all(s.endswith("mcp.json") for s in seal)
+    assert seal and all(s.split("\0")[0].endswith("mcp.json") for s in seal)
     base = dict(
         agent="a",
         sandbox_mode="auto",
@@ -335,20 +336,62 @@ def linux_home(tmp_path, monkeypatch):
     return home
 
 
+def _hidden(mode: str) -> set[str]:
+    return {entry.split("\0")[0] for entry in sharing_fabric.hidden_credential_paths(mode)}
+
+
 def test_the_key_holds_the_credential_folders_the_spawn_hides(linux_home, monkeypatch):
-    hidden = sharing_fabric.hidden_home_paths
     # The data home's own entries are made before every spawn, so they are no difference.
-    assert hidden("auto") == hidden("strict") == ()
-    (linux_home / ".docker").mkdir()
-    (linux_home / ".aws").mkdir()
+    assert _hidden("auto") == _hidden("strict") == set()
+    for name in (".docker", ".aws", ".ssh"):
+        (linux_home / name).mkdir()
     (linux_home / ".netrc").write_text("", encoding="utf-8")
-    docker, aws, netrc = (str(linux_home / n) for n in (".docker", ".aws", ".netrc"))
+    docker, aws, ssh, netrc = (str(linux_home / n) for n in (".docker", ".aws", ".ssh", ".netrc"))
     # The standard tier leaves ``~/.aws`` and the single files to the agent's tools.
-    assert hidden("auto") == (docker,)
-    assert set(hidden("strict")) == {docker, aws, netrc}
-    assert hidden("off") == ()
+    assert _hidden("auto") == {docker}
+    assert _hidden("cc") == {docker, aws, netrc}
+    assert _hidden("strict") == {docker, aws, netrc, ssh}
+    assert _hidden("off") == set()
     monkeypatch.setattr(sharing_fabric.sys, "platform", "darwin")
-    assert hidden("strict") == ()  # Seatbelt denies a path before it exists
+    assert _hidden("strict") == set()  # Seatbelt denies a path before it exists
+
+
+def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch):
+    moved = linux_home / "stores"
+    (moved / "gh").mkdir(parents=True)
+    (moved / "docker").mkdir()
+    kube = [moved / "a.yaml", moved / "b.yaml"]
+    for config in kube:
+        config.write_text("", encoding="utf-8")
+    monkeypatch.setenv("DOCKER_CONFIG", str(moved / "docker"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(moved))
+    monkeypatch.setenv("KUBECONFIG", os.pathsep.join(map(str, kube)))
+    assert _hidden("auto") == {str(moved / "docker")}
+    assert _hidden("strict") == {str(p) for p in (moved / "docker", moved / "gh", *kube)}
+
+
+@pytest.mark.parametrize("how", ["renamed over", "deleted and made again"])
+def test_an_object_put_in_the_place_of_a_hidden_one_is_another_key(linux_home, how):
+    """The mask an engine started with covers the old object: ``git credential-store`` writes
+    a new file and renames it over the hidden one."""
+    path = linux_home / (".git-credentials" if how == "renamed over" else ".aws")
+    if how == "renamed over":
+        path.write_text("old", encoding="utf-8")
+    else:
+        path.mkdir()
+    before = sharing_fabric.hidden_credential_paths("strict")
+    assert before == sharing_fabric.hidden_credential_paths("strict")
+    if how == "renamed over":
+        path.write_text("same file", encoding="utf-8")
+        assert before == sharing_fabric.hidden_credential_paths("strict")
+        new = linux_home / "new"
+        new.write_text("new", encoding="utf-8")
+        new.replace(path)
+    else:
+        path.rmdir()
+        path.mkdir()
+    after = sharing_fabric.hidden_credential_paths("strict")
+    assert _hidden("strict") == {str(path)} and after != before
 
 
 @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE])
