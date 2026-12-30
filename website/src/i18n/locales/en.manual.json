@@ -6374,6 +6374,7 @@
         "opened_in_the_side_panel": "Opened in the side panel",
         "app_not_viewable_here": "An app from this step is not viewable here. Ask the agent to show it again.",
         "app_not_viewable_here_named": "The {{server}} app from this step is not viewable here. Ask the agent to show it again.",
+        "app_rebuild_failed": "Couldn't load this app",
         "wait_end_now": "End wait",
         "wait_ending": "Ending…",
         "wait_remaining": "{{time}} left",
@@ -9240,7 +9241,7 @@
     },
     "schedulePage": {
       "batch_delete_failed": "Batch delete failed",
-      "changes_only_how_the_calendar_grid_is_displayed": "Changes only how the calendar grid is displayed — does not change when any job actually fires.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Sets the zone the calendar shows times in. Does not change when any job runs.",
       "click_again_to_confirm": "Click again to confirm",
       "collapse": "Collapse",
       "go_to_chat": "Go to Chat",

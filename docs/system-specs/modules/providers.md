@@ -2038,7 +2038,11 @@ The root table is read once per `documents_for_member` call: that call loads
 configuration and resolves each unique declared admin/workspace root once
 through `_comparable_root`, and every `_refuse_managed_source` check inside it
 (the `_read` pre- and post-validation checks and the walk checks) reuses that
-table. A `_refuse_managed_source` call outside such a read builds its own. The
+table. The admin overlap (a workspace that is an admin root, holds one, or sits
+under one at a managed entry) reads only the table, so it is judged once per
+table (`_admitted_workspaces`), and each check compares its candidate only with
+the workspaces left, in configuration order. A `_refuse_managed_source` call
+outside such a read builds its own. The
 next `documents_for_member` call, and so the next turn, revalidates
 configuration and link targets; no authorization is cached across requests or
 turns. Candidate paths remain lexical until the existing path gate
