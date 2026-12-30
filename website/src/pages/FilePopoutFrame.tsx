@@ -16,6 +16,7 @@ import { HydratingFileTab } from './chat/SidePanel'
 import { i18nT } from '../i18n/t'
 import { closeSelf, forwardToMain } from '../utils/filePopout'
 import { commentsSaveFailed, forgetCommentsSaveFailure } from '../utils/commentDrafts'
+import { setUnloadGuard } from '../lib/unloadGuard'
 import type { PartialCause } from '../utils/fileReadQuery'
 
 /**
@@ -143,16 +144,21 @@ export default function FilePopoutFrame() {
   // The window's own close skips the panel's guard, so it asks for unsaved
   // edits, for the only copy of a file deleted on disk and for comment text.
   const guardRef = useRef(false)
-  guardRef.current = dirty || (!!doc && lastCopy)
+  const fileUnsaved = dirty || (!!doc && lastCopy)
+  guardRef.current = fileUnsaved
+  const [handler] = useState(() => (e: BeforeUnloadEvent) => {
+    if (closing.current || !(guardRef.current || hasUnsentRef.current())) return
+    e.preventDefault()
+    e.returnValue = ''
+  })
   useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (closing.current || !(guardRef.current || hasUnsentRef.current())) return
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [])
+    setUnloadGuard(handler, true, false)
+    return () => setUnloadGuard(handler, false)
+  }, [handler])
+  // The listener stays added and decides inside it; the desktop app's Quit is
+  // told only about the file's own unsaved edit, which is state. Comment text
+  // is read from storage at close time and is not told (#59548).
+  useEffect(() => { setUnloadGuard(handler, true, fileUnsaved) }, [handler, fileUnsaved])
 
   // The panel has already asked about its own edits before it calls this, and
   // says whether it also asked about a comment. Its drafts stay stored until

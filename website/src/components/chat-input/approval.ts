@@ -3,7 +3,7 @@ import { Trans } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, type useAppDispatch } from '../../store'
-import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotMessages, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
+import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotMessages, selectSlotOpenApprovalCount, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
 import { useToolPillVisible } from '../../store/toolPillRegistry'
 import { api } from '../../api/client'
 import { isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
@@ -23,7 +23,7 @@ import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { fmtTime } from '../../i18n/format'
-import { crewRootOf } from '../../lib/crewMode'
+import { crewRootOf, mateRootOf } from '../../lib/crewMode'
 import { useTeamAttribution, useViewerIds } from '../../hooks/sharedCrew/useSharedCrew'
 import { useResolvedElsewhere } from './useResolvedElsewhere'
 import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
@@ -206,6 +206,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     return shown ? (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).indexOf(shown) : -1
   })
   const hasApproval = !!pendingApproval
+  const openApprovalCount = useAppSelector(s => selectSlotOpenApprovalCount(s, slotId))
   const [approvalSubmitting, setApprovalSubmitting] = useState(false)
   // A2: bumping this opens the footer ApprovalModePicker with a spotlight
   // ring, so the approval bar's hint lands the user on the real control.
@@ -223,10 +224,15 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // alone, it still says the request was already settled.
   const teamAttribution = useTeamAttribution()
   const viewerIds = useViewerIds(teamAttribution)
-  // Not over a Crew Mode conductor's worker approval card: it sits above the
-  // composer, and the callout would cover its Approve / Reject.
-  const crewCardShown = useAppSelector(s => !!slotId && s.dashboard.slots.some(r => crewRootOf(r) === slotId && r.pending_approval))
-  const approvalNudgeActive = !!approvalNudgeSlot && approvalNudgeSlot === slotId && !crewCardShown
+  // Not while any approval card is open: this chat's own, a sub-agent start's, or
+  // that of a worker of this conductor or Bot. Each sits above the composer, and on a
+  // phone the callout covers its buttons. It shows once they are answered, unless
+  // the person found the mode picker or left Normal meanwhile.
+  const otherCardShown = useAppSelector(s => !!slotId && (
+    selectSlotPendingSpawnApprovals(s, slotId).length > 0
+    || s.dashboard.slots.some(r => (crewRootOf(r) === slotId || mateRootOf(r) === slotId) && r.pending_approval)))
+  const approvalNudgeActive = !!approvalNudgeSlot && approvalNudgeSlot === slotId
+    && approvalMode === 'normal' && !hasApproval && !otherCardShown && !safeGetItem(APPROVAL_MODE_ADJUSTED_LS_KEY)
   // Permanent dismissal (buttons / menu open): the callout has delivered its
   // lesson, so the A1 hint retires with it — otherwise a "Got it" user keeps
   // seeing "Tired of confirming every step?" on every later approval.
@@ -310,7 +316,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [pendingApproval, approvalId, approvalKey, askId, clearResolvedLine])
   const approvalToolInput = (approvalMeta?.tool_input as string) || ''
   const approvalIsReadOnly = !!(approvalMeta?.is_read_only)
-  const approvalFullCommand = (approvalMeta?.full_command as string) || ''
+  // `shown_command` is the same text on a card whose exact command cannot be granted.
+  const approvalFullCommand = (approvalMeta?.full_command as string) || (approvalMeta?.shown_command as string) || ''
   const approvalBaseCommand = (approvalMeta?.base_command as string) || ''
   const approvalIsShell = approvalMeta?.is_shell === '1'
   // Command-scoped trust is offered only when the gateway proved a canonical,
@@ -340,6 +347,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** Server word that a reason typed with a rejection reaches the model (the
    *  backend reads one). Without it the reject menu asks for none. */
   const approvalTakesReason = approvalMeta?.rejection_reason_accepted === '1'
+  /** The job-wake hold that kept this chat's Trust or YOLO off the call, or empty. */
+  const approvalModeSetAside = typeof approvalMeta?.mode_set_aside === 'string' ? approvalMeta.mode_set_aside : ''
   /** Set when the card is a security-rule override (the server refused the
    *  command by this rule): the bar offers the override scopes and a reject,
    *  and no Allow once / Trust, which the server would read as a refusal. */
@@ -754,7 +763,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
-    approvalActionsRef, approvalSpawnReason,
+    approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   }
 }
 
@@ -844,11 +853,10 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
       // on a WebSocket round trip. The slot-scoped `approval_resolved` frame
       // converges this state idempotently when it arrives. An approved spawn
       // also converges through its spawn/chunk/done stream, while a rejected
-      // spawn emits no lifecycle events beyond the resolution frame. The card
-      // renders this value verbatim under its error label, so it carries the
-      // same catalog sentence the WS retire path uses, not the raw token.
+      // spawn emits no lifecycle events beyond the resolution frame. A person's
+      // no is a stop, not a failure, as the WS retire path records it.
       if (action === 'reject' && slotId) {
-        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_rejected') }))
+        dispatch(sseSubagentDone({ slot: slotId, id: a.id, elapsed: 0, outcome: 'stopped', start_rejected: true }))
       }
     }).catch((err: unknown) => {
       if (isTerminalApprovalRefusal(err)) {

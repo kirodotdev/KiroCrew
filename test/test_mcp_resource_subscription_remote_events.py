@@ -1009,6 +1009,17 @@ async def test_an_unsubscribe_whose_cancel_did_not_land_keeps_the_open_request()
     assert link._kick.is_set()
 
 
+def test_a_session_restored_behind_the_held_position_is_still_owed_a_wake():
+    streams = EventStreams(SimpleNamespace())  # type: ignore[arg-type]
+    ahead = {"cursor": "c.3", "seen": ["a", "b"], "delivered": 2, "origin": "c.0"}
+    behind = {"cursor": "c.2", "seen": ["a"], "delivered": 1, "origin": "c.0"}
+    assert streams.adopt({KEY: ahead}) == [KEY]
+    assert streams.adopt({KEY: behind}) == [KEY]
+    assert streams.state[KEY].cursor == "c.2"
+    fresh = {"cursor": "c.0", "seen": [], "delivered": 0, "origin": "c.0"}
+    assert streams.adopt({KEY: fresh}) == []  # nothing delivered: no wake owed
+
+
 def test_two_sessions_at_the_same_position_are_both_owed_a_wake_after_a_restart():
     streams = EventStreams(SimpleNamespace())  # type: ignore[arg-type]
     saved = {"cursor": "c.1", "seen": ["a"], "delivered": 1, "origin": "c.0"}

@@ -88,15 +88,32 @@ def test_clearing_a_run_with_no_tombstone_changes_nothing():
     assert "outcome" not in json.loads((d / "tombstone.json").read_text())
 
 
+def test_clearing_routes_the_rename_through_the_windows_sharing_retry(monkeypatch):
+    d = _run("stop0004")
+    st.write_tombstone("stop0004", cause="stopped", recovery_action="none")
+    retries = []
+
+    def _retry(operation, source, destination, **kwargs):
+        retries.append((source, destination, kwargs))
+        operation(source, destination)
+
+    monkeypatch.setattr(aw, "_retry_sharing_window", _retry)
+
+    assert st.clear_tombstone("stop0004") is True
+    assert retries == [(d / "tombstone.json", d / st._CLEARED_TOMBSTONE, {"clear_read_only": True})]
+    assert not (d / "tombstone.json").exists()
+    assert (d / st._CLEARED_TOMBSTONE).exists()
+
+
 def test_a_rewrite_over_an_unreadable_tombstone_warns_once(caplog):
     """The unreadable record's ending is still lost, now with one WARNING per process."""
-    d = _run("stop0004")
+    d = _run("stop0005")
     with caplog.at_level(logging.WARNING, logger=st.logger.name):
-        st.write_tombstone("stop0004", cause="stopped", recovery_action="none", outcome="stopped")
-        st.write_tombstone("stop0004", cause="delivered", recovery_action="none")
+        st.write_tombstone("stop0005", cause="stopped", recovery_action="none", outcome="stopped")
+        st.write_tombstone("stop0005", cause="delivered", recovery_action="none")
         for _ in range(2):
             (d / "tombstone.json").write_text("{not json", encoding="utf-8")
-            st.write_tombstone("stop0004", cause="gateway_restart", recovery_action="partial")
+            st.write_tombstone("stop0005", cause="gateway_restart", recovery_action="partial")
     assert [r.getMessage() for r in caplog.records if r.name == st.logger.name] == [
         "tombstone replaced without its prior outcome"
     ]

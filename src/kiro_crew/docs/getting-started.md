@@ -128,9 +128,31 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+**AWS GovCloud (US).** Kiro Crew supports Kiro profiles in `us-gov-west-1` and
+`us-gov-east-1`. On the **Kiro account** tab pick **Company SSO** (IAM Identity Center) and enter:
+
+- **Start URL**: your AWS access portal URL, in either form:
+  `https://start.us-gov-home.awsapps.com/directory/your-directory` or
+  `https://ssoins-your-instance.us-gov-west-1.portal.amazonaws.com`.
+- **AWS Region**: the Region your Identity Center is in, `us-gov-west-1` or
+  `us-gov-east-1`. Left empty, Kiro Crew uses the Region the URL names, or
+  `us-gov-west-1` when it names none.
+
+In a terminal: `kirocrew kas login --provider idc --start-url <url> --region us-gov-west-1`.
+With a **Work account** sign-in the Kiro sign-in page finds the Region. If your
+organization also uses Kiro in a commercial Region, fill in both the GovCloud Region and
+your work e-mail. If the page finds your organization in the other partition than the
+Region you typed, the sign-in stops and says so.
+
+Your GovCloud sign-in is sent only to GovCloud hosts, so these do not work with it:
+Remote Control through the Kiro relay, which runs in commercial Regions only, and
+features that use the Kiro web service at `app.kiro.dev`, such as settings and memory
+synced from your Kiro account and apps that call it.
+Use the sign-in above, not a Kiro API key, for a GovCloud profile.
+
 **Signing in with a Kiro API key.** To set a key up, the machine owner can press
 **Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
-`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`KIRO_API_KEY` to the data home's `.env` and turns on
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
 again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
 has no key field: its **Use this key** button turns the same settings on for that

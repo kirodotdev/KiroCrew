@@ -2,10 +2,10 @@
 
 :func:`last_rows` answers from the saved file (``short_list_store``) in one of two ways:
 
-* **Nothing moved.** The transcripts' directory still has the identity the file recorded:
-  no transcript was made, replaced or removed since, so no chat was closed, deleted or
-  taken off the record, and every saved row stands. Three small file reads, whatever the
-  number of chats.
+* **Nothing moved.** The transcripts' directory and the one of their turn state still have
+  the identity the file recorded: no transcript was made, replaced or removed since, so no
+  chat was closed, deleted or taken off the record, no turn began or ended, and every saved row
+  stands. Three small file reads, whatever the number of chats.
 * **Something moved.** Each row is held against its transcript's own identity in
   :class:`~kiro_crew.dashboard.boot_tabs.BootTabs`, and one that does not fit it is made
   again from the transcript's first line and its last few messages: the line is the read
@@ -107,7 +107,8 @@ def unmoved(
     sessions_dir: Path, saved: Saved, owed: Collection[str], *, shared: bool, budget: int
 ) -> LastRows | None:
     """The saved rows of *owed* while the transcripts' directory stands as it did, else
-    ``None``. BLOCKING, one stat. *budget* is how many tabs the restore builds."""
+    ``None``. BLOCKING: ``directory_identity``, no transcript. *budget* is how many tabs the restore builds.
+    """
     if saved.directory is None or store.directory_identity(sessions_dir) != saved.directory:
         return None
     told = {name: entry for name, entry in saved.rows.items() if name in owed}

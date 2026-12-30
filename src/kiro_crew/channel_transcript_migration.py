@@ -73,9 +73,12 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_files import CacheIdentity, _cache_identity
+from kiro_crew.history_late_results import settled
 from kiro_crew.history_metadata_line import parse_metadata_line
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.history_rewrite import rewrite_transcript, undecodable_copies
+from kiro_crew.history_schema import without_running_turn
+from kiro_crew.history_turn_state import overlay
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -459,7 +462,8 @@ class _Read(NamedTuple):
         return parse_metadata_line((self.text or "").partition("\n")[0].encode())[0]
 
     def messages(self) -> list[dict]:
-        rows = (message_row(line) for line in (self.text or "").splitlines())
+        # Each with its own result, and none with another's: of two copies one is dropped.
+        rows = map(message_row, settled((self.text or "").splitlines()))
         return [row for row in rows if row is not None]
 
 
@@ -570,7 +574,7 @@ def _merge_what_was_read(
         if (_stamp(channel_path), _stamp(orphan_path)) != (channel.stamp, orphan.stamp):
             return None
 
-        channel_meta = channel.metadata()
+        channel_meta = without_running_turn(overlay(channel.metadata(), channel_path))
         orphan_meta = orphan.metadata()
         if cron_copy and not _cron_copy_may_merge(
             log, channel_stem, channel_meta, orphan_stem, orphan_meta

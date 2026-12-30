@@ -34,6 +34,7 @@ from kiro_crew.mcp_discovery_config import (
     _load_agent_config,
     _load_mcp_json,
     _load_mcp_json_by_source,
+    _runs_headers_helper,
     _spec_client_id,
     _spec_scopes,
     list_servers,
@@ -677,6 +678,7 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             env=spec.get("env") or {},
             url=spec.get("url", ""),
             declared_type=_declared_type(spec),
+            runs_headers_helper=_runs_headers_helper(spec, "mcp.json"),
             headers=spec.get("headers") or {},
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
@@ -1049,6 +1051,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_discovery_probe import (  # noqa: F401
         _CHECKS_CLOSED,
         _ENV_NOT_A_MAP_ERROR,
+        _ERROR_LINE,
         _EXIT_CODE_WAIT_SECS,
         _MAX_BANNER_LINES,
         _RUNNING_CHECKS,
@@ -1062,6 +1065,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STDOUT_TAIL_LINES,
         _STDOUT_WITHHELD,
         _STOPPED_AFTER_LISTING,
+        _end_and_cause,
         _end_running_check,
         _handlers_answer,
         _last_lines,
@@ -1209,6 +1213,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
     )
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled  # noqa: F401
     from kiro_crew.mcp_gateway.apps import (  # noqa: F401
         strip_model_hidden_tools,
     )
@@ -1270,6 +1275,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
         NOT_UTF8_REASON,
+        jsonc_error_line,
         loads_user_jsonc,
         wide_bom_reason,
     )

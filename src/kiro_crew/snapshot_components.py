@@ -108,7 +108,9 @@ APPS_DIR = "apps"
 #: `crew_teams.document_lock` opens around every write: empty, this host's runtime state,
 #: and recreated by the first locked write on the restoring host. Matched by POSITION, not
 #: by name -- ``.lock`` is a name an operator's workspace can easily hold.
-_HOST_LOCAL_PATHS: frozenset[tuple[str, ...]] = frozenset({("crew-teams", ".lock")})
+_HOST_LOCAL_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {("crew-teams", ".lock"), ("skills", ".inject-switch.lock")}
+)
 
 
 def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
@@ -439,12 +441,12 @@ _NAMED_WORKSPACE_PREFIX = "workspace-"
 #: folder (sessions start in ``workspace/<project>/`` folders): each harness's project
 #: settings, hooks, skills, agents and MCP servers. Derived from the project config the
 #: harness code itself reads or fences, so a harness added there is added here:
-#: ``.claude`` (``acp/claude_settings_sources.py:171``, ``native_allow_stores.py:126``),
+#: ``.claude`` (``acp/claude_settings_sources.py:171``, ``native_allow_stores.py:167-168``),
 #: ``.mcp.json`` (Claude's project MCP file), ``.kiro`` (``acp/kas_settings_mcp.py:209``,
 #: ``acp/session_mcp.py:1501``, ``acp/kas_skill_scope.py:128``), ``opencode.json``,
-#: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:130-132``), ``.pi``
-#: (``native_allow_stores.py:135``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
-#: (``native_allow_stores.py:141-143``), ``.codex`` (its project ``config.toml`` layers,
+#: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:173-175``), ``.pi``
+#: (``native_allow_stores.py:178-180``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
+#: (``native_allow_stores.py:184-186``), ``.codex`` (its project ``config.toml`` layers,
 #: ``acp/harness/codex.py:343``). ``.goose`` and ``.goosehints`` are those tools' own
 #: project names, named by the security review; nothing in this tree reads them.
 #: Plain notes are NOT here, see ``_NOTE_NAMES``.

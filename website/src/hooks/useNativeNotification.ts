@@ -53,6 +53,7 @@ import { isWindowAway } from './windowAway'
 // Posts the toast, or relays it to the parent frame when this dashboard is an
 // embedded instance pane (where Notification.permission is denied by design).
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
+import { approvalBannerKey, coordinatorTarget } from '../types/approvalTarget'
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
 import { hostDndQuietsNote } from './hostDnd'
@@ -62,6 +63,12 @@ import { crewApiAppOf } from '../components/notifications/crewApiNote'
  *  a keyed note moving along its lifecycle, which lands in the bell unannounced.
  *  So is a note the gateway held while Smart notification was on: listed again once
  *  the setting is off, it is history, not news. */
+/** The banner key of an approval note's request, or undefined for any other note. */
+function approvalCloseKey(note: Notification | undefined): string | undefined {
+  const target = note?.kind === 'approval' ? coordinatorTarget(note.approval_id, '', note.approval_instance) : null
+  return target ? approvalBannerKey(target) : undefined
+}
+
 const announcesToOs = (n: Notification): boolean => !n.acked && !isSilencedNote(n) && !n.quiet && n.inbox !== 'held'
 
 // Memoized on the items array rather than filtered in the selector body: the
@@ -155,6 +162,8 @@ export function useNativeNotification(botName: string, avatar: string) {
           // The same click target the push banner carries in `data.url`, so
           // whichever of the two same-tag banners is on screen opens the note.
           data: { url: latestNotif?.url || '/' },
+          // An approval's banner is closed once the request is decided (`approvals.ts`).
+          closeKey: approvalCloseKey(latestNotif),
         })
       } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         // Best-effort only: browsers refuse a prompt with no user gesture

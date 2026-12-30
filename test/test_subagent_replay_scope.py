@@ -517,7 +517,9 @@ class TestTheHandlerReplaysOnlyWhatTheSocketViews:
         monkeypatch.setattr(dashboard_ws, "persisted_precap_denial_reason", lambda *a: "")
         monkeypatch.setattr(dashboard_ws, "persisted_replay_denial_reason", lambda *a: "")
         monkeypatch.setattr(
-            dashboard_ws, "_handle_slot_focused", lambda state, slot, prev, owner: prev
+            dashboard_ws,
+            "_handle_slot_focused",
+            lambda state, slot, prev, *, owner, at_once=False: prev,
         )
         monkeypatch.setattr(dashboard_ws, "handle_focus_frame", lambda *a, **k: None)
         monkeypatch.setattr(dashboard_ws, "note_foreground", lambda *a, **k: None)

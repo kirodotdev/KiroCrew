@@ -478,8 +478,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "= 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
         "None' = None, ephemeral: 'bool | None' = None, app: 'str' = '', "
         "linked_session_key: 'str' = '', channel_origin: 'bool' = False, "
-        "origin: 'str | None' = None, *, count_user_session: 'bool' = False) "
-        "-> '_ChatSlot'",
+        "origin: 'str | None' = None, *, count_user_session: 'bool' = False, "
+        "reasoning_effort: 'str' = '') -> '_ChatSlot'",
     ),
     "get_slot": ("function", False, False, "(self, name: 'str') -> '_ChatSlot | None'"),
     "has_slot": ("function", False, False, "(self, name: 'str') -> 'bool'"),
@@ -506,6 +506,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
+    "linked_session_provider": (
+        "function",
+        False,
+        False,
+        "(self, session_key: 'str') -> 'object | None'",
+    ),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
     "load_chat_pins": ("function", False, False, "(self) -> 'None'"),
     "load_cron_folders": ("function", False, False, "(self) -> 'None'"),
@@ -825,6 +831,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         False,
         "(self, ws: 'web.WebSocketResponse', slots: 'object') -> 'frozenset[str]'",
+    ),
+    "set_notification_feedback": (
+        "function",
+        True,
+        False,
+        "(self, ts: 'str', answer: 'str') -> 'bool | None'",
     ),
     "slot_exists": ("function", False, False, "(self, name: 'str') -> 'bool'"),
     "session_still_loading": ("function", True, False, "(self, name: 'str') -> 'bool'"),

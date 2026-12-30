@@ -762,6 +762,41 @@ class HybridRetriever:
         top = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
         return dict(top)
 
+    def _vector_candidates_sql(
+        self, source_id: str | None, namespace: str | None, status: str | None
+    ) -> tuple[str, list[object]]:
+        """The vector leg's candidate rows: stored vectors of this space, in the seed scopes."""
+        sql = "SELECT id, embedding FROM items WHERE embedding IS NOT NULL"
+        params: list[object] = []
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(status)
+        if self.embed_sig != ANY_EMBEDDING_SPACE:
+            sql += " AND embedding_sig = ?"
+            params.append(self.embed_sig)
+        if source_id is not None:
+            # Ownership OR location — same membership rule as _keyword_search.
+            sql += (
+                " AND (source_id = ? OR id IN"
+                " (SELECT sl.item_id FROM source_locations sl WHERE sl.source_id = ?))"
+            )
+            params.extend([source_id, source_id])
+        if namespace is not None:
+            # namespace lives directly on items — plain column match.
+            sql += " AND namespace = ?"
+            params.append(namespace)
+        return sql, params
+
+    def has_vector_candidates(
+        self,
+        source_id: str | None = None,
+        namespace: str | None = None,
+        status: str | None = "active",
+    ) -> bool:
+        """Whether the vector leg has any stored vector to score, so a query embed can matter."""
+        sql, params = self._vector_candidates_sql(source_id, namespace, status)
+        return self.store.db.execute(sql + " LIMIT 1", params).fetchone() is not None
+
     def _vector_search(
         self,
         query: str,
@@ -805,29 +840,14 @@ class HybridRetriever:
         """
         if self.embedder is None:
             return None
+        # No stored vector can match: the leg is empty, so the query is not embedded.
+        if not self.has_vector_candidates(source_id, namespace, status):
+            return []
 
         query_vec = self.embedder(query)
         if not query_vec:
             return None
-        sql = "SELECT id, embedding FROM items WHERE embedding IS NOT NULL"
-        params: list[object] = []
-        if status is not None:
-            sql += " AND status = ?"
-            params.append(status)
-        if self.embed_sig != ANY_EMBEDDING_SPACE:
-            sql += " AND embedding_sig = ?"
-            params.append(self.embed_sig)
-        if source_id is not None:
-            # Ownership OR location — same membership rule as _keyword_search.
-            sql += (
-                " AND (source_id = ? OR id IN"
-                " (SELECT sl.item_id FROM source_locations sl WHERE sl.source_id = ?))"
-            )
-            params.extend([source_id, source_id])
-        if namespace is not None:
-            # namespace lives directly on items — plain column match.
-            sql += " AND namespace = ?"
-            params.append(namespace)
+        sql, params = self._vector_candidates_sql(source_id, namespace, status)
 
         cached = None
         if _HAS_NUMPY:

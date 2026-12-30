@@ -111,6 +111,9 @@ class _RunClaim:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
     reaped: bool = False
+    #: Set by ``stop()`` before it cancels the run's task: the service is going away, so
+    #: a script or command run still being prepared in the cron pool starts no child.
+    stopped: bool = False
     #: Set as the run's ``finally`` begins. ``stop()`` cancels a run, and cancels
     #: it again when a bound cuts the stop, only while this is unset: a cancel
     #: landing in the finally would end its settle before its row and its merge.
@@ -124,10 +127,11 @@ class _RunClaim:
     #: set after the claim is released, so a run that reads it before the write ends
     #: writes a row of its own.
     history_written: bool = False
-    #: The check a cron worker makes before it starts this run's script or command: True
-    #: withdraws the run (``run_execution._withdraw_at_worker``). None until the run executes.
-    withdraw: Callable[[], bool] | None = field(default=None, repr=False)
-    #: Why that check withdrew the run: its job was paused or removed. Empty when it did not.
+    #: The check made when this run's wait for a cron worker ends, whether it got one or not:
+    #: why the run is withdrawn, or "" (``run_execution._withdraw_at_worker``). None until the
+    #: run executes.
+    withdraw: Callable[[], str] | None = field(default=None, repr=False)
+    #: That check's answer, set by the hand-off that asked, and only when it came in time.
     withdrawn: str = ""
 
 

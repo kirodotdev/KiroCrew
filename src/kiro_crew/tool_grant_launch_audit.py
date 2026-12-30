@@ -205,13 +205,14 @@ def _servers_in(path: Path, *, follow_links: bool) -> dict[str, Any] | None:
     their digest: this read decides whether a bound grant approves, and mtime
     and size can both be put back after a rewrite.
     """
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled
     from kiro_crew.user_json import loads_user_jsonc
 
     try:
-        raw = _read_settings(path, follow_links=follow_links)
+        raw = read_settled(path, lambda: _read_settings(path, follow_links=follow_links))
     except FileNotFoundError:
         return {}
-    except OSError:
+    except (OSError, HalfSaved):
         return None
     if raw is None:
         return None

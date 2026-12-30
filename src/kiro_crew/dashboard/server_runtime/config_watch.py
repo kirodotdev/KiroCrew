@@ -282,10 +282,16 @@ def _register_config_watch(
 
     def _recheck_owner_wakes(change: ConfigChange) -> None:
         # A Bot that was deleted, lost its approval mode or has another chat now ends the
-        # wakes it holds.
+        # wakes it holds: the first two at once, the last as the flush next looks.
         from kiro_crew.dashboard.crew_api_owner_bot_wake import recheck
 
-        recheck(state)
+        recheck(state, change.old, change.new)
+
+    async def _follow_profile_mode(change: ConfigChange) -> None:
+        # A Bot's approval mode written into the file: its open chats take a stricter one.
+        from kiro_crew.dashboard import crewmate_approval
+
+        await crewmate_approval.follow_changed_profiles(state, change)
 
     async def _apply_terminal_enabled(change: ConfigChange) -> None:
         # Off the applier, like the provider switch: ending a shell can wait seconds
@@ -391,6 +397,18 @@ def _register_config_watch(
         if change.old is not None and change.touched("dashboard.smart_notification"):
             hold_file_to_ring(on=change.old.dashboard.smart_notification)
 
+    def _push_note_feedback(change: ConfigChange) -> None:
+        # The bell's answer buttons and Settings -> Notifications' switch read the saved
+        # value off the shared config query, so a switch set from the CLI, $EDITOR, a
+        # change card or another dashboard reaches every open one only through a
+        # refresh frame.
+        if change.touched("dashboard.note_feedback"):
+            state.push_refresh("config")
+            # Turned on: read the learned rule file in a worker, as a start with it on does.
+            from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+            load_rules_soon(state)
+
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_switch_keys = (
@@ -429,6 +447,13 @@ def _register_config_watch(
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
         await asyncio.shield(task)
+
+    async def _settle_decision_cards(change: ConfigChange) -> None:
+        # The decision cards preview turned on, from whichever writer: settle a card
+        # left ``sending`` while it was off, as startup does.
+        from kiro_crew.dashboard import decision_cards_gate
+
+        decision_cards_gate.on_preview_change(state, change)
 
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
@@ -571,6 +596,10 @@ def _register_config_watch(
         memory_index_install.schedule(state, change.new)
 
     subs = [
+        # First, so no other applier's wait comes between the read and these: a wake
+        # accepted meanwhile would be judged by the older read.
+        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
+        live.subscribe("agents", callback=_follow_profile_mode, name="crewmate.approval_mode"),
         live.subscribe(
             "agent.acp_backend",
             "agent.member_acp_backend",
@@ -578,7 +607,6 @@ def _register_config_watch(
             callback=_alarm_crewmate_harness_fallback,
             name="crewmate.harness_fallback",
         ),
-        live.subscribe("agents", callback=_recheck_owner_wakes, name="owner_bot_wakes"),
         live.subscribe(
             "dashboard.browser_local_origins",
             "browser",
@@ -611,6 +639,11 @@ def _register_config_watch(
             "agents",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_settle_decision_cards,
+            name="dashboard.decision_cards_settle",
         ),
         live.subscribe(
             "dashboard.feature_previews",
@@ -676,6 +709,9 @@ def _register_config_watch(
             *smart_notification_keys,
             callback=_push_smart_notification,
             name="dashboard.smart_notification",
+        ),
+        live.subscribe(
+            "dashboard.note_feedback", callback=_push_note_feedback, name="dashboard.note_feedback"
         ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"

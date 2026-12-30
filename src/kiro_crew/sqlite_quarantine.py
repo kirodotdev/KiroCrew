@@ -18,6 +18,9 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 
+#: Whether ``os.link`` can be told not to follow a symlink at its source.
+_LINK_NOFOLLOW = os.link in os.supports_follow_symlinks
+
 # SQLite's own verdicts that the FILE is damaged. Exact phrases: a bare substring
 # such as ``corrupt`` could match a path or a wrapped message.
 _DAMAGE_MARKERS = (
@@ -63,7 +66,8 @@ def move_without_overwrite(src: Path, dst: Path, *, restoring: bool = False) -> 
         os.rename(src, dst)  # rename-ok: no-overwrite; a refused move changes nothing
         return
     try:
-        os.link(src, dst)
+        # A symlink at the source is moved as one.
+        os.link(src, dst, follow_symlinks=not _LINK_NOFOLLOW)
     except FileExistsError:
         raise
     except OSError:

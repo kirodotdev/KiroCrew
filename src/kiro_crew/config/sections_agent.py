@@ -12,7 +12,7 @@ from typing import Any
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META, DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.config.sections_agent_env import (
     STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
@@ -38,6 +38,8 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     PROVIDER_LIST_META,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     YOLO_UNTIL_SHUTDOWN,
     _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
@@ -736,7 +738,9 @@ class AgentConfig:
             "state directories read-only breaks the agent there. Not enforced where "
             "Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS "
             "spawn delegated to kiro-cli's internal sandbox, and Windows, which logs "
-            "a SECURITY warning. A change applies to sessions started after it.",
+            "a SECURITY warning. Under WSL 2 it binds Linux programs only: a Windows "
+            "program started from an agent shell runs outside the sandbox. A change "
+            "applies to sessions started after it.",
         ),
     )
     sandbox_readonly_exceptions: list[str] = field(
@@ -1133,6 +1137,12 @@ class AgentConfig:
         default=1.0,
         metadata=CAPACITY_META["dependency_wake_spacing_secs"],
     )
+    request_limit_gate: bool = field(
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+    )
+    request_limit_wait_secs: float = field(
+        default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)
+    )
     interactive_command_policy: str = field(
         default="cancel",
         metadata=_meta(
@@ -1436,6 +1446,10 @@ class AgentConfig:
     subagent_max_credits: float = field(
         default=_DEFAULT_SUBAGENT_MAX_CREDITS,
         metadata=CAPACITY_META["subagent_max_credits"],
+    )
+    subagent_max_depth: int = field(
+        default=DEFAULT_SUBAGENT_MAX_DEPTH,
+        metadata=CAPACITY_META["subagent_max_depth"],
     )
     subagent_stall_idle_secs: int = field(
         default=120,

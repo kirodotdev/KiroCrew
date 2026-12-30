@@ -260,7 +260,12 @@ async def test_a_duplicate_that_waits_for_the_rotation_write_is_aged_from_its_ar
     assert state.mark_consumed(jti, chain_id=chain_id, exp=exp, ip=ADDRESS, replacement="")
     pair = _cached_pair(clock)
 
-    def _write_lands_then_the_worker_resumes_late(*_args: Any) -> bool:
+    def _write_lands_then_the_worker_resumes_late(
+        *_args: Any, timeout: float | None = None
+    ) -> bool:
+        if timeout == 0:
+            # The handler's non-waiting probe: the rotation is pending.
+            return True
         assert state.mark_consumed(jti, chain_id=chain_id, exp=exp, ip=ADDRESS, replacement=pair)
         clock.advance(REFRESH_GRACE_SECS + 1)
         return True

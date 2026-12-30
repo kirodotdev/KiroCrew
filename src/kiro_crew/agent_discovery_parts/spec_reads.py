@@ -261,6 +261,7 @@ def _read_agent_spec(
     fence: Callable[[Path], bool] | None = None,
     admit_hardlinked: Callable[[str, bytes], bool] | None = None,
     held: list[Path] | None = None,
+    unread: list[Path] | None = None,
 ) -> dict[str, Any] | None:
     """Parse an agent config file, or ``None`` when it is not usable.
 
@@ -308,6 +309,10 @@ def _read_agent_spec(
     *held*, when given, gets *path* appended when the read lost to another
     program's handle on Windows past the retry: a present spec whose content,
     and so the name it declares, could not be seen this time.
+
+    *unread*, when given, gets *path* appended when the disk failed the read (a
+    file gone or not permitted, an I/O error), as opposed to a file that was read
+    or looked at and refused.
     """
     if path.name.startswith("._"):
         return None
@@ -333,8 +338,13 @@ def _read_agent_spec(
         # after the screen reach the share anyway. *path* still names the spec
         # for parsing and for the audit trail, and the pinned open below judges
         # the inode actually read.
-        screened = hooks._screen_windows_links(str(path))
+        # The collector is passed only when set, like the keywords below.
+        link_errors: list[OSError] = []
+        collect = () if unread is None else (link_errors,)
+        screened = hooks._screen_windows_links(str(path), *collect)
         if screened is None:
+            if unread is not None and link_errors:
+                unread.append(path)
             _audit_denied(
                 operation=operation,
                 source=source,
@@ -348,12 +358,14 @@ def _read_agent_spec(
             to_resolve = Path(screened)
     try:
         real = to_resolve.resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
         # OSError: broken link / permission; RuntimeError: pathlib's signal for
         # a symlink LOOP (a self-referential agent symlink is one `ln -s` away
         # in a user-writable dir). Both mean "not a readable spec", and an
         # uncaught loop here crashes whichever surface asked — e.g. Slack's
         # `!agent` handler exits without replying.
+        if unread is not None and not isinstance(exc, RuntimeError):
+            unread.append(path)
         return None
     if _unc_refused(str(_through_drive(real))):
         # A share the link screen admitted, or a resolve that still landed on
@@ -429,10 +441,14 @@ def _read_agent_spec(
                 held.append(path)
         else:
             logger.debug("Skipping unreadable agent config: %r", path)
+        if unread is not None:
+            unread.append(path)
         return None
     except OSError:
         # Absent or unreadable: "not a readable spec".
         logger.debug("Skipping unreadable agent config: %r", path)
+        if unread is not None:
+            unread.append(path)
         return None
     try:
         data = parse_agent_spec_bytes(raw, path)

@@ -908,8 +908,9 @@ class AcpEvent:
     #: Set on ``EVENT_MODEL_FALLBACK``: the engine's fallback decision, an
     #: ``engine_fallback.ModelFallbackNotice``. ``None`` on every other event.
     model_fallback: Any = None
-    #: A ``HarnessNotice``, or a ``raw_sdk_tasks`` ``TaskEndNotice`` / ``RetryNotice``,
-    #: on ``EVENT_HARNESS_NOTICE``; a ``HarnessNotice`` on the chunk an adapter notice rides.
+    #: A ``HarnessNotice``, a ``raw_sdk_tasks`` ``TaskEndNotice`` / ``RetryNotice`` or a
+    #: ``kas_wait_notices`` ``WaitNotice`` on ``EVENT_HARNESS_NOTICE``; a ``HarnessNotice``
+    #: on the chunk an adapter notice rides.
     harness_notice: Any = None
     #: True when Kiro Crew fabricated this terminal event because the provider
     #: omitted its result frame. Consumers must not treat it as raw completion
@@ -1013,6 +1014,8 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
+    job_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names
@@ -1045,7 +1048,7 @@ class AcpEvent:
     #: echoes when their frame was fanned out, and by the MCP registration
     #: notifications when the frame did not name this session -- a registration
     #: frame MAY carry a ``params.sessionId``, and one that does is owned by the
-    #: session it names. A ``session/update`` names its session by protocol and is
+    #: session it names. An engine wait (``kas_wait_notices``) always sets it. A ``session/update`` names its session by protocol and is
     #: routed to it, so its events leave the flag clear.
     #: The same event kind reached through a routed ``session/update`` (the KAS
     #: sub-agent lifecycle path) leaves it False, because that frame belongs to
@@ -1613,6 +1616,10 @@ class AcpPromptStats:
     request_ids_dropped: int = 0
     # See ``TurnUsage.unbilled_answers``. PER-TURN.
     unbilled_answers: int = 0
+    # The model Claude Code's last answer came from, ``""`` when it gave no usable name and
+    # None when it said nothing of one (``parse_usage_model``). PER-TURN.
+    answered_by: str | None = None
+    thinking_chunks: int = 0  # PER-TURN
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.

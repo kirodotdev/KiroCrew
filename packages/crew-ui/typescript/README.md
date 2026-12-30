@@ -21,6 +21,7 @@ server" below). A Node program on the gateway's machine can pass the gateway's
 address and the token instead.
 
 ```tsx
+import { useState } from 'react';
 import { createCrew } from '@aws/kiro-crew';
 import { CrewProvider, useBots, usePendingApprovals, useResponseStream } from '@aws/kiro-crew-ui';
 
@@ -38,12 +39,15 @@ function Chat() {
   const bots = useBots();
   const { turn, send, cancel } = useResponseStream();
   const bot = bots.data?.[0];
-  const busy = ['sending', 'running', 'waiting_for_owner', 'reconnecting'].includes(turn.status);
+  // `send` settles once the turn has ended and so has a stop of it: only then can the next one start.
+  const [asking, setAsking] = useState(false);
+  const ask = (model: string) => {
+    setAsking(true);
+    send({ model, input: 'hello' }).catch(() => undefined).finally(() => setAsking(false));
+  };
   return (
     <>
-      <button disabled={!bot || busy} onClick={() => {
-        if (bot) void send({ model: bot.id, input: 'hello' }).catch(() => undefined);
-      }}>Ask</button>
+      <button disabled={!bot || asking} onClick={() => bot && ask(bot.id)}>Ask</button>
       <button onClick={cancel}>Stop</button>
       <p>{turn.status}</p>
       {turn.items.map((item) => (item.kind === 'message' ? <p key={item.id}>{item.text}</p> : null))}
@@ -65,7 +69,7 @@ function Approvals({ conversation }: { conversation: string }) {
 | `useBots()` | `GET /v1/crew/bots`, every page |
 | `useGrant()` | `GET /v1/crew/grant`, and `problem`: `revoked`, `paused`, `signed_out` or `unreachable` |
 | `useConversationItems(id)` | `GET /v1/conversations/{id}/items`, oldest first |
-| `usePendingApprovals(id?)` | `GET /v1/crew/approvals?state=pending`; with a conversation id, kept current from `GET /v1/crew/events` |
+| `usePendingApprovals(id?)` | `GET /v1/crew/approvals?state=pending`; with a conversation id, kept current from `GET /v1/crew/events`, and `GET /v1/crew/grant` while the grant is paused |
 | `useResponseStream()` | `POST /v1/responses` streamed; `cancel` is `POST /v1/responses/{id}/cancel` |
 
 A read hook returns `{ data, error, loading, refresh }`. `useResponseStream`
@@ -137,13 +141,18 @@ function App() {
   without reading a fresh list. A 429 keeps the cursor and list without setting
   an error, and retries after a growing wait. When a stream ends cleanly, it
   reads the pending list again before resuming from the last event number.
+  While the owner has paused the grant it sets the error and reads
+  `GET /v1/crew/grant`, at most 10 seconds apart, until the grant is resumed;
+  then it reads the list again. Your server must forward that route too.
+  When the grant does not read as paused, it tries once more and then stops.
   The SDK hides keepalive comments, so even a healthy but quiet stream
   reconnects this way.
 - **Leaving stops the turn.** The gateway stops a turn whose stream nobody
   reads, so unmounting the component that runs `useResponseStream` stops its
   turn. A stream that closes early is read back until the turn has ended.
-  A minute without a response event triggers one bounded read of the turn,
-  if its id is known. Only a confirmed ending closes an idle response stream;
+  A minute without a response event triggers one read of the turn, if its id
+  is known. It runs beside the stream for at most 30 seconds, so a read that
+  stalls never delays an event. Only a confirmed ending closes an idle response stream;
   a running turn or a failed read leaves it open. The minute is a proposed
   default pending measurements of real stream idle intervals.
 - **A browser app goes through its own server.** The gateway answers no
