@@ -1,14 +1,15 @@
-"""An app backend's environment does not carry the gateway's own packages.
+"""An app backend removes only redundant interpreter site directories.
 
 A backend that starts a Python program of its own (an MCP server in another
-virtualenv) passes its ``PYTHONPATH`` on. An entry naming the gateway's package
-directories would make that program import the gateway's packages first.
+virtualenv) passes its ``PYTHONPATH`` on. Only entries the backend interpreter
+already receives with its user site disabled are safe to remove.
 """
 
 from __future__ import annotations
 
 import os
 import site
+import sys
 import sysconfig
 
 import pytest
@@ -85,26 +86,85 @@ def test_a_sole_empty_component_is_serialized_as_backend_cwd(tmp_path, monkeypat
     assert env["PYTHONPATH"] == os.curdir
 
 
-def test_running_package_parent_is_removed_but_an_unrelated_user_site_is_kept(
-    tmp_path, monkeypatch
-):
-    purelib = tmp_path / "gateway-purelib"
-    package_parent = tmp_path / "gateway-user-site"
-    operator_user_site = tmp_path / "operator-user-site"
-    for path in (purelib, package_parent, operator_user_site):
-        path.mkdir()
-    fake_module = package_parent / "kiro_crew/apps/registry_pipeline/subprocess_env.py"
-    monkeypatch.setattr(subprocess_env, "__file__", str(fake_module))
+def test_source_checkout_src_dir_is_kept(tmp_path, monkeypatch):
+    interpreter = tmp_path / "python"
+    purelib = interpreter / "site-packages"
+    source_root = tmp_path / "checkout/src"
+    purelib.mkdir(parents=True)
+    (source_root / "kiro_crew/apps/registry_pipeline").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(interpreter))
+    monkeypatch.setattr(sys, "base_prefix", str(interpreter))
+    monkeypatch.setattr(
+        subprocess_env,
+        "__file__",
+        str(source_root / "kiro_crew/apps/registry_pipeline/subprocess_env.py"),
+    )
     monkeypatch.setattr(
         sysconfig,
         "get_paths",
         lambda: {"purelib": str(purelib), "platlib": str(purelib)},
     )
-    env = {"PYTHONPATH": os.pathsep.join([str(package_parent), str(operator_user_site)])}
+    env = {"PYTHONPATH": str(source_root)}
 
     subprocess_env.without_gateway_site_pythonpath(env, str(tmp_path))
 
-    assert env["PYTHONPATH"] == str(operator_user_site)
+    assert env["PYTHONPATH"] == str(source_root)
+
+
+def test_user_site_dir_is_kept(tmp_path, monkeypatch):
+    interpreter = tmp_path / "python"
+    purelib = interpreter / "site-packages"
+    user_site = tmp_path / "user-site"
+    purelib.mkdir(parents=True)
+    user_site.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(interpreter))
+    monkeypatch.setattr(sys, "base_prefix", str(interpreter))
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+    monkeypatch.setattr(
+        sysconfig,
+        "get_paths",
+        lambda: {"purelib": str(purelib), "platlib": str(purelib)},
+    )
+    env = {"PYTHONPATH": str(user_site)}
+
+    subprocess_env.without_gateway_site_pythonpath(env, str(tmp_path))
+
+    assert env["PYTHONPATH"] == str(user_site)
+
+
+@pytest.mark.parametrize(("include_system_site", "removed"), [("TrUe", True), ("FALSE", False)])
+def test_venv_base_site_follows_include_system_site_packages(
+    tmp_path, monkeypatch, include_system_site, removed
+):
+    venv = tmp_path / "venv"
+    venv_site = venv / "site-packages"
+    base = tmp_path / "base"
+    base_exec = tmp_path / "base-exec"
+    base_site = base / "site-packages"
+    venv_site.mkdir(parents=True)
+    base_site.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(
+        f"Include-System-Site-Packages = {include_system_site}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    monkeypatch.setattr(sys, "base_exec_prefix", str(base_exec))
+
+    def _paths(*, vars=None):
+        if vars is None:
+            return {"purelib": str(venv_site), "platlib": str(venv_site)}
+        assert vars == {"base": str(base), "platbase": str(base_exec)}
+        return {"purelib": str(base_site), "platlib": str(base_site)}
+
+    monkeypatch.setattr(sysconfig, "get_paths", _paths)
+    env = {"PYTHONPATH": str(base_site)}
+
+    subprocess_env.without_gateway_site_pythonpath(env, str(tmp_path))
+
+    if removed:
+        assert "PYTHONPATH" not in env
+    else:
+        assert env["PYTHONPATH"] == str(base_site)
 
 
 def test_existing_case_variant_is_removed_by_filesystem_identity(tmp_path, monkeypatch):

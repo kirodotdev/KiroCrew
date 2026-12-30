@@ -435,17 +435,26 @@ def minimal_env(**extra: str) -> dict[str, str]:
 
 
 def _gateway_site_dirs() -> list[str]:
-    """Existing directories that can supply this interpreter's Kiro Crew packages."""
+    """Existing install-scheme directories available with ``-s`` and no path env."""
     import sysconfig
 
     paths = sysconfig.get_paths()
-    candidates = [
-        paths.get("purelib"),
-        paths.get("platlib"),
-        os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-        ),
-    ]
+    candidates = [paths.get("purelib"), paths.get("platlib")]
+    if sys.prefix != sys.base_prefix:
+        include_system_site = False
+        config_path = os.path.join(sys.prefix, "pyvenv.cfg")
+        with contextlib.suppress(OSError, UnicodeError):
+            with open(config_path, encoding="utf-8") as config:
+                for line in config:
+                    key, separator, value = line.partition("=")
+                    if separator and key.strip().casefold() == "include-system-site-packages":
+                        include_system_site = value.strip().casefold() == "true"
+                        break
+        if include_system_site:
+            base_paths = sysconfig.get_paths(
+                vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+            )
+            candidates.extend([base_paths.get("purelib"), base_paths.get("platlib")])
     found: list[str] = []
     for raw in candidates:
         if not raw or not os.path.isdir(raw):
@@ -462,16 +471,17 @@ def _gateway_site_dirs() -> list[str]:
 
 
 def without_gateway_site_pythonpath(env: dict[str, str], cwd: str) -> dict[str, str]:
-    """Remove this interpreter's package directories from *env*'s ``PYTHONPATH``.
+    """Remove redundant interpreter site directories from *env*'s ``PYTHONPATH``.
 
     An app backend can start a Python program of its own (an MCP server in its
     own virtualenv, for example). Such a child inherits the backend's
-    ``PYTHONPATH``, and an entry naming the gateway's site-packages makes it
-    import the gateway's packages ahead of its own: a different major version of
-    a shared dependency then fails at import. The gateway's interpreter already
-    has those directories on ``sys.path``, so a backend run on it loses nothing.
-    Relative and empty entries are interpreted against the backend's *cwd*.
-    Unmatched entries are kept byte-for-byte and in order.
+    ``PYTHONPATH``, and an entry naming the gateway interpreter's site-packages
+    can make it import the gateway's packages ahead of its own. Only install-
+    scheme directories that the backend interpreter receives without
+    ``PYTHONPATH`` and with its user site disabled are removed. Source-checkout
+    roots and user-site directories remain available when they are the backend's
+    only route to the SDK. Relative and empty entries are interpreted against
+    the backend's *cwd*. Unmatched entries are kept byte-for-byte and in order.
     """
     raw = env.get("PYTHONPATH")
     if not raw:
