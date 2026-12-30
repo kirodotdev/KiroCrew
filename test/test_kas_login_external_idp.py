@@ -981,6 +981,7 @@ async def test_handler_threads_the_organization_hints(owner):
             "external_idp",
             {
                 "replaces": "",
+                "start_url": "",
                 "external_idp_domain": "example.com",
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",

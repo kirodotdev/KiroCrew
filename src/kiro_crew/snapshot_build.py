@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
+from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.notifications.bus import without_restricted_notes
@@ -422,11 +423,9 @@ def _build_snapshot(
                         if pinned_fs.is_reparse_point(src):
                             _record_skip(pinned_fs.SKIP_SYMLINK, str(src))
                             continue
+                    dest = stage / f
+                    dest.parent.mkdir(parents=True, exist_ok=True)
                     if f.endswith(".db"):
-                        # A component file may sit under a subdirectory
-                        # (`workspace/knowledge/knowledge.db`), so the parent is created
-                        # per file rather than assumed from the component's tree roots.
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
                         # The same hardened copy as the tree pass (verified chain, `mode=ro`,
                         # "not a database" vs "unreadable"). SQLite takes only a path, so the
                         # helper's chain check covers the ancestors. `require_database=True`
@@ -434,23 +433,26 @@ def _build_snapshot(
                         # prune the last good archive for an unrestorable one.
                         _copy_database_consistently(
                             src,
-                            stage / f,
+                            dest,
                             root=mc,
                             rel_parts=PurePosixPath(f).parts,
                             require_database=True,
                         )
-                    elif mc_fd is not None:
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
-                        pinned_fs.copy_file_pinned(
-                            str(src),
-                            str(stage / f),
-                            dir_fd=mc_fd,
-                            name=read_as,
-                            on_skip=_record_skip,
-                        )
                     else:
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
-                        pinned_fs.copy_file_pinned(str(src), str(stage / f), on_skip=_record_skip)
+
+                        def stage_file() -> bytes | None:
+                            if f == "mcp.json":
+                                dest.unlink(missing_ok=True)
+                            copied = pinned_fs.copy_file_pinned(
+                                str(src),
+                                str(dest),
+                                dir_fd=mc_fd,
+                                name=read_as if mc_fd is not None else None,
+                                on_skip=_record_skip,
+                            )
+                            return dest.read_bytes() if copied and f == "mcp.json" else None
+
+                        read_settled(src, stage_file)
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)

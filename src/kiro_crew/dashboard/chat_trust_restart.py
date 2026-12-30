@@ -630,6 +630,13 @@ def start_prompt_writer(state: Any) -> None:
     _prompt_target = _PromptTarget(state=weakref.ref(state), loop=asyncio.get_running_loop())
 
 
+def booted_gateway() -> tuple[Any, asyncio.AbstractEventLoop] | None:
+    """``(state, loop)`` of the booted gateway, or None. Safe on any thread."""
+    target = _prompt_target
+    state = target.state() if target is not None else None
+    return (state, target.loop) if target is not None and state is not None else None
+
+
 def _reset_for_tests() -> None:
     """Stop recording changes as they happen."""
     global _prompt_target
