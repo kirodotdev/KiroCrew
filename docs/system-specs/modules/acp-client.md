@@ -5190,9 +5190,11 @@ with background jobs on read such a turn. Design record:
   between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
   something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
   end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
-  set, a longer pause, or what no command can check), and that a pause of up to about five
-  minutes is a job as well. A conductor's rule leaves the pause out and sends a pause of
-  any length to `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves
+  set, a longer pause, what no command can check, or a reminder at any length, which rings
+  the bell when the chat is closed and survives a restart), and that a pause of up to about
+  five minutes before a next command is a job as well, while a reminder alone uses
+  `schedule` instead of a job or `wait`. A conductor's rule leaves the pause out and sends
+  a pause of any length to `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves
   `schedule` in advance and not its shell, so a pause that is a job would show an
   approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
   watch or can use `schedule`. An outside
@@ -5412,7 +5414,9 @@ with background jobs on read such a turn. Design record:
   the dashboard disconnected, or whose channel holds a wake reply, gets none, and an open tab
   on a disconnected one shows the line. A killed gateway posts nothing
   there. In a tab, the next start after a kill or a crash writes a row that asks to look at how
-  the jobs ended (`dashboard/crash_jobs.py`):
+  the jobs ended and says the chat does not go on by itself, so sending a message continues
+  it (`dashboard/crash_jobs.py`); the stop and engine-exit notices add that if the chat does
+  not go on by itself, sending a message continues it (`dashboard/background_tasks.py`):
   while jobs run, their chats' rows are kept in the signed record of the open approval cards
   (`approval_news.note_open_cards`), written again just after a job starts or ends, a stop of
   one begins or fails, or a worker gets another conductor or none, and deleted by a stop. No turn starts and no job runs again. A worker's conductor also gets a row and a note
@@ -5533,9 +5537,10 @@ with background jobs on read such a turn. Design record:
   or no answer is one log line, and the message then waits for the command as it does with
   no move. KAS answers `not_movable` for a command whose first word is `sleep`
   (`Start-Sleep` too on PowerShell) and makes no job of one that asks for it either, so
-  `sections._CHAT_WAKES` has a chat write a short pause as `date; sleep 180; <command>` with
-  the flag. A longer one goes to `schedule`: a job silent for five minutes gets check-in
-  turns. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
+  `sections._CHAT_WAKES` has a chat write a short pause before a next command as
+  `date; sleep 180; <command>` with the flag. A longer one goes to `schedule`: a job silent
+  for five minutes gets check-in turns. A reminder alone goes to `schedule` at any length,
+  since closing the chat ends a job or a `wait`. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
   approval card before a read. A run is not told this: no person writes to it, and before a
   command that a remembered grant covers the joined line can ask for an approval the command
   alone does not need. While a command is on its way out, or was moved less than a tick ago, the
