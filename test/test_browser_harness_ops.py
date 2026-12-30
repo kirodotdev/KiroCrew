@@ -566,6 +566,32 @@ def test_text_that_lands_in_a_field_the_walker_names_secret_says_so(
     assert out["ok"] is True and out.get("secret") is True
 
 
+@pytest.mark.parametrize(("secretish", "key"), [(True, "4"), (True, "Space"), (False, "4")])
+def test_a_key_pressed_into_a_field_the_walker_names_secret_is_kept_out_of_the_replay(
+    fake: FakeBrowser, secretish: bool, key: str
+) -> None:
+    """One OTP digit per press: the result is marked secret and the label names no key."""
+    fake.page["activeField"] = {
+        "focused": True,
+        "password": False,
+        "tag": "input",
+        "secretish": secretish,
+    }
+    out = run(ops.run_op("press_key", {"key": key}, fake.ctx()))
+    assert out["ok"] is True
+    assert (out.get("secret") is True) is secretish
+    assert fake.steps == (["Press a key"] if secretish else [f"Press {key}"])
+    sent = (" " if key == "Space" else key, 0)
+    assert ("press_key", {"key": sent[0], "modifiers": sent[1]}) in fake.calls
+
+
+def test_a_named_key_in_a_secret_field_keeps_its_label(fake: FakeBrowser) -> None:
+    fake.page["activeField"] = {"focused": True, "tag": "input", "secretish": True}
+    out = run(ops.run_op("press_key", {"key": "Tab"}, fake.ctx()))
+    assert out["ok"] is True and "secret" not in out
+    assert fake.steps == ["Press Tab"]
+
+
 def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser) -> None:
     # Word on the web keeps only as many inserted characters as the selection
     # held, so the selection is deleted first and the text goes in at a caret.
