@@ -5994,7 +5994,9 @@
         "auto_event_sessions": [],
         "inboxes": {},
         "wakes": {},
-        "webhook_inbox": false
+        "webhook_inbox": false,
+        "join_waiting_messages": false,
+        "join_waiting_max_messages": 5
       }
     },
     {
@@ -6156,6 +6158,34 @@
       "enumValues": null,
       "defaultValue": false,
       "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.join_waiting_messages",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Join waiting Slack messages",
+      "help": "When on, the Slack messages that waited while a Bot's chat ran a turn start the next turn together, oldest first, each under its own header, instead of one turn each. A turn joins one sender's messages in one thread whose turns would take the same Trust; a message of more than 2,000 characters runs alone, and one turn holds at most 8,000 characters of message text. Off (the default), each message starts its own turn.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "channel_servers.join_waiting_max_messages",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most waiting Slack messages in one turn",
+      "help": "With Join waiting Slack messages on, how many waiting messages one turn may take, from 1 (one message per turn) to 50.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 5
     },
     {
       "path": "stt",

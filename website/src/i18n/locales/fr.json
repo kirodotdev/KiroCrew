@@ -4621,6 +4621,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Tes choix de configuration sont enregistrés, mais la configuration n’a pas pu être marquée comme terminée. Recharge la page pour réessayer.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Tout ignorer",
       "skip_all_setup_and_onboarding": "Ignorer toute la configuration et la prise en main",

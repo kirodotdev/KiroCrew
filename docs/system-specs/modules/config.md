@@ -6452,6 +6452,19 @@ gate, while a new or not-yet-onboarded workspace sees import before the existing
 onboarding. `GET /api/theme/boot` exposes the resolved `import_onboarded` boolean
 alongside the existing non-secret theme boot fields.
 
+With the `dashboard.feature_previews.first_run_cards` preview on, first run opens neither
+the import nor the tour: the boot answer carries `first_run_cards: true`, and the owner's
+first page saves both flags in one `PUT /api/config/theme`. The harness choice and sign-in
+before them (`FirstRunSignInHold`) are unchanged, and the save waits until they let the app
+go. A page load that left a setup screen for Settings saves nothing. After their Skip or
+"Set up later", or when their status cannot be read, both chapters still open on that page
+load, as the tour's last card names the sign-in. In a tab that holds "Tell Kiro about you"
+answers not saved yet, the tour goes on after a reload. A save that is refused
+is said once, and the next page load tries again. A flag that `config.local.json` holds at
+`false` is no refusal: it asks for first run on each page load, and this one has no
+screens, so nothing is said. `/onboarding` still plays both chapters, and
+Settings > General still opens the import alone.
+
 The frontend also recognizes the older browser-only `mc-onboarded` marker when
 no `mc-import-onboarded` marker exists. Before applying false server defaults,
 it persists both onboarding flags through `PUT /api/config/theme`; an explicit

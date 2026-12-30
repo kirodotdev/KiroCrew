@@ -4457,6 +4457,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "설정에서 선택한 내용은 저장되었지만, 설정을 완료로 표시하지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
       "kiro_crew": "{{productName}}",
       "skip_all": "모두 건너뛰기",
       "skip_all_setup_and_onboarding": "모든 설정과 온보딩 건너뛰기",

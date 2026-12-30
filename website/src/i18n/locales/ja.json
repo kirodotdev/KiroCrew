@@ -4457,6 +4457,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "セットアップで選んだ内容は保存されていますが、セットアップを完了にできませんでした。ページを再読み込みしてもう一度お試しください。",
       "kiro_crew": "{{productName}}",
       "skip_all": "すべてをスキップ",
       "skip_all_setup_and_onboarding": "すべてのセットアップとオンボーディングをスキップ",

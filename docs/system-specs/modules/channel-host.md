@@ -1050,6 +1050,32 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **Waiting messages start one turn together** (`channel_servers.join_waiting_messages`,
+  off by default; [the RFC](../../request-for-change/rfc-slack-v2-busy-chat-messages.md)).
+  On a Slack entry, a stream the shim opens at its start or after a held message
+  first asks `events/poll` (no nonce, nothing in it believed) for the ids of up to
+  `channel_servers.join_waiting_max_messages` messages that wait (5 by default, 1 to
+  50, clamped on load, read per stream open). When two or more wait, the shim
+  gathers those frames of the first read before it delivers any of them, and hands
+  them to `boot.deliver_group`; anything else on the stream (another event, a
+  heartbeat, the end) ends the gathering first, and a lone message is delivered at
+  once as before. `deliver_group` judges each message as `boot.deliver` does and
+  starts one turn with the longest run from the front that `boot._joins` lets share it:
+  one sender's messages in one thread, a conversation's top level counting as one
+  (the repository owner's ruling of 2026-12-30: one reply destination, one
+  `[SLACK SENDER]` block and one card line per turn, and no turn carries two senders'
+  permissions), with one mark, at most the count, and at most 8,000 characters of
+  message text (`shim.JOIN_TEXT_MAX`, the length after the 8,000 cut, before any
+  indent); a message over 2,000 characters (`shim.JOIN_LARGE_CHARS`) runs alone. The
+  message that would pass a bound is not cut: it starts the next turn. With the switch
+  on, a turn starts now or its messages wait in the server's queue (`admit`, never
+  the chat's own queue), and its text is `deliver.joined_text`'s: a line from the host
+  before two or more messages, and every line of a message after its first indented
+  by two spaces. The cursor moves past a turn's messages once it started; a refused
+  turn moves nothing. A message a Stop withdrew is in the shim's memory of taken
+  events, so it is left out of the turn the others start. The running turn's threads
+  are every message's own (`EventsShim._last_threads`), so a Stop in the thread of any
+  of them stops it. Off, each message starts its own turn as before.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
@@ -2489,8 +2515,9 @@ the base on.
 
 ## Settings
 
-The on/off switch is the Feature Preview above (default off); the section has no
-switch of its own. The config section keeps the name `channel_servers`: it
+The on/off switch is the Feature Preview above (default off). Inside it,
+`channel_servers.join_waiting_messages` (off) and `channel_servers.join_waiting_max_messages`
+(5, 1 to 50) join waiting Slack messages into one turn (Shim, above); both are read live. The config section keeps the name `channel_servers`: it
 predates the preview's rename to `slack_v2`, and live configs already carry it. `channel_servers.servers` is `restart=True`. An entry is `{command, env, account, bots, channel_type}`; `command[0]`
 must be an absolute path, names are plain (`[A-Za-z0-9._-]`, at most 64), and a
 bad entry is skipped with a warning that names the field, never a value.
@@ -2515,7 +2542,9 @@ message delivered under Trust or YOLO, its tool call at the approval card),
 sender's live message under Trust and YOLO, one not proven live, a sender heard
 only through `*`, a person or another bot, the bot turn limit, the look-alikes,
 the owner's label, the Slack line a card the turn waits on gets and the gates it asks),
-`test/test_channel_host_card_notice.py` (that line: once per card, only while its
+`test/test_channel_host_join_waiting.py` (waiting messages joined into one turn: the
+sender, thread and mark cuts, the count setting and the size bounds, the frames the
+shim gathers, a refused turn, a Stop), `test/test_channel_host_card_notice.py` (that line: once per card, only while its
 turn runs and for its own session, the title redacted and cut, the cap, a host-exec
 grant card, a question, a `request_approval` card that tells nothing),
 `test/test_bot_channels.py` (the Bots page

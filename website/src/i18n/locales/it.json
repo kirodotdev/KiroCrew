@@ -4621,6 +4621,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Le tue scelte di configurazione sono salvate, ma non è stato possibile segnare la configurazione come completata. Ricarica la pagina per riprovare.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Salta tutto",
       "skip_all_setup_and_onboarding": "Salta tutta la configurazione e l'introduzione",
