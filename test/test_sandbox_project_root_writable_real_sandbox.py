@@ -74,6 +74,10 @@ def _require_backend() -> None:
         check=False,
     )
     if probe.returncode != 0:
+        # A hosted macOS runner can apply a profile, so there a refusal fails instead
+        # of skipping: a green macOS run then proves these cases ran.
+        if os.environ.get("CI"):
+            pytest.fail("sandbox_apply is refused on this CI runner: " + probe.stderr.decode())
         pytest.skip("already inside a sandbox: sandbox_apply is refused")
 
 
@@ -149,3 +153,79 @@ def test_the_project_folder_stays_writable_while_its_mcp_files_stay_sealed(
                 assert sealed.read_text(encoding="utf-8") == "{}"
             else:
                 assert not sealed.exists()
+
+
+_RULE_AGENT = r"""
+import errno, json, os, sys
+
+project, other = sys.argv[1], sys.argv[2]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write():
+    with open(os.path.join(project, "build.gradle"), "w", encoding="utf-8") as fh:
+        fh.write("// control")
+
+report = {
+    "root_writable": os.access(project, os.W_OK),
+    # Renaming a prepared empty folder over the (still empty) project replaces it.
+    "move_over": attempt(lambda: os.rename(other, project)),
+    # Still empty here, so only the sandbox can refuse it.
+    "remove_root": attempt(lambda: os.rmdir(project)),
+    "control": attempt(write),
+    "move_root": attempt(lambda: os.rename(project, project + ".old")),
+}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Seatbelt rule needs the macOS kernel")
+@pytest.mark.parametrize(
+    ("rule", "writable"),
+    [("file-write*", False), ("file-write-unlink", True)],
+    ids=["main-full-write-deny", "head-unlink-deny"],
+)
+def test_the_seatbelt_rule_on_the_project_folder_itself(
+    tmp_path: Path, rule: str, writable: bool
+) -> None:
+    # The rule main rendered on the project folder, and the one this head renders, on
+    # the same kernel: only the full write deny makes ``access(W_OK)`` false, and both
+    # refuse moving the folder away, replacing it, and removing it.
+    _require_backend()
+    project = tmp_path.resolve() / "app"
+    other = tmp_path.resolve() / "other"
+    project.mkdir()
+    other.mkdir()
+    profile = f'(version 1)(allow default)(deny {rule} (literal "{project}"))'
+    proc = subprocess.run(
+        [
+            "/usr/bin/sandbox-exec",
+            "-p",
+            profile,
+            sys.executable,
+            "-c",
+            _RULE_AGENT,
+            str(project),
+            str(other),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+        check=False,
+    )
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 0, output
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    assert report["root_writable"] is writable, report
+    assert report["control"] == "ok", report
+    for step in ("move_over", "move_root", "remove_root"):
+        assert report[step] != "ok", (step, report)
+    assert project.is_dir() and other.is_dir()
+    assert (project / "build.gradle").is_file()

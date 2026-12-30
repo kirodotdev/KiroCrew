@@ -732,7 +732,8 @@ Seatbelt the project folder itself, as given and resolved, takes only an unlink
 deny (`PlanHost.project_root_guards`, `ConfinementPlan.project_root_guards`): that
 still refuses renaming or removing it, while a full `file-write*` literal would make
 `access(W_OK)` on it false and build tools that check it (Gradle 9) refuse to run.
-Every other guarded folder keeps the full write deny. Seatbelt
+The folder's own mode, extended attributes, flags and times can then change; its
+name and the MCP files in it cannot. Every other guarded folder keeps the full write deny. Seatbelt
 denies each name whether or not it exists. Crew never creates a file in the
 person's folder, so the Linux launcher seals only a file that exists at spawn, and
 a file that does not exist yet is fenced by the file-edit refusal alone (#41996).
