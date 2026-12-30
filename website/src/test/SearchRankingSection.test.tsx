@@ -22,17 +22,20 @@ import { SearchRankingSection } from '../pages/knowledge/SearchRankingSection'
 
 function renderSection(props: Partial<React.ComponentProps<typeof SearchRankingSection>> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={qc}>
-      <SearchRankingSection
-        savedKeyword={1}
-        savedSemantic={2}
-        savedGraph={1}
-        configReady={true}
-        {...props}
-      />
-    </QueryClientProvider>,
-  )
+  return {
+    qc,
+    ...render(
+      <QueryClientProvider client={qc}>
+        <SearchRankingSection
+          savedKeyword={1}
+          savedSemantic={2}
+          savedGraph={1}
+          configReady={true}
+          {...props}
+        />
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 describe('SearchRankingSection', () => {
@@ -159,5 +162,23 @@ describe('SearchRankingSection', () => {
     expect(screen.getByTestId('knowledge-weights-save')).not.toBeDisabled()
     fireEvent.click(screen.getByTestId('knowledge-weights-save'))
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('knowledge.semantic_weight', 0))
+  })
+
+  it('invalidates config and library queries when a multi-field save fails partway', async () => {
+    patchConfigMock
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('second patch failed'))
+    const { qc } = renderSection()
+    const spy = vi.spyOn(qc, 'invalidateQueries')
+
+    fireEvent.change(screen.getByTestId('knowledge-weight-keyword'), { target: { value: '3' } })
+    fireEvent.change(screen.getByTestId('knowledge-weight-graph'), { target: { value: '2' } })
+    fireEvent.click(screen.getByTestId('knowledge-weights-save'))
+
+    await waitFor(() => expect(screen.getByText('second patch failed')).toBeInTheDocument())
+    expect(screen.getByTestId('knowledge-weight-keyword')).toHaveValue(3)
+    expect(screen.getByTestId('knowledge-weight-graph')).toHaveValue(2)
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] })
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['knowledge-items'] })
   })
 })

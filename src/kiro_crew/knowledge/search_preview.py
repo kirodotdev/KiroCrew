@@ -145,76 +145,6 @@ def _attach_breakdown(
         }
 
 
-def _fuse_and_build(
-    retriever: HybridRetriever,
-    kw: list[tuple[str, int]],
-    gr: list[tuple[str, int]],
-    vec: list[tuple[str, int]] | None,
-    *,
-    limit: int,
-    scope: Scope,
-    weights: tuple[float, float, float],
-) -> list[dict]:
-    from kiro_crew.knowledge.retrieval import _CANDIDATE_IN_CHUNK
-
-    fused = retriever._rrf_fuse(kw, gr, vec, k=DEFAULT_RRF_K, weights=weights)
-    all_ids = [item_id for item_id, _ in fused]
-    items_cache: dict[str, dict] = {}
-    for start in range(0, len(all_ids), _CANDIDATE_IN_CHUNK):
-        chunk = all_ids[start : start + _CANDIDATE_IN_CHUNK]
-        placeholders = ",".join("?" * len(chunk))
-        for row in retriever.store.db.execute(
-            "SELECT id, title, summary, content, source_id, updated_at "
-            f"FROM items WHERE id IN ({placeholders})",  # noqa: S608
-            chunk,
-        ).fetchall():
-            items_cache[row["id"]] = dict(row)
-
-    fused.sort(
-        key=lambda item_score: (
-            item_score[1],
-            items_cache.get(item_score[0], {}).get("updated_at", ""),
-        ),
-        reverse=True,
-    )
-    kw_ids = {i for i, _ in kw}
-    gr_ids = {i for i, _ in gr}
-    vec_ids = {i for i, _ in (vec or [])}
-
-    def _row(item_id: str, score: float) -> dict | None:
-        item = items_cache.get(item_id)
-        if not item:
-            return None
-        types = []
-        if item_id in kw_ids:
-            types.append("keyword")
-        if item_id in gr_ids:
-            types.append("graph")
-        if item_id in vec_ids:
-            types.append("vector")
-        return {
-            "id": item_id,
-            "title": item["title"],
-            "summary": item.get("summary"),
-            "content": item["content"],
-            "score": score,
-            "source": item.get("source_id"),
-            "match_type": "+".join(types),
-        }
-
-    picks = fused[:limit]
-    if kw and weights[0] > 0.0:
-        top_kw_id = kw[0][0]
-        if all(item_id != top_kw_id for item_id, _ in picks):
-            picks += [(i, s) for i, s in fused if i == top_kw_id]
-    rows = [r for item_id, score in picks if (r := _row(item_id, score)) is not None]
-    if scope:
-        rows = [
-            r for r in rows if not scope.hides_source(retriever.store.db, r.get("source") or "")
-        ]
-    return rows
-
-
 def run_preview_search(
     retriever: HybridRetriever,
     query: str,
@@ -279,23 +209,25 @@ def run_preview_search(
     gr_ranks = {i: r for i, r in gr}
     vec_ranks = {i: r for i, r in (vec or [])}
 
-    baseline = _fuse_and_build(
-        retriever,
+    base_ranks: dict[str, int] = {}
+    prop_ranks: dict[str, int] = {}
+    baseline = retriever._fuse_and_build(
         kw if base_norm[0] > 0.0 else [],
         gr if base_norm[1] > 0.0 else [],
         vec if base_norm[2] > 0.0 else None,
         limit=limit,
         scope=active_scope,
         weights=base_norm,
+        ranks_out=base_ranks,
     )
-    proposed = _fuse_and_build(
-        retriever,
+    proposed = retriever._fuse_and_build(
         kw if prop_norm[0] > 0.0 else [],
         gr if prop_norm[1] > 0.0 else [],
         vec if prop_norm[2] > 0.0 else None,
         limit=limit,
         scope=active_scope,
         weights=prop_norm,
+        ranks_out=prop_ranks,
     )
     _attach_breakdown(
         baseline,
@@ -312,22 +244,22 @@ def run_preview_search(
         prop_norm,
     )
 
-    base_rank = {row["id"]: idx for idx, row in enumerate(baseline, start=1)}
-    prop_rank = {row["id"]: idx for idx, row in enumerate(proposed, start=1)}
     for idx, row in enumerate(baseline, start=1):
-        row["rank"] = idx
-        row["next_rank"] = prop_rank.get(row["id"])
+        row["rank"] = base_ranks.get(row["id"], idx)
     for idx, row in enumerate(proposed, start=1):
+        row["rank"] = prop_ranks.get(row["id"], idx)
+    base_rank = {row["id"]: row["rank"] for row in baseline}
+    prop_rank = {row["id"]: row["rank"] for row in proposed}
+    for row in baseline:
+        row["next_rank"] = prop_rank.get(row["id"])
+    for row in proposed:
         prev = base_rank.get(row["id"])
-        row["rank"] = idx
         row["baseline_rank"] = prev
-        row["rank_delta"] = None if prev is None else prev - idx
+        row["rank_delta"] = None if prev is None else prev - row["rank"]
 
     # If the vector leg was requested, None means embedding failed (unavailable),
     # whereas [] is a valid search with no matches.
-    vector_available = (
-        vec is not None if fetch_weights[2] > 0.0 else (retriever.embedder is not None)
-    )
+    vector_available = (vec is not None) if fetch_weights[2] > 0.0 else True
     return {
         "query": query,
         "baseline": baseline,

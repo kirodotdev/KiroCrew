@@ -144,12 +144,14 @@ export function SearchRankingSection({
       setSaveError('')
       setSaveMessage(i18nT('pages.knowledge.settings.ranking_saved'))
       setDraft(target)
-      qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
-      qc.invalidateQueries({ queryKey: ['knowledge-items'] })
     },
     onError: (err: unknown) => {
       setSaveMessage('')
       setSaveError(err instanceof Error ? err.message : i18nT('pages.knowledge.settings.save_failed'))
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+      qc.invalidateQueries({ queryKey: ['knowledge-items'] })
     },
   })
 

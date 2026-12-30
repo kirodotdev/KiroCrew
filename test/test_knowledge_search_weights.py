@@ -230,6 +230,64 @@ class TestKnowledgeSearchWeights(unittest.TestCase):
             )
         self.assertFalse(preview["vector_available"])
 
+    def test_preview_keeps_true_rank_for_rescued_keyword_hit(self) -> None:
+        extra_vecs = [
+            self.store.add_item(f"Extra Semantic {n}", f"prose {n}", "doc") for n in range(4)
+        ]
+        all_vecs = self.vec_ids + extra_vecs
+        retriever = HybridRetriever(
+            self.store,
+            embedder=lambda _q: [0.0],
+            embed_sig=ANY_EMBEDDING_SPACE,
+        )
+        retriever._keyword_search = lambda *_a, **_k: [(self.kw_id, 1)]  # type: ignore[method-assign]
+        retriever._graph_search = lambda *_a, **_k: []  # type: ignore[method-assign]
+        retriever._vector_search = lambda *_a, **_k: [  # type: ignore[method-assign]
+            (item_id, rank) for rank, item_id in enumerate(all_vecs, start=1)
+        ]
+        preview = retriever.preview_search(
+            "ORA-01555",
+            limit=6,
+            baseline_weights=(1.0, 1.0, 2.0),
+            proposed_weights=(10.0, 0.0, 1.0),
+        )
+        base_kw = next(r for r in preview["baseline"] if r["id"] == self.kw_id)
+        self.assertEqual(base_kw["rank"], 9)
+        self.assertEqual(preview["proposed"][0]["id"], self.kw_id)
+        self.assertEqual(preview["proposed"][0]["baseline_rank"], 9)
+        self.assertEqual(preview["proposed"][0]["rank_delta"], 8)
+
+    def test_preview_keeps_item_held_by_readable_global_source(self) -> None:
+        bot_src = self.store.add_source("Bot docs", "local_folder", "/b", audience="member-a")
+        global_src = self.store.add_source("Global docs", "local_folder", "/g")
+        shared_id = self.store.add_item(
+            "Shared Doc", "ORA-01555 shared across sources", "doc", bot_src
+        )
+        self.store.add_source_location(shared_id, global_src, "/g/shared.md", 0, 10)
+        global_scope = audience.scope_for(audience.GLOBAL_ONLY)
+        retriever = HybridRetriever(self.store, embedder=None, embed_sig=None)
+        preview = retriever.preview_search(
+            "ORA-01555",
+            limit=6,
+            scope=global_scope,
+            baseline_weights=(1.0, 1.0, 2.0),
+            proposed_weights=(2.0, 1.0, 1.0),
+        )
+        base_hit = next(r for r in preview["baseline"] if r["id"] == shared_id)
+        prop_hit = next(r for r in preview["proposed"] if r["id"] == shared_id)
+        self.assertEqual(base_hit["source"], global_src)
+        self.assertEqual(prop_hit["source"], global_src)
+
+    def test_preview_reports_vector_available_when_semantic_disabled_without_embedder(self) -> None:
+        retriever = HybridRetriever(self.store, embedder=None, embed_sig=None)
+        preview = retriever.preview_search(
+            "ORA-01555",
+            limit=6,
+            baseline_weights=(1.0, 1.0, 0.0),
+            proposed_weights=(2.0, 1.0, 0.0),
+        )
+        self.assertTrue(preview["vector_available"])
+
 
 @web.middleware
 async def _owner_identity(request: web.Request, handler):

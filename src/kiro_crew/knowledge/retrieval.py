@@ -341,8 +341,22 @@ class HybridRetriever:
             if w[2] > 0.0
             else None
         )
-        kw_w = w[0]
-        fused = self._rrf_fuse(kw, gr, vec, k=DEFAULT_RRF_K, weights=w)
+        return self._fuse_and_build(kw, gr, vec, limit=limit, weights=w, scope=hidden)
+
+    def _fuse_and_build(
+        self,
+        kw: list[tuple[str, int]],
+        gr: list[tuple[str, int]],
+        vec: list[tuple[str, int]] | None,
+        *,
+        limit: int,
+        weights: tuple[float, float, float],
+        scope: Scope = EVERYTHING,
+        ranks_out: dict[str, int] | None = None,
+    ) -> list[dict]:
+        kw_w = weights[0]
+        hidden = scope
+        fused = self._rrf_fuse(kw, gr, vec, k=DEFAULT_RRF_K, weights=weights)
 
         # Resolve every fused candidate up front: both the recency tie-break below
         # and the result rows read the same item, so one read serves both. It takes
@@ -367,6 +381,15 @@ class HybridRetriever:
             return (score, updated)
 
         fused.sort(key=_sort_key, reverse=True)
+        if ranks_out is not None:
+            ranks_out.update(
+                {
+                    item_id: idx
+                    for idx, (item_id, _) in enumerate(
+                        ((i, s) for i, s in fused if i in items_cache), start=1
+                    )
+                }
+            )
 
         # Track which lists each item appeared in
         kw_ids = {i for i, _ in kw}

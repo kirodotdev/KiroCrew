@@ -584,9 +584,7 @@ async def preview_search(request: web.Request) -> web.Response:
 
     def _run_preview() -> dict:
         embed_fn, embed_sig = vector_leg(embedder) if available else (None, None)
-        retriever = HybridRetriever(
-            store, embedder=embed_fn, embed_sig=embed_sig, weights=base_raw
-        )
+        retriever = HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig, weights=base_raw)
         return retriever.preview_search(
             query,
             limit=limit,
