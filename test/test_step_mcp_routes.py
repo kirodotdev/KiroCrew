@@ -9,6 +9,7 @@ instead of reading it as its letters.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -19,6 +20,7 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
     _stub_sel,
 )
 
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_start
 
 # These tests start runs; a new install starts with Task Runner off.
@@ -178,37 +180,35 @@ async def test_a_task_runs_names_are_checked_in_its_workspace_override(
     await runner.start_background(spec, source="mcp", mcp_servers=["slack"])
     configured = tmp_path / "configured"
     configured.mkdir()
-
-    def adopt(*_args):
-        runner._workspace_dir = str(configured)
-
-    async def sized():
-        return (None, 1)
-
-    monkeypatch.setattr(runner, "_live_config_with_cap", sized)
-    monkeypatch.setattr(runner, "_refresh_from_config", adopt)
+    cfg = KiroCrewConfig()
+    cfg.taskrunner.workspace_dir = str(configured)
+    monkeypatch.setattr("kiro_crew.taskrunner.live.snapshot", lambda: cfg)
     await runner.start_background(spec, source="mcp", mcp_servers=["slack"])
 
-    assert dirs == [str(repo.resolve()), str(tmp_path / "spec"), str(configured)]
+    assert dirs == [str(repo.resolve()), str(tmp_path / "spec"), str(configured.resolve())]
 
 
 @pytest.mark.asyncio
 async def test_a_task_runs_reply_reads_the_same_folder(tmp_path, monkeypatch, runtime_fabric_on):
-    """What the reply says is left out is read from the folder the steps start in."""
-    from kiro_crew import automated_mcp_scope as scope
+    """What the reply says is left out is read from the folder the reply names."""
+    from kiro_crew import automated_mcp_scope
 
     dirs: list[object] = []
 
-    def step_scope(_execution, _names, _agent, _backend, cwd):
+    def step_receipt(*_args, cwd=None, **_kw):
         dirs.append(cwd)
-        return None, {}
+        return {}
 
-    monkeypatch.setattr(scope, "_step_scope", step_scope)
-    runner = _task_runner(tmp_path)
-    await scope.run_reply_keys(
-        object(), ["slack"], cwd=lambda: scope.run_dir(runner, "", "/specs/plan.md")
+    monkeypatch.setattr(automated_mcp_scope, "step_receipt", step_receipt)
+    runner = _runner(tmp_path)
+    runner._runs = {"t-1": SimpleNamespace(work_dir=str(tmp_path / "plan"))}
+    runner.start_background.return_value = "t-1"
+
+    resp = await api_taskrunner_start(
+        _request(_state(runner), json_body={"spec": "__inline__:# t", "source": "mcp"})
     )
-    assert dirs == [str(tmp_path / "plan")]
+
+    assert dirs == [_body(resp)["work_dir"]] == [str(tmp_path / "plan")]
 
 
 @pytest.mark.asyncio

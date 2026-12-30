@@ -38,6 +38,7 @@ from kiro_crew.task_reporter import (
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
+    _configured_work_dir,
     _decompose_yaml_with_audit,
     _read_spec_prefix,
     _read_spec_text,
@@ -167,6 +168,10 @@ async def run(
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
+    admitted = self._runs.get(task_id)
+    if admitted is not None and admitted.status == "planning" and admitted.work_dir:
+        # The folder ``start_background`` named to its caller, whatever the setting says now.
+        task_dir = Path(admitted.work_dir)
     await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
     # Named before `existing` is read, so naming adds no wait between that read and the
     # write of the run below.
@@ -212,7 +217,14 @@ async def run(
         await self._workflow_begin(run)
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
-        await self._notify("Task started", f"Spec: `{spec_path.name}`", run=run)
+        await self._notify(
+            "Task started",
+            f"Spec: `{spec_path.name}`\nStarted for: `{task_dir}`\n"
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When "
+            "that checkout cannot be made, they work straight in the folder.",
+            run=run,
+        )
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
                 spec_content, task_id, source=source, spec_name=spec_path.name
@@ -420,18 +432,15 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
+    work_dir = picked or await _configured_work_dir(self, Path(spec_path).stem)
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():  # a run's step MCP scope is the fabric's
-        from kiro_crew.automated_mcp_scope import run_dir, scopes_task_run, step_execution
+        from kiro_crew.automated_mcp_scope import scopes_task_run, step_execution
 
         if scopes_task_run(source, mcp_servers):
-            sized = await self._live_config_with_cap()  # the workspace as ``run`` reads it
-            if sized is not None:
-                self._refresh_from_config(*sized)
-            cwd = run_dir(self, picked, spec_path)
             execution = await asyncio.to_thread(
-                step_execution, execution, mcp_servers, agent=agent, cwd=cwd
+                step_execution, execution, mcp_servers, agent=agent, cwd=work_dir
             )
     try:
         from kiro_crew.hooks import validate_file_path
@@ -532,6 +541,7 @@ async def start_background(
                 memory_default=memory_default is True,
                 execution_context=execution,
                 origin_project=origin_project,
+                work_dir=work_dir,
             )
             self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(

@@ -787,21 +787,29 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
-    if not fabric:
-        return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
-    from kiro_crew.automated_mcp_scope import run_dir, run_reply_keys, scopes_task_run
+    started = state.task_runner._runs.get(task_id)
+    told: dict[str, Any] = {}
+    if fabric:
+        from kiro_crew.automated_mcp_scope import run_reply_keys, scopes_task_run
 
-    told = (
-        await run_reply_keys(
-            execution,
-            None if mcp_servers is None else list(mcp_servers),
-            agent=agent,
-            cwd=lambda: run_dir(state.task_runner, workspace_dir, spec_path),
-        )
-        if scopes_task_run(source, mcp_servers)
-        else {}
+        if scopes_task_run(source, mcp_servers):
+            told = await run_reply_keys(
+                execution,
+                None if mcp_servers is None else list(mcp_servers),
+                agent=agent,
+                cwd=None if started is None else started.work_dir,
+            )
+    return web.json_response(
+        {
+            "ok": True,
+            "spec": spec_path,
+            "task_id": task_id,
+            # What the run was started for, seldom the spec's folder. In a git repository the
+            # steps work at the top of a checkout made later (``git_coord.init_workspace``).
+            **({"work_dir": started.work_dir} if started is not None else {}),
+            **told,
+        }
     )
-    return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id, **told})
 
 
 async def api_taskrunner_cancel(request: web.Request) -> web.Response:
