@@ -214,6 +214,7 @@ def test_goose_s_windows_folders_are_its_appdata_ones(monkeypatch, tmp_path) -> 
     assert goose_mod.goose_config_dir(env) == goose / "config"
     assert goose_mod._goose_xdg_dir(env, "data") == goose / "kirocrew-data"
     assert goose_mod._goose_xdg_dir(env, "state") == goose / "kirocrew-data"
+    monkeypatch.setattr(goose_mod.platform_compat, "windows_known_folder", lambda *_a, **_k: None)
     profile = {"USERPROFILE": str(tmp_path / "me"), "APPDATA": ""}
     assert goose_mod.goose_config_dir(profile) == (
         tmp_path / "me" / "AppData" / "Roaming" / "Block" / "goose" / "config"
@@ -222,6 +223,44 @@ def test_goose_s_windows_folders_are_its_appdata_ones(monkeypatch, tmp_path) -> 
     assert goose_mod.goose_config_dir(root) == tmp_path / "root" / "config"
     assert goose_mod._goose_xdg_dir(root, "data") == tmp_path / "root" / "kirocrew-data"
     assert goose_mod._goose_xdg_dir(root, "state") == tmp_path / "root" / "kirocrew-data"
+
+
+def test_an_unset_windows_appdata_is_the_shell_s_roaming_folder(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
+    redirected = tmp_path / "Redirected"
+    asked: list[tuple[str, bool]] = []
+
+    def _known(folder_id: str, *, verify: bool = True) -> str:
+        asked.append((folder_id, verify))
+        return str(redirected)
+
+    monkeypatch.setattr(goose_mod.platform_compat, "windows_known_folder", _known)
+    profile = {"USERPROFILE": str(tmp_path / "me")}
+    assert goose_mod.goose_config_dir(profile) == redirected / "Block" / "goose" / "config"
+    assert asked == [(goose_mod.platform_compat._FOLDERID_ROAMING_APP_DATA, False)]
+    asked.clear()
+    appdata = {**profile, "APPDATA": str(tmp_path / "Roaming")}
+    assert (
+        goose_mod.goose_config_dir(appdata) == tmp_path / "Roaming" / "Block" / "goose" / "config"
+    )
+    assert asked == []
+
+
+def test_a_relative_windows_appdata_names_one_absolute_store_to_the_mask(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew import sandbox_windows_launcher as launcher
+    from kiro_crew.agent_sdk import tool_gate as gate
+
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
+    monkeypatch.chdir(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch, appdata=Path("rel")))
+    store = os.path.realpath(tmp_path / "rel" / "Block" / "goose" / "kirocrew-data")
+    recipes = gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_GOOSE]
+    assert launcher.state_folders(recipes, env, str(tmp_path / "home")) == [store]
+    assert os.path.realpath(Path(env["GOOSE_PATH_ROOT"]) / "data") == store
 
 
 def test_a_windows_chat_session_names_its_state_folder_to_the_mask(monkeypatch, tmp_path) -> None:

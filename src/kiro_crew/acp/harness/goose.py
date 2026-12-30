@@ -118,13 +118,18 @@ def _goose_windows_dir(env: Mapping[str, str], kind: str) -> Path:
     """goose's ``config`` or ``data`` directory on Windows (etcetera's ``Windows`` app strategy).
 
     ``%APPDATA%\\Block\\goose\\<kind>``. etcetera takes any non-empty ``APPDATA`` as
-    it is and asks the shell for the roaming folder when it is unset; the default
-    spelling under the home stands in for that.
+    it is and asks the shell for the roaming folder when it is unset. This asks the shell
+    too, with the default spelling under the home when the shell cannot say, and
+    qualifies the answer, so the session home's links and the mask name one folder.
     """
-    appdata = env.get("APPDATA", "")
+    from kiro_crew.provider_check_settings import qualify_path
+
+    appdata = env.get("APPDATA", "") or platform_compat.windows_known_folder(
+        platform_compat._FOLDERID_ROAMING_APP_DATA, verify=False
+    )
     if not appdata:
         appdata = str(Path(env.get("USERPROFILE") or str(Path.home())) / "AppData" / "Roaming")
-    return Path(appdata) / "Block" / "goose" / kind
+    return Path(qualify_path(appdata)) / "Block" / "goose" / kind
 
 
 def goose_config_dir(env: Mapping[str, str]) -> Path:
