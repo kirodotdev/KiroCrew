@@ -11,6 +11,7 @@ and renders the payload from the evidence it selected.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import memory_recall_filters as recall_filters
@@ -29,6 +30,11 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+# The shortest context line ``recall_once``'s ``fit`` can select: the ``[memory:]``
+# tag of an empty id, an empty body and the newline. Cutting a row to fit needs 32
+# characters more than its tag, so below this budget no further row is selected.
+_SHORTEST_CONTEXT_LINE = len("[memory:] \n")
 
 
 def _kept_episodes(
@@ -263,16 +269,18 @@ def recall_once(
     )
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
-            facts = []
+            candidates: Sequence[dict] = []
         elif store.algorithm_version == "v2":
-            facts = store._semantic_candidates_v2(query_text, recall_query=query)
+            candidates = store._semantic_candidates_v2(query_text, recall_query=query)
             if not query_text:
                 # A question with no recall term is still a request, but an empty
                 # term string is the fact read's no-request path, which keeps every
                 # fact: keep only the ones its evidence admits.
-                facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
+                candidates = [fact for fact in candidates if fact["retrieval"]["admitted"]]
         else:
-            facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
+            # Lazy: ``fit`` reads the ranking from the top and stops at the budget,
+            # so a row below it is never built.
+            candidates = store._semantic_candidates_v1(spelled_text, recall_query=query, lazy=True)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
         episodes = (
@@ -290,14 +298,19 @@ def recall_once(
             )
         )
     if filters is not None and filters.timed:
-        facts = recall_filters.narrow(store, facts, "fact", filters)
+        candidates = recall_filters.narrow(store, list(candidates), "fact", filters)
         episodes = recall_filters.narrow(store, episodes, "episode", filters)[
             : store._episodic_limit
         ]
-    for fact in facts:
+
+    def shaped(fact: dict) -> dict:
         fact.setdefault("id", f"key:{fact['key']}")
         fact.pop("embedding", None)
         fact.setdefault("retrieval", {"reason": "v1_hybrid_match"})
+        return fact
+
+    # Shaped as ``fit`` reads them, so a fact the budget never reaches is never built.
+    ranked_facts = map(shaped, candidates)
     for episode in episodes:
         episode.pop("embedding", None)
         episode.setdefault(
@@ -314,7 +327,7 @@ def recall_once(
 
     secret = memory_verdicts.key(store)
 
-    def fit(rows: list[dict], budget: int, *, episodic: bool) -> tuple[int, list[dict]]:
+    def fit(rows: Iterable[dict], budget: int, *, episodic: bool) -> tuple[int, list[dict]]:
         """Select evidence that fits *budget* chars of ``[memory:id] body`` lines.
 
         Returns the characters those lines consume and the selected evidence.
@@ -326,10 +339,28 @@ def recall_once(
         remaining = budget
         marker = "… [truncated]"
         for row in rows:
+            if remaining < _SHORTEST_CONTEXT_LINE:
+                # No row's line is this short and none can be cut to fit, so the
+                # rest of a ranked population (every fact a V1 store holds) is skipped.
+                break
+            # The tag, and the shortest the row's line can be, cost no evidence
+            # build. A row whose shortest line does not fit and that has no room to
+            # be cut is passed over here, exactly as the full check below would.
+            # The raw row has no ``@<version>`` tag yet, so this head is never longer
+            # than the real one and the early skip never drops a row that would fit.
+            framing = len(context_line_head(row, episodic=episodic)) + 1
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
+                shortest = framing + len(body)
             else:
-                body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
+                label = store._fact_label(row)
+                shortest = framing + len(label) + 2
+            if shortest > remaining and (
+                remaining - framing < 32 or remaining - framing <= len(marker)
+            ):
+                continue
+            if not episodic:
+                body = f"{label}: {memory_v2.visible_json(row['value_json'])}"
             evidence = _versioned(recall_evidence(row, body, episodic=episodic), row, secret)
             line = memory_recall.context_line(evidence, episodic=episodic)
             if len(line) > remaining:
@@ -380,7 +411,7 @@ def recall_once(
         lessons = _lessons.truncate_explicit_lessons(lessons, lessons_share)
     remainder = cap - len(lessons)
     wrapper_size = memory_recall.CONTEXT_WRAPPER_CHARS
-    semantic_chars, facts = fit(facts, max(0, remainder // 2 - wrapper_size), episodic=False)
+    semantic_chars, facts = fit(ranked_facts, max(0, remainder // 2 - wrapper_size), episodic=False)
     if semantic_chars:
         semantic_chars += wrapper_size
     _, episodes = fit(episodes, max(0, remainder - semantic_chars - wrapper_size), episodic=True)
