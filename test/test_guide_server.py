@@ -345,16 +345,18 @@ def test_a_deleted_predecessors_identity_is_not_inherited(agents_dir) -> None:
     assert _assert_private_first_crewmate(_saved()) != "mate"
 
 
-def test_a_legacy_member_whose_name_slugs_to_mate_keeps_its_slug(agents_dir) -> None:
-    """An upgrade that already has a legacy ``Mate`` row: the created first
-    crewmate gets an identity of its own, so the two never resolve to one slug."""
-    from kiro_crew.members import slug_for_name
+def test_a_legacy_member_named_mate_in_another_case_is_its_first_crewmate(agents_dir) -> None:
+    """An upgrade that already has a legacy ``Mate`` row keeps it as it is and
+    seeds no ``mate`` beside it: a case-insensitive file system gives the two one
+    crewmate file. The one-time step is spent, so it is not tried at every start."""
+    from kiro_crew.config.loader import config_path
 
     _seed({"agents": {"default": {"kiro_agent": "kirocrew"}, "Mate": {"kiro_agent": "kirocrew"}}})
+    before = config_path().read_bytes()
     first_crewmate.create_first_crewmate_once()
-    saved = _saved()
-    assert saved["agents"]["Mate"].get("member_id", "") == ""
-    assert _assert_private_first_crewmate(saved) != slug_for_name("Mate")
+    assert config_path().read_bytes() == before
+    assert ASSISTANT_MEMBER_NAME not in _saved()["agents"]
+    assert (agent.config_dir() / first_crewmate.FIRST_CREWMATE_MARKER).exists()
 
 
 def test_a_foreign_template_and_its_member_are_left_exactly_as_they_are(

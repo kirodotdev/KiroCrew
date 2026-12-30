@@ -1613,7 +1613,8 @@ another template and deleted through every ordinary path (`DELETE /api/agents/{n
 Bot to use. The `mate_member_created.json` sidecar records the attempt and
 whether it created the row (`created`), so a deleted first Bot is never
 re-created. The creation is skipped when the key already
-exists in `config.json` or the `config.local.json` overlay, or when the overlay supplies the
+exists in `config.json` or the `config.local.json` overlay, in any case (`Mate` counts, as
+the locked create refuses it), or when the overlay supplies the
 whole roster; an empty base roster is seeded with the same `default` row the loader's
 migration writes, so the implicit default member survives. The reserved `default` member
 is never changed.
