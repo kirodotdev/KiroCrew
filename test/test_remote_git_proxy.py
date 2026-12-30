@@ -1666,7 +1666,14 @@ async def test_login_status_reads_exit_codes_and_never_asks_the_credential_helpe
     assert await git_gateway.login_status("dev.azure.com") == "unchecked"
     assert await git_gateway.login_status("bitbucket.org") == "unchecked"
     assert [c["argv"] for c in calls] == [
-        ("auth", "status", "--hostname", "github.com"),
+        (
+            "api",
+            "rate_limit",
+            "--jq",
+            'if .resources.graphql.limit > 0 then . else error("not signed in") end',
+            "--hostname",
+            "github.com",
+        ),
         ("account", "show", "--output", "none"),
     ]
     assert all(c["stdout"] == asyncio.subprocess.DEVNULL for c in calls)
