@@ -444,6 +444,60 @@ def test_the_text_is_redacted_and_bounded():
     assert ijt._named([("bad\nid", "x"), (None, "y"), ("ok", None)]) == [("ok", "")]
 
 
+# ── after a Bot's reload ──
+
+
+@pytest.mark.parametrize("then", ["nothing", "a message", "a turn"])
+@pytest.mark.asyncio
+async def test_a_reload_that_stopped_a_job_starts_one_turn_in_a_bots_worker(turns, then):
+    slot = _chat(agent="kirocrew-mate-worker")
+    state = _State(slot)
+    _run_job(state, slot, object(), job="toolu_a", description="deploy")
+    jobs = ijt.running_jobs(state, slot.key)
+    assert jobs == [("toolu_a", "deploy")]
+    bt.STORE.forget(f"sid-{slot.key}")  # the jobs go with the session
+    if then == "a message":
+        slot._queue.append({"message": "go on"})
+    ijt.wake_after_reload(state, slot, jobs)
+    if then == "a turn":
+        slot._turns_started += 1
+    await _settle(state)
+    if then != "nothing":
+        assert turns == []  # that turn reads KAS's own notice of the job
+        return
+    [(key, text)] = turns
+    assert key == slot.key and '- "deploy" (job toolu_a)' in text
+    ijt.wake_after_reload(state, slot, [])
+    await _settle(state)
+    assert len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_notice_queued_for_the_next_turn_holds_back_no_wake(turns, monkeypatch):
+    """New app tools reload a Bot's chat and queue it a notice, which starts no turn: only
+    the wake ends its wait for the job the reload stopped."""
+    from kiro_crew import bot_chat_app_tools
+    from kiro_crew.dashboard import crewmate_worker_reload
+
+    slot = _chat()
+    state = _State(slot)
+    _run_job(state, slot, object(), job="toolu_a", description="deploy")
+
+    async def reload(state, slot, *, notice, on_reloaded):
+        jobs = ijt.running_jobs(state, slot.key)
+        on_reloaded()
+        ijt.wake_after_reload(state, slot, jobs)
+        return crewmate_worker_reload.RELOADED
+
+    monkeypatch.setattr(crewmate_worker_reload, "reload_if_idle", reload)
+    monkeypatch.setattr(bot_chat_app_tools, "_live_slot", lambda _state, _slug: slot)
+    await bot_chat_app_tools.reload_bot_chats(state, ["scout"])
+    await _settle(state)
+    assert [item["kind"] for item in slot._queue] == ["automation_notice"]
+    [(key, text)] = turns
+    assert key == slot.key and '- "deploy" (job toolu_a)' in text
+
+
 # ── across a restart ──
 
 

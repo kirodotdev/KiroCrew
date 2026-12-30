@@ -41,6 +41,7 @@ from kiro_crew.dashboard.chat_utils import (
     slack_options_owner_keys_snapshot,
     slack_options_slot,
 )
+from kiro_crew.history_late_results import merged
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.identity import channel_inbound_permitted
@@ -1128,13 +1129,16 @@ async def _handle_resume_choice(
                 raw = await asyncio.to_thread(jsonl.read_text, encoding="utf-8")
                 lines = raw.splitlines()
                 msgs: list[tuple[str, str]] = []
+                saved: list[dict] = []
                 for ln in lines:
                     try:
                         d = json.loads(ln.strip())
                     except ValueError:
                         continue
-                    if d.get("_type"):
-                        continue
+                    if not d.get("_type"):
+                        saved.append(d)
+                # A reply's last word can be on a later row of the file.
+                for d in merged(saved):
                     role = d.get("role", "")
                     txt = (d.get("content") or "")[:2000]
                     if role in ("user", "assistant") and txt:

@@ -1109,7 +1109,7 @@ def seed_edition_servers(mcp: dict) -> None:
     pending = {n: s for n, s in agent_mod._extra_mcp_servers().items() if n not in mcp}
     if not pending:
         return
-    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json")
+    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json", settled=True)
     for name, shipped in pending.items():
         entry = dict(shipped)
         own = store.get(name)

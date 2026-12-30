@@ -112,10 +112,10 @@ asks for delegation or the task needs a different agent, model or crew. A long t
 model name alone is not a reason to delegate. Guidance lives in the prompt; no
 runtime gate refuses a one-task call.
 
-The spawn receipt says whether bounded parent work is supported (a
-dashboard-owned parent turn). When supported, the parent may finish at most one
-minute of ready non-overlapping work, then end the turn so queued results can
-arrive. Otherwise it yields immediately. `spawn_continue` always yields.
+The spawn receipt says whether parent work is supported (a dashboard-owned parent
+turn). When supported, the parent goes on with its own ready work that no child has,
+for as long as there is any, then ends the turn so queued results can arrive.
+Otherwise it yields immediately. `spawn_continue` always yields.
 
 Wait through completion events when no useful independent work remains. Do not
 repeat a child's task to stay busy. Collect all outcomes in the batch, including

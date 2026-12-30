@@ -743,6 +743,14 @@ custom-rules:
           test is green on Linux and red on every macOS shard (#60459). Use a
           name no list carries (testing-conventions § A real-sandbox control
           path is one no backend seals).
+      32. (D1) An exact call count on a spy or wrapper, in a test whose app
+          has an `on_startup` step that only schedules its work
+          (`open_chat_event_streams`), with no wait for that work before the
+          test first acts. The task can end later, replay what was held for it
+          and add calls on a slow runner only (`assert 4 == 1` in
+          `test_a_list_reads_each_chat_once`, red on four macOS PRs and once
+          on Linux, #60830). Wait in the fixture for the task's own result
+          (testing-conventions § Startup tasks).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

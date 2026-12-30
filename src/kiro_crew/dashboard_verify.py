@@ -154,6 +154,7 @@ from kiro_crew import (
     dashboard_frame,
     dashboard_page_image,
     dashboard_synth,
+    dashboard_verify_handled,
     github_runner,
     platform_compat,
 )
@@ -858,6 +859,9 @@ class _Collector:
         #: The picture of the settled page, when one was asked for and the page loaded.
         self.image: dashboard_page_image.PageImage | None = None
         self.text: dashboard_page_image.PageText | None = None
+        #: The page's own handler marked a script error handled (see
+        #: :mod:`kiro_crew.dashboard_verify_handled`), and it was counted.
+        self.handled = False
         self._seen: set[tuple[str, str, int | None]] = set()
 
     def refuse(self, url: str, resource_type: str) -> None:
@@ -911,6 +915,9 @@ class _Collector:
             self._console(params)
         elif method == "Log.entryAdded":
             self._log(params.get("entry") or {})
+        elif method == "Runtime.bindingCalled":
+            if params.get("name") == dashboard_verify_handled.BINDING:
+                self._handled(params.get("payload"))
         elif method == "Page.frameNavigated":
             frame = params.get("frame") or {}
             if frame.get("url") == _PAGE_URL and not frame.get("parentId"):
@@ -944,6 +951,16 @@ class _Collector:
             line = column = None
         kind = "rejection" if "in promise" in text else "exception"
         self.add(_Raw(kind, _message(message), line, column))
+
+    def _handled(self, payload: object) -> None:
+        error = dashboard_verify_handled.parse(payload)
+        if error is None:
+            return
+        line, column = error.line, error.column
+        if error.url != _PAGE_URL:
+            line = column = None
+        self.handled = True
+        self.add(_Raw(error.kind, _message(error.message), line, column))
 
     def _console(self, params: Mapping[str, Any]) -> None:
         if params.get("type") not in ("error", "assert"):
@@ -1172,8 +1189,13 @@ class _Run:
             ("Runtime.enable", {}),
             ("Log.enable", {}),
             ("Emulation.setDeviceMetricsOverride", _VIEWPORT),
+            ("Runtime.addBinding", {"name": dashboard_verify_handled.BINDING}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": dashboard_verify_handled.REPORT_HANDLED_JS},
+            ),
             ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
         ):
             pipe.call(method, params, session=self._session, deadline=deadline)
@@ -1296,8 +1318,9 @@ def _drive(
 
 
 def _notes(collector: _Collector) -> tuple[str, ...]:
+    handled = (dashboard_verify_handled.HANDLED_NOTE,) if collector.handled else ()
     if not collector.blocked:
-        return ()
+        return handled
     listed = ", ".join(_short_url(url) for url in collector.blocked[:3])
     more = len(collector.blocked) - 3 + collector.blocked_overflow
     if more > 0:
@@ -1309,7 +1332,7 @@ def _notes(collector: _Collector) -> tuple[str, ...]:
             "origin either, so code that depends on it does not run there: ship the library "
             "in view.html as inline script."
         )
-    return (note,)
+    return (note, *handled)
 
 
 def _missing_library(collector: _Collector) -> list[str]:

@@ -594,7 +594,8 @@ the configured tier it sets each `GET /api/acp-backends` row's `sandbox_refusal`
 (`"host"` when the host has no sandbox backend, `"setting"` when `agent.sandbox`
 leaves the one it has off, `"platform"` on native Windows for a harness the
 Windows harness mask does not run, whose sentence says it does not run on native
-Windows and names WSL, Linux or macOS), which disables **Use** on Settings → Agent Harness
+Windows and names WSL, Linux or macOS), which leaves it out of the default menu on
+Settings → Agent Harness
 and shows first-run setup's sentence for that cause; and it refuses
 `PATCH agent.acp_backend` (409 `acp_backend_sandbox_refused`) and a crewmate's
 `agents.<name>.acp_backend` pin with the launch's own sentence. The tier each of
@@ -803,6 +804,8 @@ reads `installed` with `restart_required` rather than promising something that
 then fails. The opposite skew needs no row state: when the file a spawn cached is
 gone (a harness moved or reinstalled elsewhere), the spawn resolves again
 (`acp.launch.resolution_gone`), and it caches the new answer only if it found one.
+An OpenCode start refused for its version counts the path as gone too: the release that
+the refusal names can lie in another folder, and the next start finds it there.
 
 The owner's **Check again** (`POST /api/acp-backends/recheck`) clears both
 caches for one harness and re-probes. On Windows it first reads the PATH saved in

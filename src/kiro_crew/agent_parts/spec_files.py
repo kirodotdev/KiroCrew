@@ -307,9 +307,11 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     so the pinned file, change on every rebuild.
     """
     from kiro_crew.atomic_write import on_event_loop  # noqa: PLC0415  not a facade name
+    from kiro_crew.mcp_file_save import save_in_place  # noqa: PLC0415  it reads the home
     from kiro_crew.unchanged_file import already_holds  # noqa: PLC0415  kept with the call
 
-    if already_holds(path, (json.dumps(data, indent=2) + "\n").encode("utf-8")):
+    content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    if already_holds(path, content) or save_in_place(path, content):
         return
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:

@@ -169,6 +169,13 @@ def _flag_parser(
              "--env-json so secrets never appear on argv "
              "(/proc/<pid>/cmdline).",
     )
+    p.add_argument(
+        "--later-env-file",
+        default="",
+        dest="later_env_file",
+        help="Where --env-file will be if the server, which declares no env now, "
+             "gets one. Read on a reconnect only.",
+    )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
     p.add_argument(
         "--granted-tools",
@@ -436,6 +443,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         pool_binary_version,
     )
     from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit  # noqa: F401
+    from kiro_crew.mcp_sent_file import copy_for_call  # noqa: F401
     from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
@@ -827,6 +835,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     session = StubSession()
     session.granted_tools = StubSession.read_granted_tools(args.granted_tools, server=args.server)
     session.drop_tool_annotations = StubSession.reads_drop_tool_annotations()
+    session.server = args.server
+    session.sent_key = str(registered.get("sent_key") or "")
     peer_supports_ping = bool(
         isinstance(capabilities, list) and "bridge_ping" in capabilities
     )
@@ -974,6 +984,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             )
             break
         reader, writer, registered, stub_uuid = attached
+        session.sent_key = str(registered.get("sent_key") or "")
         # The audit and log records must name the registration that is actually
         # live: the reconnect loop mints one per ATTEMPT, so the payload this
         # frame holds is not necessarily the one that registered.
