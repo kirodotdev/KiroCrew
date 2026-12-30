@@ -2,8 +2,8 @@
  * Evidence: a server that failed to start names why, in the chat's MCP panel.
  *
  * THE CHANGE (`acp/mcp_start_reason.py`): the `failures` text of a stdio server the
- * launcher could not start is the looked-up reason, where the engine said only
- * `MCP error -32000: Connection closed`, and `failure_details` gives the row's
+ * launcher could not start is the reason the launcher answered, where the engine said
+ * only `MCP error -32000: Connection closed`, and `failure_details` gives the row's
  * "Ask the agent" prompt the case, the command and the step. This page mounts the REAL
  * `McpToolsPanel` with one failed row per case, the row texts and prompt details
  * copied from the backend, so a frame shows what the panel renders for each.
@@ -53,9 +53,14 @@ const CASES: Array<[string, string, string]> = [
     detail('file-not-executable', 'not-executable', ABS, `the file ${ABS} is not executable. Set its executable bit (chmod +x), then start a new chat.`),
   ],
   [
+    'launch-file-gone',
+    'Kiro Crew could not read its launch file. Start a new chat.',
+    detail('launch-file-unreadable', 'launch-file-gone', '(none)', 'Kiro Crew could not read its launch file. Start a new chat.'),
+  ],
+  [
     'stopped-early',
     'the server stopped before it answered. Select Ask the agent to find out why.',
-    detail('stopped-before-answer', 'stopped-early', 'my-server', `the server stopped before it answered initialize, and its own error output was not kept. Run the server's configured command, with its arguments, in a terminal to read its error.`),
+    detail('stopped-before-answer', 'stopped-early', '(none)', `the server stopped before it answered initialize, and its own error output was not kept. Run the server's configured command, with its arguments, in a terminal to read its error.`),
   ],
 ]
 const names = CASES.map(([name]) => name)

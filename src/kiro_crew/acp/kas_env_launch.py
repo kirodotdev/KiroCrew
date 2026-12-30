@@ -949,8 +949,7 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
         return None
     launch_env = doc.get("env")
     merged = {**env, **(launch_env if isinstance(launch_env, dict) else {})}
-    launched = {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
-    return {**launched, "written": info.st_mtime}  # Every start from it came later.
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
 
 
 def batch_snapshot_names(custom_agents: Any) -> list[str]:

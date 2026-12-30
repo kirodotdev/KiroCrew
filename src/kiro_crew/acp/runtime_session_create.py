@@ -1428,7 +1428,7 @@ async def _finish_create_session(
         wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
     # What it sent: the client-credentials servers, and each entry for a failed start's reason.
-    record_sent_entries(report, kas_agents, active_agent, mcp_servers, self)
+    record_sent_entries(report, kas_agents, active_agent, mcp_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.

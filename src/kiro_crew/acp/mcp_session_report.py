@@ -1630,7 +1630,7 @@ class McpSessionReport:
                     changed = self._failures.pop(name, None) is not None or changed
                     self._mark_reported(name)
                     continue
-                changed = self._record(action, name, error) or changed
+                changed = self._record(action, name, error, explain=True) or changed
                 self._mark_reported(name)
                 if action != _ACTION_OAUTH and name in self._reported:
                     self.settled_at.setdefault(name, msg.received_at)
@@ -1662,7 +1662,7 @@ class McpSessionReport:
             params = msg.params if isinstance(msg.params, dict) else {}
             error = sanitize_sink_text(str(params.get("error") or ""), _ERROR_CAP)
         self._heard = True
-        changed = self._record(action, name, error)
+        changed = self._record(action, name, error, explain=True)
         self._mark_reported(name)
         if action != _ACTION_OAUTH and name in self._reported:
             self.settled_at.setdefault(name, msg.received_at)
@@ -1724,10 +1724,10 @@ class McpSessionReport:
         if name in self._sign_in_suspected:
             self._sign_in_suspected.remove(name)
 
-    def _record(self, action: str, name: str, error: str = "", explain: bool = True) -> bool:
+    def _record(self, action: str, name: str, error: str = "", explain: bool = False) -> bool:
         """Move ``name`` into ``action``'s bucket; a host's failed start (*explain*) is named."""
         if explain and action == _ACTION_INIT_FAILURE and self.start_failure_reason:
-            error = self.start_failure_reason(name, error)
+            error = self.start_failure_reason(name, error, name in self._ready)
         self._forget_sign_in_suspected(name)
         target = {
             _ACTION_INITIALIZED: self._ready,

@@ -1,36 +1,37 @@
 """A failed MCP start names its reason: the panel row says it, and the log, notices and
 the row's "Ask the agent" prompt carry the technical step.
 
-The engine reports a server that Crew's launcher could not start as ``MCP error
--32000: Connection closed``. :mod:`kiro_crew.acp.mcp_start_reason` asks the launcher's
-own lookup again, on the snapshot of that launch and the engine's search path.
+When Crew's launcher cannot start a server, it answers the engine's ``initialize`` with
+an error that starts with the cause's id. The engine keeps that message as the status
+entry's ``errorMessage``, and :mod:`kiro_crew.acp.mcp_start_reason` names the cause from
+that text alone. These tests run the real launcher and read its answer as the engine's
+MCP client gives it: the message alone (2.x) or after ``MCP error <code>: `` (1.x).
 """
 
 from __future__ import annotations
 
-import asyncio
+import errno
+import json
 import logging
 import os
-import stat
-import threading
-import time
+import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from kas_agents_helpers import _spec
 
-from kiro_crew.acp import kas_env_launch, mcp_start_reason
+from kiro_crew import kas_env_shim
+from kiro_crew.acp import mcp_start_reason
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_start_reason import (
     CANNOT_RUN,
     CLOSED_EARLY,
+    LAUNCH_UNREADABLE,
     NO_SUCH_FILE,
     NOT_ON_PATH,
     StartFailure,
     StartReasons,
-    launcher_entry,
     record_sent_entries,
     sent_entries,
     start_failure,
@@ -40,14 +41,17 @@ from kiro_crew.acp.types import (
     METHOD_KAS_MCP_STATUS,
     JsonRpcMessage,
 )
-from kiro_crew.kas_env_shim import BRIDGE_LEAF
+from kiro_crew.testing.wait import default_timeout
 
 CLOSED = "MCP error -32000: Connection closed"
 SECRET = "s3cret-start-reason-value"
 SESSION = "dashboard_chat-start-reason-1"
 MISSING = "tiny-mcp-start-reason-missing"
-ALL_CASES = (NOT_ON_PATH, NO_SUCH_FILE, CANNOT_RUN, CLOSED_EARLY)
+ALL_CASES = (NOT_ON_PATH, NO_SUCH_FILE, CANNOT_RUN, LAUNCH_UNREADABLE, CLOSED_EARLY)
 BUTTON = "Select Ask the agent"
+SRC = str(Path(kas_env_shim.__file__).resolve().parents[1])
+DISCOVER = {"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {}}
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
 
 
 @pytest.fixture
@@ -59,178 +63,191 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def empty(tmp_path):
-    """The engine's search path in these tests: one folder that holds nothing."""
-    folder = tmp_path / "empty"
-    folder.mkdir()
-    return {"PATH": str(folder)}
-
-
-@pytest.fixture
 def bin_dir(tmp_path):
-    """A folder holding one runnable server, ``tiny-mcp``, on no default PATH."""
+    """A folder for servers, on no default PATH."""
     folder = tmp_path / "mcp-servers"
     folder.mkdir()
-    server = folder / ("tiny-mcp.cmd" if os.name == "nt" else "tiny-mcp")
-    server.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n")
-    server.chmod(server.stat().st_mode | stat.S_IXUSR)
     return folder
 
 
-def _entry(command: str, home: Path, path: str = "", *, aged: bool = True) -> dict:
-    """The entry the KAS projection sends for one agent-file server whose env stayed local.
+def _script(folder: Path, name: str, body: str, mode: int = 0o700) -> Path:
+    path = folder / name
+    path.write_text(body)
+    path.chmod(mode)
+    return path
 
-    *aged*: the launch was written after every file the test made, as a real launch
-    is written long after the folders on its PATH."""
-    env = {"TOKEN": SECRET, **({"PATH": path} if path else {})}
+
+def _entry(command: str, path: str = "") -> dict:
+    """The entry the KAS projection sends for one agent-file server whose env stayed local."""
+    env = {"TOKEN": SECRET, "PATH": path or os.devnull}
     spec = _spec(mcpServers={"tiny": {"command": command, "args": ["--flag", SECRET], "env": env}})
     entry = to_client_custom_agent("uno", spec, "p", session_key=SESSION)["mcpServers"]["tiny"]
-    assert "kiro_crew.kas_env_shim" in entry["args"], "the case needs the launcher path"
-    if aged:
-        later = time.time() + 30
-        for snapshot in (home / "kas-mcp-launch").iterdir():
-            os.utime(snapshot, (later, later))
+    assert kas_env_shim.SHIM_MODULE in entry["args"], "the case needs the launcher path"
     return entry
 
 
-def _cause(entry: dict, child_env) -> StartFailure | None:
-    return start_failure(launcher_entry(entry), child_env)
+def _drop_launch_files(home: Path) -> None:
+    for snapshot in (home / "kas-mcp-launch").iterdir():
+        snapshot.unlink()
 
 
-def _not_executable(tmp_path: Path) -> str:
-    plain = tmp_path / "tiny-mcp"
-    plain.write_text("#!/bin/sh\n")
-    plain.chmod(0o600)
-    return str(plain)
+def _launch(entry: dict, *requests: dict) -> tuple[int, list[dict]]:
+    """Run the real launcher for *entry* as the engine does: its exit code and answers."""
+    env = {**os.environ, "PYTHONPATH": SRC, **entry["env"]}
+    lines = "".join(json.dumps(r) + "\n" for r in requests)
+    done = subprocess.run(
+        [entry["command"], *entry["args"]],
+        input=lines.encode(),
+        capture_output=True,
+        env=env,
+        timeout=default_timeout(),
+    )
+    return done.returncode, [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
 
 
-class TestCause:
-    def test_a_bare_command_not_on_the_path(self, home, empty):
-        assert _cause(_entry(MISSING, home), empty) == StartFailure(NOT_ON_PATH, MISSING)
+def _host_texts(entry: dict) -> list[str]:
+    """The engine's ``errorMessage`` for one start of *entry*, as each client gives it."""
+    _, answers = _launch(entry, DISCOVER, INITIALIZE)
+    error = next((a["error"] for a in answers if a.get("id") == 1), None)
+    if error is None:
+        return ["Connection closed", CLOSED]
+    return [error["message"], f"MCP error {error['code']}: {error['message']}"]
 
-    def test_a_command_the_lookup_finds_stopped_before_it_answered(self, home, empty, bin_dir):
-        # Also a command the gateway sees and the sandbox hides: the lookup finds it.
-        entry = _entry("tiny-mcp", home, path=str(bin_dir))
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, "tiny-mcp")
 
-    def test_the_snapshot_path_wins_over_the_engines(self, home, bin_dir, tmp_path):
-        nothing = tmp_path / "nothing"
-        nothing.mkdir()
-        entry = _entry("tiny-mcp", home, path=str(nothing))
-        assert _cause(entry, {"PATH": str(bin_dir)}) == StartFailure(NOT_ON_PATH, "tiny-mcp")
+def _named(entry: dict) -> list[StartFailure | None]:
+    return [start_failure(text) for text in _host_texts(entry)]
 
-    def test_a_folder_that_changed_after_the_launch_names_no_cause(self, home, empty):
-        # The search folder is newer than the launch: what the launcher saw is unknown.
-        entry = _entry(MISSING, home, aged=False)
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, MISSING)
 
-    def test_a_file_that_changed_after_the_launch_names_no_cause(self, home, empty, tmp_path):
-        missing = tmp_path / "gone" / "tiny-mcp"
-        missing.parent.mkdir()
-        entry = _entry(str(missing), home, aged=False)
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, str(missing))
+class TestLauncher:
+    """Each case through the real launcher, read as both client generations read it."""
 
-    def test_an_absolute_command_that_does_not_exist(self, home, empty, tmp_path):
+    def test_a_bare_command_not_on_the_path(self, home, bin_dir):
+        assert _named(_entry(MISSING, str(bin_dir))) == [StartFailure(NOT_ON_PATH, MISSING)] * 2
+
+    def test_an_absolute_command_that_does_not_exist(self, home, tmp_path):
         missing = str(tmp_path / "gone" / "tiny-mcp")
-        assert _cause(_entry(missing, home), empty) == StartFailure(NO_SUCH_FILE, missing)
+        assert _named(_entry(missing)) == [StartFailure(NO_SUCH_FILE, missing)] * 2
 
     @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_an_absolute_command_that_cannot_run(self, home, empty, tmp_path):
-        plain = _not_executable(tmp_path)
-        assert _cause(_entry(plain, home), empty) == StartFailure(CANNOT_RUN, plain)
+    def test_an_absolute_command_that_cannot_run(self, home, bin_dir):
+        plain = str(_script(bin_dir, "tiny-mcp", "#!/bin/sh\n", 0o600))
+        assert _named(_entry(plain)) == [StartFailure(CANNOT_RUN, plain)] * 2
 
-    def test_a_relative_path_folder_names_no_cause(self, home, empty):
-        # The launcher reads it from the engine's folder, which the gateway cannot see.
-        env = {"PATH": os.pathsep.join([empty["PATH"], "node_modules/.bin"])}
-        assert _cause(_entry(MISSING, home), env) == StartFailure(CLOSED_EARLY, MISSING)
+    def test_a_launch_file_it_cannot_read(self, home):
+        entry = _entry(MISSING)
+        _drop_launch_files(home)
+        assert _named(entry) == [StartFailure(LAUNCH_UNREADABLE, "")] * 2
+
+    @pytest.mark.skipif(os.name == "nt", reason="a #! line is POSIX")
+    def test_a_found_script_whose_interpreter_is_gone_names_no_cause(self, home, bin_dir):
+        # execve says ENOENT for the missing interpreter: never "not found".
+        _script(bin_dir, "tiny-mcp", "#!/nonexistent/start-reason-interp\n")
+        texts = _host_texts(_entry("tiny-mcp", str(bin_dir)))
+        assert [start_failure(t) for t in texts] == [None, None]
+        assert "kirocrew-start" not in texts[0] and "could not be started" in texts[0]
+
+    @pytest.mark.skipif(os.name == "nt", reason="a #! line is POSIX")
+    def test_a_server_that_starts_then_dies_stopped_before_it_answered(self, home, bin_dir):
+        _script(bin_dir, "tiny-mcp", "#!/bin/sh\nexit 3\n")
+        assert _named(_entry("tiny-mcp", str(bin_dir))) == [StartFailure(CLOSED_EARLY, "")] * 2
+
+    def test_a_probe_gets_method_not_found_and_initialize_the_cause(self, home, bin_dir):
+        code, answers = _launch(_entry(MISSING, str(bin_dir)), DISCOVER, INITIALIZE)
+        assert code == 127
+        assert answers[0] == {
+            "jsonrpc": "2.0",
+            "id": 0,
+            "error": {"code": -32601, "message": "Method not found"},
+        }
+        assert answers[1]["error"]["code"] == -32000
+        assert answers[1]["error"]["message"].startswith(
+            f'[kirocrew-start:command-not-on-path] MCP server command "{MISSING}" could not be '
+            "started: "
+        )
+
+    def test_a_refusal_that_read_the_launch_file_keeps_its_own_words(self, home, monkeypatch):
+        entry = _entry(MISSING)
+        monkeypatch.delenv("KIROCREW_HOME")
+        texts = _host_texts({**entry, "env": {}})
+        assert [start_failure(t) for t in texts] == [None, None]
+        assert "was not told where Kiro Crew's data home is" in texts[0]
+
+    def test_no_request_ends_as_before(self, home, bin_dir):
+        assert _launch(_entry(MISSING, str(bin_dir))) == (127, [])
+        entry = _entry(MISSING)
+        _drop_launch_files(home)
+        assert _launch(entry) == (kas_env_shim._EXIT_REFUSED, [])
+
+    def test_the_answer_holds_no_env_value_or_server_argument(self, home, bin_dir):
+        _, answers = _launch(_entry(MISSING, str(bin_dir)), INITIALIZE)
+        assert answers and SECRET not in json.dumps(answers) and "--flag" not in json.dumps(answers)
+
+    def test_a_windows_launch_that_finds_nothing_names_not_on_path(self, monkeypatch, tmp_path):
+        said = []
+        monkeypatch.setattr(kas_env_shim.os, "name", "nt")
+        monkeypatch.setattr(
+            kas_env_shim, "windows_child_resolution", lambda *_a: (None, kas_env_shim.VIA_NOT_FOUND)
+        )
+        monkeypatch.setattr(kas_env_shim.shutil, "which", lambda *_a, **_k: None)
+        monkeypatch.setattr(kas_env_shim, "_answer_initialize", lambda *a: said.append(a))
+        with pytest.raises(SystemExit) as exc:
+            kas_env_shim._spawn_child(["server-bin"], {"PATH": str(tmp_path)})
+        assert exc.value.code == 127
+        assert said == [
+            (
+                kas_env_shim.NOT_ON_PATH,
+                'MCP server command "server-bin" could not be started: not found on its PATH',
+            )
+        ]
 
     @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_a_bare_command_there_but_not_runnable_names_no_cause(self, home, empty):
-        Path(empty["PATH"], MISSING).write_text("#!/bin/sh\n")  # no execute bit
-        assert _cause(_entry(MISSING, home), empty) == StartFailure(CLOSED_EARLY, MISSING)
+    @pytest.mark.parametrize(
+        ("err", "mode", "case"),
+        [
+            (errno.ENOENT, None, kas_env_shim.NO_SUCH_FILE),
+            (errno.ENOENT, "link", ""),  # a link to nothing is there
+            (errno.ENOENT, 0o700, ""),
+            (errno.EACCES, 0o600, kas_env_shim.CANNOT_RUN),
+            (errno.EACCES, 0o700, ""),  # a noexec mount, say: chmod would not help
+            (errno.EACCES, None, ""),
+            (errno.ENOEXEC, 0o700, ""),
+        ],
+    )
+    def test_only_a_cause_it_is_sure_of_gets_an_id(self, tmp_path, err, mode, case):
+        path = tmp_path / "tiny-mcp"
+        if mode == "link":
+            path.symlink_to(tmp_path / "gone")
+        elif mode is not None:
+            path.write_text("x")
+            path.chmod(mode)
+        got = kas_env_shim._start_case(str(path), OSError(err, os.strerror(err)), {"PATH": ""})
+        assert got == case
 
-    @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_a_file_with_an_execute_bit_is_never_cannot_run(self, home, empty, tmp_path):
-        # Kept from running some other way (a noexec mount, say): chmod +x is no fix.
-        plain = _not_executable(tmp_path)
-        os.chmod(plain, 0o610)  # an execute bit, but not this user's: the lookup skips it
-        assert _cause(_entry(plain, home), empty) == StartFailure(CLOSED_EARLY, plain)
 
-    @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX folder modes")
-    def test_a_folder_it_cannot_read_is_not_a_missing_file(self, home, empty, tmp_path):
-        locked = tmp_path / "locked"
-        locked.mkdir()
-        command = str(locked / "tiny-mcp")
-        Path(command).write_text("#!/bin/sh\n")
-        entry = _entry(command, home)
-        locked.chmod(0o600)
-        try:
-            assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, command)
-        finally:
-            locked.chmod(0o700)
+class TestText:
+    """The cause comes from the engine's text alone."""
 
-    def test_a_tree_made_after_the_launch_names_no_cause(self, home, empty, tmp_path):
-        missing = tmp_path / "proj" / ".venv" / "bin" / "tiny-mcp"
-        entry = _entry(str(missing), home)
-        (tmp_path / "proj").mkdir()  # the nearest folder that is there changed later
-        later = time.time() + 60
-        os.utime(tmp_path / "proj", (later, later))
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, str(missing))
+    def test_a_known_id_with_its_command(self):
+        text = '[kirocrew-start:file-missing] MCP server command "/a b/s\\"x" could not be started'
+        assert start_failure(text) == StartFailure(NO_SUCH_FILE, '/a b/s"x')
+        assert start_failure(f"MCP error -32000: {text}") == StartFailure(NO_SUCH_FILE, '/a b/s"x')
 
-    def test_a_launch_file_that_is_gone_names_no_cause(self, home, empty):
-        entry = _entry(MISSING, home)
-        for snapshot in (home / "kas-mcp-launch").iterdir():
-            snapshot.unlink()
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, "")
+    def test_an_unknown_id_keeps_the_engines_text(self):
+        assert start_failure('[kirocrew-start:brand-new] MCP server command "x" failed') is None
 
-    def test_no_engine_path_names_no_cause(self, home):
-        assert _cause(_entry(MISSING, home), None) == StartFailure(CLOSED_EARLY, "")
+    def test_a_command_case_without_its_command_keeps_the_engines_text(self):
+        assert start_failure("[kirocrew-start:command-not-on-path] could not be started") is None
 
-    def test_a_connection_bridge_keeps_the_host_error(self, home, empty):
-        # A bridge's snapshot sits in the bridge leaf, which launched_from does not read.
-        entry = _entry(MISSING, home)
-        bridges = home / BRIDGE_LEAF
-        bridges.mkdir(mode=0o700, exist_ok=True)
-        for snapshot in (home / "kas-mcp-launch").iterdir():
-            snapshot.rename(bridges / snapshot.name)
-        assert _cause(entry, empty) is None
+    def test_a_closed_pipe_stopped_before_it_answered(self):
+        assert start_failure("Connection closed") == StartFailure(CLOSED_EARLY, "")
+        assert start_failure(CLOSED) == StartFailure(CLOSED_EARLY, "")
 
-    def test_a_launch_crew_never_wrote_keeps_the_host_error(self, home):
-        # A refused write (or a full bridge table) carries the "unwritten" version.
-        entry = _entry(MISSING, home)
-        args = entry["args"]
-        args[args.index("--version") + 1] = kas_env_launch.UNWRITTEN_VERSION
-        assert launcher_entry(entry) is None
+    def test_a_tag_a_server_quotes_later_in_its_own_error_is_kept(self):
+        text = 'proxy failed: [kirocrew-start:file-missing] MCP server command "/x" could not'
+        assert start_failure(text) is None
 
-    @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_an_absolute_folder_names_no_cause(self, home, empty, tmp_path):
-        folder = tmp_path / "a-folder"
-        folder.mkdir()
-        entry = _entry(str(folder), home)
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, str(folder))
-
-    def test_a_command_written_with_spaces_names_no_cause(self, home, empty):
-        entry = _entry(f"{MISSING} --token {SECRET}", home)
-        assert _cause(entry, empty) == StartFailure(CLOSED_EARLY, "")
-
-    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
-    def test_a_broken_symlink_does_not_exist(self, home, empty, tmp_path):
-        link = tmp_path / "tiny-mcp"
-        link.symlink_to(tmp_path / "gone")
-        entry = _entry(str(link), home)
-        assert _cause(entry, empty) == StartFailure(NO_SUCH_FILE, str(link))
-
-    def test_entries_that_never_went_through_the_launcher_keep_the_host_error(self, bin_dir):
-        assert launcher_entry(None) is None
-        assert launcher_entry({"url": "https://example.invalid/mcp"}) is None
-        assert launcher_entry({"command": "tiny-mcp", "args": [], "env": {}}) is None
-
-    def test_a_kept_entry_holds_no_env_value_or_server_argument(self, home):
-        entry = _entry(MISSING, home)
-        entry["env"]["TOKEN"] = SECRET  # an entry whose env did not stay local
-        kept = launcher_entry(entry)
-        assert kept is not None and SECRET not in str(kept) and "TOKEN" not in str(kept)
-        assert set(kept["env"]) == {"KIROCREW_HOME"}
+    def test_any_other_text_is_kept(self):
+        assert start_failure("MCP error -32001: Request timed out") is None
 
 
 class TestCopy:
@@ -240,6 +257,7 @@ class TestCopy:
             "Kiro Crew could not find the command my-server. Select Ask the agent to locate it.",
             "the file my-server does not exist. Select Ask the agent to correct the path.",
             "the file my-server is not allowed to run. Select Ask the agent to fix it.",
+            "Kiro Crew could not read its launch file. Start a new chat.",
             "the server stopped before it answered. Select Ask the agent to find out why.",
         ]
 
@@ -266,80 +284,144 @@ class TestCopy:
         assert "tiny-mcp" in hint
 
 
+def _status(name: str, error: str, status: str = "failed") -> JsonRpcMessage:
+    return JsonRpcMessage(
+        method=METHOD_KAS_MCP_STATUS,
+        params={"servers": [{"name": name, "status": status, "errorMessage": error}]},
+    )
+
+
+def _logged(caplog) -> list[str]:
+    """This module's own log lines: the capture also holds what other loggers propagate."""
+    return [r.getMessage() for r in caplog.records if r.name == mcp_start_reason.__name__]
+
+
+def _report(entry: dict) -> McpSessionReport:
+    report = McpSessionReport()
+    report.begin_session([])
+    record_sent_entries(report, [{"id": "uno", "mcpServers": {"tiny": entry}}], "uno", [])
+    return report
+
+
 def _shaped(reasons: StartReasons, failures: dict) -> dict:
     out = {"failures": dict(failures)}
     reasons.shape(out)
     return out
 
 
-def _failed_once(entry: dict, child_env, host_error: str = CLOSED) -> McpSessionReport:
-    """A report whose server ``tiny`` (sent as *entry*) failed once, its lookup settled."""
-    report = McpSessionReport()
-    report.begin_session([])
-    report.start_failure_reason = StartReasons(report, {"tiny": entry}, child_env)
-
-    async def run() -> None:
-        report.record_frame(_status("tiny", host_error), owned=True)
-        await _settled(report)
-
-    asyncio.run(run())
-    return report
-
-
-class TestPrompt:
-    """The row's "Ask the agent" prompt can do the step: case, command and hint, nothing else."""
-
-    def _named(self, entry: dict, child_env, host_error: str = CLOSED) -> tuple[str, str, str]:
-        report = _failed_once(entry, child_env, host_error)
-        hint = report._failures["tiny"]
-        out = _shaped(report.start_failure_reason, {"tiny": hint})
-        return hint, out["failures"]["tiny"], out.get("failure_details", {}).get("tiny", "")
-
-    def _check(self, detail: str, case_id: str, command: str, *steps: str) -> None:
-        assert f"Case: {case_id}." in detail
-        assert f"Command as written: {command}." in detail
-        for step in steps:
-            assert step in detail, step
-        assert SECRET not in detail and "--flag" not in detail and "TOKEN" not in detail
-        assert BUTTON not in detail
-
-    def test_not_on_path(self, home, empty):
-        hint, row, detail = self._named(_entry(MISSING, home), empty)
-        assert (hint, row) == (
-            StartFailure(NOT_ON_PATH, MISSING).hint,
-            StartFailure(NOT_ON_PATH, MISSING).row,
+class TestReport:
+    def test_a_named_cause_reaches_the_row_prompt_log_and_summary(self, home, bin_dir, caplog):
+        entry = _entry(MISSING, str(bin_dir))
+        failure = StartFailure(NOT_ON_PATH, MISSING)
+        report = _report(entry)
+        with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
+            assert report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
+        payload, summary = report.payload(), report.problem_summary()
+        assert payload["failures"] == {"tiny": failure.row}
+        assert payload["failure_details"]["tiny"] == (
+            f"Case: command-not-on-path. Server: tiny. Command as written: {MISSING}. "
+            f"What to do: {failure.hint}"
         )
-        self._check(detail, "command-not-on-path", MISSING, "mcp.extra_path_dirs", "config.json")
+        # Everything but the panel gets the hint, never the row's button text.
+        assert failure.hint in summary and BUTTON not in summary
+        assert _logged(caplog) == [
+            f"MCP server 'tiny' failed to start in this session: {failure.hint}"
+        ]
+        assert SECRET not in " ".join(_logged(caplog)) + str(payload) + summary
 
-    def test_missing_file(self, home, empty, tmp_path):
+    def test_the_same_frame_twice_keeps_the_cause_and_logs_once(self, home, bin_dir, caplog):
+        entry = _entry(MISSING, str(bin_dir))
+        text = _host_texts(entry)[1]
+        report = _report(entry)
+        with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
+            report.record_frame(_status("tiny", text), owned=True)
+            first = report.payload()
+            report.record_frame(_status("tiny", text), owned=True)
+            again = report.payload()
+            report.record_frame(_status("tiny", "a later host error"), owned=True)
+            report.record_frame(_status("tiny", text), owned=True)
+        assert again["failures"] == first["failures"]
+        assert first["failures"] == {"tiny": NOT_ON_PATH.row.format(command=MISSING)}
+        assert len(_logged(caplog)) == 2, "once per failure, and again after another error"
+
+    def test_two_starts_with_different_causes_each_show_their_own(self, home, bin_dir, tmp_path):
+        entry = _entry(MISSING, str(bin_dir))
+        report = _report(entry)
+        report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
         missing = str(tmp_path / "gone" / "tiny-mcp")
-        _, row, detail = self._named(_entry(missing, home), empty)
-        assert row == NO_SUCH_FILE.row.format(command=missing)
-        self._check(detail, "file-missing", missing, "Correct the command path in the agent file")
+        report.record_frame(_status("tiny", _host_texts(_entry(missing))[0]), owned=True)
+        assert report.payload()["failures"] == {"tiny": NO_SUCH_FILE.row.format(command=missing)}
 
-    @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_not_executable(self, home, empty, tmp_path):
-        plain = _not_executable(tmp_path)
-        _, row, detail = self._named(_entry(plain, home), empty)
-        assert row == CANNOT_RUN.row.format(command=plain)
-        self._check(detail, "file-not-executable", plain, "executable bit", "chmod +x")
+    def test_a_reason_the_host_replaced_loses_its_row_and_detail(self, home, bin_dir):
+        entry = _entry(MISSING, str(bin_dir))
+        report = _report(entry)
+        report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
+        report.record_frame(_status("tiny", "a later host error"), owned=True)
+        payload = report.payload()
+        assert payload["failures"] == {"tiny": "a later host error"}
+        assert "failure_details" not in payload
+        assert _shaped(report.start_failure_reason, {"tiny": "x"}) == {"failures": {"tiny": "x"}}
 
-    def test_stopped_early(self, home, empty, bin_dir):
-        _, row, detail = self._named(_entry("tiny-mcp", home, path=str(bin_dir)), empty)
-        assert row == CLOSED_EARLY.row
-        self._check(detail, "stopped-before-answer", "tiny-mcp", "with its arguments")
+    def test_a_command_the_report_cut_keeps_the_engines_text(self, home, tmp_path):
+        # The report keeps 240 characters of a host error: a cut command is no cause.
+        long = str(tmp_path.joinpath(*["very-long-folder"] * 12, "tiny-mcp"))
+        entry = _entry(long)
+        report = _report(entry)
+        report.record_frame(_status("tiny", _host_texts(entry)[1]), owned=True)
+        assert report.payload()["failures"]["tiny"].startswith("MCP error -32000: [kirocrew-start")
 
-    def test_the_host_text_gets_no_row_or_detail(self, home, empty, bin_dir):
-        timeout = "MCP error -32001: Request timed out"
-        entry = _entry("tiny-mcp", home, path=str(bin_dir))
-        assert self._named(entry, empty, timeout) == (timeout, timeout, "")
+    def test_a_server_that_was_ready_then_closed_keeps_the_host_text(self, home, bin_dir):
+        report = _report(_entry(MISSING, str(bin_dir)))
+        report.record_frame(_status("tiny", "", "connected"), owned=True)
+        report.record_frame(_status("tiny", CLOSED), owned=True)
+        report.record_frame(_status("tiny", CLOSED), owned=True)
+        assert report.payload()["failures"] == {"tiny": CLOSED}
 
-    def test_a_reason_the_host_replaced_loses_its_row_and_detail(self, home, empty):
-        report = _failed_once(_entry(MISSING, home), empty)
-        assert report.payload()["failures"]["tiny"] == NOT_ON_PATH.row.format(command=MISSING)
-        assert _shaped(report.start_failure_reason, {"tiny": "a later host error"}) == {
-            "failures": {"tiny": "a later host error"}
-        }
+    def test_crews_own_prune_reason_is_never_named(self, home, bin_dir):
+        report = _report(_entry(MISSING, str(bin_dir)))
+        report.record_pruned("tiny", "Connection closed")
+        assert report.payload()["failures"] == {"tiny": "Connection closed"}
+
+    def test_an_unknown_id_shows_the_engines_text(self, home, bin_dir):
+        text = '[kirocrew-start:brand-new] MCP server command "x" could not be started'
+        report = _report(_entry(MISSING, str(bin_dir)))
+        report.record_frame(_status("tiny", text), owned=True)
+        assert report.payload()["failures"] == {"tiny": text}
+
+    def test_a_server_not_through_the_launcher_keeps_the_host_text(self):
+        tagged = '[kirocrew-start:file-missing] MCP server command "/x" could not be started'
+        report = McpSessionReport()
+        report.begin_session([])
+        plain = {"command": "tiny-mcp", "args": []}
+        record_sent_entries(report, [{"id": "uno", "mcpServers": {"tiny": plain}}], "uno", [])
+        report.record_frame(_status("tiny", tagged), owned=True)
+        report.record_frame(_status("other", CLOSED), owned=True)
+        payload = report.payload()
+        assert payload["failures"] == {"tiny": tagged, "other": CLOSED}
+        assert "failure_details" not in payload
+
+    def test_a_launch_crew_never_wrote_keeps_the_host_text(self, home, bin_dir):
+        entry = _entry(MISSING, str(bin_dir))
+        at = entry["args"].index("--version") + 1
+        unwritten = {**entry, "args": [*entry["args"][:at], "unwritten"]}
+        report = _report(unwritten)
+        report.record_frame(_status("tiny", CLOSED), owned=True)
+        assert report.payload()["failures"] == {"tiny": CLOSED}
+
+    def test_a_host_event_is_named_and_crews_own_drop_is_not(self, home, bin_dir):
+        report = _report(_entry(MISSING, str(bin_dir)))
+        report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED)
+        named = report.payload()["failures"]["tiny"]
+        report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED, from_host=False)
+        assert (named, report.payload()["failures"]["tiny"]) == (CLOSED_EARLY.row, CLOSED)
+
+    def test_a_report_without_entries_is_unchanged(self):
+        report = McpSessionReport()
+        report.begin_session([])
+        report.record_frame(_status("tiny", CLOSED), owned=True)
+        payload = report.payload()
+        assert payload["failures"] == {"tiny": CLOSED}
+        assert "failure_details" not in payload
 
 
 class TestSentEntries:
@@ -358,188 +440,6 @@ class TestSentEntries:
         assert sent_entries([{"id": "uno", "mcpServers": []}], "uno", [1, "x"]) == {}
 
 
-def _status(name: str, error: str) -> JsonRpcMessage:
-    return JsonRpcMessage(
-        method=METHOD_KAS_MCP_STATUS,
-        params={"servers": [{"name": name, "status": "failed", "errorMessage": error}]},
-    )
-
-
-def _logged(caplog) -> list[str]:
-    """This module's own log lines: the capture also holds what other loggers propagate."""
-    return [r.getMessage() for r in caplog.records if r.name == mcp_start_reason.__name__]
-
-
-def _report(home: Path, command: str, child_env) -> McpSessionReport:
-    report = McpSessionReport()
-    report.begin_session([])
-    batch = [{"id": "uno", "mcpServers": {"tiny": _entry(command, home)}}]
-    record_sent_entries(report, batch, "uno", [], SimpleNamespace(_child_search_env=child_env))
-    return report
-
-
-async def _settled(report: McpSessionReport) -> None:
-    tasks = list(report.start_failure_reason._tasks)
-    if tasks:
-        await asyncio.gather(*tasks)
-
-
-class TestReport:
-    def test_the_host_text_shows_at_once_then_the_named_cause(self, home, empty, caplog):
-        failure = StartFailure(NOT_ON_PATH, MISSING)
-
-        async def run() -> tuple[dict, dict, str]:
-            report = _report(home, MISSING, empty)
-            assert report.record_frame(_status("tiny", CLOSED), owned=True)
-            first = report.payload()
-            await _settled(report)
-            return first, report.payload(), report.problem_summary()
-
-        with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
-            first, after, summary = asyncio.run(run())
-        assert first["failures"] == {"tiny": CLOSED} and "failure_details" not in first
-        assert after["failures"] == {"tiny": failure.row}
-        assert after["failure_details"]["tiny"].endswith(f"What to do: {failure.hint}")
-        # Everything but the panel gets the hint, never the row's button text.
-        assert failure.hint in summary and BUTTON not in summary
-        assert _logged(caplog) == [
-            f"MCP server 'tiny' failed to start in this session: {failure.hint}"
-        ]
-        assert SECRET not in " ".join(_logged(caplog)) + str(after) + summary
-
-    def test_an_answer_for_a_failure_that_moved_on_is_dropped(self, home, empty):
-        async def run() -> dict:
-            report = _report(home, MISSING, empty)
-            report.record_frame(_status("tiny", CLOSED), owned=True)
-            report.record_frame(_status("tiny", "a later host error"), owned=True)
-            await _settled(report)
-            return report.payload()
-
-        assert asyncio.run(run())["failures"] == {"tiny": "a later host error"}
-
-    def test_a_retry_is_looked_up_again(self, home, empty, monkeypatch):
-        answers = iter([StartFailure(NOT_ON_PATH, MISSING), StartFailure(CLOSED_EARLY, MISSING)])
-        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, env: next(answers))
-
-        async def run() -> list[str]:
-            report = _report(home, MISSING, empty)
-            seen = []
-            for _ in range(2):
-                report.record_frame(_status("tiny", CLOSED), owned=True)
-                await _settled(report)
-                seen.append(report.payload()["failures"]["tiny"])
-            return seen
-
-        assert asyncio.run(run()) == [NOT_ON_PATH.row.format(command=MISSING), CLOSED_EARLY.row]
-
-    def test_a_slow_lookup_names_no_cause(self, home, empty, monkeypatch):
-        gate = threading.Event()
-        # The lookup waits on the gate, so a limit of 0 has always run out first.
-        monkeypatch.setattr(mcp_start_reason, "_LOOKUP_SECS", 0)
-        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, env: gate.wait())
-
-        async def run() -> str:
-            report = _report(home, MISSING, empty)
-            report.record_frame(_status("tiny", CLOSED), owned=True)
-            await _settled(report)
-            return report.payload()["failures"]["tiny"]
-
-        try:
-            assert asyncio.run(run()) == CLOSED_EARLY.row
-        finally:
-            gate.set()
-
-    def test_stuck_lookups_hold_at_most_the_thread_bound(self, home, empty, monkeypatch):
-        gate = threading.Event()
-        monkeypatch.setattr(mcp_start_reason, "_THREADS", threading.BoundedSemaphore(1))
-        monkeypatch.setattr(mcp_start_reason, "_LOOKUP_SECS", 0)
-        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, env: gate.wait())
-
-        async def run() -> tuple[str, int]:
-            report = _report(home, MISSING, empty)
-            report.record_frame(_status("tiny", CLOSED), owned=True)
-            await _settled(report)  # one thread stays stuck on the gate
-            stuck = sum(t.name == "mcp-start-reason" for t in threading.enumerate())
-            report.record_frame(_status("tiny", f"again: {CLOSED}"), owned=True)
-            await _settled(report)  # the retry finds no free slot and starts no thread
-            alive = sum(t.name == "mcp-start-reason" for t in threading.enumerate())
-            return report.payload()["failures"]["tiny"], alive - stuck
-
-        try:
-            assert asyncio.run(run()) == (CLOSED_EARLY.row, 0)
-        finally:
-            gate.set()
-
-    def test_a_lookup_that_raises_names_no_cause(self, home, empty, monkeypatch):
-        def boom(entry, env):
-            raise OSError("stat failed")
-
-        monkeypatch.setattr(mcp_start_reason, "start_failure", boom)
-        report = _failed_once(_entry(MISSING, home), empty)
-        assert report.payload()["failures"]["tiny"] == CLOSED_EARLY.row
-
-    def test_with_no_running_loop_it_looks_nothing_up(self, home, empty, monkeypatch):
-        # No loop means no time limit, so nothing runs: the host's text stays.
-        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, env: 1 / 0)
-        reasons = StartReasons(McpSessionReport(), {"tiny": _entry(MISSING, home)}, empty)
-        assert reasons("tiny", CLOSED) == CLOSED
-
-    def test_an_answer_for_an_earlier_attempt_is_dropped(self, home, empty):
-        async def run() -> dict:
-            report = _report(home, MISSING, empty)
-            old = report.start_failure_reason
-            report.record_frame(_status("tiny", CLOSED), owned=True)
-            report.begin_session([])  # a new attempt (a load that fell back, an agent switch)
-            assert report.start_failure_reason is None
-            report.start_failure_reason = old  # even one that kept the same object
-            report.record_frame(_status("tiny", CLOSED), owned=True)
-            await asyncio.gather(*old._tasks)
-            return report.payload()
-
-        # The first lookup is still pending, so the second failure starts none.
-        assert asyncio.run(run())["failures"]["tiny"] == CLOSED
-
-    def test_past_the_cap_it_looks_nothing_up(self, home, empty, monkeypatch):
-        calls = []
-        monkeypatch.setattr(mcp_start_reason, "_CACHE_CAP", 1)
-        monkeypatch.setattr(mcp_start_reason, "start_failure", lambda e, env: calls.append(e))
-        reasons = StartReasons(McpSessionReport(), {"tiny": _entry(MISSING, home)}, empty)
-
-        async def run() -> str:
-            reasons("tiny", CLOSED)
-            return reasons("tiny", f"again: {CLOSED}")
-
-        assert asyncio.run(run()) == f"again: {CLOSED}"
-        assert len(calls) <= 1
-
-    def test_a_server_it_has_no_entry_for_keeps_the_host_text(self, home, empty):
-        report = _report(home, MISSING, empty)
-        report.record_frame(_status("other", f"other: {CLOSED}"), owned=True)
-        payload = report.payload()
-        assert payload["failures"]["other"] == f"other: {CLOSED}"
-        assert "failure_details" not in payload
-
-    def test_a_host_event_is_named_and_crews_own_drop_is_not(self, home, empty):
-        async def run() -> tuple[str, str]:
-            report = _report(home, MISSING, empty)
-            report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED)
-            await _settled(report)
-            named = report.payload()["failures"]["tiny"]
-            report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED, from_host=False)
-            await _settled(report)
-            return named, report.payload()["failures"]["tiny"]
-
-        assert asyncio.run(run()) == (NOT_ON_PATH.row.format(command=MISSING), CLOSED)
-
-    def test_a_report_without_entries_is_unchanged(self):
-        report = McpSessionReport()
-        report.begin_session([])
-        report.record_frame(_status("tiny", CLOSED), owned=True)
-        payload = report.payload()
-        assert payload["failures"] == {"tiny": CLOSED}
-        assert "failure_details" not in payload
-
-
 def test_the_capture_page_shows_the_lines_the_backend_sends():
     # website/capture/mcp-start-reason-62458.tsx copies these texts: a change here
     # must change the frames too.
@@ -550,6 +450,7 @@ def test_the_capture_page_shows_the_lines_the_backend_sends():
         StartFailure(NOT_ON_PATH, "my-server"),
         StartFailure(NO_SUCH_FILE, absolute),
         StartFailure(CANNOT_RUN, absolute),
-        StartFailure(CLOSED_EARLY, "my-server"),
+        StartFailure(LAUNCH_UNREADABLE, ""),
+        StartFailure(CLOSED_EARLY, ""),
     ):
         assert f"'{failure.row}'" in text, failure.row

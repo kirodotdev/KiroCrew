@@ -972,9 +972,6 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         # A host whose state cannot be shared between processes (codex's SQLite
         # databases) keeps its own copy in this process's private-state directory.
         _point_private_state_at_scratch(env, plan.private_state_env, private_state_dir)
-        # The last step: the search path this child gets, and so each launcher it
-        # starts. A failed MCP start is looked up on it (``mcp_start_reason``).
-        self._child_search_env = {"PATH": env.get("PATH", "")}
 
     step_t0 = time.monotonic()
     # Read before the child exists, so no log it writes predates the cutoff
