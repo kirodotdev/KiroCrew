@@ -682,6 +682,10 @@ async def _prompt_loop(
                     self.backend == ACP_BACKEND_MIMOCODE
                     and await self._defer_mimocode_shell_permission(msg, remaining)
                 )
+                or (
+                    self.backend == ACP_BACKEND_MIMOCODE
+                    and await self._defer_mimocode_side_read_permission(msg, remaining)
+                )
             ):
                 self.last_prompt_stats.event_count -= 1
                 continue
@@ -1291,7 +1295,12 @@ async def _dispatch_events(
                 await _prompt_events.aclose()
                 pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
             if action == "permission":
-                permission_event = self._build_permission_event(msg)
+                # A MiMo Code Side Chat search root is proven off the loop; any other
+                # request is built exactly as before, with no extra argument.
+                clear_roots = await self._mimocode_proven_search_roots(msg)
+                permission_event = self._build_permission_event(
+                    msg, **({"mimocode_clear_search_roots": clear_roots} if clear_roots else {})
+                )
                 if permission_event is None:
                     if msg.id is not None:
                         await self._send_error(msg.id, -32600, "invalid request id")
