@@ -474,7 +474,9 @@ renderer, ChatPage's override and the crew window's sent-file row all call it.
 It accepts a JSON record with a non-empty string `filename`. Optional
 `content_type` and `description` fields must be strings when present, and
 `size` must be a number. Omitted optional fields remain valid; other fields are
-dropped. Anything else (invalid JSON, `null`, a non-object, a missing or empty
+dropped. The record's `path` (the outbox file's absolute path, as the gateway
+wrote it) is kept when it is an absolute path and dropped otherwise, without
+rejecting the record: it only decides whether the card can open the file. Anything else (invalid JSON, `null`, a non-object, a missing or empty
 `filename`, malformed metadata) is rejected, so malformed metadata never
 reaches `FileCard`. The surfaces differ only in what they draw: the crew window
 names the peer's file in a line of text rather than a card, and for a rejected
@@ -509,8 +511,23 @@ Every Save on a `FileCard` links to `/api/outbox/<filename>?download=1`, which
 the gateway answers with `Content-Disposition: attachment`. The `download`
 attribute alone is not enough: a browser that ignores it follows the header,
 and the outbox serves a PDF `inline`, so Save would open a viewer instead of
-saving. Players and previews keep the plain URL. A non-media file, a PDF
-included, keeps the whole card as its Save link.
+saving. Players and previews keep the plain URL.
+
+A non-media file (any type other than audio, video and a raster image, so an
+SVG and a PDF included) opens in the side panel. The card hands the record's
+`path` to the host's `onFileOpen`, the same callback a file-path link in a reply
+calls, so the panel picks the viewer and shows its own "can't be previewed"
+page for a type it cannot draw; the card never branches on the type. The
+card-wide Open control is a button laid under the header, and Save is a
+separate link above it, never nested in it. A host with no `onFileOpen` (an
+embed without a side panel), or a record with no `path`, keeps the whole card as
+its Save link.
+
+Every card draws its type glyph with `FileGlyphBox`
+(`components/chat-input/AttachmentTile.tsx`), the same 40 px box a composer
+tile and a sent message's attachment card use. The icon and its colour come
+from `fileTypeIcon` (`lib/fileTypeIcon.ts`), which every file icon in the
+dashboard resolves through, so one file looks the same wherever it appears.
 
 ## Host-mediated chat launch and cron toggles
 
