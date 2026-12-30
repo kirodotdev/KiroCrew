@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import boot, host, settings
+from kiro_crew.channel_host import boot, delivered_chats, host, settings
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.testing import wait
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
@@ -824,6 +824,77 @@ class TestApplyServer:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_a_bot_names_its_chat_from_before_its_shim_starts_until_it_stops(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """What ``delivered_chats.delivers_to`` reads: a server's spec takes a bot before
+        the bot's shim starts, with no grant recorded yet (an apply records the grants
+        only once every changed server took its spec), and keeps it until the shim has
+        stopped."""
+        named: dict[str, bool] = {}
+
+        async def server_run(self: Any) -> None:
+            self.ready.set()
+            await asyncio.Event().wait()
+
+        async def shim_run(self: Any) -> None:
+            # Before a shim's first delivery.
+            named[self.bot] = delivered_chats.delivers_to(self.bot, self.bot)
+            await asyncio.Event().wait()
+
+        async def deliver_cb(*args: Any) -> bool:
+            return True
+
+        monkeypatch.setattr(host.ServerProcess, "run", server_run)
+        monkeypatch.setattr(host.EventsShim, "run", shim_run)
+        h = host.ChannelHost([_spec("a")], tmp_path, deliver_cb, lambda env: {})
+        # As ``start_channel_host`` publishes the host it runs.
+        monkeypatch.setattr(boot, "_servers", lambda: tuple(h.servers))
+        task = asyncio.create_task(h.run())
+        try:
+            await async_wait_until(lambda: "momo" in named)
+            assert not delivered_chats.delivers_to("scout", "scout")
+            await h.apply_server("a", _spec("a", ("momo", "scout")))
+            await async_wait_until(lambda: "scout" in named)
+            assert named == {"momo": True, "scout": True} and boot.host_grants == {}
+            # A shim in the middle of a page holds its bot's chat until it is stopped.
+            taking = h._taking[("a", "scout")]
+            await taking.acquire()
+            stopping = asyncio.create_task(h.apply_server("a", None))
+            await async_wait_until(lambda: ("a", "scout") not in h._shims)
+            assert not stopping.done() and delivered_chats.delivers_to("scout", "scout")
+            taking.release()
+            await asyncio.wait_for(stopping, 30)
+            assert not delivered_chats.delivers_to("scout", "scout")
+            assert not delivered_chats.delivers_to("momo", "momo")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def test_bot_messaging_names_a_bot_by_its_slug_from_the_bots_add(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Bot Messaging's host answers by Bot: its spec takes a Bot at ``add_bot``, before
+        the server restarts with the Bot's keys (``BotMessaging.ensure_bot``), and every
+        chat of that Bot counts, whatever chat the spec names, as its home channel's posts
+        follow the Bot's binding (``bot_messaging.open_home_session``)."""
+        from kiro_crew.channel_host import bot_messaging
+        from kiro_crew.members import member_slot_key
+
+        server = host.ServerProcess(
+            bot_messaging.server_spec(sys.executable, {}), tmp_path, lambda env: {}
+        )
+        chat = SimpleNamespace(host=SimpleNamespace(servers=[server]))
+        monkeypatch.setattr(bot_messaging, "_RUNNING", chat)
+        legacy, upgraded = member_slot_key("momo"), member_slot_key("momo", "member-momo-v2")
+        assert not delivered_chats.delivers_to(legacy, "momo")
+        server.add_bot(bot_messaging.bot_spec("momo", f"dashboard:{legacy}"))
+        assert server.proc is None and delivered_chats.delivers_to(upgraded, "momo")
+        assert not delivered_chats.delivers_to(legacy, "scout")
+        monkeypatch.setattr(bot_messaging, "_RUNNING", None)
+        assert not delivered_chats.delivers_to(legacy, "momo")
 
     @pytest.mark.asyncio
     async def test_a_page_that_cannot_finish_does_not_hold_the_change_for_good(

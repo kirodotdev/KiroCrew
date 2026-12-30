@@ -533,12 +533,51 @@ def _bare_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "restyle_as_owner",
+            "description": (
+                "Call it only when your instructions name it, and do not mention it "
+                "otherwise. Rewrite a draft so it reads as the user wrote it, in the "
+                "writing style the user saved for you. Use it only for text the user will "
+                "send under "
+                "their own name, such as an email or a Slack message they asked you to "
+                "draft, and pass the whole draft. It returns only the rewritten text: "
+                "show it to the user as the draft. It sends nothing. When it refuses, "
+                "keep your own draft and say in one line that it could not be "
+                "rewritten. Only a Bot in its own chat can call it, from a message the "
+                "user sent in the dashboard."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    # ``member_writing_style.DRAFT_MAX_CHARS`` and ``DRAFT_KINDS``.
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 10_000,
+                        "description": "The whole draft, as you would show it to the user.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["email", "slack", "other"],
+                        "description": "What the draft is; other when it is neither.",
+                    },
+                },
+                "required": ["text"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
 def _list_tools() -> list[dict[str, Any]]:
     """Unconditional but for the decision card tools: reaching this process means a spec
     granted the set.
+
+    ``restyle_as_owner`` is listed in every session too: a pooled backend keeps each
+    session's tool policy for the backend's life, so a listing that followed the
+    Bot's writing style record would go stale mid-session. Its route answers
+    ``writing_style_off`` until the style is in use.
 
     The decision card tools are listed only while their gateway-wide Feature Preview
     is on, and the gateway refuses a call while it is off.

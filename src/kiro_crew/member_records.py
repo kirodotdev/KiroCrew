@@ -3,7 +3,8 @@
 Four record kinds govern a crewmate and are written only by the gateway, on a person's
 action: its permanent rules (``member-rules/``), its goals (``member-goals/``), its DM
 thread binding (``member-bindings/``) and its Soul (``member-soul/``), one ``<slug>.json``
-each. App records hold the
+each. Beside them, ``member-writing-style/`` keeps the owner's notes on how the owner
+writes, which only a rewrite turn reads (``member_writing_style``). App records hold the
 owner's decisions about each installed app: its approved permissions, disable and
 startup approval (``app-grants/``, ``app-disabled/`` and ``app-startup/``,
 ``apps.protected_app_state``) and the crewmates it may reach (``app-bot-grants/``,
@@ -57,8 +58,8 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND``,
 #: ``member_space.SOUL_DIR_NAME``, ``crew_api_file_records.FILES_KIND``,
 #: ``crew_api_conversations.WORK_FOLDERS_KIND``, ``session_import_keys.KIND``,
-#: ``protected_app_state.APP_UPDATE_TREES_KIND`` and ``dashboard.remote_woken.KIND``;
-#: a test pins them. Only
+#: ``protected_app_state.APP_UPDATE_TREES_KIND``, ``dashboard.remote_woken.KIND`` and
+#: ``member_writing_style.WRITING_STYLE_KIND``; a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
     "member-rules",
@@ -88,6 +89,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "worker-reports",
     "app-update-trees",
     "remote-woken",
+    "member-writing-style",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

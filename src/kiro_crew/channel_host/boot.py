@@ -78,6 +78,9 @@ _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 _listens: Callable[[str], bool] | None = None
 #: Set while a host runs: its :meth:`~kiro_crew.channel_host.host.ChannelHost.ui_call`.
 _ui_call: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+#: Set while a host runs, until its shims have stopped: the servers it runs now
+#: (``ChannelHost.servers``), which ``delivered_chats.delivers_to`` reads.
+_servers: Callable[[], tuple[Any, ...]] | None = None
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -601,7 +604,7 @@ async def _start_channel_host(
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
-    global _apply, _listens, _ui_call
+    global _apply, _listens, _ui_call, _servers
     home = data_home()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
@@ -1286,12 +1289,17 @@ async def _start_channel_host(
             and server.proc.returncode is None
         )
 
+    def host_servers() -> tuple[Any, ...]:
+        # A copy, so a server added or removed meanwhile does not change the read.
+        return tuple(host.servers)
+
     _listens = listens
 
     async def ui(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         return await host.ui_call(server, tool, args)
 
     _ui_call = ui
+    _servers = host_servers
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
@@ -1517,7 +1525,7 @@ async def _start_channel_host(
         _apply = apply
 
     async def _run() -> None:
-        global _apply, _listens, _ui_call
+        global _apply, _listens, _ui_call, _servers
         try:
             await host.run()
         except asyncio.CancelledError:
@@ -1531,6 +1539,9 @@ async def _start_channel_host(
                 _listens = None
             if _ui_call is ui:
                 _ui_call = None
+            # The host's run has ended, its shims with it.
+            if _servers is host_servers:
+                _servers = None
             if regroup is not None:
                 regroup.cancel()
                 await asyncio.gather(regroup, return_exceptions=True)
@@ -1559,7 +1570,7 @@ async def stop_channel_host(orch: Any) -> None:
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
     global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
-    global _apply, _listens, _ui_call
+    global _apply, _listens, _ui_call, _servers
     _apply = None
     _listens = None
     _ui_call = None
@@ -1568,6 +1579,8 @@ async def stop_channel_host(orch: Any) -> None:
     if task is not None and not task.done():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    # Only once the host's task has ended: until then a shim may still deliver.
+    _servers = None
     relay = getattr(orch, "_bot_slack_relay", None)
     if relay is not None:
         orch._bot_slack_relay = None

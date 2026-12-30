@@ -2,13 +2,16 @@
 
 A ``persistent`` session ends with a runtime kill that keeps the engine's record. Two
 cron paths delete such records through ``released_sessions``: the run-transcript
-prune, for a stateless run, and the reset after a persistent job's run.
+prune, for a stateless run, and the reset after a persistent job's run. A
+writing-style rewrite's pending delete is synced to disk before its prompt.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -71,6 +74,85 @@ class TestAStatelessRunRegistersItsSession:
         provider = SimpleNamespace(is_kas_backend=False, session_id=SID)
         assert not kas_record_retirement.note_stateless_run_session(RUN_KEY, provider)
         assert _entries() == {}
+
+
+class TestARewritesEntryIsSyncedToDisk:
+    """A writing-style rewrite's pending delete outlives a power loss after its prompt.
+    Every other writer keeps the plain atomic write."""
+
+    def test_only_the_rewrites_entry_syncs_its_file_folder_and_data_home(self, monkeypatch):
+        # The folder exists before the rewrite, made with no sync as the sandbox's
+        # pre-create makes it, and the data home that names it is synced all the same.
+        writes: list[tuple[str, bool]] = []
+        synced: list[Path] = []
+        real_write = released_sessions.atomic_write
+        directory = released_sessions.released_sessions_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+
+        def write(path, content, **kwargs):
+            writes.append((Path(path).stem, kwargs.get("fsync", False)))
+            real_write(path, content, **kwargs)
+
+        monkeypatch.setattr(released_sessions, "atomic_write", write)
+        monkeypatch.setattr(
+            released_sessions, "fsync_dir", lambda path, **_kw: synced.append(Path(path))
+        )
+
+        assert kas_record_retirement.register_record_retirement(SID, delay_secs=110.0)
+        assert kas_record_retirement.note_stateless_run_session(RUN_KEY, _kas_provider(OTHER_SID))
+
+        assert writes == [(SID, True), (OTHER_SID, False)]
+        assert synced == [directory, directory.parent]
+        assert set(_entries()) == {SID, OTHER_SID}
+
+    def test_a_folder_a_cron_run_made_still_has_its_data_home_synced(self, monkeypatch, tmp_path):
+        # The cron run's plain write makes the folder and syncs nothing. The rewrite after
+        # it finds the folder there and still syncs the data home that names it.
+        synced: list[Path] = []
+        directory = tmp_path / "released-sessions"
+        monkeypatch.setattr(released_sessions, "released_sessions_dir", lambda: directory)
+        monkeypatch.setattr(
+            released_sessions, "fsync_dir", lambda path, **_kw: synced.append(Path(path))
+        )
+
+        assert kas_record_retirement.note_stateless_run_session(RUN_KEY, _kas_provider(OTHER_SID))
+        assert directory.is_dir() and synced == []
+        assert kas_record_retirement.register_record_retirement(SID, delay_secs=110.0)
+
+        assert synced == [directory, tmp_path]
+
+    @pytest.mark.parametrize("new", [("released-sessions",), ("crew", "released-sessions")])
+    def test_each_folder_the_entry_makes_has_its_parent_synced(self, monkeypatch, tmp_path, new):
+        # A new folder is named only in its parent, so each parent up to the first folder
+        # that existed is synced before the registration reports success.
+        synced: list[Path] = []
+        directory = tmp_path.joinpath(*new)
+        monkeypatch.setattr(released_sessions, "released_sessions_dir", lambda: directory)
+        monkeypatch.setattr(
+            released_sessions, "fsync_dir", lambda path, **_kw: synced.append(Path(path))
+        )
+
+        assert kas_record_retirement.register_record_retirement(SID, delay_secs=110.0)
+
+        made = [tmp_path.joinpath(*new[: depth + 1]) for depth in range(len(new))]
+        assert synced == [directory, *(folder.parent for folder in reversed(made))]
+        assert (directory / f"{SID}.json").is_file()
+
+    @pytest.mark.parametrize("made_first", [False, True], ids=["new_folder", "folder_made_first"])
+    def test_a_parent_sync_that_fails_refuses_the_registration(
+        self, monkeypatch, tmp_path, made_first
+    ):
+        directory = tmp_path / "released-sessions"
+        if made_first:
+            directory.mkdir()
+        monkeypatch.setattr(released_sessions, "released_sessions_dir", lambda: directory)
+
+        def sync(path, **_kw):
+            if Path(path) == tmp_path:
+                raise OSError(errno.EIO, "the device did not take the write")
+
+        monkeypatch.setattr(released_sessions, "fsync_dir", sync)
+        assert not kas_record_retirement.register_record_retirement(SID, delay_secs=110.0)
 
 
 @pytest.fixture

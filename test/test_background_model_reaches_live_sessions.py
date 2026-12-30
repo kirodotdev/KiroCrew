@@ -2,7 +2,8 @@
 
 Real path: a real ``SessionManager`` and provider factory start the repository's fake
 KAS engine as a child process, the real consolidation and skill-judge callers run
-their turns, and the real config watcher applies an edit of ``config.json`` through
+their turns, a turn on the rewrite session opens it as a Bot's writing-style rewrite
+does, and the real config watcher applies an edit of ``config.json`` through
 the dashboard server's own appliers. The engine logs the model it was told to use
 for the session of each prompt; the test counts prompts on the replaced model.
 
@@ -77,6 +78,21 @@ async def _consolidate(sessions: object, text: str) -> None:
 async def _judge(sessions: object, text: str) -> None:
     owner = SimpleNamespace(_sessions=sessions, _logger=logging.getLogger("t"))
     assert await skills._dedupe_judge(owner, text)
+
+
+async def _restyle(sessions: object, text: str) -> None:
+    """A turn on ``_writing_style``, opened as ``member_writing_style_turn._restyle`` opens it."""
+    from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn, stream_and_collect
+    from kiro_crew.session import BACKGROUND_AGENT, WRITING_STYLE_KEY
+
+    async with background_turn(
+        sessions,
+        task="writing_style",
+        agent=BACKGROUND_AGENT,
+        session_key=WRITING_STYLE_KEY,
+        fresh_conversation=True,
+    ) as client:
+        await stream_and_collect(client, text, approval_policy=ToolApprovalPolicy.REJECT_ALL)
 
 
 @pytest.fixture
@@ -172,13 +188,15 @@ async def _run(start) -> dict[str, bool]:
     flags: dict[str, bool] = {}
     sessions = start(OLD, probe="before")
     try:
-        # A cheaper pin, for consolidation and the skill judge at once.
+        # A cheaper pin, for consolidation, the skill judge and a rewrite at once.
         await _consolidate(sessions, "[consolidate-cheaper-pin] BEFORE")
         await _judge(sessions, "[judge-cheaper-pin] BEFORE")
+        await _restyle(sessions, "[restyle-cheaper-pin] BEFORE")
         await _change_to(NEW)
         for i in range(JOBS):
             await _consolidate(sessions, f"[consolidate-cheaper-pin] AFTER {i}")
             await _judge(sessions, f"[judge-cheaper-pin] AFTER {i}")
+            await _restyle(sessions, f"[restyle-cheaper-pin] AFTER {i}")
         # Auto, from that pin.
         await _consolidate(sessions, "[consolidate-auto] BEFORE")
         await _change_to("auto")
@@ -190,20 +208,25 @@ async def _run(start) -> dict[str, bool]:
             await _consolidate(sessions, f"[during-a-turn] AFTER {i}")
         # agent.env alone.
         await _consolidate(sessions, "[agent-env] BEFORE")
+        await _restyle(sessions, "[restyle-agent-env] BEFORE")
         _save(THIRD, probe="after")
         change = await live.watch().refresh_now()
         flags["agent.env change seen"] = change is not None and change.touched("agent.env")
         for i in range(JOBS):
             await _consolidate(sessions, f"[agent-env] AFTER {i}")
-        # templates.kirocrew-lite.model alone, for consolidation and the skill judge.
+            await _restyle(sessions, f"[restyle-agent-env] AFTER {i}")
+        # templates.kirocrew-lite.model alone, for consolidation, the skill judge and a
+        # rewrite.
         await _consolidate(sessions, "[template-pin] BEFORE")
         await _judge(sessions, "[template-pin] BEFORE")
+        await _restyle(sessions, "[restyle-template-pin] BEFORE")
         _save(THIRD, probe="after", template=TEMPLATE)
         change = await live.watch().refresh_now()
         flags["template change seen"] = change is not None and change.touched("templates")
         for i in range(JOBS):
             await _consolidate(sessions, f"[template-pin] AFTER {i}")
             await _judge(sessions, f"[template-pin] AFTER {i}")
+            await _restyle(sessions, f"[restyle-template-pin] AFTER {i}")
         # Control: both sessions restarted by hand after a change.
         await _change_to(NEW, probe="after")
         await sessions.reset(BACKGROUND_KEY)
@@ -257,9 +280,10 @@ def _rows(prompts: list[dict], tag: str) -> list[dict]:
     [
         ("consolidate-cheaper-pin", OLD, NEW),
         ("judge-cheaper-pin", OLD, NEW),
+        ("restyle-cheaper-pin", OLD, NEW),
         ("consolidate-auto", NEW, "auto"),
     ],
-    ids=["consolidate-cheaper-pin", "judge-cheaper-pin", "consolidate-auto"],
+    ids=["consolidate-cheaper-pin", "judge-cheaper-pin", "restyle-cheaper-pin", "consolidate-auto"],
 )
 async def test_jobs_after_a_background_model_change_run_on_the_new_model(
     gateway, lifecycle, case, before, new
@@ -288,21 +312,25 @@ async def test_a_change_during_a_turn_waits_for_that_turn_to_end(gateway, lifecy
 
 
 @pytest.mark.asyncio
-async def test_jobs_after_an_agent_env_change_start_with_the_new_value(gateway, lifecycle):
+@pytest.mark.parametrize("case", ["agent-env", "restyle-agent-env"])
+async def test_jobs_after_an_agent_env_change_start_with_the_new_value(gateway, lifecycle, case):
     prompts, flags = await _observed(lifecycle, gateway)
     assert flags["agent.env change seen"]
-    assert [p["probe"] for p in _rows(prompts, "[agent-env] BEFORE")] == ["before"]
-    assert [p["probe"] for p in _rows(prompts, "[agent-env] AFTER")] == ["after"] * JOBS
+    assert [p["probe"] for p in _rows(prompts, f"[{case}] BEFORE")] == ["before"]
+    assert [p["probe"] for p in _rows(prompts, f"[{case}] AFTER")] == ["after"] * JOBS
 
 
 @pytest.mark.asyncio
 async def test_jobs_after_a_template_pin_change_run_on_the_pin(gateway, lifecycle):
-    """``templates.kirocrew-lite.model`` saved: both open sessions start again on it."""
+    """``templates.kirocrew-lite.model`` saved: every open session starts again on it."""
     prompts, flags = await _observed(lifecycle, gateway)
     assert flags["template change seen"]
     assert [p["model"] for p in _rows(prompts, "[template-pin] BEFORE")] == [THIRD, THIRD]
     after = [p["model"] for p in _rows(prompts, "[template-pin] AFTER")]
     assert after == [TEMPLATE] * (2 * JOBS)
+    assert [p["model"] for p in _rows(prompts, "[restyle-template-pin] BEFORE")] == [THIRD]
+    restyled = [p["model"] for p in _rows(prompts, "[restyle-template-pin] AFTER")]
+    assert restyled == [TEMPLATE] * JOBS
 
 
 @pytest.mark.asyncio

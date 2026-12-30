@@ -534,8 +534,11 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   // lifted approvals draft they are LOST if navigation unmounts them. Expose a
   // `memory-*`-scoped dirty flag so the dialog can block navigation while such
   // a draft is live (approvals, being lifted, stays navigable).
-  // The Soul section's draft is pane-local the same way, so it blocks too.
-  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-') || k === 'soul')
+  // The Soul and Writing style sections' drafts are pane-local the same way, so
+  // they block too.
+  const memoryDirty = [...childDirty].some(
+    k => k.startsWith('memory-') || k === 'soul' || k === 'writing-style',
+  )
   const setChildDirty = useCallback((key: string, dirty: boolean) => {
     setChildDirtySet(prev => {
       if (dirty === prev.has(key)) return prev
@@ -559,6 +562,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
       'memory-projects': make('memory-projects'),
       'memory-records': make('memory-records'),
       soul: make('soul'),
+      'writing-style': make('writing-style'),
     } as Record<string, (dirty: boolean) => void>
   }, [setChildDirty])
   const [capabilityBusy, setCapabilityBusy] = useState(false)

@@ -4591,18 +4591,18 @@ The `agent.role_models.background` applier raises on a failed or unwritten rebui
 a shared-home refusal (`wrote=False`) included, so the watcher keeps it stale and
 retries it, the same contract as the `agent.model` applier above, without a
 dashboard notification (`_apply_background_model`). After a rebuild that wrote, it
-resets the open `_bg` and `_consolidate` sessions, which keep the model they
-started on across conversations, through `SessionManager.reset_after_turns`: an
+resets the open `_bg`, `_consolidate` and `_writing_style` sessions, which keep the
+model they started on across conversations, through `SessionManager.reset_after_turns`: an
 idle one at once, one a turn holds when that turn ends, so no running turn is cut.
 An idle one leaves the registry before its shutdown starts, so that shutdown runs as a
 task the manager owns and finishes even when the watcher's bound cancels the applier.
 A job that claims the session between that turn's end and the deferred reset still
-runs on the old model. An `agent.env` change resets the same two sessions the same way
+runs on the old model. An `agent.env` change resets the same three sessions the same way
 (`SessionManager._on_config_change`), since a process reads its environment only at
 spawn, and so does a change of `templates.kirocrew-lite.model`, the pin these sessions
 start on when it is set. The reset misses a start still in flight, so `background_turn`
-also keeps the model it named for each `_consolidate` session it started, with that
-session's generation (`_lite_start_models`). Once the session has started, that job
+also keeps the model it named for each `_consolidate` and `_writing_style` session it
+started, with that session's generation (`_lite_start_models`). Once the session has started, that job
 compares it with the model it reads (`background_session_model`), for a save that lands
 during the start: that one job runs on the old model and the session is reset as it
 ends. The next job on that session compares it again before it takes the session, and

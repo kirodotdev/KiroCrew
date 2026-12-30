@@ -2903,6 +2903,27 @@ editable and removable), and the read names it as `no_tools_harness`
 (`bot_grant.chat_harness_without_tools`, the backend a cold start of the Bot's own
 chat selects).
 
+Whether a bot of a running channel host delivers to a given chat now is a different
+question, and `delivered_chats.delivers_to(slot_key, bot)` is its one answer (the
+writing style rewrite asks it, `member_restyle._channel_served`). It asks every host
+that runs, each from the specs its servers run (`ChannelHost.servers`): the channel
+servers' host, which `start_channel_host` publishes as `boot._servers` until the
+host's task has ended, and Bot Messaging's host (`bot_messaging.running().host`),
+which answers by Bot: its bot for a Bot is named with the Bot's slug (`bots_of`), and
+every chat of a Bot whose slug its spec holds counts, because the home channel posts
+follow the Bot's binding (`open_home_session`) while the spec keeps the chat it read
+when it added the Bot. A grant and an entry bound to a session key by hand match by
+chat. Both keys fold as delivery folds them: a bot's
+session key through `slot_key_for` (as `deliver._resolve_slot` folds it), then both
+through the slot-key fold (`_normalize_slot_key`, its `_ascii_slot_key` included),
+which `rehydrate_slot_from_history_async` applies to a key no open tab matches, so a
+spelling delivery folds onto the chat, such as a typographic dash, is that chat.
+`boot.host_grants` does not answer it: `grant_facades` skips an entry that names no
+Bot, and an apply records the grants only once every changed server took its spec.
+A server holds a bot in its spec before the bot's shim starts (`apply_server`,
+`add_bot`) and drops it only once the shim is stopped or cancelled (`stop_shims`,
+`remove_bot`). It answers no while no host runs.
+
 A Bot that holds a Slack grant (alias `slack` in `boot.host_grants`) and chats on
 a harness that mounts it gets `bot_grant.SLACK_BRIEF` in its desk identity (`context_assembly/member.py`,
 `slack_chat_brief`): text written outside a tool call reaches no one on Slack, so

@@ -1724,14 +1724,19 @@ briefing; `memory_list`, which reads one page of its own facts, experiences or l
 them; `decision_card`, `decision_card_withdraw` and `decision_card_list`, which open,
 take back and list the Bot's own decision cards, listed only while the
 `decision_cards` Feature Preview is on: a card asks the person nothing by itself and
-spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
+spends nothing, and its answer arrives later as a message in the Bot's chat; `restyle_as_owner`, which only returns a draft rewritten in the
+writing style the user saved for the Bot, and answers `writing_style_off` until that
+style is in use). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). A spec that took them before `command_picture`
 shipped gains that one grant once, only where `decision_card` is still granted
 (`command_picture_granted.json`), also while the preview is off, when the tool is not
 listed; the tool stores one picture beside a waiting
 command, runs nothing and answers nothing. Without the grant, and on a harness that
-does not read `allowedTools`, the tool is not listed and the card has no picture. Every tool acts on the calling Bot alone
+does not read `allowedTools`, the tool is not listed and the card has no picture.
+`restyle_as_owner` joined the set after `mate_platform_granted.json` shipped, so a
+spec that already had the set gains its grant once on its own, while it still
+references the server (`mate_restyle_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template
 that lacks the server still has it: its conductor and its worker are built by
 the gateway with it, so nothing is written into the Bot's own file

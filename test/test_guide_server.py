@@ -229,6 +229,55 @@ def test_a_spec_without_the_guide_server_keeps_the_one_time_grant_for_later(
     assert all(g in event["resources"] for g in GRANTS)
 
 
+RESTYLE_GRANT = f"@{agent._MATE_SERVER}/restyle_as_owner"
+
+
+def test_a_spec_with_the_old_mate_marker_gains_the_restyle_grant_once(rebuildable: Path) -> None:
+    """An install whose mate set landed before ``restyle_as_owner`` joined it."""
+    _seed({"agents": {"default": {"kiro_agent": "kirocrew"}}})
+    agent.rebuild_agent_config()
+    path = rebuildable / AGENT_FILENAME
+    old = _spec(rebuildable, AGENT_FILENAME)
+    old["allowedTools"] = [t for t in old["allowedTools"] if t != RESTYLE_GRANT]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    (agent.config_dir() / guide_platform.RESTYLE_GRANT_MARKER).unlink()
+    assert (agent.config_dir() / guide_platform.MATE_GRANT_MARKER).exists()
+    agent.rebuild_agent_config()
+    upgraded = _spec(rebuildable, AGENT_FILENAME)
+    assert RESTYLE_GRANT in upgraded["allowedTools"]
+    assert (agent.config_dir() / guide_platform.RESTYLE_GRANT_MARKER).exists()
+    # The user then takes it off: it stays off.
+    upgraded["allowedTools"].remove(RESTYLE_GRANT)
+    path.write_text(json.dumps(upgraded), encoding="utf-8")
+    agent.rebuild_agent_config()
+    assert RESTYLE_GRANT not in _spec(rebuildable, AGENT_FILENAME)["allowedTools"]
+
+
+def test_the_restyle_grant_waits_while_the_user_keeps_the_mate_server_off(
+    rebuildable: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No grant and no marker on a spec without the ``@kirocrew-mate`` ref."""
+    marker = agent.config_dir() / guide_platform.RESTYLE_GRANT_MARKER
+    marker.unlink(missing_ok=True)
+    mate = agent._MATE_SERVER
+    config: dict[str, Any] = {"mcpServers": {mate: {}}, "tools": [], "allowedTools": []}
+    assert guide_platform.grant_restyle_once(config, fresh_install=False) is False
+    assert config == {"mcpServers": {mate: {}}, "tools": [], "allowedTools": []}
+    assert not marker.exists()
+    audited: list[dict] = []
+
+    class _Sel:
+        def log_api_access(self, **kwargs) -> None:
+            audited.append(kwargs)
+
+    monkeypatch.setattr(agent, "sel", lambda: _Sel())
+    config["tools"].append(f"@{mate}")
+    assert guide_platform.grant_restyle_once(config, fresh_install=False) is True
+    assert config["allowedTools"] == [RESTYLE_GRANT]
+    (event,) = audited
+    assert event["operation"] == "mcp_tools_added" and RESTYLE_GRANT in event["resources"]
+
+
 # ── the first crewmate ──
 
 

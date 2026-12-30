@@ -921,6 +921,7 @@ def rebuild_agent_config(
     picture_grant_pending = command_picture_grant.grant_command_picture_once(
         config, fresh_install=fresh_install
     )
+    restyle_grant_pending = guide_platform.grant_restyle_once(config, fresh_install=fresh_install)
     edition_refs_pending = guide_platform.grant_edition_refs_once(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted
     )
@@ -1015,6 +1016,8 @@ def rebuild_agent_config(
         guide_platform.mark_mate_platform_granted()
     if picture_grant_pending:
         command_picture_grant.mark_command_picture_granted()
+    if restyle_grant_pending:
+        guide_platform.mark_restyle_granted()
     if edition_refs_pending:
         guide_platform.mark_edition_refs_offered(edition_refs_pending)
 

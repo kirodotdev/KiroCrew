@@ -404,7 +404,7 @@ async def test_one_save_of_both_spawn_settings_resets_the_sessions_once(started_
     """A save that changes ``agent.env`` and ``templates.kirocrew-lite.model`` together
     resets the background sessions once, so the next job starts once."""
     from kiro_crew.config import live
-    from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY
+    from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY, WRITING_STYLE_KEY
 
     resets: list[tuple[str, ...]] = []
 
@@ -426,4 +426,4 @@ async def test_one_save_of_both_spawn_settings_resets_the_sessions_once(started_
         assert change is not None and change.touched("agent.env")
 
     await started_on(jobs, background=BACKGROUND_PIN)
-    assert resets == [(BACKGROUND_KEY, CONSOLIDATE_KEY)]
+    assert resets == [(BACKGROUND_KEY, CONSOLIDATE_KEY, WRITING_STYLE_KEY)]

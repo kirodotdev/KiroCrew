@@ -583,6 +583,9 @@ def test_every_binder_declares_whether_it_vouches():
             "_pin_private_agent_assignment",
         ): "True",
         ("dashboard/handlers/hooks.py", "bind_captured"): "False",
+        # The writing-style rewrite's background key, bound temporary to the Global
+        # store before its provider starts; never a dashboard slot.
+        ("member_writing_style_turn.py", "_bind_temporary"): "False",
         ("cli_chat_run_session.py", "bind_run_session"): "ABSENT",
         ("dashboard/session_control_parts/session_create.py", "_persist_birth"): "True",
         ("member_memory_auth.py", "bind_private_session_store"): "True",
