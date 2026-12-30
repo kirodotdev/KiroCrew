@@ -297,6 +297,18 @@ def _build_export_zip(
     # ``pin_directory`` refuses a reparse point at a name, so pinning the
     # configured spelling would return an empty archive on such a host.
     mc_real = os.path.realpath(mc)
+    # Every item the walks and the chat writer pass over, recorded in the manifest's
+    # ``skipped`` list (`SkipLog`), the shape a snapshot manifest carries.
+    skips = _pf.SkipLog()
+
+    def _record_skip(reason: str, rel: PurePath) -> None:
+        if reason != _pf.SKIP_EXCLUDED_BY_NAME:
+            skips.add(reason, rel.as_posix())
+            return
+        rule = _pf._export_exclusion_rule(rel)
+        if rule is not None:
+            skips.exclude(rule)
+
     dir_counts: dict[str, int] = {}
     # ``skill_count`` counts skill directories, not files, the same way the CLI
     # backup manifest does: a skill with scripts and references is still one skill.
@@ -306,7 +318,9 @@ def _build_export_zip(
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
         count = 0
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
+        for rel, fd in _pf._walk_contained(
+            mc_real, PurePath(dirname), _keep_tree_member, on_skip=_record_skip
+        ):
             try:
                 # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
                 # it from depending on ``ZipInfo`` rewriting ``os.sep``.
@@ -334,13 +348,18 @@ def _build_export_zip(
     stores: set[str] = set()
     with hold_stores_for_read(Path(mc_real) / MEMORY_STORES_DIR_NAME):
         for rel, fd in _pf._walk_contained(
-            mc_real, PurePath(MEMORY_STORES_DIR_NAME), _pf._keep_store_for_export, fenced_ok=True
+            mc_real,
+            PurePath(MEMORY_STORES_DIR_NAME),
+            _pf._keep_store_for_export,
+            fenced_ok=True,
+            on_skip=_record_skip,
         ):
             try:
                 arcname = f"{prefix}/{rel.as_posix()}"
                 if is_product_tree_database(rel.as_posix()):
                     real = pinned_fs.fd_real_path(fd)
                     if real is None:
+                        skips.add(pinned_fs.SKIP_UNREADABLE_ENTRY, rel.as_posix())
                         continue
                     _add_sqlite_member(zf, Path(real), arcname)
                 else:
@@ -387,14 +406,23 @@ def _build_export_zip(
         manifest["unbundled_apps"] = apps
     if apps_past_cap:
         manifest["unbundled_apps_past_cap"] = apps_past_cap
+    # Written before the chats, so their budget measures these records too.
+    skips.write_into(manifest)
     if include_sessions:
         session_mtimes: dict[str, float] = {}
         # The writer judges each chat authoritatively under its lock (privacy +
         # the running import budget). A streaming export passes the pre-pass order
         # so the skipped-size header it already sent is an estimate of this count.
         exported, withheld, skipped = _pf._write_sessions(
-            zf, mc_real, prefix, session_mtimes, manifest=manifest, order=session_order
+            zf,
+            mc_real,
+            prefix,
+            session_mtimes,
+            manifest=manifest,
+            order=session_order,
+            on_skip=_record_skip,
         )
+        skips.write_into(manifest)
         contents_summary["session_count"] = exported
         contents_summary["sessions_withheld"] = withheld
         contents_summary["sessions_skipped_size"] = skipped

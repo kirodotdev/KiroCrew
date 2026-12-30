@@ -91,12 +91,20 @@ from kiro_crew.portability_archive import (
     _MAX_SETTINGS_DOCUMENT_BYTES,
     EXCLUDE_DIRS,
     EXPORT_EXCLUDE,
+    MAX_SKIP_BYTES,
+    MAX_SKIP_RECORDS,
     MEMORY_EXPORT_MANIFEST_VERSION,
     MEMORY_ONLY_FILES,
     MEMORY_ONLY_TREES,
     REBUILDABLE_DIRS,
+    SKIP_EXCLUDED_BY_NAME,
+    SKIP_INVALID_SETTING,
+    SKIP_OVER_IMPORT_BUDGET,
+    SKIP_UNSAFE_NAME,
+    SkipLog,
     _chat_stem,
     _entry_is_link,
+    _import_skip_rule,
     _is_damaged_segment,
     _is_link_entry,
     _is_memory_member,
@@ -336,6 +344,8 @@ def _stage_workspace_dir_verdict(
 def _skip_setting(summary: dict, label: str, why: str) -> None:
     summary["items"].append(f"{label} (skipped: {why})")
     summary.setdefault("refused_merges", []).append(label)
+    # A code, never *why*: the error text can quote the document it refused.
+    summary.setdefault("skipped", []).append({"reason": SKIP_INVALID_SETTING, "path": label})
 
 
 def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
@@ -981,13 +991,17 @@ def apply_import_zip(
                 memory_only = top is not None and manifest_is_memory_only(top_manifest)
             if memory_only and mode != "merge":
                 raise ValueError("A memory-only import is merge only")
+            skips = SkipLog()
             for info in infos:
                 parts = PurePosixPath(info.filename).parts
                 if _unsafe_member_name(info.filename):
+                    skips.add(SKIP_UNSAFE_NAME, info.filename)
                     continue
                 if _is_link_entry(info):
+                    skips.add(pinned_fs.SKIP_SYMLINK, "/".join(parts[1:]) or info.filename)
                     continue
                 if _skipped_on_import(parts):
+                    skips.exclude(_import_skip_rule(parts) or parts[0])
                     continue
                 if memory_only and not _is_memory_member(tuple(parts[1:])):
                     continue
@@ -1011,6 +1025,7 @@ def apply_import_zip(
                         with contextlib.suppress(OSError, OverflowError, ValueError):
                             os.utime(extracted, (ts, ts))
 
+        skips.write_into(summary)
         snap_dirs = [d for d in work.iterdir() if d.is_dir()]
         if len(snap_dirs) != 1:
             raise ValueError(f"Expected 1 top-level directory in zip, found {len(snap_dirs)}")
@@ -1431,15 +1446,22 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _IMPORT_DISK_RESERVE,
         _MAX_IMPORT_COMPRESSION_RATIO,
         _MAX_IMPORT_UNCOMPRESSED_CEILING,
+        _MAX_SKIP_PATH_CHARS,
         _MAX_TRANSCRIPT_HEADER_BYTES,
         _SETTINGS_DOCUMENTS,
         _SHRINK_HINT,
+        _SKIP_LIST_OVERHEAD,
+        _SKIP_LIST_RESERVE,
+        _SKIP_RECORD_SLACK,
         _TRANSCRIPT_SUFFIX,
+        _clip_skip_path,
         _gb,
         _in_rebuildable_dir,
         _is_excluded,
         _keep_top_level_transcript,
         _largest_folders,
+        _rebuildable_dir_of,
+        _skip_record_size,
         _transcript_stem,
     )
     from kiro_crew.portability_export import (  # noqa: F401
@@ -1452,15 +1474,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _add_session_from_fd,
         _backup_sqlite,
         _chat_companions,
+        _export_exclusion_rule,
         _keep_for_export,
         _keep_store_for_export,
         _manifest_entry_size,
         _named_apps,
+        _OnSkip,
         _open_contained_file,
         _open_verified,
         _plan_sessions,
         _session_candidates,
         _session_manifest_base,
+        _session_skips_reserve,
         _SessionOrder,
         _set_up_here,
         _sqlite_logical_size,

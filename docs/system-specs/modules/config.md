@@ -2233,6 +2233,23 @@ descriptors into a private directory, where SQLite backs the pair up into one fi
 copies the pair again when the log restarted, or the database behind an empty log
 changed, in between; after three tries the export fails instead of carrying a library
 the import would refuse.
+Every item the export or the import passes over is recorded, in the
+`{"reason", "path"}` shape a snapshot manifest writes (`portability_archive.SkipLog`):
+the export manifest's `skipped` list and the import summary's `skipped` list. Paths are
+relative to the data home (or below the archive's top directory); a record never
+carries a file's contents or an error text. The export records a link (`symlink`), a
+directory it cannot pin or list or a file it refuses at open (`unreadable_entry`), an
+entry that is neither file nor directory (`not_regular`), and a chat whose transcript
+does not open (`unreadable_entry`) or that is past the import budget
+(`over_import_budget`); a withheld
+private chat is only counted. The import records an unsafe member name
+(`unsafe_name`), a link entry (`symlink`) and a settings document it refused
+(`invalid_setting`, labelled as in `items`, whose text is unchanged). A by-name
+exclusion is one `excluded_by_name` record per rule with a `count`; a SQLite sidecar
+and a store's host-local state are not recorded, since neither is data left behind.
+The list holds at most `MAX_SKIP_RECORDS` records and `MAX_SKIP_BYTES` bytes, and
+counts the rest in `skipped_past_cap`; the chat budget reserves the bytes its own
+records can add (`_session_skips_reserve`). An archive without the list imports as before.
 The settings files and the crew teams document take their ZIP header date from
 `_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
 (a home seeded from an image built at the epoch) or after 2107 is exported with the nearest
