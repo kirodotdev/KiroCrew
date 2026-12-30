@@ -925,6 +925,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   the ghost once the card goes, never to Allow or Submit.
   With reduced motion on, it changes at once and nothing on the icon moves; its ring,
   its pose and its mark still say the state.
+  When the panel closes, the app you came from is in front again and has the keyboard, also
+  after you clicked in the panel, and the Kiro Crew window stays behind it. Finder is the one
+  app it does not bring back.
 - **Asking.** The panel names the app in front, other than Kiro Crew. What you type
   goes to the desktop agent's own chat, which you also find in the dashboard and in
   History, so you can read it there, follow up, or approve a tool call. What you

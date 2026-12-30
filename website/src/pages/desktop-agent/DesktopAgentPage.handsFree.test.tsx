@@ -347,6 +347,7 @@ describe('desktop agent panel: the hands-free session', () => {
     fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
     expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    expect(bridge.hidePanel).toHaveBeenCalledWith(true)
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
