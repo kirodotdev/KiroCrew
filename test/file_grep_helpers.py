@@ -90,8 +90,17 @@ def _rg_spawn(
     monkeypatch.setattr(f, "popen_limited", _spawn)
     # Every path that stops the child early goes through this, so the helper owns
     # it rather than each test remembering: the fake pid is not a real process.
+    # The office parser is one, and on Windows its cleanup comes here too.
     killed: list[int] = []
-    monkeypatch.setattr(f.platform_compat, "kill_process_tree", lambda pid: killed.append(pid))
+    kill_tree = f.platform_compat.kill_process_tree
+
+    def _kill_tree(pid, *args):
+        if pid == _Proc.pid:
+            killed.append(pid)
+        else:
+            kill_tree(pid, *args)
+
+    monkeypatch.setattr(f.platform_compat, "kill_process_tree", _kill_tree)
     return killed
 
 
