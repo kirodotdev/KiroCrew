@@ -382,7 +382,8 @@ unchanged. The option is set at construction and a theme change only swaps
    the theme is listed again; then the journal's identity decides the record
    alone. The directory at the slug has it, so the record is renamed back;
    another directory is there, so the record is removed, and the backup with it
-   when it has the identity. A record is therefore never put back onto another
+   only when its identity matches the journal's (one that proves neither keeps
+   every file, below). A record is therefore never put back onto another
    directory, however alike its bytes, and on a filesystem whose identity changes
    across a rename a pack recovered after a crash is listed but unrecorded. A
    journal with no identity, one this code did not write (a link, another shape,
@@ -403,9 +404,12 @@ unchanged. The option is set at construction and a theme change only swaps
    over a set-aside one. `DELETE` removes the record, the set-aside record and
    the journal; when one cannot be removed it answers `500
    theme_delete_incomplete` (the pack is gone, the record stays), and a retried
-   `DELETE` clears them under the same lock although the pack is gone. `DELETE`
-   resolves a cut-short promotion first, so an old pack left in its backup is
-   deleted with the rest. A record whose fields have the wrong JSON type (a list as
+   `DELETE` clears them under the same lock although the pack is gone. Editor
+   create, install and `DELETE` settle a cut-short promotion of the slug under its
+   lock before they claim or remove it, so an old pack left in its backup is put
+   back first (and `DELETE` removes it with the rest); while that is inconclusive,
+   or a real `.sources/` will not open so nothing proves the slug free, they answer
+   `503 theme_source_record_stuck` and change nothing. A record whose fields have the wrong JSON type (a list as
    `type`, `true` as `schema`), a `content_sha256` that is not 64 lower-case hex
    digits (every install writes one; refresh compares it when no commit is
    recorded), a `commit` other than `null` or a full lower-case SHA-1 or

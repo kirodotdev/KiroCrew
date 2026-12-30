@@ -104,7 +104,8 @@ def _recover_stashed_record_locked(slug: str) -> str:
       is renamed back;
     - another directory is at the slug: a new pack landed, so the set-aside
       record is removed, and so is the backup (the displaced old pack, which the
-      swap would have deleted) unless the journal proves it another directory.
+      swap would have deleted) once the journal's identity proves it that
+      directory.
 
     Identity decides only the record. A journal with no identity, an unproven
     journal, or none at all, proves no directory, so the set-aside record is
@@ -140,20 +141,22 @@ def _recover_stashed_record_locked(slug: str) -> str:
         match = _same_dir(dest_id, want) if dest_state == "dir" else "no"
         if match == "unknown" and want is not None:
             return "inconclusive"
-        if (
-            match == "no"
-            and dest_state == "dir"
-            and backup_state == "dir"
-            and backup_id
-            and _same_dir(backup_id, want) != "no"
-        ):
+        if match == "no" and dest_state == "dir" and backup_state == "dir":
             # Both are directories only once a promotion has landed, so the
-            # backup is its displaced old pack: the swap deletes it, and so does
-            # recovery, bound to the identity just read. A directory under that
-            # name that the journal proves is another one (a snapshot restored
-            # since) is not the swap's, and stays. A removal that fails keeps
+            # backup is its displaced old pack, which the swap deletes. Recovery
+            # deletes it only once the journal proves it that directory, bound to
+            # the identity just read: a directory the journal proves another (a
+            # snapshot restored since) stays, and a read that proves neither
+            # keeps everything for a later attempt. A removal that fails keeps
             # the journal, so a later attempt finishes it.
-            if not rmtree_force(backup, expect=(backup_id[0], backup_id[1])):
+            backup_match = _same_dir(backup_id, want)
+            if backup_match == "unknown" and want is not None:
+                return "inconclusive"
+            if (
+                backup_match == "yes"
+                and backup_id
+                and not rmtree_force(backup, expect=(backup_id[0], backup_id[1]))
+            ):
                 return "inconclusive"
         original = match == "yes"
     outcome = theme_sources.settle_stashed_record(slug, restore=original)

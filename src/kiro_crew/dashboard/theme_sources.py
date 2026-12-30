@@ -649,11 +649,14 @@ def discard_stashed_record(slug: str) -> None:
 def has_promotion_leftovers(slug: str) -> bool:
     """Whether *slug* has a set-aside record or a promotion journal (a promotion in
     progress, or one a crash cut short). An entry that cannot be checked counts,
-    so recovery decides rather than this guess."""
+    so recovery decides rather than this guess, and so does a real ``.sources/``
+    that would not open: a writer then refuses rather than claim the slug."""
     safe = _safe_theme_slug(slug)
-    fd = None if safe is None else _pin_sources_dir(create=False)
-    if safe is None or fd is None:
+    if safe is None:
         return False
+    fd, clear = _pin_for_promotion(slug, "not recovered")
+    if fd is None:
+        return not clear
     try:
         return any(
             _entry_state(fd, safe + suffix) != "missing"

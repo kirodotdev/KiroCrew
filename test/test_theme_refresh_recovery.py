@@ -17,6 +17,7 @@ import os
 import shutil
 import stat
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -855,13 +856,13 @@ class TestRecoveryOnUnreliableReads:
         assert th._do_install("local", {"path": str(c)})[2] == 200
 
     @pytest.mark.parametrize("point", ["rename2-after", "rmtree-old"])
-    def test_a_backup_that_no_longer_proves_its_identity_after_landing_is_removed(
+    def test_a_backup_whose_creation_time_cannot_be_read_waits_for_proof(
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
     ) -> None:
         """A crash after landing, and the backup's creation time cannot be read now, so
-        it does not match the journal in full. A directory at the slug and one in the
-        backup at once only happen after landing, so the backup is the displaced old
-        pack and goes, as the swap would have removed it, bound to the identity read."""
+        nothing proves it is the displaced old pack rather than a directory that reused
+        its inode. It stays with the journal, and once the read works it goes, as the
+        swap would have removed it."""
         if not self._birth_time_available(tmp_path):
             pytest.skip("this filesystem keeps no directory creation time")
         _crash_at(themes_dir, tmp_path, monkeypatch, point)
@@ -877,7 +878,10 @@ class TestRecoveryOnUnreliableReads:
 
         with monkeypatch.context() as m:
             m.setattr(th, "birth_time", _birth)
-            assert th._read_record_recovering("lcars") is None
+            assert th._recover_stashed_record_locked("lcars") == "inconclusive"
+        assert _accent(themes_dir) == "#bbbbbb" and len(_backups(themes_dir)) == 1
+        assert _journal_file(themes_dir).exists()
+        assert th._read_record_recovering("lcars") is None
         assert _accent(themes_dir) == "#bbbbbb" and _backups(themes_dir) == []
         assert not _journal_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
 
@@ -1200,5 +1204,96 @@ class TestEveryWriterSettlesACutShortPromotion:
         src = _legacy_pack(tmp_path / "src", "\u4e3b\u9898")
         theme, err, status = th._do_install("local", {"path": str(src)})
         assert theme is None and status == 503, err
+        assert sorted(p.name for p in themes_dir.iterdir() if p.name.startswith("custom")) == []
+        assert (themes_dir / backup).is_dir()
+
+
+@pytest.fixture
+def sources_closed() -> Iterator[pytest.MonkeyPatch]:
+    """Call ``.setattr`` on it to stop ``.sources/`` opening; ``.undo()`` opens it
+    again, and teardown always does."""
+    patch = pytest.MonkeyPatch()
+    try:
+        yield patch
+    finally:
+        patch.undo()
+
+
+def _close_sources(patch: pytest.MonkeyPatch) -> None:
+    """The real ``.sources/`` stays where it is but will not open (``EMFILE``, a mode
+    this account cannot open), so nothing in it can be read just now."""
+    patch.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
+
+
+class TestAWriterRefusesWhileTheRecordsDirectoryWillNotOpen:
+    """A promotion stopped between its renames leaves the slug empty and a journal in
+    ``.sources/``. While ``.sources/`` will not open nothing proves the slug free, so
+    a writer answers 503 and leaves it alone; once it opens, recovery puts the pack
+    back."""
+
+    def _assert_recovers_later(self, themes_dir: Path, closed: pytest.MonkeyPatch) -> None:
+        assert not (themes_dir / "lcars").exists() and len(_backups(themes_dir)) == 1
+        closed.undo()
+        assert th._read_record_recovering("lcars") is not None
+        assert _accent(themes_dir) == "#aaaaaa" and _backups(themes_dir) == []
+
+    @pytest.mark.asyncio
+    async def test_an_editor_create_answers_503(
+        self,
+        themes_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        sources_closed: pytest.MonkeyPatch,
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        _close_sources(sources_closed)
+        status, out = await _call(
+            "POST", "/api/themes", body={"name": "LCARS", "emoji": "x", **_VALID_VARS}
+        )
+        assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        assert not (themes_dir / "lcars.json").exists()
+        self._assert_recovers_later(themes_dir, sources_closed)
+
+    def test_an_install_answers_503(
+        self,
+        themes_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        sources_closed: pytest.MonkeyPatch,
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        _close_sources(sources_closed)
+        c = _pack(tmp_path / "c", accent="#cccccc")
+        theme, err, status = th._do_install("local", {"path": str(c)})
+        assert theme is None and status == 503 and err == th._THEME_SOURCE_RECORD_STUCK
+        self._assert_recovers_later(themes_dir, sources_closed)
+
+    @pytest.mark.asyncio
+    async def test_a_delete_answers_503(
+        self,
+        themes_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        sources_closed: pytest.MonkeyPatch,
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        _close_sources(sources_closed)
+        status, out = await _call("DELETE", "/api/themes/lcars")
+        assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        self._assert_recovers_later(themes_dir, sources_closed)
+
+    def test_a_legacy_pack_reinstall_answers_503(
+        self,
+        themes_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        sources_closed: pytest.MonkeyPatch,
+    ) -> None:
+        _legacy_pack(themes_dir / "custom", "\u4e3b\u9898")
+        backup = _cut_between_renames(themes_dir, "custom")
+        _close_sources(sources_closed)
+        src = _legacy_pack(tmp_path / "src", "\u4e3b\u9898")
+        theme, err, status = th._do_install("local", {"path": str(src)})
+        assert theme is None and status == 503 and err == th._THEME_SOURCE_RECORD_STUCK
         assert sorted(p.name for p in themes_dir.iterdir() if p.name.startswith("custom")) == []
         assert (themes_dir / backup).is_dir()
