@@ -106,11 +106,11 @@ from kiro_crew.task_models import (
     TaskStatus,
     VerificationStatus,
 )
-from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.task_prompt import build_task_prompt, checkout_note, task_trigger_text
 from kiro_crew.task_review_verdict import (
-    no_diff_review_prompt,
     read_review_verdict,
     rejected_step_hint,
+    step_review_prompt,
 )
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem
@@ -304,13 +304,15 @@ async def execute_single_task(
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
     stopping: Callable[[], bool] | None = None,
+    save_passed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path. ``stopping`` is the runner's ``_stopping``.
+    legacy path. ``stopping`` is the runner's ``_stopping``. ``save_passed`` saves that the
+    step passed; when it cannot, the step stays PASSED, nobody is told and this is False.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -431,6 +433,9 @@ async def execute_single_task(
     if success:
         # Before the first await: another step's save must not record this one as passed.
         task.status = TaskStatus.REVIEWING
+        if await git_coord.left_run_branch(run, task, stopping):
+            success, review_unverified = False, True
+    if success:
         committed = commit_failed = False
         if run.branch_name:
             try:
@@ -440,6 +445,7 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
+        judged = await git_coord.snapshot(run, task.commit_sha) if run.branch_name else ""
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -451,16 +457,21 @@ async def execute_single_task(
             task.status = TaskStatus.FAILED
             success = False
             review_unverified = True
+        elif not review_ok and await git_coord.left_run_branch(run, task, stopping):
+            success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
+            # The review's own commands can change files, and a reset takes only some of that
+            # back: then no comparison tells whether the re-run made the rejected files again.
+            left = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
                     undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
-            if not undone:  # what the step did is still there, so it must not be done twice
-                task.resume_hint = rejected_step_hint(task.error)
+            hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
+            before = await git_coord.snapshot(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -477,13 +488,33 @@ async def execute_single_task(
             )
             if success and run.branch_name:
                 task.status = TaskStatus.REVIEWING
+                if await git_coord.left_run_branch(run, task, stopping):
+                    success, review_unverified = False, True
+            if success and run.branch_name:
+                again = ""
                 try:
-                    await git_coord.commit_step(run, task)
+                    again = await git_coord.commit_step(run, task)
                 except Exception:
                     pass
+                if left != judged or await git_coord.re_run_needs_review(
+                    run, task, judged, left, before
+                ):
+                    # Rejected, and the re-run may still lack the work: it passes only when
+                    # the reviewer finds the task done in the files as they are.
+                    success = await self_review(
+                        run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
+                    )
+                    if not success:
+                        if again:  # this commit stays, so its changes are not gone
+                            hint = rejected_step_hint(task.error)
+                        task.status, task.resume_hint = TaskStatus.FAILED, hint
+                        review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
+        task.finished_at = _time.time()
+        if save_passed is not None and not await save_passed():
+            return False
         log_task_fn(history_key, run, task)
         result_preview = (task.result or "")[:500]
         await on_notify(
@@ -505,7 +536,7 @@ async def execute_single_task(
         if not review_unverified:  # nothing was judged, so nothing to learn
             await extract_lesson_fn(task, run)
 
-    if task.status != TaskStatus.PENDING:
+    if not success and task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
     return success
 
@@ -1583,123 +1614,6 @@ async def execute_task(
     return False
 
 
-def task_trigger_text(task: Task) -> str:
-    """The text a step's skill triggers match: its own title and description."""
-    if task.description and task.description != task.title:
-        return f"{task.title}\n\n{task.description}"
-    return task.title
-
-
-async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Path) -> str:
-    """Build the prompt for executing a task."""
-    parts: list[str] = []
-
-    role = (
-        "You are an autonomous execution agent in a multi-task pipeline.\n"
-        "Execute the current task precisely. Do not describe what you will do — just do it.\n"
-    )
-    if run.branch_name:
-        role += (
-            f"Your changes are tracked on git branch `{run.branch_name}`.\n"
-            "A fresh session of this run's agent will review your work against the actual diff.\n"
-            "Check what already exists before creating files — prior tasks may have created them.\n"
-        )
-    if attempt > 1:
-        role += f"This is retry attempt {attempt}. Fix the previous error, don't start over.\n"
-    parts.append(role)
-
-    if run.branch_name:
-        try:
-            git_ctx = await git_coord.get_state_summary(run)
-            if git_ctx:
-                parts.append(git_ctx + "\n")
-        except Exception:
-            # The prompt is built without git context when it cannot be read.
-            pass
-
-    memory_text = run.memory.summary()
-    if memory_text:
-        parts.append(memory_text + "\n")
-
-    # Full execution plan with grouping
-    completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    # A step a revised plan replaced (Task.superseded) never runs again, so it is
-    # not listed as work to do.
-    live_tasks = [t for t in run.tasks if not t.superseded]
-    groups = group_parallel_tasks(live_tasks, completed_indices)
-    parts.append("## Full Execution Plan (follow strictly)\n")
-    parts.append(
-        "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"
-    )
-    for gi, group in enumerate(groups, 1):
-        parallel = len(group) > 1
-        label = f"### Group {gi}" + (" (parallel)" if parallel else "")
-        parts.append(label)
-        for t in group:
-            if t.status == TaskStatus.PASSED:
-                icon = "[done]"
-            elif t.index == task.index:
-                icon = "[now]"
-            else:
-                icon = "[todo]"
-            dep_str = (
-                f" (depends on: {', '.join(str(d) for d in t.depends_on)})" if t.depends_on else ""
-            )
-            line = f"{icon} {t.index}. {t.title}{dep_str}"
-            if t.index == task.index:
-                line += " ← YOU ARE HERE"
-            parts.append(line)
-            if t.description and t.description != t.title:
-                parts.append(f"   {t.description[:200]}")
-        parts.append("")
-
-    if run.original_input:
-        parts.append("## Original Context\n")
-        parts.append(run.original_input[:2000])
-        parts.append("")
-    elif run.spec_content:
-        parts.append("## Original Spec\n")
-        parts.append(run.spec_content[:2000])
-        parts.append("")
-
-    parts.append(f"## Current Task ({task.index}/{len(run.tasks)})\n")
-    parts.append(f"**{task.title}**\n\n{task.description}\n")
-
-    if attempt > 1 and task.error:
-        parts.append(
-            f"\n## Previous Attempt Failed (attempt {attempt - 1})\n"
-            f"Error: {task.error}\n\nFix the error and try again.\n"
-        )
-
-    # Rendered regardless of attempt count: a process death keeps the attempt
-    # number, so this cannot ride on the attempt > 1 guard above. Never cleared
-    # here; see Task.resume_hint for the one rule.
-    if task.resume_hint:
-        parts.append(f"\n## Resume (do not restart)\n{task.resume_hint}\n")
-
-    wd = run.work_dir or str(work_dir)
-    if run.branch_name:
-        parts.append(
-            "\n## Instructions\n"
-            f"**CRITICAL: All files MUST be created in `{wd}`.**\n"
-            "Do NOT create files in ~/Downloads, ~/Desktop, or any other directory.\n"
-            f"Use absolute paths starting with `{wd}/` for every file operation.\n"
-            "Changes outside this directory will NOT be committed to git.\n"
-            "Execute this task. Make the required code changes or run commands.\n"
-            "Be precise and complete.\n"
-        )
-    else:
-        parts.append(
-            "\n## Instructions\n"
-            f"Working directory: `{wd}`\n"
-            "Create all files in this directory.\n"
-            "Execute this task. Make the required code changes or run commands.\n"
-            "Be precise and complete.\n"
-        )
-
-    return "\n".join(parts)
-
-
 async def check_context(session_key: str, sessions: "SessionManager") -> None:
     """Compact the session if context usage is high.
 
@@ -1731,14 +1645,16 @@ async def self_review(
     *,
     ctx: "ContextBuilder | None" = None,
     commit_failed: bool = False,
+    need_verdict: bool = False,
     retry_left: bool = False,
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
     Fails closed: a review error, a verdict whose ``ok`` cannot be read, or a git
     run whose step has no diff to show, returns False with ``task.error`` starting
-    ``_REVIEW_UNVERIFIED``. A step whose commit failed (non-fatal by design) has no
-    diff for that reason, so it keeps the generic review instead.
+    ``_REVIEW_UNVERIFIED``. Two steps have no diff for a known reason and get the
+    generic review instead: one whose commit failed (non-fatal by design), and one
+    that provably changed nothing, such as a step that only reads or runs a command.
     """
     review_key = f"{SESSION_PREFIX}:{run.task_id}:review"
     from kiro_crew.context import inherit_session_memory
@@ -1752,26 +1668,15 @@ async def self_review(
             except Exception:
                 pass
 
-        if run.branch_name and not commit_failed and not diff.strip():
+        unexplained = run.branch_name and not commit_failed and not diff.strip()
+        if unexplained and not await git_coord.step_changed_nothing(run, task):
             task.error = f"{_REVIEW_UNVERIFIED}: the step left no diff to review"
             logger.warning("Task %d unverified: no diff on a git run", task.index)
             return False
-        if diff.strip():
-            prompt = (
-                "You are an independent review agent. You did NOT write this code.\n"
-                "A separate execution agent made these changes. Your job: verify the diff\n"
-                "matches the task intent. Flag real issues only — do not nitpick style.\n\n"
-                f"Review this diff for task '{task.title}'.\n\n"
-                f"## Task Description\n{task.description}\n\n"
-                f"## Actual Diff\n```diff\n{diff[:8000]}\n```\n\n"
-                "Check:\n"
-                "1. Does the diff match the task description?\n"
-                "2. Any obvious bugs, typos, or missing pieces?\n"
-                "3. Any files that should have been changed but weren't?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
-        else:
-            prompt = no_diff_review_prompt(task)
+        ignored = await git_coord.ignored_paths(run)
+        # Ignored paths, or an unreadable list: the reviewer must say that nothing is lost.
+        need_verdict = bool(need_verdict or unexplained or ignored or ignored is None)
+        prompt = step_review_prompt(task, diff, ignored, checkout_note(run))
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1835,6 +1740,8 @@ async def self_review(
         if unfinished is not None:
             raise unfinished
         verdict = result or {}
+        if need_verdict and "ok" not in verdict:
+            raise ValueError("no verdict on a step that may lack its work")
         ok = verdict.get("ok", True)
         # The reviewer can quote a secret from the diff, and task.error is shown and saved.
         issue = redact_via_context(str(verdict.get("issue", "Review found issues")))
@@ -1997,4 +1904,4 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
             await _reap_process_group(proc)
             _close_proc_pipes(proc)
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await git_coord.remove_files(cleanup)

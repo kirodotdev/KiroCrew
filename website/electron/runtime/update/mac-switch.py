@@ -27,11 +27,14 @@ import time
 
 RENAME_SWAP = 2
 POSIX_SPAWN_SETEXEC = 0x40
-# What the first run of an update may do: read itself and the system, and end.
+# What the first run of an update may do: read itself and the system, and end. The system
+# includes Rosetta's runtime and its translations, which an Intel app on Apple silicon needs.
 FIRST_RUN = """(version 1) (deny default)
 (allow process-exec*) (allow sysctl-read) (allow file-read-metadata)
 (allow file-read* (subpath (param "APP")) (subpath "/System") (subpath "/usr/lib")
-  (subpath "/usr/share") (literal "/") (literal "/dev/null") (literal "/dev/urandom"))"""
+  (subpath "/usr/share") (literal "/") (literal "/dev/null") (literal "/dev/urandom")
+  (subpath "/usr/libexec/rosetta") (subpath "/Library/Apple/usr/libexec/oah")
+  (subpath "/private/var/db/oah"))"""
 # The app ends itself within 5 s of its quit (forceExitFailsafe in feed-lane.js). One that
 # still runs after this was kept open, and is not replaced.
 QUIT_LIMIT_S = 60

@@ -1280,7 +1280,7 @@ the finding: an unnamed site records `user`.
 | `handlers/taskrunner` (plan, result) | a task-runner summary | `gateway` |
 | `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` |
 | `apps/chat_slot_sdk` | an app's own chat-slot turn | `app` |
-| `chat_turn/agent_started._on_agent_turn` | a turn the backend agent started on its own | `agent` |
+| `chat_turn/agent_started._spawn_agent_turn` | a turn the backend agent started on its own | `agent` |
 | `chat_turn/slash_commands` prompt expansion | the expanded `@prompt` re-entry | the carrying turn's actor |
 
 `api_chat` serves an app backend as well as a person and can tell them apart without

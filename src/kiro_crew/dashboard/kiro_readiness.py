@@ -492,7 +492,8 @@ async def kas_crew_signin_ready(
     the host for a token each turn. When that host refuses, the reason is appended to
     *pod_refusal*: the turn is on the bundle and needs the host's sign-in, so no
     kiro-cli sign-in can serve it either. When the sign-in could not be renewed but
-    was not refused, *not_renewed* gets a ``True``. Never raises.
+    was not refused, *not_renewed* gets whether the organization's own rule was why.
+    Never raises.
     """
     from kiro_crew import workload_identity
 
@@ -520,6 +521,7 @@ async def kas_crew_signin_ready(
             NotAuthenticated,
             renewal_may_work_later,
         )
+        from kiro_crew.auth.refresh import RefreshBlockedByOrganization
 
         if live_route or live_keyed is False:
             # A live process signs in as its launch planned, whatever the setting is now.
@@ -548,7 +550,7 @@ async def kas_crew_signin_ready(
             return False
         except Exception as exc:
             if not_renewed is not None and renewal_may_work_later(exc):
-                not_renewed.append(True)
+                not_renewed.append(isinstance(exc, RefreshBlockedByOrganization))
             raise
     except Exception as exc:  # noqa: BLE001 - an unusable sign-in is not ready
         # Type only: a refresh error's message can carry response bytes.
@@ -780,6 +782,7 @@ async def kas_turn_verdict(
             rewrites_history=fresh,
             signed_in=replacement_signed_in,
             not_renewed=bool(not_renewed),
+            organization_blocked=any(not_renewed),
         )
     )
     if refusal:
@@ -886,6 +889,7 @@ def _kas_turn_refusal_sync(
     rewrites_history: bool,
     signed_in: bool = False,
     not_renewed: bool = False,
+    organization_blocked: bool = False,
 ) -> str:
     """The refusal for a turn on KAS that Crew's own engine and sign-in cannot serve.
 
@@ -909,10 +913,10 @@ def _kas_turn_refusal_sync(
         return ""
     try:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED, signed_out_message
+        from kiro_crew.agent_sdk.host_auth import renewal_failure, signed_out_message
 
         if not_renewed:
-            return KAS_SIGN_IN_NOT_RENEWED
+            return renewal_failure(organization_blocked)[0]
         return signed_out_message(ACP_BACKEND_KAS)
     except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the old gate
         logger.debug("Kiro readiness: KAS sign-in text failed (%s)", type(exc).__name__)

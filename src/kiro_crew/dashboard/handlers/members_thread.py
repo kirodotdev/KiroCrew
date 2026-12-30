@@ -798,11 +798,11 @@ async def _open_thread(
         fresh = await asyncio.to_thread(KiroCrewConfig.load)
         crew = fresh.agents.get(member_name)
         if crew is not None:
-            _seed_member_approval(state, slot, crew.approval_mode)
+            _seed_member_approval(state, slot, crew.approval_mode, member_name)
     return web.json_response({"slot_key": slot.key, "slug": slug, "member": member_name})
 
 
-def _seed_member_approval(state: DashboardState, slot: Any, mode: str) -> None:
+def _seed_member_approval(state: DashboardState, slot: Any, mode: str, name: str = "") -> None:
     """Give a crewmate's thread the approval mode its profile names, once per live slot.
 
     ``mode`` is the crew record's ``approval_mode``; ``""`` means the user never
@@ -815,11 +815,13 @@ def _seed_member_approval(state: DashboardState, slot: Any, mode: str) -> None:
     if slot._member_approval_seeded:
         return
     from kiro_crew.approval_mode_policy import verdict_pending
+    from kiro_crew.dashboard.crewmate_approval import value_at_seed
 
     if verdict_pending():
         # The policy answer is not final yet: seed on a later open or turn, rather
         # than commit a passing deny as this thread's mode.
         return
     slot._member_approval_seeded = True
+    slot._member_approval_from = value_at_seed(state, slot, name, mode)
     effective = mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
     seed_slot_approval(state, slot, effective, caller="dashboard:member_profile", sel=_sel)

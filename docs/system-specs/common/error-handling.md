@@ -185,9 +185,12 @@ A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
 job name and id, run id, trigger, start time, the row's summary, and the TAIL of
-the run's trace (scrubbed by `redactSecrets` before the cut, capped at
-`MAX_TRACE_TAIL`), so the agent receives the reason a run failed, which a run
-reports at the end. The job and run ids let the agent read more history itself.
+the run's trace, or of its error when the trace is empty (scrubbed by
+`redactSecrets` before the cut, capped at `MAX_TRACE_TAIL`), so the agent
+receives the reason a run failed, which a run reports at the end. The job and
+run ids let the agent read more history itself. When such a run left an error
+and no output, the row shows the error in an `ErrorNotice` that carries this
+report, and so does the Executions view (`ExecutionsView`).
 `cancelled` and `success` rows offer nothing. The hand-off goes to the ordinary
 chat with no per-job "debug agent" setting: the agent that opens is the one the
 user would otherwise paste the log into, and a history row holds no draft.
@@ -592,7 +595,8 @@ and the dashboard chat turn ends on the plain error card (`_on_acp_error_card`,
 `meta.error_kind: "throttle"` (`ERROR_KIND_META_KEY` and `THROTTLE_ERROR_KIND` in
 `dashboard/chat_utils.py`). That covers a provider throttle and Kiro's per-user limit
 alike, whether the ladder ran out before the first token or the one post-token continue
-was spent. The value is the transport's tag from the raw frame (`AcpError.throttle`),
+was spent (Kiro's per-user limit is not held to that one continue while the request limit
+gate is on). The value is the transport's tag from the raw frame (`AcpError.throttle`),
 never the card's prose, so a reader of the slot read (`GET /api/chat/slots/{slot}`)
 can key on the field. The field is not the row's `kind`: `kind` picks the card the
 dashboard draws, which merges and acts on a row with a `kind` differently
@@ -796,6 +800,18 @@ before.
 The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
+
+Google Antigravity (1.4.4 and 1.5.2) loads a session's MCP servers when the first
+prompt builds its executor, and one that does not load ends that turn and every later
+one: the prompt gets one `agent_message_chunk`, "The MCP server '<name>' failed to
+initialize: <reason>. Fix the MCP server, or remove it from your configuration and
+start a new session, to continue.", then `end_turn`, and no JSON-RPC error (#59282).
+`AcpClient._prompt_loop` reads one frame past such a chunk
+(`acp/antigravity_mcp_failure.raise_if_turn_ends_on_it`). When it is that prompt's
+`end_turn`, the turn fails, non-transient, with "Google Antigravity ended the turn
+because the MCP server <name> did not start (<reason>). Fix it or turn it off on the
+MCP Servers page, then start a new chat." Any other next frame goes back to the
+buffer and the chunk is a reply.
 
 ## Usage limit mid-turn
 

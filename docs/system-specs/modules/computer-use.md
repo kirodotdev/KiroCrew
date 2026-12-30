@@ -1087,7 +1087,7 @@ inject arbitrary frames into every owner window's live view. See
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
 screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
 keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
-screen_recording, responsible{kind, name}, responsible_hint}, limits{field: [min, max]}}`.
+screen_recording, responsible{kind, name, app_started_gateway?}, responsible_hint}, limits{field: [min, max]}}`.
 `responsible_hint` is always the empty string: the responsible app is
 `responsible` (see
 [Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)).
@@ -4588,7 +4588,7 @@ the gateway puts the mark on the newest row as a turn ends, but not while the
 turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
 comes with the turn that takes over. A turn that lands is marked before its closing save
 (`turn_marker.land_turn_end`), and the mark is taken back when a Stop hook then continues the
-turn (`reopen_turn_end`); any other end is marked by `queue_drain._mark_turn_end`. An open page reads it in the refresh that `chat_done`
+turn (`reopen_turn_end`); any other end is marked by `turn_end_row._mark_turn_end`. An open page reads it in the refresh that `chat_done`
 starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
 synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
 chunks has no id until a refresh, so such a patch that finds no row goes to the page's
@@ -8358,7 +8358,8 @@ module sent leaves as the neutral one.
 
 **Failure reasons travel in `problem`, never in `limitations`.** Every state in `setup.FAILURE_STATES`
 (`temporarily_unavailable`, `unsupported`, `error`) carries
-`problem: {code, message, recoverable}`; every other state carries
+`problem: {code, message, recoverable}`, plus `no_window: true` after a desktop check
+that found no window to read (a page from before it reads the code alone); every other state carries
 `problem: null`. `code` is one of `setup.PROBLEM_CODES` (the handler allowlists
 the same set and pins it with a parity test), `message` is the specific reason
 (the check's detail, the session limit that blocks it) or, without one, the
@@ -8523,7 +8524,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   A supported session with no identity is `error` (`unnamed_desktop`, above). With
   no record the state is `not_configured` with `verify` current ("Run the desktop
   check."); while the check runs it is `validating`; a failed one is `error` with
-  `verify` failed and the problem `verify_failed` carrying the detail (or
+  `verify` failed and the problem `verify_failed` carrying the detail (with
+  `no_window: true` when the whole list held no window the check may read; or
   `verify_waiting` for an entry recorded `waiting`, below); a passed one
   goes on to the keystone (`disabled` with `ready` current while it is off,
   otherwise `ready`). A record for another desktop or
@@ -8606,8 +8608,12 @@ the verify view adds one line (`verify_allow_macos`): stay at the Mac and choose
 Allow if macOS asks. A check on the built-in macOS driver that did not pass reads
 as one step (`checkFailedKey`). A failed one (`verify_failed`) is
 `verify_failed_macos`, which names what the check needs: open a window in another
-app for the check to read, then run the check. A grant that still reads missing
-shows as its own step, so the line names no grant. It names no app: the check reads whichever permitted app has a window,
+app for the check to read, then run the check. On a permission step `problemText`
+drops `verify_failed`, in the dialog and on the card, because no open window makes that
+check pass and the step's heading is the fix. A check that found no window
+(`problem.no_window`) keeps the line there: a grant can read missing and still work, and
+the check needs a window either way. Any other problem there, such as a check record
+that could not be written (`action_failed`), still shows. It names no app: the check reads whichever permitted app has a window,
 and an operator's allowed apps can leave out any one app. One that had not ended
 (`verify_waiting`) is `verify_waiting_macos`: answer the question macOS shows, then
 run the check. A waiting check is no grant step, whatever the probe reads (see the
@@ -8697,15 +8703,27 @@ The UI is three pieces under `website/src/pages/settings/`:
   `terminal`, `other_app` or `program` answer with a name), that app, with the hint
   that macOS gives the permission to the app that started Kiro Crew
   (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
-  get; with no holder named it names the grant alone and its hint adds that the app
+  get. An `other_app` holder with `app_started_gateway` (see
+  [Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)) gets
+  one visible line under the heading too (`instead`, `open_directly`), here and on the
+  card: the other thing to do, quit Kiro Crew and open it from the Dock or the
+  Applications folder, to use its own permission, and that a reply in progress stops.
+  Why the heading names that app stays in the hint and the guide.
+  It also needs `ownsGateway` from `useGrantAsk`: this desktop app started the gateway
+  the window shows (the `canAskForGrant` reading below, unless the app last answered an
+  ask `not_owner`, which the card and the dialog share; that answer does not change
+  where the ask is offered). Without both there is no such line: a gateway this app did not
+  start outlives its quit, so opening the app would not change the holder, and a second
+  window of the app or a browser gets no such reading. No other kind gets the line;
+  with no holder named it names the grant alone and its hint adds that the app
   may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
   either grant's step with a named holder, where a click can have macOS ask,
   **Open System Settings**, which opens the step's pane, and **Ask macOS for
   Accessibility** or **Ask macOS for Screen Recording** (`ASK_LABEL`), after which the
   app opens the pane with its permission guide, until the app answers a click with
   anything but `no_click` (`offered` from `useGrantAsk`, which the card reads too), since no later
-  click can have macOS ask then. While the dialog shows that a check did not pass
-  (`checkFailedKey`, whose text says to run the check), **Run check** stands there in place of
+  click can have macOS ask then. After a check that did not pass
+  (`checkFailedKey`), **Run check** stands there in place of
   **Open System Settings**, which the ask opens anyway. Else Run check and **Open System Settings**. A
   `reopen` step's heading says to quit and reopen the holder, else the app that
   started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
@@ -8717,16 +8735,16 @@ The UI is three pieces under `website/src/pages/settings/`:
   check's notice, since its heading is that check's fix. A click can
   ask only where the desktop app's bridge exists and the app started the gateway
   this window shows (`canAskForGrant`: `window.gatewayRestartAPI.available`, the
-  check About's Restart gateway uses, read once per window
-  through one query the card shares). On a gateway the app adopted (one started
+  check About's Restart gateway uses, read
+  through one query the card shares: a yes is kept, a no is read again when the card or
+  the dialog next opens, since the gateway may still have been starting). On a gateway the app adopted (one started
   from a terminal) the app answers every click `not_owner`, so no Ask button is
   offered there, before or after the read, and no error shows; the `not_owner`
   answer still covers a gateway that changed hands after the read. Run check
   stays on every `grant` step without the ask because a reading can be wrong: it runs the check and
   re-reads the grants beside it, the verify view with its Allow line shows while
   the check runs, and the outcome picks the view again (a pass shows Ready; a
-  failure while a grant still reads missing returns to the step under
-  `verify_failed_macos`; a check that had not ended shows the error view under
+  failure while a grant still reads missing returns to the step, with a notice only when the check found no window; a check that had not ended shows the error view under
   `verify_waiting_macos`, with Run check, since a grant reading says nothing about
   a question macOS still shows). The dialog re-reads the config query (seeded
   from the panel's payload, never fetched on open) every 5 s while a grant is
@@ -8756,7 +8774,8 @@ The UI is three pieces under `website/src/pages/settings/`:
   intro's one line, its line that turning the feature on restarts open chats
   (`intro_body_restart`, a consequence to know before the click) and its policy
   lock, the line on what a restart does to open chats under every heading that
-  asks for one, on the card too (`restart_cost`), a no-desktop body or the Session 0 kind, the check's Allow line, a
+  asks for one, on the card too (`restart_cost`), the other thing to do
+  when another app started Kiro Crew (`open_directly`), a no-desktop body or the Session 0 kind, the check's Allow line, a
   click's answer, a problem's reason). A description a step needs once, why macOS
   wants the grant on that app, sits in the InfoTip beside its heading
   (`holder_hint`, `holder_hint_unknown`), not in the body. A click's
@@ -8998,6 +9017,13 @@ process's parent and flags (no file is read):
 | `terminal` | A process the holder is responsible for has a controlling terminal (`PROC_FLAG_CONTROLT`, from one pass over the process table with `PROC_PIDT_SHORTBSDINFO`, which also answers for the root `login`) | the app |
 | `other_app` | Anything else | the app |
 
+An `other_app` answer also carries `app_started_gateway: true` when the subject's live
+parent is the main executable of the app the subject's program lies in: another app
+opened the desktop app, and that app started the gateway, so quitting it ends the
+gateway too. The key is absent when that is false or not known (a backend outside the
+bundle, a parent that ended, a parent that runs the same executable, as one framework
+Python starting another does), and `doctor --json` never carries it.
+
 An app's name is its bundle's file name without `.app`, with control and format
 characters dropped and capped at 64 characters; no path, bundle id or icon crosses
 HTTP. The config route re-checks the probe child's `responsible` against the
@@ -9009,7 +9035,7 @@ while a grant reads missing, and none while neither does, with a glyph per kind
 (`holderIcon` in `ComputerUseSetupStatus.tsx`; the words come from `permissionStep`
 over `holderName` in `computerUseSetup.ts`): a named holder's says to turn the grant
 on for that app, with the hint that macOS gives it to the app that started Kiro
-Crew except for `this_app`; `self`, named or not, gives the start-from-the-desktop-app
+Crew except for `this_app`, and the visible `open_directly` line for `other_app` with `app_started_gateway`, which the line under the Needs permission badge gets too; `self`, named or not, gives the start-from-the-desktop-app
 remedy (`kirocrew computer doctor` says the same), with the line that open chats restart
 and messages stay (`restart_cost`) and no grant button; a kind outside the set, a
 missing block, or a holder kind with no name reads as `unknown`, which names the
@@ -10264,6 +10290,11 @@ are on it (`useFirstClick`), on the still copy too while that covers a face that
 so there such a click only activates the panel. While a recording the shortcut sent is still
 written down its request goes by itself, so the panel counts as live to the shell, has no
 button (`sendsHeard`) and stays at an Escape, and a Stop from the menu bar takes the send back.
+Words a stream already wrote into the field read as a send on its way in that time (`wordsWait`), on every
+face: `Sending…` on the status line, the sending ring and the working ghost, and the words with
+`Sending…` in the place of Send and the switch, or of the chevron on a run's row, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
+The send itself reads so too until the State knows of the new run. With no such words it says at
+once how that run ended.
 What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
 hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
 holds now, else `Open it again from the menu bar.` while its icon is shown, else no second

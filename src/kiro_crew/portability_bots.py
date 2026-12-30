@@ -41,7 +41,6 @@ import os
 import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -738,6 +737,36 @@ def _set_store_aside(aside: Path, store_dir: Path) -> None:
         logger.warning("memory store %s was not moved aside", store_dir.name, exc_info=True)
 
 
+def _set_aside_unless_named(store: str, aside: Path) -> bool:
+    """Move the folder of *store* to *aside* unless ``config.json`` names it; True when it went.
+
+    The checks are those of ``memory_stores.retire_unpublished_allocation``, which
+    deletes: the store namespace lock, which every create publishes under, is held
+    over the read and the move, and ``config.json`` is read under its own lock. A
+    config that cannot be read raises, and the store stays.
+    """
+    from kiro_crew.config.loader import update_config_locked
+    from kiro_crew.memory_stores import _named_store_dir, memory_store_namespace_lock
+
+    named = True
+
+    def inspect(data: dict) -> None:
+        nonlocal named
+        agents, stores = data.get("agents"), data.get("memory_stores")
+        named = (isinstance(stores, dict) and store in stores) or (
+            isinstance(agents, dict)
+            and any(isinstance(e, dict) and e.get("memory_store") == store for e in agents.values())
+        )
+
+    with memory_store_namespace_lock():
+        update_config_locked(mutate=inspect)
+        if named:
+            return False
+        folder = _named_store_dir(store)
+        _set_store_aside(aside, folder)
+        return not folder.exists()
+
+
 def _put_store_back(aside: Path, root: Path, store: str) -> None:
     """Rename *aside* to the free name ``root/store``; raise when anything is there.
 
@@ -783,10 +812,9 @@ def _withdraw_skipped_stores(
     ``config.json`` with the overlay, read after the roster write) names it in no
     ``memory_stores`` entry and no agent.
 
-    The removal is the product's own for a store one attempt allocated and never
-    published (``memory_stores.retire_unpublished_allocation``): under the store
-    namespace lock, with ``config.json`` read again under its own lock, and a config
-    that cannot be read keeps the store. Nothing is deleted: the store is moved into
+    The store is taken out under the store namespace lock, with ``config.json`` read
+    again under its own lock (:func:`_set_aside_unless_named`), and a config that
+    cannot be read keeps it. Nothing is deleted: the store is moved into
     ``memory_stores/.member-backups/skipped-<id>/``. The config view is then read
     once more; a store it names now, or one that cannot be checked, is moved back,
     or, when something is at its name by then, stays aside. Returns the names
@@ -799,7 +827,6 @@ def _withdraw_skipped_stores(
         MEMORY_STORES_DIR_NAME,
         memory_store_name_defect,
         memory_stores_root,
-        retire_unpublished_allocation,
     )
 
     imported = {_private_store(archive.get(name)) for name in step.names or ()}
@@ -814,8 +841,7 @@ def _withdraw_skipped_stores(
     if not candidates:
         return []
     try:
-        config = _installed_config()
-        named = _stores_named_in(config)
+        named = _stores_named_in(_installed_config())
     except Exception:  # noqa: BLE001 - an unread config proves no store unreferenced
         logger.warning("Could not read the config to withdraw skipped Bots' stores", exc_info=True)
         return []
@@ -825,14 +851,7 @@ def _withdraw_skipped_stores(
     for store in sorted(candidates - named):
         aside = root / MEMBER_BACKUPS_DIR_NAME / f"skipped-{secrets.token_hex(8)}" / store
         try:
-            removed = retire_unpublished_allocation(
-                config,
-                "",
-                store,
-                previous_store="",
-                previous_member_id="",
-                dispose=partial(_set_store_aside, aside),
-            )
+            removed = _set_aside_unless_named(store, aside)
         except Exception:  # noqa: BLE001 - the import goes on; the store stays
             logger.warning("Could not withdraw a skipped Bot's store", exc_info=True)
             removed = False

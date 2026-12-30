@@ -322,7 +322,7 @@ def test_a_restore_that_would_pass_the_limit_leaves_the_file_and_the_record(
     later = path.read_bytes()
     prior = {"bytes": b'{"name": "Cleo"}', "owner": home, "published": False}
     # No config binds the name: the roster check is not what is under test.
-    monkeypatch.setattr(mate_config, "_is_bound", lambda _mate_id: False)
+    monkeypatch.setattr(mate_config, "_bound_keys", lambda _mate_id: [])
     grown = _stored({**owners, "Cleo": home})
     monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(grown) - 1)
     mate_config.restore_mate_config("Cleo", prior)

@@ -666,15 +666,77 @@ class TestSkippedBotStores:
         out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
         assert out == [] and store.is_dir()
 
+    @pytest.mark.parametrize(
+        "late",
+        [
+            '{"agents": {"Zed": {"memory_store": "atlas-store"}}}',
+            '{"agents": {}, "memory_stores": {"atlas-store": {"owner_member": "Zed"}}}',
+            '{"agents": {"Zed": ',
+        ],
+        ids=["an-agent-names-it", "an-entry-names-it", "unreadable"],
+    )
+    def test_config_json_is_read_again_before_the_move(self, store, dest, monkeypatch, late):
+        # The view was read before a save landed: the read under the locks decides.
+        view = portability_bots._installed_config()
+        monkeypatch.setattr(portability_bots, "_installed_config", lambda: view)
+        (dest / "config.json").write_text(late, encoding="utf-8")
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == [] and (store / "memory" / "preferences.md").is_file()
+        assert not list((store.parent / ".member-backups").glob("skipped-*/atlas-store"))
+
+    @pytest.mark.parametrize(
+        ("late", "goes"),
+        [
+            ('{"agents": {}}', True),
+            (None, True),
+            ('{"agents": {"Zed": {"memory_store": "atlas-store"}}}', False),
+            ('{"agents": {}, "memory_stores": {"atlas-store": {"owner_member": "Zed"}}}', False),
+            ('{"agents": {"Zed": ', False),
+        ],
+        ids=["unnamed", "no-file", "an-agent-names-it", "an-entry-names-it", "unreadable"],
+    )
+    def test_which_store_may_go_is_the_rule_of_the_products_own_retirement(
+        self, store, dest, late, goes
+    ):
+        # retire_unpublished_allocation deletes the folder, the import sets it aside.
+        # Both ask the same questions first, so a change of the one is red here.
+        from kiro_crew.config.loader import ConfigReadError
+        from kiro_crew.memory_stores import retire_unpublished_allocation
+
+        view = portability_bots._installed_config()
+        if late is None:
+            (dest / "config.json").unlink()
+        else:
+            (dest / "config.json").write_text(late, encoding="utf-8")
+        aside = store.parent / ".member-backups" / "skipped-1" / "atlas-store"
+
+        def went(take) -> bool:
+            try:
+                return take()
+            except (ConfigReadError, OSError):  # the callers keep the store then
+                return False
+
+        assert went(lambda: portability_bots._set_aside_unless_named("atlas-store", aside)) is goes
+        assert aside.is_dir() is goes and store.is_dir() is not goes
+        store.mkdir(exist_ok=True)
+
+        def retire() -> bool:
+            return retire_unpublished_allocation(
+                view, "", "atlas-store", previous_store="", previous_member_id=""
+            )
+
+        assert went(retire) is goes
+        assert store.is_dir() is not goes
+
     @staticmethod
     def _overlay_names_it_after_the_move(dest, monkeypatch, *, taken: bool = False) -> None:
         from kiro_crew import memory_stores
         from kiro_crew.config.loader import _invalidate_config_cache
 
-        real = memory_stores.retire_unpublished_allocation
+        real = portability_bots._set_aside_unless_named
 
-        def then_save(*args, **kwargs):
-            removed = real(*args, **kwargs)
+        def then_save(*args):
+            removed = real(*args)
             entry = {"owner_member": "Zed", "owner_member_id": "zed", "memory_version": 2}
             overlay = {"memory_stores": {"atlas-store": entry}}
             (dest / "config.local.json").write_text(json.dumps(overlay), encoding="utf-8")
@@ -683,7 +745,7 @@ class TestSkippedBotStores:
             _invalidate_config_cache()
             return removed
 
-        monkeypatch.setattr(memory_stores, "retire_unpublished_allocation", then_save)
+        monkeypatch.setattr(portability_bots, "_set_aside_unless_named", then_save)
 
     def test_a_store_taken_back_is_moved_aside_not_deleted(self, store):
         out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)

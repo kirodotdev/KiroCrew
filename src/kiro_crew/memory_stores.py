@@ -1727,7 +1727,6 @@ def retire_unpublished_allocation(
     *,
     previous_store: str,
     previous_member_id: str,
-    dispose: Callable[[Path], object] | None = None,  # takes the folder in place of the delete
 ) -> bool:
     """Remove a store that one creation attempt allocated but never published.
 
@@ -1774,10 +1773,7 @@ def retire_unpublished_allocation(
             target = _named_store_dir(store)
             # A sharing violation or a busy file can leave the tree in place;
             # report what is actually on disk, not what was attempted.
-            if dispose is None:
-                shutil.rmtree(target, ignore_errors=True)
-            else:
-                dispose(target)
+            shutil.rmtree(target, ignore_errors=True)
             removed = not target.exists()
     agent = config.agents.get(member)
     if agent is not None and agent.memory_store == store:
@@ -1898,7 +1894,11 @@ def persist_member_config(
         if DEFAULT_MEMORY_STORE not in agents and DEFAULT_MEMORY_STORE in config.agents:
             agents[DEFAULT_MEMORY_STORE] = asdict(config.agents[DEFAULT_MEMORY_STORE])
         current = agents.get(member)
-        if create and member in agents:
+        from kiro_crew.members import _keys_folding_to
+
+        # A key that differs only in case is taken too: a case-insensitive
+        # file system gives both one crewmate file.
+        if create and _keys_folding_to(member, agents):
             raise MemberAlreadyExists(f"Bot {member!r} was created concurrently; reload the roster")
         if not create and current is None:
             raise UnknownMemoryStore(f"Bot {member!r} was removed concurrently; reload the roster")

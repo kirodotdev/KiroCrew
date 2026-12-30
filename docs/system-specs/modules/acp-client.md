@@ -38,7 +38,8 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/plain_throttle_errors.py` | a provider's HTTP 429 relayed in plain words ("too many requests", "too many tokens", "rate-limited"), read only in its throttle form and never beside an explicit non-429 4xx status or a day-scale or spent-allowance word (`plain_word_throttle`), called by `transport_errors_classification._throttle_match` after it rules out auth and session expiry |
 | `acp/malformed_request_errors.py` | the two refusals of a request the model service could not parse (`_RE_MALFORMED_REQUEST`, and the claude adapter's `is_adapter_invalid_json_body` with its user text), read by `transport_errors` |
 | `acp/model_registry_errors.py` | the engine's model-list refusal (`ModelRegistryUnavailableError`) and its wording, read by `transport_errors` so it is never worded as an HTTP 5xx |
-| `acp/user_rate_limit_errors.py` | Kiro's per-user request-rate limit (`USER_REQUEST_RATE_EXCEEDED`) and its wording, read by `transport_errors` so it carries no switch-model advice; the retry verdict stays the throttle's. It also records the time of the last per-user frame on Kiro CLI or KAS (`note_user_rate_limit`, written by `_raise_acp_error`), and `user_rate_limit_in_force` answers for the minute after it, which `agent_sdk/user_rate_limit_pause.py` reads to pause the dashboard's background title, tips and suggestions |
+| `acp/user_rate_limit_errors.py` | Kiro's per-user request-rate limit (`USER_REQUEST_RATE_EXCEEDED`) and its wording, read by `transport_errors` so it carries no switch-model advice; the retry verdict stays the throttle's. It also records the time of the last per-user frame on Kiro CLI or KAS (`note_user_rate_limit`, written by `_raise_acp_error`), and `user_rate_limit_in_force` answers for the minute after it, which `agent_sdk/user_rate_limit_pause.py` reads to pause the dashboard's background title, tips and suggestions. `pace_user_rate_limit` reports each per-user frame to the request limit gate |
+| `acp/request_limit_gate.py` | the one admission gate every Kiro `session/prompt` in the gateway passes (`admit`), fed by each per-user throttle (`note_throttle`): the shared cool-down, the learned cap on prompts in flight, the priority order and `resource_status`'s lines; see "Kiro request limit gate" |
 | `acp/thinking_binding_errors.py` | the preserved-thinking signature refusal (`_is_thinking_binding_mismatch`) and its changed-`tools`-list reason (`_is_tools_list_refusal`), read by `transport_errors` |
 | `acp/error_frames.py` | `raw_error_detail`, the redacted, bounded one-line rendering of the raw error frame kept on `AcpError.raw_detail` |
 | `acp/runtime_models.py` | the advertised model catalog: `DEFAULT_MODEL`, `model_is_unusable`, `resolve_usable_model`, `resolve_pin_spelling`, `resolve_pin_spelling_on`, `pick_served_default`, the model-substitution advisory |
@@ -143,6 +144,8 @@ permission deferral).
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
+| `acp/request_limit_admission.py` | not a member owner: the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
+| `acp/kas_wait_notices.py` | not a member owner: the engine's `_kiro/system/notify` line that says it waits to send a limited request again (`read_wait_notice`), counted once a frame by the reader loop (`count_wait`) and yielded to a turn as a notice event (`wait_event`); see "Kiro request limit gate" |
 | `acp/client_class.py` | the class statement: the constructor, the properties, the class defaults, the member table that binds every owner's members, and the members that stay class-resident |
 | `acp/client_lifecycle.py` | the child after it is spawned: the stderr drain, process-tree tracking, kill, failed-start classification, state reset, the workspace and sandbox discards, re-binding a live process, and shutdown |
 
@@ -1872,7 +1875,8 @@ tools whose result is a new session key, `session_create`, `session_fork` and
 letter, in either case and read lowercase, an `it_`, `chat-` or `art_` id, a 10-20 digit id, a PR number after `#`
 (not in a file write's arguments, where `#333` is a colour: there such a number
 is never cited and is learned when its batch ends, as the model's text is),
-`pull/`, `runs/`, `"pr":` or `gh pr <verb>`; times are not tokens; read with
+`pull/`, `pulls/`, `issues/`, `runs/`, `"pr":` or `gh pr <verb>` (options
+before the number skipped, with a valued option's value); times are not tokens; read with
 plain string checks, not regular expressions: the text is split on characters
 that cannot be part of a token and each piece is tested with `startswith`,
 `isdigit` and a fixed hex set, and a `"pr"` field is also read with `json.loads`
@@ -2208,6 +2212,8 @@ prefix and carries no id; the classifiers leave it to `skip`.
 **KAS shared model picker (`acp/kas_shared_model_picker.py`).** On the KAS harness the handshake also declares `_meta.kiro.sharedModelPicker` and `_meta.kiro.configurationState` (`with_shared_model_picker`, added in `_handshake_client_capabilities`). With the first, the engine keeps the `model` select the account's whole served list, in the account's order, instead of filtering out the models the account hid from its Kiro model picker; with the second, it pushes its configuration views. An engine whose `agentCapabilities._meta.kiro` carries `sharedModelPicker` and lists `_kiro/configuration/getState` in `extensionMethods` (`serves_shared_picker`) is asked once for the connection view (`{"observer": "connection"}`) as a task beside the start, never in it (`_start_shared_model_picker_read`), and every pushed `_kiro/configuration/state` of the connection view is read in the reader loop as a task (`_follow_shared_model_picker`); a session view (one naming a `sessionId`) is dropped there. The `krn:::setting/modelPickerHidden` row's value is the hidden ids; a view without the row records nothing. A session view, a view without the row and a view from an engine that does not serve the picker hold nothing Crew reads, so the reader drops them without `_note_dropped_frame`: the engine pushes several at every start, and counting them buried real routing loss in `dropped_frames{method_class=other}`. Only a connection view with the row that `_max_answer_tasks` turns away is a counted drop, because its row is then lost. The ids are recorded beside the KAS catalog under the vault identity read before the request went out (`kas_model_catalog.record_hidden_models`), and the bundle-route `/api/models` marks each such row `hidden_by_account`. Nothing is written back.
 
 **KAS code intelligence** is turned on in the handshake unless kiro-cli's `chat.enableCodeIntelligence` is `false`, read from the global `<kiro home>/settings/cli.json` then the workspace's `.kiro/settings/cli.json`, the workspace file winning when it holds the key (`kas_cli_settings.kiro_cli_code_intelligence_enabled`; a value that is not a boolean, or a file that cannot be read, says nothing). `KAS_CLIENT_CAPABILITIES` declares `_meta.kiro.settings.codeIntelligence = {"enabled": true}`, and `runtime_spawn_launch._handshake_client_capabilities` sends the setting's value in its place through `with_client_meta_settings`, beside `toolSearch` and `telemetryEnabled`. It is read when the KAS process starts, so a changed setting applies to the next process. KAS creates a session's `code` tool, and answers `_kiro/codeIntelligence` (`/code status|init`), only when the client enables it; without it a KAS session has no `code` tool and `/code` answers "not enabled". Turning it on starts no process by itself, but no `/code init` is needed for one to start: the first LSP-backed `code` call (`goto_definition`, `hover`, `diagnostics`, ...) starts the language server for the file's language, read from the workspace's `.kiro/settings/lsp.json` (any command it names) or, without that file, from the engine's built-in defaults. Which agent sees `code` is its spec's `tools` list, which the engine applies to the injected agent: it is offered when `tools` names `code`, `*` or `@builtin`, and also when it names kiro-cli's short `read` or `write`, which reach KAS unchanged and which KAS reads as tags its `code` tool carries (`fs_read` alone is not offered it). Crew does not answer a KAS `code` call itself even when the spec grants `code` in `allowedTools` (`kas_permissions.crew_answered_builtins` never returns it): each call reaches the same tiers as on kiro-cli, so a proven tree-sitter lookup can pass and anything that may start a language server or edit a file asks. One residual: KAS asks a `code` call as `fs_read` on the file it names (`fs_write` for an edit), and Crew's projection gives those two capabilities no rule of its own (`kas_permissions.WITHHELD_CAPABILITIES`). So an `allow` in KAS's own permission files (the user scope's `~/.kiro/settings/permissions.yaml` or `.json`, under `KIRO_HOME` when that is set, and the workspace's file under `~/.kiro/workspace-roots/`) decides a matching `code` call with no request, as it does `read_file`, `grep` and `glob`, and an LSP-backed call can then start the language server. Crew's own approvals save no such rule: each picks KAS's once option (`accept`), never "Always allow". A PreToolUse hook that covers reads makes the projection add an explicit `ask` on `fs_read` (`kas_hook_coverage.withhold_hook_gated_auto_approval`), which KAS ranks above an `allow`.
+
+**KAS knowledge** is turned on in the handshake unless kiro-cli's `chat.enableKnowledge` is `false`, read exactly as `chat.enableCodeIntelligence` is above (`kas_cli_settings.kiro_cli_knowledge_enabled`: global then workspace `cli.json`, the workspace file winning when it holds a boolean; a value that is not a boolean, or a file that cannot be read, says nothing, and with no boolean in either file it is on). `KAS_CLIENT_CAPABILITIES` declares `_meta.kiro.settings.knowledge = {"enabled": true}`, and `_handshake_client_capabilities` sends the setting's value in its place. KAS creates a session's `knowledge` tool only when `initialize` carries that setting, and reads it once per process, so a changed `chat.enableKnowledge` applies to the next process. The value is judged on no agent's spec: a sub-agent that lists `knowledge` gets the tool on a process its parent started, and which agent is offered it is still its spec's `tools` list, which the engine applies. This is not `_meta.kiro.knowledge`, which stays undeclared (`test_callback_capabilities_stay_undeclared`).
 
 `acp/elicitation.py` owns the shape on both wires. `parse_elicitation_request`
 reads either into one `ElicitationRequest` **fail-closed**: a shape this client
@@ -2834,7 +2840,10 @@ the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's
 `filesDigest` of the mcp.json entries KAS reads on load, the agent spec, the
 confidential clients' secret digests, the vault identity, the member mount;
-`acp/mcp_projection_fingerprint.py`); a handle that has one is not evicted
+`acp/mcp_projection_fingerprint.py`). Both take the session array in the form
+before any loopback web entries: a load digests before it sends them, so a
+`session/new` retried with them digests its stdio array, not the one it sent.
+A handle that has a digest is not evicted
 first. Its load runs with a `before_send` hook, awaited once the
 request is composed and before the park, the loopback record or the request: an
 equal digest raises `McpProjectionUnchanged`, nothing is closed or sent and the
@@ -4187,7 +4196,9 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`kas_engine_subagents._held_children`, `_also_reaching`; security.md § KAS
   native sub-agent ceiling). `every_agent` reads neither the parent's tool list
   nor an `availableAgents` list: the names are the spawn gate's roster less Kiro
-  Crew's own, the first `MAX_SUBAGENT_TARGETS` in name order, and each target
+  Crew's own, the first `MAX_SUBAGENT_TARGETS` in name order (the security
+  event's reason for the rest is that count, `_PAST_FOLDER_CAP`, not a
+  pattern's), and each target
   holds no Kiro Crew server and asks for every MCP call but those to a server
   it declares exactly as the default agent does (one its file sets up as the
   default agent's file does is first given the default agent's own declaration,
@@ -4252,7 +4263,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   denies its sub-agent tool the agents of the batch whose hooks its own turn
   would not fire, the session's first agent among them, and each target the
   session's agent is denied for its hooks, or that has such hooks and is left
-  out for another reason (`_deny_unfired`). A deny names an
+  out for another reason (`_deny_unfired`); the security event says the first
+  kind's hooks are not known to run after a mode switch, which also covers hooks
+  that could not be read (`_UNFIRED`), and "not registered" for the left-out
+  targets (`_LEFT_OUT`). A deny names an
   agent by the id it is registered under (`kas_wire_agent_id`) and is read as
   the engine reads it (`kas_subagent_rules.refuses_agent`). The session-start
   notice names the targets left out for their hooks in one line, the names no
@@ -4337,8 +4351,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   them is one the session agent's own user-level spec carries as the same entry
   (matcher and matcher mode, command, skills, timeout, output cap, and the kind
   of folder the spec came from, by which the hook runner vets a hook), in the
-  same order and each matched by an entry of its own, and the agent declares no
-  hook on another event. The policy's `hooks` list judges a hook by its agent's
+  same order and each matched by an entry of its own. A hook on another event
+  (`agentSpawn`, `userPromptSubmit`, `postToolUse`, `stop`) refuses no call and
+  keeps no agent out; the session-start notice names those a registered agent
+  starts without, less the bundled shell-audit hook
+  (`shell_audit_record.bundled_audit_hook_ids`), in an untagged row, and offers
+  a chat of the agent's own only where the hook policy lets those hooks run
+  (`declared_hooks`' third value); the default agent's own-agents mount logs
+  that line and does not show it (`_held_children`). A
+  refused listed target tags the row (`notice_names_refusal`) so the page keeps
+  it in view. The policy's `hooks` list judges a hook by its agent's
   name, so it must also let each of the agent's hooks run under the agent's own
   numbered or stable name (`hook_event_governance.hook_refusal_without_audit`),
   never one an entry's `_crewHookName` key holds: only a Bot's worker, as the
@@ -4347,7 +4369,13 @@ spec the same way kiro-cli v2 does where the wire allows it:
   A refusal, or an answer that cannot be had, leaves the agent out, at
   projection and at each claim-time re-check; with no `hooks` list and the
   capability on, every name is permitted. These checks write no decision row
-  per hook. The turn fires that entry on the sub-agent's requests too,
+  per hook. The log line and the security event's reason for such an agent name
+  the hook policy, or a check that could not be made (`_HOOKS_REFUSED`), and
+  name no identity, and its session-start notice offers no chat of its own
+  (`_HOOKS_REFUSED_NOTICE`); for any other miss (no entry, another order or
+  count, another policy answer, or no cover at all) it says the session agent's
+  turn is not known to run all of its preToolUse hooks (`_OWN_HOOKS`). Both are
+  left out and denied alike. The turn fires that entry on the sub-agent's requests too,
   with the request's own tool name and input, so the hook loses no call. A
   folder agent's consented hooks never count as that cover; an agent that
   declares a Crew server the session's own entry does not, whose copy would
@@ -4371,7 +4399,12 @@ spec the same way kiro-cli v2 does where the wire allows it:
   "effect": "deny"}`); KAS applies the most restrictive matching rule, so the
   deny holds over the `availableAgents` exclude. Each such deny records one
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
-  naming the parent and the denied targets. The session-start notice names
+  naming the parent and each denied target in `resources`, and each target's
+  reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
+  the clipped `resources` keeps every name; a listed target refused for
+  what its own file holds also logs one warning line with its reason (the own-agents
+  mount logs it at info, except a file that could not be used or an
+  unexpected error, which warns on both mounts). The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
   its own limits. A target past either limit is denied the same way, since the
   engine's loader would run it just as it runs a refused one.
@@ -5114,13 +5147,18 @@ with background jobs on read such a turn. Design record:
   `_meta.kiro.settings.universalBackgroundTool` on or off
   (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
   `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
-  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
-  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  chat, a dispatched worker (`kirocrew-worker`), a Bot's worker where Trust answers
+  (`kirocrew-mate-worker`) or a conductor, each on an owner-minted `dashboard` key, or a
+  model cron run or `spawn_run` sub-agent that admitted itself
   to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
-  for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  for a Bot, a Bot on another agent), a Bot's worker unless the Bot and the worker's own
+  chat are both in Trust, and any Bot's worker while the Shared Crew preview is on (its wake
+  would take no Trust, and a card it raises is declined unasked: `_bot_worker_without_trust`;
+  a worker's chat that leaves Trust, whoever changes it, is reloaded without jobs:
+  `dashboard/bot_worker_jobs`), a messaging channel's
+  session, a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
   its command runs in the turn, so the answer carries its result), any other cron run or
   sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
@@ -5144,11 +5182,26 @@ with background jobs on read such a turn. Design record:
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
   reports, unless the task itself asks for a detached daemon; to start independent
-  ones at once and go on with work that does not need their results; and that each
-  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
+  ones that take more than a few seconds in one step, each as its own job, because from
+  KAS 0.66.179 the calls of one step run one after the other, each waiting for the end of
+  the one before it (up to 0.66.157 they started together), and never joined in one
+  command, since a joined command matches no remembered grant and fails the read-only
+  check, so it would ask for an approval that each command alone does not need; to go on
+  with work that does not need their results; and that each result arrives by itself,
+  between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
+  something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
+  end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
+  set, a longer pause, or what no command can check), and that a pause of up to about five
+  minutes is a job as well. A conductor's rule has neither the pause nor
+  `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves `wait` and
+  `monitor_start` in advance, and neither that tool nor its shell, so each call would show an
+  approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch or can use `schedule`. An outside
+  system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
-  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  check: in a chat only when `schedule` is missing or refuses, in a run always, since the
+  gateway refuses a run's `schedule`. On native Windows the loop is put in words (`sections.windows_cron_section`).
   KAS reports a job's end and no line it prints, so to act on such a line (a server is
   ready, an error) the model starts a second job that searches the first one's log file
   and ends on that line; its end is the wake.
@@ -5293,10 +5346,47 @@ with background jobs on read such a turn. Design record:
   chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
   other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
-  goes to its parent as any prompt's does. A cron run ends as unfinished and says so. A
+  goes to its parent as any prompt's does. A cron run goes on in the same
+  session with the same prompt (`_read_wake` in `slack/gateway_runtime/cron_turn.py`), its
+  failures retried and its time bounded as those of the job's own prompt; when these are
+  spent, the run ends as unfinished and says so. A
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
+- **A job that ends while a failed prompt waits for its retry.** A prompt that failed
+  before any output (a throttle, a 5xx) keeps the chat busy through its delay, so the turn
+  KAS starts for the job has no reader yet, and KAS cancels that turn at the next
+  `session/prompt`: the step that needed the result would never happen. So before the queue
+  starts any prompt on a KAS session with jobs on, a job's turn that waits unread runs
+  first (`chat_turn/agent_started._start_waiting_job_wake`), and its end drains the queue.
+  One wake holds the queue once (`slot._job_wake_read`, that turn's first frame): a turn
+  that ends without reading its frames does not start again. A sub-agent synthesis waits
+  for that turn's end in the same way (`_finish_queue_cycle`).
+  `discard_unanswered_prompt` sends no rewind while that turn waits (KAS refuses one in a
+  running turn) and raises, so the prompt stays in the history that turn reads, and the
+  model often answers it there. The retry still goes out with the prompt's own text and
+  marks, since a missing one cannot be told from a kept one after a rewind that timed out:
+  the entry carries `STEER_POSSIBLY_DELIVERED_META`, so the model input opens with the note
+  that the text may already have been acted on. The failed turn goes on through the job's
+  turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, its
+  retry budgets are not reset, its re-send counts and first-token clock wait on the retry's
+  entry, and a Stop that names it (a Slack resume notice) reaches both turns.
+  A Stop pressed from the job's turn on ends the failed prompt too: the retry gets an
+  `ENGINE_RETRY` record in the replay ledger before the job's turn is started, with the
+  chat's and the session's Stop counts of that moment, so the drain and the retry's own
+  start both drop it. The exception is a sub-agent's result the model has not read, which a
+  Stop sets aside. A Run now in that turn ends it as a Stop does, but is no Stop of the
+  retry: pressed on the retry's own card it sends the message, and on another card the
+  retry runs after that one ([session](session.md), "Run now dispatches"). Pause all revokes the retry as a Stop does, and Resume all goes on with
+  the message by a Continue; a Bot's job turn gets no Continue, so the pause leaves the
+  retry there and Resume all sends it (`_keep_retry_past_pause`). The wait
+  before the first fallback model does the same.
+  Not covered, so KAS cancels the job's turn there: a retry whose answer a caller still
+  reads from the slot's output (`pending_has_consumer`: an app's stream, the OpenAI and
+  Responses APIs, a Bot's wake), because the job's reply is not that caller's to read; a job
+  that ends after the retry left the queue and before its prompt is sent; an explicit "Run
+  now" of a queued card; and the retry loops of a `spawn_run` run and a native Slack
+  thread, which send their prompt again themselves (issue #62453).
 - **A job a chat's close stops.** A job ends with its session. The close counts the
   chat's running KAS jobs at its point of no return
   (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's
@@ -5335,8 +5425,11 @@ with background jobs on read such a turn. Design record:
   description (the 20 newest, then how many more), as data, so it is complete also when
   the load fails and a fresh session takes over. It starts:
   - after a crash (`RuntimeDeath.expected` False), at once. An engine Kiro Crew stopped
-    itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
-    workflow run the engine drove gets the workflow reconnect's turn instead;
+    itself (an idle expiry, a reset, a memory recycle) starts none, apart from the reload
+    in the next item, and a chat whose KAS workflow run the engine drove gets the workflow reconnect's turn instead;
+  - after the reload of a Bot's chat or of its worker that a changed setting asked for
+    (`crewmate_worker_reload.reload_if_idle`), at once: that reload does not wait for a job
+    that runs, and stops it (`wake_after_reload`); it waits for the turn that reads an ended one;
   - after a planned restart, or a stop that an update followed, at the next start, once
     the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
     `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded
@@ -5439,7 +5532,14 @@ with background jobs on read such a turn. Design record:
   `KasJobsFrameQueue`, `bt.session_jobs_record`), so these moves follow the same switches
   as KAS's own. `steer()` never waits for a move: an outcome other than `moved`, an error
   or no answer is one log line, and the message then waits for the command as it does with
-  no move. While a command is on its way out, or was moved less than a tick ago, the
+  no move. KAS answers `not_movable` for a command whose first word is `sleep`
+  (`Start-Sleep` too on PowerShell) and makes no job of one that asks for it either, so
+  `sections._CHAT_WAKES` has a chat write a short pause as `date; sleep 180; <command>` with
+  the flag. A longer one goes to `schedule`: a job silent for five minutes gets check-in
+  turns. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
+  approval card before a read. A run is not told this: no person writes to it, and before a
+  command that a remembered grant covers the joined line can ask for an approval the command
+  alone does not need. While a command is on its way out, or was moved less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
 - **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours
@@ -5503,7 +5603,11 @@ with background jobs on read such a turn. Design record:
   no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
   is never called a person's. The jobs the engine refused to stop, or did not
   answer for, and that still run get the second note above, one for all of them: the reply
-  to the person waits for it.
+  to the person waits for it. Jobs whose stop the engine accepted without confirming
+  their end (`confirmed: false`), and that still run, get one note of their own instead: the
+  stop is not confirmed yet and they may still run (`tell_model_still_runs`, `accepted`). KAS says so only after waiting up
+  to 31 seconds for the end, so each of these Stops waits 60 seconds for its answer. An
+  answer that says nothing of a job counts as no answer for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client
@@ -6263,6 +6367,167 @@ changes*.
 
 **Per-turn cost and token counts (claude seam).** The `claude-agent-acp` adapter bills in cost/tokens instead of credits: a session-cumulative `cost: {amount, currency}` rides `usage_update`, and turn-scoped token counts (`inputTokens`/`outputTokens`/`cachedReadTokens`/`cachedWriteTokens`) ride the PromptResponse. Both are validated at the shared `_dispatch.py` chokepoints (`parse_usage_cost`, `parse_prompt_token_usage` — same defensive posture as `parse_usage_update`). The same `usage_update` names the model of the main conversation's last answer in `_meta["_claude/model"]`; `parse_usage_model` reads it into the per-turn `AcpPromptStats.answered_by`. A name that is empty or over `ADVERTISED_MODEL_ID_MAX_CHARS` is refused there and clears the one before it, so the turn's model is not known; an update without the key keeps it. `parse_usage_cost` additionally drops the whole cost when a `currency` is present and not exactly `"USD"`, since every consumer stores the result in USD-denominated fields; an absent currency stays accepted for adapters that omit it. Validated readings are folded into `AcpPromptStats`: the cumulative cost is converted to a per-turn delta by `apply_cost_cumulative`, and the baseline belongs to one ACP session. `session/new` starts it at a known zero (`begin_cost_session`). A restore (`session/load` or `session/resume`, on both `AcpClient` and `AcpRuntime.load_session`) calls `restore_cost_session`, because the claude harness brings a resumed session's cost ledger back from its own transcript: the counter carries the session's whole lifetime spend, not zero. A baseline measured on that same session survives the adapter-process restart (`_reset_state` leaves it alone) and keeps billing deltas; any other baseline is marked unknown, and the next reading is adopted as the baseline and bills $0. A reading below a known baseline also rebases and bills $0 rather than being taken whole, which would re-bill a restored lifetime. Both rebases log a WARNING naming the session and the readings, so a gap in the usage rows explains itself: Crew under-counts at most one turn after a restore and never re-bills earlier spend. The baseline survives `carry_over()` like the context fields and is zeroed by `reset_context_state()`. The token counts accumulate via `apply_prompt_token_usage` (`_track_prompt_usage` on both `AcpClient` and `AcpSessionHandle`). The four counts are disjoint, which is how claude-agent-acp, codex-acp (it takes the cached tokens out of `inputTokens` itself) and opencode send them: Copilot CLI counts its cache reads and writes inside `inputTokens`, so `AcpClient._track_prompt_usage` takes them back out on a Copilot session (`_is_copilot`; Copilot never runs on the shared runtime's handle). A reader can then add the four, or take `cache_read / (cache_read + cache_write + input)` as the share of the prompt read from the cache, on every harness that reports cache counts. Every `EVENT_COMPLETE` construction site builds its `TurnUsage` through the single `AcpPromptStats.to_turn_usage()` helper, so `cost_usd` and the token dimensions populate uniformly and the per-turn persist gate fires on the claude seam. kiro-cli sends neither signal, so on the kiro path the new dimensions stay 0 and `credits` flows exactly as before (harness parity — no `_is_claude` branch anywhere on this wiring).
 
+## Kiro request limit gate
+
+Kiro's per-user request limit (`USER_REQUEST_RATE_EXCEEDED`, `acp/user_rate_limit_errors.py`)
+counts every model and every session of one user. `acp/request_limit_gate.py` holds one
+gate for the gateway process, installed in `service_boot.run` just past
+`KIROCREW_READY`. With no gate installed, as in the CLI, a tool server or a test, every
+call there holds and records nothing, and a prompt sent before the install is neither
+held nor counted. Its two config keys are read as the switch read below describes.
+`agent.request_limit_gate` is on by default, and on when the config cannot be read
+(`gate_enabled`), as the accepted RFC `rfc-provider-throttle-queue.md` §4.6 records.
+Until Kiro sends the per-user limit, a gate that is on only counts the prompts in
+flight. The rules below apply while it is on.
+
+- **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
+  and `send_message` await `request_limit_gate.admit(owner, backend)` before the
+  prompt is built and written, and release the ticket when the prompt ends. The two
+  direct client paths take the decorators in `acp/request_limit_admission.py` (`gated_send`,
+  `gated_stream`), which enter `request_limit_gate.admitted(owner, backend)`, an
+  `async with` block that awaits `admit` and releases the ticket when the block ends.
+  `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
+  are counted or held.
+- **Report.** `_raise_acp_error` calls `pace_user_rate_limit`, which reports each
+  per-user throttle frame a Kiro backend sent to the gate, and `_raise_acp_error`
+  marks that error `AcpError.user_rate_limit_gated`. The same frame from another
+  harness still reads as the per-user limit (`AcpError.user_rate_limit`), as on
+  main, but is not reported and is not paced (`request_limit_gate.paces` and the
+  taskq `provider:kiro-user` scope need the gated mark), so it cools no Kiro session
+  and its chat keeps its own ladder. A `retry-after` in the frame's text goes to the gate
+  with it. With the switch off, the gate records the
+  throttle for the status snapshot and logs it at debug level, with no cool-down
+  warning.
+- **Cool-down.** A throttle outside an open cool-down opens one for the process: 5 s,
+  doubled for each throttled window in a row up to 30 s, with equal jitter. The
+  shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 5 s and
+  cap 30 s, the streak as the attempt). A throttle in the 10 s after a cool-down ends
+  is the next one in a row. A stated `retry-after` that ends later wins, up
+  to one hour (`STATED_WAIT_MAX_SECS`). A
+  throttle inside an open cool-down came from a prompt already in flight: it cuts the cap
+  no further, and only a stated `retry-after` that ends later moves the end.
+- **Cap.** The same throttle caps prompts in flight at half the smaller of the cap and
+  the prompts in flight, never below 2. The cap grows by half of itself per 10 s without
+  a throttle while it holds work back, and is dropped after 120 s without a throttle and
+  with no waiter. It grows fast because it can start far too low: the engine retries a
+  refused request for some 6 s before the prompt fails, so the throttle arrives after
+  other prompts have ended. While it applies, non-interactive starts are at least 0.5 s
+  apart. The cap is
+  soft: a prompt it alone has held for 180 s starts over it, because a turn in flight
+  can wait on a sub-agent that waits at the gate. That start still waits its turn and
+  the 0.5 s spacing. The cool-down is never soft.
+- **Priority.** Waiters start by priority, then arrival: a turn the session's own person
+  sent (`_directive_user_origin`, bound by the chat runner) is never held by the cap,
+  only by the cool-down; chat deliveries, fleet wakes, crons and app turns are
+  `PRIORITY_NORMAL`; a sub-agent run (`run_lifecycle._run_impl`) is
+  `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
+  waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
+  no waiter behind it. The chat runner's `request_limit_gate.bind` holds the priority,
+  the hold row, the wait watch and the wait expiry for the turn's own task only. A task
+  that the turn starts, such as a tool-risk check, copies the turn's context but waits
+  as it would with no binding, with no row and no expiry.
+- **Switch read.** The gate reads `agent.request_limit_gate` and
+  `agent.request_limit_wait_secs` from the config watcher's snapshot
+  (`config.live.snapshot`), an attribute read with no file access on the event loop.
+  Only a process with no watcher reads them through `config.load_memo`, at most once
+  per 5 s.
+- **Stop.** `AcpSessionProvider.cancel` and `AcpProvider.cancel` end a prompt's wait
+  first (`abort_waiting`) and answer `acked`; the stream then ends on a `cancelled`
+  completion with nothing sent (`request_limit_admission.unsent_completion`). It is
+  marked `synthetic_completion`, so no model is recorded as having served the prompt and
+  no monitor reads it as a turn that ran.
+- **Approve-for-me.** `AcpSessionHandle.prompt` settles it
+  (`kas_approve_for_me.settle`) after the wait and just before the send, so a trust or
+  YOLO grant, or a policy deny, made during the wait counts for the prompt that waited.
+- **Chat.** A chat turn held 3 s shows the ladder's pending `transient_throttle_retrying`
+  row once (`chat_turn/request_limit_notice.py`). A per-user re-send keeps that row from
+  the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
+  turn that Kiro then throttles shows one pending row. A Stop during the hold ends the turn
+  with nothing sent, and the turn's `finally` appends the ladder's throttle give-up row,
+  as the ladder's own Stop arm does. A held re-send takes the ladder's pending row when its
+  wait starts (`_wait_started`), so a Stop before 3 s settles that row too. For a turn
+  Kiro throttled before its first token, `agent.request_limit_wait_secs` (900 s) from
+  the ladder's first retry is the whole
+  budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
+  ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
+  only that rest. When the cool-down ends past the wait, the turn ends on the throttle
+  row with Resume. The ladder reads that again after its backoff (`_paced_resend_open`),
+  because another session's throttle can extend the cool-down meanwhile, and before it
+  rewinds the failed prompt, so a turn that ends there leaves the engine the request that
+  Resume names. The wait also bounds the re-send's hold at the gate. A ladder that the
+  gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
+  the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`), but only for a
+  message that Resume can send again (`_unsent_resend`). When a cool-down
+  that another throttle extends, or the cap, holds the re-send past it, the gate ends the
+  wait with nothing sent, and the turn ends on the throttle give-up row with a bell entry.
+  The rewind already took that prompt out of the engine's history, so the row records
+  the message (`slot._unsent_resends`) and Resume sends it again as typed. Such a re-send
+  that reaches the gate with none of the wait left is not sent either, whether or not the
+  gate would hold it. Resume can record only a message a person typed in the dashboard.
+  A message from another session, a wake, a webhook, an app or a linked channel binds no
+  expiry, so its re-send waits until the gate lets it go, and no request is lost. A 5xx or
+  connection ladder binds no expiry either, so its re-send waits at the gate as before.
+  A throttle after output continues the turn on the live session, and while the gate is on
+  each such throttle continues it again (`_on_acp_posttoken_transient`): a long turn makes
+  many model calls, and Kiro can refuse any of them. The output since the last continue came
+  from calls Kiro accepted, so every continue moves the turn forward. Each one starts a
+  new `agent.request_limit_wait_secs` for a refusal before its own output. A 5xx, another
+  provider's throttle, or the gate switched off gets the one continue, and none when the
+  turn already continued. A cron turn
+  (`_cron_stream_with_posttoken_resume`) follows the same rule, and a Slack job-end turn
+  (`slack/failed_wake.py`) continues up to `TRANSIENT_RETRIES` times. A workflow step
+  continues for this limit alone (`stream_and_collect(request_limit_continue=…)`,
+  [workflows.md](workflows.md#agent-execution-adapters)). A cron turn and a step end when
+  more than `TRANSIENT_RETRIES` refusals in a row brought no output. A refused continue is
+  taken out of the engine's history before the next one. The
+  throttle row does not count toward the poisoned-conversation streak
+  (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
+- **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
+  prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
+  waits, then armed again with `first_event_ms` restarted when the gate admits it. The
+  session health view reads the wait as a scheduled retry (`slot._retry_wait_until`), so
+  a chat that waits long is not shown as stalled. A
+  sub-agent's wait pauses its start clock and is skipped by the idle-stall check
+  (`_request_limit_waiting`), and the admission restarts its activity clock.
+- **Dependency scope.** While a gate is installed and on (`active`), a per-user throttle
+  takes the scope `provider:kiro-user` whatever model it names
+  (`taskq/adapters/acp_provider.scope_for`), and its `retry_at` is no earlier than the
+  gate's cool-down end, so a parked sub-agent wakes when its prompt can be admitted.
+- **Engine waits.** The engine retries a limited request itself before its prompt fails,
+  and once a wait passes 2 s it says so in a `_kiro/system/notify` notification.
+  `acp/kas_wait_notices.py` reads three of that method's sentences: the user's own limit
+  (with the seconds), a model under high load (with its name), and the organization's
+  gateway. Any other sentence stays unread. The frame names no session, so the runtime
+  hands it to every session on that engine, and its event is always `runtime_global`: a
+  refused request is no answer to a prompt, and no consumer counts it as the session's
+  own. A chat turn shows it as a warning notice row (`_on_engine_wait` in
+  `chat_turn/request_limit_notice.py`, worded by `dashboard/harness_notice_rows.py`), with
+  the gate on or off. It shows each cause once per turn, and shows none while its reply
+  streams or under a pending `transient_throttle_retrying` row. The row states a fact
+  about the account, the model or the gateway, never about the chat. It does not disarm
+  the first-event notice, and it never feeds the gate.
+- **Measurement.** `kirocrew.acp.kiro_limited_requests` (`count_limited`, see
+  [metrics](metrics.md)) counts each engine wait (`outcome=retrying`) and each Kiro prompt
+  that fails on a limit (`outcome=failed`, from `pace_user_rate_limit`), by cause and by
+  the prompts in flight then, with the gate on or off. A prompt that fails because the
+  model is short of capacity is counted here and still not paced by the gate, because
+  the limit is that model's and not the user's. So is one that the organization's gateway
+  limited (`count_gateway_limit`): its frame is raised before `pace_user_rate_limit` reads
+  any text, and `data.retryErrorType` `THROTTLING` marks it.
+- **Status.** `resource_status` renders `request_limit_summary_lines(snapshot())`
+  (`resource_status.py`) in the gateway, where the gate's module is loaded; a tool server
+  never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
+  (`request_limit`) with the same helper. One GET there serves this block and the
+  adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
+  never answers costs one 5 s timeout. The block and the throttle log call the cap a
+  soft cap, because typed turns and long-held prompts go over it. With the switch off the
+  block still says how many throttles the gate has seen and how long ago the last one was.
+- `agent.request_limit_gate = false` admits every prompt at once, and the
+  ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
+  without the gate. A throttle while it is off is only counted, so a gate turned on
+  later starts with no cap and no cool-down. The gate is per process: a pod or a second gateway on the host has
+  its own.
+
 ## Exceptions
 
 The `AcpError` family is defined in `acp/transport_errors.py` and re-exported by
@@ -6329,7 +6594,9 @@ line-separator characters turned into spaces and cut to 500 characters, or the t
 itself when the message is empty. `raw_detail` keeps the redacted frame, `requestId`
 included, for the log line. The error is `user_worded`, not transient, and carries no sign-in, throttle,
 server-error, connection, model, usage-limit or structural tag, so no retry ladder
-resends the turn and model fallback does not start. `AcpError.kas_gateway_error`
+resends the turn and model fallback does not start. One that the gateway limited
+(`data.retryErrorType` is `THROTTLING`) is counted first, under "Kiro request limit gate"
+(Measurement). `AcpError.kas_gateway_error`
 names the type. The text fallbacks in `llm_helpers_parts/backend_errors.py`
 (`is_prompt_busy`, `is_context_overflow_error`, `acp_error_is_session_not_found`,
 `acp_error_needs_sign_in`), the knowledge worker's sign-in checks
@@ -6591,7 +6858,12 @@ literal, and non-managed servers receive no gateway port.
 An `env` value that is exactly `${NAME}` survives projection on every projected server
 when the edition lists `NAME` through
 `McpToolingProvider.kas_relayed_env_references()`; the public default lists none.
-KAS resolves the reference from its own environment at spawn, so the wire carries
+It also survives when `NAME` is in the session's own extra environment, the one
+the engine was started with, and passes the session overlay's filters
+(`rewriter_env.session_env_overlay`: only a name `agent.env` would accept and the
+scrub keeps): `AcpRuntime._kas_custom_agents` projects inside
+`session_mcp_env_refs.session_env`, and `session_env_reference_names()` joins the
+relayed set. KAS resolves the reference from its own environment at spawn, so the wire carries
 the name and never the value, and the server gets the engine's value under the
 entry's key. Any other reference is withheld, because the KAS environment also
 holds credentials such as the CLI's `KIRO_API_KEY`. A withheld value goes into the

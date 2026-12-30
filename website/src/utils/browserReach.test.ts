@@ -18,12 +18,13 @@ describe('browserReaches', () => {
     vi.unstubAllGlobals()
   })
 
-  it('asks the address the gateway names, with no cookie', async () => {
+  it.each(['localhost', '127.0.0.1'])('asks the address the gateway names, on %s, with no cookie', async host => {
+    const reach_url = `http://${host}:3128/reach-check`
     const fetch = vi.fn(async () => new Response('value-1'))
     vi.stubGlobal('fetch', fetch)
-    expect(await browserReaches(session)).toBe(true)
+    expect(await browserReaches({ ...session, reach_url })).toBe(true)
     expect(fetch).toHaveBeenCalledWith(
-      'http://localhost:3128/reach-check',
+      reach_url,
       expect.objectContaining({ credentials: 'omit', signal: expect.any(AbortSignal) }),
     )
   })

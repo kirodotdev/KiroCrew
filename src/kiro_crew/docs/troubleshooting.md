@@ -696,7 +696,7 @@ dropped, compacts as an ordinary KAS chat does (above). If compaction fires ofte
 Building and testing apply to a Kiro Crew source checkout, not to an installed
 package. The backend's test tools live in the `dev` extra, so a plain
 `pip install -e .` has no `pytest`. Install with `pip install -e ".[dev]"` and run
-the change-scoped gate with `python3 scripts/local-gate.py`; the
+the tests your change can break with `python3 scripts/local-gate.py`; the
 [install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md#b-from-source-development)
 and
 [CONTRIBUTING.md](https://github.com/kirodotdev/KiroCrew/blob/main/CONTRIBUTING.md#tests)

@@ -120,14 +120,15 @@ _CONTINUING_INJECT_KINDS = frozenset({"recovery", "user_replay"})
 
 def _is_steer_row(row: dict) -> bool:
     """Whether *row* is a mid-turn steer: a ``user`` row whose ``meta.steer`` is True,
-    or a ``nudge`` row with it (a monitor loop's wake steered into the turn).
+    or a wake row with it (a monitor loop's wake or a sub-agent's result steered
+    into the turn, :func:`is_steered_wake`).
 
     A steer is delivered into a turn that is already running, so it never opens a
     turn even though its role is one that otherwise does.
     """
     meta = row.get("meta")
     return (
-        row.get("role") in ("user", "nudge")
+        row.get("role") in ("user", *_WAKE_ROLES)
         and isinstance(meta, dict)
         and meta.get("steer") is True
     )

@@ -203,6 +203,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
+                # A send's agent check, split out of _api_chat_send: an agent is
+                # not bound onto a slot a send has already reserved.
+                ("chat_api/send_agent_guard.py", "_agent_binding_refusal"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
                 # The idle Run now dispatch split out of the route above, shared
                 # with session_run_queued, re-reading the same state under the lock.
@@ -359,6 +362,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The idle window release leaves a slot a send has reserved alone:
                 # the turn it admits reads the window it would shorten.
                 ("slot_window_release.py", "release_idle_windows"),
+                # A slow tool's result waits for the next row only while a turn may
+                # still add one. The turn's last save, reserved or not, writes it.
+                ("late_results.py", "ride"),
                 ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
                 # A return brief must not start or publish after a send has
                 # reserved the slot, even before its model turn begins.
@@ -464,6 +470,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
+                # A conductor's close preview asks the same snapshot whether the
+                # workers its close takes still own work.
+                ("chat_api/conductor_close.py", "_workers_busy"),
                 # The desktop agent's report reads the snapshot's workflow, sub-agent and
                 # loop kinds only: a running turn it takes from the row, as the sidebar.
                 ("desktop_agent_sessions_state.py", "session_states"),
@@ -492,7 +501,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("chat_regenerate.py", "api_chat_slot_regenerate"),
         ("chat_rewind.py", "api_chat_slot_rewind"),
         # A turn the agent started between prompts, claimed like a drained one.
-        ("chat_turn/agent_started.py", "_on_agent_turn"),
+        ("chat_turn/agent_started.py", "_spawn_agent_turn"),
         ("chat_turn/queue_cycle.py", "_launch_synthesis"),
         # The cycle end of a dispatch that never ran a turn's tail holds the
         # floor the way the synthesis launch does.

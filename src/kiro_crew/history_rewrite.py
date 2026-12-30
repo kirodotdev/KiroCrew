@@ -35,6 +35,7 @@ from kiro_crew.atomic_write import (
     stage_replacement,
 )
 from kiro_crew.history_files import _start_cleanup
+from kiro_crew.history_late_results import settled
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
@@ -1183,6 +1184,10 @@ class HistoryRewriteCoordinator:
             # Rewriting would drop nothing, so leave the transcript intact.
             return 0
 
+        # The archive gets each row as a whole save would write it: a tool's result that a
+        # later row carries goes on its own row first, and a row compares equal to its
+        # archived copy.
+        message_lines = settled(message_lines)
         kept = message_lines[-keep_count:]
         dropped = message_lines[:-keep_count]
         before = _file_identity(path)
