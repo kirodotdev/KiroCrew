@@ -15,7 +15,6 @@ from itertools import islice
 from pathlib import Path
 
 from kiro_crew.atomic_write import fsync_dir
-from kiro_crew.platform_compat import IS_WINDOWS
 
 #: Files synced at once. A journalling file system commits what is waiting together, so
 #: a few hundred small files cost a fraction of one-by-one syncs.
@@ -27,15 +26,17 @@ _Job = tuple[Callable[[str], None], str]
 
 
 def _open_for_sync(path: str) -> int:
-    # Windows flushes only a handle opened for writing.
-    flags = os.O_RDWR if IS_WINDOWS else os.O_RDONLY
+    # Windows flushes only a handle opened for writing. Asked of the running system at
+    # each call, never of a flag copied when this module was first imported.
+    windows = os.name == "nt"
+    flags = os.O_RDWR if windows else os.O_RDONLY
     for name in ("O_BINARY", "O_NOFOLLOW", "O_NONBLOCK"):
         flags |= getattr(os, name, 0)
     try:
         return os.open(path, flags)
     except PermissionError:
         mode = os.lstat(path).st_mode
-        if not IS_WINDOWS or mode & stat.S_IWRITE:
+        if not windows or mode & stat.S_IWRITE:
             raise
     # The copy keeps a read-only attribute, which refuses the writing handle.
     os.chmod(path, mode | stat.S_IWRITE)
