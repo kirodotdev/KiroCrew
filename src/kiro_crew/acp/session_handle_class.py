@@ -10,6 +10,7 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from collections.abc import Callable
 from functools import partial
@@ -40,6 +41,7 @@ from kiro_crew.acp.compaction_summary import CompactionSummaries
 from kiro_crew.acp.elicitation import ElicitationRequest
 from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import (
+    VERDICT_WORKING,
     InFlightToolTracker,
     InteractiveClassification,
     LivenessOracle,
@@ -340,6 +342,7 @@ class AcpSessionHandle:
     agent_turn_pending = _sh_agent_turns.agent_turn_pending
     _take_agent_turn_frames = _sh_agent_turns._take_agent_turn_frames
     _rearm_agent_turn = _sh_agent_turns._rearm_agent_turn
+    _hold_job_wake_frame = _sh_agent_turns._hold_job_wake_frame
     stream_unsolicited = _sh_agent_turns.stream_unsolicited
     # The per-turn event loop: ``kiro_crew.acp.session_handle_dispatch``.
     _dispatch_events = _sh_dispatch._dispatch_events
@@ -599,6 +602,8 @@ class AcpSessionHandle:
         self._native_child_requests: dict[str, str] = {}
         # Last monotonic ts a WORKING-verdict deferral was logged (rate limit).
         self._working_logged_ts = _WORKING_NEVER_LOGGED
+        # When the watchdog last held off because the oracle saw the turn work.
+        self._working_seen_ts = _WORKING_NEVER_LOGGED
         # Terminal compaction status captured by compact() while draining its
         # own prompt turn (kiro-cli may emit _kiro.dev/compaction/status
         # BEFORE end_turn). wait_for_compaction() consumes it first so the
@@ -619,6 +624,10 @@ class AcpSessionHandle:
         # never resolves, so the ``session/prompt`` request goes unanswered, which
         # leaves this armed for ``_settle_codex_compaction`` at the turn's terminal.
         self._codex_compaction_pending: bool | str = False
+        # codex-acp's bare ``Codex turn failed.`` answer to this turn, as plain
+        # text, set just before the dispatch loop raises it: the turn's own
+        # held error text, when there is one, names the cause instead.
+        self._codex_bare_failure: dict[str, Any] | None = None
         # Native ``compaction_update`` lifecycle per id: duplicate terminals and
         # late starts are dropped against it. Lives as long as the handle.
         self._native_compaction_states = NativeCompactionStates()
@@ -1307,6 +1316,9 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    # A job's turn a compaction request found in the queue, from its first frame on:
+    # that request's reader keeps it aside for the turn's own (``_hold_job_wake_frame``).
+    _held_job_wake: tuple[JsonRpcMessage, ...] = ()
     #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
     #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
     #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
@@ -1450,6 +1462,12 @@ class AcpSessionHandle:
     def backend(self) -> str:
         """The runtime's backend id, under the name the shared surface readers take."""
         return str(getattr(getattr(self, "_runtime", None), "acp_backend", "") or "")
+
+    @property
+    def last_liveness_verdict(self) -> str:
+        """``working`` while the watchdog holds off for the silent turn, else ``""``."""
+        seen = time.monotonic() - self._working_seen_ts
+        return VERDICT_WORKING if seen < _sh_watchdog._WORKING_VOUCHES_SECS else ""
 
     @property
     def _acp_config_options(self) -> list[dict[str, Any]]:

@@ -130,7 +130,6 @@ from kiro_crew.session_directive import (
     refuse_if_markerless,
 )
 from kiro_crew.session_token_sig import session_key_from_env_token  # noqa: F401
-from kiro_crew.skills import SkillsLoader
 from kiro_crew.trigger_match import rank_triggered  # noqa: F401
 from kiro_crew.validation import (
     MCP_CORE_SCHEMAS,
@@ -146,7 +145,6 @@ from kiro_crew.validation import (
 # appears to use.
 _HANDLER_SURFACE = (
     HybridRetriever,
-    SkillsLoader,
     dedup_sweep,
     list_agents,
     outbox_dir,
@@ -157,15 +155,18 @@ _HANDLER_SURFACE = (
 )
 
 
-#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
-#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
-#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
-#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
-#: through the facade works as before; this module's own code reads them through
-#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+#: Names only some tools need -> the module that defines them, imported on first use
+#: instead of at boot. ``autonudge`` loads the monitor stack (``irq``, the probes), which
+#: only the AutoNudge tools reach. ``skills`` loads the skill runtime and the cron service
+#: (about 90 modules and 100 ms of a chat's first core call), which only the skill tools
+#: reach. ``mcp_core.<name>`` still reads them (the module ``__getattr__`` below), so a
+#: ``monkeypatch.setattr`` / ``mock.patch`` through the facade works as before; this
+#: module's own code reads them through :func:`_on_first_use`, which looks in its
+#: globals first, so such a patch still wins.
 _ON_FIRST_USE: dict[str, str] = {
     "binding_key_for": "kiro_crew.autonudge",
     "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+    "SkillsLoader": "kiro_crew.skills",
 }
 
 
@@ -395,6 +396,53 @@ def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
     return reached
 
 
+def _shared_folder_path(named: list[Any], ref: str, *, whole: bool = True) -> str:
+    """The refusal of *ref*, a path the folders *named* all render, with their ids.
+
+    Not *whole*: *ref* is only the part of the caller's path that exists, so one of the
+    ids alone would file one level too high."""
+    ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
+    safe_ref = redact_exfiltration_urls_then_credentials(ref)
+    remedy = (
+        "pass the folder id instead of a path"
+        if whole
+        else "create the rest of the path under the id you mean (artifact_folder_create with "
+        "that id as parent), then pass the new folder's id"
+    )
+    return f"{len(named)} folders render the same path {safe_ref} ({ids}) — {remedy}"
+
+
+def _artifact_folder_path_error(ref: Any) -> str:
+    """Why a tool that files into *ref* must not send it, or ``""``.
+
+    The save, move and folder-create routes make the missing end of a path, so they
+    take the first of two same-named folders in the store's own order. The tools refuse
+    such a path here, as :func:`_resolve_artifact_folder_id` does for the tools that
+    address a folder: the longest leading part of *ref* that exists must be one folder's,
+    matched as typed, else as the store cuts a name. A folder list that cannot be read
+    refuses nothing; the route answers for itself.
+    """
+    ref = str(ref or "").strip()
+    if not ref or ref.lower() == "root":
+        return ""
+    listing = _get("/api/artifact-folders")
+    rows = [] if listing.get("error") else listing.get("folders", [])
+    folders = [f for f in rows if isinstance(f, dict) and f.get("id")]
+    if any(f["id"] == ref for f in folders):
+        return ""
+    path = ref
+    while path:
+        named = _folders_at_path(folders, path, cut=False) or _folders_at_path(
+            folders, path, cut=True
+        )
+        if len(named) > 1:
+            return _shared_folder_path(named, path, whole=path == ref)
+        if named:
+            return ""
+        path = path.rpartition(_FOLDER_PATH_SEP)[0]
+    return ""
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -437,12 +485,7 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
         return "", None
     named = _folders_at_path(folders, ref, cut=False)
     if len(named) > 1:
-        ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
-        safe_ref = redact_exfiltration_urls_then_credentials(ref)
-        return "", (
-            f"{len(named)} folders render the same path {safe_ref} ({ids}) "
-            "— pass the folder id instead of a path"
-        )
+        return "", _shared_folder_path(named, ref)
     if not named:
         named = _folders_at_path(folders, ref, cut=True)
     if len(named) != 1:
@@ -822,6 +865,7 @@ if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
         binding_key_for,
         structured_monitor_binding_key_for,
     )
+    from kiro_crew.skills import SkillsLoader  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401

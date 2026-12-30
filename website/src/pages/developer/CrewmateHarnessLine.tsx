@@ -31,14 +31,11 @@ export function CrewmateHarnessLine({
   const kas = nameOf(ACP_BACKEND_KAS)
   const kept = readout.kept_on_kas ?? []
   const fallback = readout.source === 'fallback'
-  const text =
-    readout.source === 'legacy'
-      ? i18nT('pages.developer.agentBackendTab.crewmate_harness_legacy', { harness })
-      : fallback
-        ? i18nT('pages.developer.agentBackendTab.crewmate_harness_fallback', { harness, settings })
-        : kept.length > 0
-          ? i18nT('pages.developer.agentBackendTab.crewmate_harness_settings_kept', { harness, kas, bots: fmtList(kept) })
-          : i18nT('pages.developer.agentBackendTab.crewmate_harness_settings', { harness })
+  const text = fallback
+    ? i18nT('pages.developer.agentBackendTab.crewmate_harness_fallback', { harness, settings })
+    : kept.length > 0
+      ? i18nT('pages.developer.agentBackendTab.crewmate_harness_settings_kept', { harness, kas, bots: fmtList(kept) })
+      : ''
   const signInMessage = i18nT('pages.developer.agentBackendTab.crewmate_harness_sign_in', { kas })
   const signInLink = inRouter ? (
     <SettingsLink
@@ -52,14 +49,14 @@ export function CrewmateHarnessLine({
   ) : undefined
   return (
     <>
-      <p
+      {text && <p
         data-testid="crewmate-harness"
         data-source={readout.source}
         role={fallback ? 'alert' : undefined}
-        className={`m-0 mb-3 text-[13px] leading-relaxed ${fallback ? 'text-warn' : 'text-text'}`}
+        className={`m-0 text-[13px] leading-relaxed ${fallback ? 'text-warn' : 'text-text'}`}
       >
         {text}
-      </p>
+      </p>}
       {readout.bots_need_sign_in === true &&
         // The hand-off opens the main chat agent, which runs on `settings_harness`: on
         // Kiro Agent it runs as the lapsed sign-in too; on any other harness it can run.
@@ -68,7 +65,6 @@ export function CrewmateHarnessLine({
         (readout.settings_harness === ACP_BACKEND_KAS ? (
           <ErrorNotice
             impact="partial"
-            className="mb-3"
             testId="crewmate-harness-sign-in"
             message={signInMessage}
             actions={signInLink}
@@ -77,7 +73,6 @@ export function CrewmateHarnessLine({
         ) : (
           <ErrorNotice
             impact="partial"
-            className="mb-3"
             testId="crewmate-harness-sign-in"
             message={signInMessage}
             actions={signInLink}

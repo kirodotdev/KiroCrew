@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_app_boot import _forget_app_boot_latch  # noqa: F401
 from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 
@@ -1239,6 +1240,10 @@ def _reset_live_execution_records():
         # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
         guards = sys.modules.get("kiro_crew.subagent_backend_guards")
         getattr(guards, "_unreached", set()).clear()
+        # And the tasks still working out a checkout agent's line, whose loop is gone.
+        getattr(guards, "_telling", set()).clear()
+        getattr(guards, "_telling_for", {}).clear()
+        getattr(guards, "_told_at", {}).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
@@ -1358,6 +1363,7 @@ def _reset_waiting_sends():
             "_WAITING_CHANNEL_TURNS",
             "_PENDING_SLOTS",
             "_PENDING_QUEUE_IDS",
+            "_PENDING_ROW_MIDS",
             "_RUNNING_SLOTS",
         ):
             getattr(module, name, {}).clear()

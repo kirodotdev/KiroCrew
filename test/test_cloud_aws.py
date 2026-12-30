@@ -22,6 +22,7 @@ from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew import sandbox as kc_sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.cloud import aws
+from kiro_crew.deploy import engine
 from kiro_crew.slack.gateway_runtime import service_boot
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -736,7 +737,7 @@ def test_no_cli_outlives_a_timed_out_call(monkeypatch, tmp_path, launcher, behin
     # A shell in the launcher's place forks the CLI and only waits for it. It may fork once
     # `behind` looks are over; behind the second one it has to stand still.
     script = "read x <go; (echo >up; read x <hold) >/dev/null 2>&1 & wait"
-    look, members = aws.pinned_descendants, platform_compat.linux_session_members
+    look, members = engine.pinned_descendants, platform_compat.linux_session_members
     fds, looks, procs, told = {}, [], [], []
 
     def _may_fork(pid):
@@ -765,7 +766,7 @@ def test_no_cli_outlives_a_timed_out_call(monkeypatch, tmp_path, launcher, behin
     monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
     monkeypatch.setattr(aws, "popen_limited", _spawn)
-    monkeypatch.setattr(aws, "pinned_descendants", _look)
+    monkeypatch.setattr(engine, "pinned_descendants", _look)
     try:
         for name in ("go", "up", "hold"):
             os.mkfifo(tmp_path / name)
@@ -785,6 +786,82 @@ def test_no_cli_outlives_a_timed_out_call(monkeypatch, tmp_path, launcher, behin
             wait_until(lambda: not members(procs[0].pid))
         for fd in fds.values():
             os.close(fd)
+
+
+@pytest.mark.xdist_group("cloud_aws_timed_out_launcher")
+@pytest.mark.skipif(not _can_signal_through_a_pidfd(), reason="ending the CLI needs Linux pidfds")
+def test_no_cli_outlives_a_timed_out_deploy_call(monkeypatch, tmp_path):
+    # The deploy call's twin of the case above: a shell in the launcher's place has forked
+    # the CLI before the timeout, and only waits for it.
+    script = "(echo >up; read x <hold) >/dev/null 2>&1 & wait"
+    members = platform_compat.linux_session_members
+    fds, procs = {}, []
+    real_popen = subprocess.Popen
+
+    class _Spawn(real_popen):  # in a session of its own, so its members are what still runs
+        def __init__(self, argv, **k):
+            if script not in argv:  # another thread's spawn: left as it is
+                super().__init__(argv, **k)
+                return
+            with unblocked_signals():
+                super().__init__(argv, cwd=tmp_path, start_new_session=True, **k)
+            procs.append(self)
+            assert select.select([fds["up"]], [], [], FALLBACK_TIMEOUT_SECS)[0], "no CLI"
+
+    monkeypatch.setattr(engine, "_aws", lambda a, p: ["/bin/sh", "-c", *a])
+    monkeypatch.setattr(engine, "wrap_argv", lambda a, **k: (a, str(tmp_path / "l")))
+    monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(engine, "aws_spawn_env", lambda head: dict(os.environ))
+    try:
+        for name in ("up", "hold"):
+            os.mkfifo(tmp_path / name)
+            fds[name] = os.open(tmp_path / name, os.O_RDWR)
+        monkeypatch.setattr(subprocess, "Popen", _Spawn)
+        with pytest.raises(subprocess.TimeoutExpired):
+            engine.run_aws([script], "", timeout=0)
+        monkeypatch.setattr(subprocess, "Popen", real_popen)
+        assert len(procs) == 1
+        # A SIGKILL is sent before its target is gone; a CLI left behind never ends by itself.
+        wait_until(lambda: members(procs[0].pid) == {}, describe=lambda: "the CLI still runs")
+    finally:
+        monkeypatch.setattr(subprocess, "Popen", real_popen)
+        for proc in procs:
+            if members(proc.pid):  # while it has one, the group's id is not reused
+                with contextlib.suppress(OSError):
+                    platform_compat.kill_process_group(proc.pid, signal.SIGKILL)
+            if proc.returncode is None:
+                proc.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+            wait_until(lambda: not members(procs[0].pid))
+        for fd in fds.values():
+            os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("linux", "launcher", "ends_the_tree"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_only_a_linux_launcher_call_ends_the_tree(
+    monkeypatch, tmp_path, linux, launcher, ends_the_tree
+):
+    seen = []
+
+    def _run_limited(argv, **kwargs):
+        seen.append(kwargs.get("end_on_timeout"))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    cleanup = str(tmp_path / "launcher") if launcher else ""
+    monkeypatch.setattr(engine, "IS_LINUX", linux)
+    monkeypatch.setattr(engine, "_aws", lambda a, p: ["aws", *a])
+    monkeypatch.setattr(engine, "wrap_argv", lambda a, **k: (a, cleanup))
+    monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(engine, "aws_spawn_command", lambda argv: argv)
+    monkeypatch.setattr(engine, "aws_spawn_env", lambda head: {})
+    monkeypatch.setattr(engine, "launch_refused_pipe", lambda env, path: (None, ()))
+    monkeypatch.setattr(engine, "run_limited", _run_limited)
+    # The stubbed run returns at once, so the timeout only has to be passed.
+    result = engine.run_aws(["sts", "get-caller-identity"], "", timeout=FALLBACK_TIMEOUT_SECS)
+    assert result == (0, "", "")
+    assert seen == [engine.end_timed_out_aws if ends_the_tree else None]
 
 
 @pytest.mark.parametrize(
@@ -816,19 +893,19 @@ def test_the_order_of_the_stop_the_looks_and_the_kill(monkeypatch, polls, looks,
 
     stats = [None if s == "-" else platform_compat.ProcStat(state=s) for s in stats]
     # Every process call is replaced, so this runs on Windows too, which has neither signal.
-    monkeypatch.setattr(aws, "IS_LINUX", True)
-    monkeypatch.setattr(aws, "signal", types.SimpleNamespace(SIGSTOP="STOP", SIGCONT="CONT"))
-    monkeypatch.setattr(aws, "get_process_start_id", lambda pid: "start")
-    monkeypatch.setattr(aws, "pinned_descendants", _in_turn("look", looks))
-    monkeypatch.setattr(aws, "read_proc_stat", _in_turn("read", stats))
-    monkeypatch.setattr(aws, "signal_pid_pinned", _signal)
-    monkeypatch.setattr(aws, "terminate_pids_pinned", lambda t: done.extend(["end", *t]))
+    monkeypatch.setattr(engine, "IS_LINUX", True)
+    monkeypatch.setattr(engine, "signal", types.SimpleNamespace(SIGSTOP="STOP", SIGCONT="CONT"))
+    monkeypatch.setattr(engine, "get_process_start_id", lambda pid: "start")
+    monkeypatch.setattr(engine, "pinned_descendants", _in_turn("look", looks))
+    monkeypatch.setattr(engine, "read_proc_stat", _in_turn("read", stats))
+    monkeypatch.setattr(engine, "signal_pid_pinned", _signal)
+    monkeypatch.setattr(engine, "terminate_pids_pinned", lambda t: done.extend(["end", *t]))
     proc = types.SimpleNamespace(pid=UNALLOCATABLE_PID, kill=lambda: done.append("kill"))
     proc.poll = functools.partial(next, iter(polls))
-    aws.end_timed_out_aws(proc)
+    engine.end_timed_out_aws(proc)
     assert " ".join(done) == did
-    monkeypatch.setattr(aws, "IS_LINUX", False)  # elsewhere the launcher alone ends
-    aws.end_timed_out_aws(proc)
+    monkeypatch.setattr(engine, "IS_LINUX", False)  # elsewhere the launcher alone ends
+    engine.end_timed_out_aws(proc)
     assert " ".join(done) == f"{did} kill"
 
 

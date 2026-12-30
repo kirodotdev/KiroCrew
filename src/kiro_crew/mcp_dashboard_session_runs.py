@@ -919,6 +919,8 @@ def _run_session_revive(args: dict[str, Any], ctx: ToolContext) -> str:
         f"\u267b\ufe0f Revived `{target}` ({resp.get('title')}) with "
         f"{resp.get('messages', 0)} messages{filed}.{unfiled_note}{made_note} It is open and idle "
         "in the user's sidebar; session_send starts its next turn."
+        # Only a caller that runs a work ledger is answered with a patrol outcome.
+        + (reply_line(resp) if resp.get("patrol") else "")
     )
 
 
@@ -1010,7 +1012,9 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not send to that session: {refused.error}"
     resp = sent.resp
     target = resp.get("target", args["target"])
-    caps = redact(_worker_capabilities_line(resp))
+    # Only a send that opened a closed worker again is answered with a patrol outcome.
+    patrol = reply_line(resp) if resp.get("patrol") else ""
+    caps = patrol + redact(_worker_capabilities_line(resp))
     if sent.resent_unprotected:
         caps += f"\nWarning: {possible_double('the message may have been delivered twice')}. Check the target with session_read_message."
     if resp.get("fence_lift_unconfirmed"):
@@ -1504,6 +1508,22 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
             text_body += " …[truncated]"
         read_lines.append(f"[{row.get('index')}] {row.get('role')}: {text_body}")
 
+    def head_of(kept: range) -> str:
+        # Above the rows, by position: a row's own text can claim anything.
+        if not any(row.get("role") == "user" for row in msg_rows):
+            return head_line
+        typed = [i for i, row in enumerate(msg_rows) if row.get("typed_by_person") is True]
+        shown = ", ".join(str(msg_rows[i].get("index")) for i in typed if i in kept)
+        line = f"{head_line}\nRows the person typed: {shown or 'none'}."
+        # Older rows the reply leaves out: its cursor is already past them.
+        missed = [str(msg_rows[i].get("index")) for i in typed if i < kept.start]
+        if missed:
+            line += (
+                f" Left out of this reply for length: {', '.join(missed)}. "
+                f"Read with since={missed[0]} to see what the person asked."
+            )
+        return line
+
     def cursor_line(resume: int | None) -> str:
         if resume is None and "next_since" not in resp:
             return (
@@ -1519,7 +1539,7 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
         )
 
     return fit_read_reply(
-        head_line,
+        head_of,
         read_lines,
         [row.get("index") for row in msg_rows],
         cursor_line,

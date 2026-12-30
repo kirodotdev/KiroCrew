@@ -866,11 +866,24 @@ class WhatsAppRenderer(Renderer):
     def _visible(
         self, *, live: bool = False, start: int | None = None, end: int | None = None
     ) -> str:
-        """The segment's text as a reader would see it, image markup still in."""
+        """The segment's text as a reader would see it, image markup still in.
+
+        A *live* frame whose unfinished last line follows control-tag lines ends
+        before those tags until a newline ends that line: the line may still grow
+        into a trailer that leaves the tags last, and a bubble past the edit window
+        cannot take back a tag it already shows. Only the line still arriving at
+        the end of the buffer counts as unfinished, and only while the frame shows
+        it: a line a newline ended, or a tail this read already hid, is not held.
+        """
         begin = self._segment_start if start is None else start
-        text = _strip_options("".join(self._buf)[begin:end].strip())
+        raw = "".join(self._buf)[begin:end]
+        text = _strip_options(raw.strip())
         if live:
             text = strip_control_comments(text, hide_partial=True)
+            arriving = raw[raw.rfind("\n") + 1 :].strip() if end is None else ""
+            head = text[: text.rfind("\n") + 1].rstrip()
+            if arriving and text.endswith(arriving) and strip_control_comments(head) != head:
+                text = strip_control_comments(head)
         return split_trailing_protocol_suffix(text)[0]
 
     async def _chunks(self, body: str) -> list[str]:

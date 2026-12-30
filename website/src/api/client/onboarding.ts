@@ -120,13 +120,15 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' |
+   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' | 'wsl_no_user_ns' |
    * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
    * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** `wsl_no_user_ns` only: this WSL distribution's name, to fill in `wsl --set-version`. */
+  wsl_distro_name?: string
   /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
   sandbox_fix_command?: string
   /**
@@ -485,10 +487,14 @@ export interface KasLoginProfileChoice {
  * dashboard opens `auth_url` in the user's browser; the portal redirects back
  * to `http://localhost:<port>` on this machine, and the gateway finishes the
  * exchange itself — the user confirms nothing. Polled with the same login_id.
+ * `reach_check` is what `reach_url` answers this page before `auth_url` is opened
+ * (`utils/browserReach.ts`); an older gateway sends neither.
  */
 export interface KasLoginLoopbackSession extends KasLoginDeviceSession {
   auth_url: string
   port: number
+  reach_url?: string
+  reach_check?: string
 }
 
 export interface AgentImportCategory {
@@ -548,6 +554,8 @@ export interface AgentImportApplyResponse {
   ok: true
   conflict_strategy: AgentImportConflictStrategy
   summary: AgentImportSummary
+  /** Skills that came over, and the ids of the sources that instructions came from. */
+  came_over?: { skills: number; instructions: string[] }
   /** Present when MCP servers were imported; false when the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
 }
@@ -612,7 +620,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       ) as Promise<KasLoginPollResult>,
     // Lists the stored company sign-in's Kiro profiles again, with no new approval.
     // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
-    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    // A coded 409 says why there is nothing to choose (`no_kiro_profile`, ...).
     kasLoginBeginProfileChoice: () =>
       post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape

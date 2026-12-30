@@ -228,6 +228,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
         "apps.owner_ceilings.write", UNSTABLE
     ),
+    # The app's own token only; 403 for the host owner's dashboard session, an
+    # internal caller and a Shared Crew teammate (apps/connection_call_routes.py,
+    # apps/app_call_callers.py). Spends the Connection sign-in Crew holds.
+    ("POST", "/api/apps/{name}/connections/{slug}/call"): RouteAccess(
+        "apps.connection_calls.call", UNSTABLE
+    ),
     # The app's own token only, and only an artifact that token's app created
     # (apps/own_artifacts_routes.py).
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
@@ -391,8 +397,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
         "spawn.background_jobs.stop", UNSTABLE
     ),
-    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
-    # caller gets 0.
+    # The DELETE close's gates but not its close-only checks (chat_api/conductor_close.py);
+    # writes nothing, an app caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
         "chat.close_preview.read", UNSTABLE
     ),
@@ -468,6 +474,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
         "crew_api.questions.answer", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
+    # gateway-wide settings, read only.
+    # Contract test: test_crew_api_owner_settings.py.
+    ("GET", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.read", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.
@@ -489,6 +499,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Contract test: test_crew_api_owner_bot_health.py.
     ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
         "crew_api.owner_bots.health", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone: Stop, then Reload session, on the Bot's
+    # own chat (crew_api_owner_bot_restart).
+    # Contract test: test_crew_api_owner_bot_restart.py.
+    ("POST", "/v1/crew/owner/bots/{slug}/restart"): RouteAccess(
+        "crew_api.owner_bots.restart", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.read", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.

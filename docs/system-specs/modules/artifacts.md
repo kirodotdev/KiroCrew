@@ -342,7 +342,7 @@ in-app-browser hand-off below applies.
 
 | Field | Type | Notes |
 |---|---|---|
-| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed |
+| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed, and a new one may not be a Windows device name (`WINDOWS_DEVICE_STEMS`: `nul`, `con`, …) on any platform, because Windows reports that name as present in every folder; an artifact already stored under one stays readable and deletable |
 | `name` | string | Human-readable display name |
 | `kind` | enum | `widget`, `html`, `markdown`, `svg`, `json`, `text`, `webapp`, `image`, `dashboard`, `canvas` — inferred on save when the caller omits it (see [Kind inference](#kind-inference)), except `dashboard`, which inference never returns and a caller passes explicitly (see [Dashboard packages](#dashboard-packages-kinddashboard)), and `canvas`, which only a `.canvas` source path infers (see [Canvases](#canvases-kindcanvas)) |
 | `source` | enum | `chat` (default), `cron`, `subagent`, `manual`, `import`, `dashboard`, `slack`, `cli`, `task-runner`, `unknown`; a non-string the store is asked to record is a validation error (400 on the create route). The create route still falls back to the request's own source for a falsy value (`{}`, `[]`), and a `source_path` dedup update never reads the field |
@@ -682,7 +682,10 @@ misses and two or more listed paths match: the list is sorted by depth and then 
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so
 one chain left there and a slash-named folder rendering the same path are refused
-together. Only when the path as
+together. `artifact_save`, `artifact_move` and `artifact_folder_create` refuse a path the
+same way before they send it, on the longest leading part that exists
+(`_artifact_folder_path_error`); the routes themselves take the first match in file order,
+so an app's save never stops on it. Only when the path as
 typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
@@ -2828,7 +2831,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -3555,7 +3562,9 @@ only for the `remote_url` the gateway vetted: a host this install deployed
 (`deploy/deployed_hosts.py`, written from each `engine.deploy` result and from
 the owner's Deployments listing, never from artifact metadata), while it still
 equals the artifact's `public_url`; a hand-typed URL for a site this install
-never deployed gets the hero and a link;
+never deployed gets the hero and a link. A CloudFront host missing from the record
+answers `remote_unrecorded`, and the card then reads the Deployments listing once,
+which records the sites this install deployed before the record existed, and asks again;
 (3) a status hero.
 
 ### WebApp Metadata Schema
@@ -3585,7 +3594,7 @@ never deployed gets the hero and a link;
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
+| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true, or `remote_unrecorded` when only the record lacks the host), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
 | `GET` | `/artifact-app/{slug}/{token}/{path}` | HMAC path token (auth-middleware bypass) | Serve one static file from the app's web root — **`app_dir/public` is mandatory** (deploy-contract layout); an app_dir without a contained `public/` directory reports the preview unavailable, it is never served directly. Sandboxed preview iframes carry no cookies, so the token IS the auth. |
 
 Serve-time security (fail-closed 404 for every rejection): allow-listed local

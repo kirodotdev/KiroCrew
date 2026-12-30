@@ -1679,7 +1679,7 @@ that (RFC §14.4, SPEC-ADDENDUM §4):
 The ONE shape every adapter translates a service error into:
 
 ```text
-DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail}
+DependencySignal {kind, dependency_scope, source, retry_at: float?, retryable: bool, detail, as_of: float?}
 ```
 
 | `kind` | Meaning | Retryable | Example shapes |
@@ -1738,7 +1738,7 @@ One `ScopeSchedule` per `dependency_scope`; the rules:
 | never infinite | `attempts > agent.dependency_max_attempts` or `now − since > agent.dependency_wait_deadline_secs` fails every waiter in the scope with the reason (`dependency_failed` event, `failed` row) and drops the schedule |
 | terminal signals | `permanent_param_error` and a reset-less `quota_exhausted` → `failed` at once; `auth_failed` → `waiting_input` (`WaitRecord.input("auth:<scope>")` — signing in is real user input) when the row is running, else `failed`. Never scheduled, never retried |
 | fault isolation | `tick()` handles each due scope independently; a throttled scope never delays another scope's wake, and a scope's failure fails only its own waiters |
-| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (probe, then batches) |
+| `recovered(scope)` | an external recovery signal makes the scope due now; the wake is still staged (a new probe, also when an earlier wave is out, then batches). The wait deadline restarts here, so a wait older than the budget wakes instead of failing. A signal whose `retry_at` was looked up before the recovery, not stated by the error (`as_of`), is due now too, so a late report cannot bring the old instant back. Production caller: `usage_limit_pause`, when a usage limit ends before its reset |
 
 Where a waiter is parked: a LIVE run (`running`) enters `waiting_dependency`
 with `WaitRecord.dependency(scope, since, retry_at, deadline_at = since +

@@ -290,12 +290,15 @@ GET /v1/crew/grant
 GET /v1/crew/info
 GET /v1/crew/owner/approvals
 GET /v1/crew/owner/approvals/{approval_id}
+GET /v1/crew/owner/bots/{slug}/mcp-servers
+GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
 GET /v1/crew/owner/questions
 GET /v1/crew/owner/questions/{question_id}
+GET /v1/crew/owner/settings
 GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
@@ -382,6 +385,7 @@ POST /api/apps/ops-mission-control/webhook
 POST /api/apps/{app}/_jobs/{kind}/start
 POST /api/apps/{app}/_jobs/{run_id}/cancel
 POST /api/apps/{name}/_sel
+POST /api/apps/{name}/connections/{slug}/call
 POST /api/apps/{name}/dev
 POST /api/apps/{name}/frames/{point}/{point_id}
 POST /api/apps/{name}/kiro/{operation}
@@ -633,6 +637,7 @@ POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
+POST /v1/crew/owner/bots/{slug}/restart
 POST /v1/crew/owner/bots/{slug}/wake
 POST /v1/crew/owner/cards/{card_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision

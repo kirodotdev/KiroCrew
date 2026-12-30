@@ -74,7 +74,7 @@ from kiro_crew.acp.install_removed import (
 )
 from kiro_crew.acp.launch import AcpNodeMissing, LaunchRequest, launch, refuse_moved_workspace
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
-from kiro_crew.acp.mcp_relay_note import record_stand_ins
+from kiro_crew.acp.mcp_relay_note import STAND_IN_BACKENDS, record_stand_ins
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -129,8 +129,6 @@ from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_LAUNCH,
-    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
-    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
     ACP_BACKENDS_NO_MCP_INIT_FRAMES,
     can_restore_session,
     launch_for,
@@ -197,7 +195,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.63.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.64.0's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -1239,7 +1237,7 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
             await self._discard_pi_mcp_handoff()
     # The harness counts a server Crew's relay stood in for as started, so the relay's
     # own note is what puts it on the report as failed.
-    if self.backend in ACP_BACKENDS_MCP_FAILURE_ENDS_START | ACP_BACKENDS_MCP_SILENCE_HOLDS_START:
+    if self.backend in STAND_IN_BACKENDS:
         self._relay_notes_due = True
         await record_stand_ins(self._mcp_report, self._scratch_dir, self._session_mcp_cache or ())
     # Copilot CLI read its launch MCP config when its process started; the file

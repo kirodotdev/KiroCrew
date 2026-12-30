@@ -240,7 +240,9 @@ async def _on_text_chunk(
     turn._saw_text_chunk = _saw_text_chunk
     _turn_emitted = True  # tokens delivered — transient retry now unsafe
     turn._turn_emitted = _turn_emitted
-    await _report_consumed(turn, irreversible=True)
+    if not event.control_notice:
+        # A backend's own notice ("Compacting...") is not the model reading the prompt.
+        await _report_consumed(turn, irreversible=True)
     # Stream to the wire through the rolling buffer so a credential
     # split across token boundaries can't cross a broadcast boundary
     # unredacted. Only the confirmed-safe prefix is emitted;

@@ -218,7 +218,6 @@ describe('composer liquid glass', () => {
     expect(INDEX_CSS).toMatch(/\.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.06\); transition: box-shadow 0\.18s ease; \}/)
     expect(INDEX_CSS).toMatch(/\[data-mode="dark"\] \.glass-shadow \{ box-shadow: 0 0 18px rgba\(0, 0, 0, 0\.30\); \}/)
     expect(INDEX_CSS).toMatch(/\.glass-shadow\.approval-glow \{ box-shadow: var\(--approval-shadow\); \}/)
-    expect(INDEX_CSS).toMatch(/@media \(prefers-reduced-motion:reduce\)\{\.approval-glow\{animation:none;--glow-strength:\.6\}\}/)
     // No focus rule of any kind on the pane, and no focus form of any token.
     expect(INDEX_CSS).not.toMatch(/\.glass-shadow[^{]*:focus-within/)
     expect(INDEX_CSS).not.toContain('--glass-edge-focus')

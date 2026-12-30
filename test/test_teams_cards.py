@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -793,6 +794,33 @@ class TestTheTrustButtonArmsTheSharedGrant:
         assert safety_override().is_active() is True, "the same grant /yolo on arms"
         # And the user is told, in the shared helper's own words.
         assert any("YOLO" in body for body in client.sent), client.sent
+
+    @pytest.mark.asyncio
+    async def test_a_trust_click_with_yolo_off_in_settings_approves_that_call_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_yolo
+
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        client = _Client()
+        d = _dispatcher(client)
+        session_key = d._session_key(_EMAIL)
+        decider = TeamsApprovalDecider(session_key=session_key)
+        decider.arm("7", "n1")
+        renderer = SimpleNamespace(settle_prompt=mock.AsyncMock())
+        d._active_renderers[session_key] = renderer
+        task = asyncio.ensure_future(decider(SimpleNamespace(request_id="7")))
+        await asyncio.sleep(0)
+
+        await d._handle_card_action(
+            _click({"kc": KIND_APPROVAL, "rid": "7", "nonce": "n1", "decision": DECISION_TRUST})
+        )
+
+        assert await task is True
+        assert safety_override().is_active() is False
+        assert chat_yolo.YOLO_OFF_REPLY in client.sent
+        renderer.settle_prompt.assert_awaited_once_with("7", "approved")
 
     @pytest.mark.asyncio
     async def test_a_plain_approve_arms_nothing(self) -> None:

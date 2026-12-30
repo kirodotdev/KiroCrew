@@ -58,6 +58,8 @@ type ChannelForm = {
   /** The list may be saved empty: the Bot then hears nobody, and the row shows the
    *  ids its server refused, so an owner finds their own. */
   sendersOptional?: boolean
+  /** The row's line while its server keeps failing to reach this chat app. */
+  unreachable: (t: TFn) => string
 }
 
 export const CHANNEL_FORMS: Record<string, ChannelForm> = {
@@ -70,6 +72,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
       { id: 'bot_token', label: (t) => t('pages.membersPage.bot_channels_bot_token'), where: (t) => t('pages.settings.slackWizard.bot_token_body'), prefix: 'xoxb-' },
       { id: 'app_token', label: (t) => t('pages.membersPage.bot_channels_app_token'), where: (t) => t('pages.settings.slackWizard.app_token_body', { scope: APP_TOKEN_SCOPE }), prefix: 'xapp-' },
     ],
+    unreachable: (t) => t('pages.membersPage.bot_channels_status_unreachable_slack'),
   },
   wecom: {
     label: (t) => t('pages.membersPage.bot_channels_wecom'),
@@ -82,6 +85,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
     sendersHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_hint'),
     idError: (t) => t('pages.membersPage.bot_channels_wecom_err_ids'),
     sendersOptional: true,
+    unreachable: (t) => t('pages.membersPage.bot_channels_status_unreachable'),
   },
 }
 
@@ -180,7 +184,8 @@ function statusLine(c: BotChannelConnection, slackRelay: boolean, t: TFn, live: 
   }
   if (c.taken_over) return t('pages.membersPage.bot_channels_status_taken_over')
   if (c.credentials_rejected) return t('pages.membersPage.bot_channels_status_credentials_rejected')
-  if (c.unreachable) return t('pages.membersPage.bot_channels_status_unreachable')
+  const form = CHANNEL_FORMS[c.channel_type]
+  if (c.unreachable && form) return form.unreachable(t)
   if (c.inbox_unreadable) return t('pages.membersPage.bot_channels_status_inbox_unreadable')
   if (c.bot_id_changed) return t('pages.membersPage.bot_channels_status_bot_id_changed')
   if (c.connecting) return t('pages.membersPage.bot_channels_status_connecting')

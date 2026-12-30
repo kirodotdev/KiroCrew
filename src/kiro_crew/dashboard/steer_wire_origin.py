@@ -31,12 +31,19 @@ def person_pending_steers(slot: Any) -> list[str]:
 
     A script cron's steer (marked :data:`WIRE_AUTOMATION_META_KEY`) is left out: like
     the cron card it would have been without ``steer``, it is not user input, so it
-    neither aborts a promise-only recovery nor revokes a replay.
+    neither aborts a promise-only recovery nor revokes a replay. Nor does a steered
+    resource wake (a server's, not a person's).
     """
+    from kiro_crew.dashboard.session_deliver import RESOURCE_STEER_IDENTITY
+
     held = getattr(slot, "_steer_attachment_meta", {}) or {}
+    automation = getattr(slot, "_steer_automation", {}) or {}
     return [
         message
         for message in getattr(slot, "_pending_steers", None) or []
+        if not (
+            isinstance(message, str) and RESOURCE_STEER_IDENTITY in (automation.get(message) or {})
+        )
         # A pending entry that is not text (a held record) is never a cron's steer.
         if not (
             isinstance(message, str) and (held.get(message) or {}).get(WIRE_AUTOMATION_META_KEY)

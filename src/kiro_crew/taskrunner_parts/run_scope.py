@@ -241,3 +241,9 @@ async def _bound_history_key(self: TaskRunner, run: Project, legacy_key: str) ->
     )
     await self._bind_run_execution(run, history_key)
     return history_key
+
+
+def is_saved_run(run: Project) -> bool:
+    """Whether the registry holds *run*: never a cron run, nor one that keeps no memory."""
+    context = run.execution_context
+    return run.source != "cron" and not (context and context.memory_mode != "persistent")

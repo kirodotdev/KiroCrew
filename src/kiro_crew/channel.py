@@ -41,10 +41,10 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
+from kiro_crew.credential_errors import KIRO_PROFILE_GONE_TEXT, KIRO_REFUSED_TEXT
 from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
-    CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     SESSION_NOT_FOUND_RETRY_NOTICE,
@@ -52,6 +52,7 @@ from kiro_crew.llm_helpers import (
     acp_error_is_session_not_found,
     acp_error_needs_fresh_credentials,
     credential_give_up_text,
+    credential_retry_notice,
     is_prompt_busy,
     unfinished_turn_error,
 )
@@ -1288,7 +1289,7 @@ async def _recover_busy_agent(
         await channel.post(
             agent.id,
             (
-                CREDENTIAL_RELOAD_RETRY_NOTICE
+                credential_retry_notice(agent._credential_error)
                 if getattr(agent, "_credential_error", "")
                 else SESSION_NOT_FOUND_RETRY_NOTICE
             ),
@@ -1873,7 +1874,15 @@ async def _stream_task(
         logger.exception("LLM stream error for agent %s (%s)", agent.id, agent.role)
         await channel.post(
             agent.id,
-            "Error: An error occurred while processing. Check logs for details.",
+            (
+                KIRO_PROFILE_GONE_TEXT
+                if getattr(exc, "kiro_profile_gone", False) is True
+                else (
+                    KIRO_REFUSED_TEXT
+                    if getattr(exc, "signed_in_refused", False) is True
+                    else "Error: An error occurred while processing. Check logs for details."
+                )
+            ),
             from_role=agent.role,
             msg_type="system",
             thread_id=thread_id,

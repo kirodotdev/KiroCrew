@@ -21,6 +21,9 @@ A turn promised here and not started yet when the gateway stops (:func:`_owed`) 
 the next start the same way: the engine often gets the same stop signal and ends first.
 So does one the stop cuts (:func:`saved_cut_wakes`): only its text names the jobs.
 
+A native Slack thread gets no turn: the crash or the stop posts it the line a dashboard
+chat gets, which says to run its jobs again (``background_tasks._tell_jobs_lost``).
+
 A stop and start of the same build and a killed gateway start no turn, as for a chat cut
 mid-turn (``restart_resume.record_resumes``). The chat's next message then reads KAS's own
 notice, which KAS sends as it loads the session. A turn an earlier stop left to a start that
@@ -46,7 +49,7 @@ from kiro_crew import kept_grants
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import owed_tabs, restart_resume
+from kiro_crew.dashboard import crash_marks, owed_tabs, restart_resume
 
 logger = logging.getLogger(__name__)
 
@@ -417,6 +420,10 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     reg["cut_wakes_saved"] = None
     reg["stop_began"] = True
     try:
+        # A workflow run whose step this stop cuts is left to the next start too.
+        workflows = getattr(state, "workflow_service", None)
+        if workflows is not None:
+            workflows.registry.begin_shutdown()
         # Read first: the stop ends the rows, and which senders wrote in a chat is known
         # only to this process.
         waiting = _waiting_chats(state)
@@ -528,6 +535,9 @@ def _read_wakes() -> tuple[dict[str, Owed], str, bool]:
     """
     with _disk:
         body = kept_grants.read_record(kept_grants.INTERRUPTED_WAKES_RECORD, _RECORD_KIND)
+        path = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
+        if body is None and crash_marks.may_exist(path):  # not read (a lock, say)
+            raise OSError("the wake record could not be read")
     if body is None:
         return {}, "", False
     record_id, at, chats = body.get("id"), body.get("at"), body.get("chats")
@@ -602,6 +612,9 @@ def pending_wake_names() -> frozenset[str]:
         return frozenset()
 
 
+_UNREAD = "\0unread"
+
+
 def take_wake() -> tuple[dict[str, Owed], str]:
     """The chats the last stop left to wake, and the record's id. BLOCKING.
 
@@ -619,7 +632,7 @@ def take_wake() -> tuple[dict[str, Owed], str]:
         return owed, record_id
     except Exception:  # noqa: BLE001 -- the chats' next messages tell
         logger.warning("interrupted jobs: the last stop's chats are not woken", exc_info=True)
-        return {}, ""
+        return {}, _UNREAD
 
 
 def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
@@ -633,6 +646,9 @@ def wake_after_start(state: Any, owed: dict[str, Owed], record_id: str) -> None:
         _owed(state).update(owed)
         if not _stop_began(state):
             dash_bt._spawn(state, _wake_when_ready(state, list(owed), record_id))
+            return
+    if record_id != _UNREAD:  # a record not read may still hold its turns
+        crash_marks.restore_step_ended("wakes")
 
 
 async def _until_back(state: Any, slot_keys: list[str]) -> None:
@@ -663,7 +679,9 @@ async def _wake_when_ready(state: Any, slot_keys: list[str], record_id: str) -> 
         # Neither wait below covers the restore of the open tabs.
         await _until_back(state, slot_keys)
         # After the restore, which reads the record for its budget (:func:`pending_wake_names`).
-        if not await asyncio.to_thread(_drop, record_id):
+        if await asyncio.to_thread(_drop, record_id):
+            crash_marks.restore_step_ended("wakes")  # the record wakes no one again
+        else:
             # Left on the disk, the record would wake them again at the next start.
             for slot_key in slot_keys:
                 _owed(state).pop(slot_key, None)

@@ -337,6 +337,7 @@ class TestWorkThatStaysStopped:
             ("[Nightly build] Task 2 needs input", "waiting"),
             ("[Nightly build] Task 2 denied", "waiting"),
             ("[Nightly build] Run not auto-resumed", "waiting"),
+            ("[Nightly build] Error: Task not saved", "waiting"),
             # The approval itself is listed; its notice would list it twice.
             ("[Nightly build] Task 2 requires approval", "held"),
             ("[Nightly build] Task completed", "held"),

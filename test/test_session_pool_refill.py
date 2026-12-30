@@ -554,13 +554,16 @@ class TestMcpConfigFence:
     joins the pool projected from the spec as it stood before the write."""
 
     @staticmethod
-    def _gated_factory(providers: list, in_start: asyncio.Event, release: asyncio.Event):
+    def _gated_factory(
+        providers: list, in_start: asyncio.Event, release: asyncio.Event, *, reinjects: bool = True
+    ):
         async def _slow_start() -> None:
             in_start.set()
             await await_until(release, what="the test releases the gated start")
 
         def _factory(*a, **kw):
             p = _make_provider()
+            p.mcp_config_wire_reinject = reinjects
             p.start = AsyncMock(side_effect=_slow_start)
             p.mark_mcp_config_changed = MagicMock()
             providers.append(p)
@@ -593,6 +596,29 @@ class TestMcpConfigFence:
         assert len(providers) == 1
         assert mgr._warm_pool.qsize() == 1
         providers[0].mark_mcp_config_changed.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_a_write_during_the_start_replaces_a_provider_that_cannot_apply_it(self):
+        mgr, _ = _make_manager(pool_size=1)
+        mgr._start_sem = PrioritySemaphore(1)
+        in_start = asyncio.Event()
+        release_start = asyncio.Event()
+        providers: list = []
+        mgr._provider_factory = MagicMock(
+            side_effect=self._gated_factory(providers, in_start, release_start, reinjects=False)
+        )
+
+        fill = asyncio.create_task(mgr._fill_warm_pool())
+        try:
+            await await_until(in_start, what="the refill enters start()")
+            mgr.mark_mcp_config_changed()
+        finally:
+            release_start.set()
+            await await_until(fill, what="the refill finishes")
+
+        old, new = providers
+        old.shutdown.assert_awaited_once()
+        assert mgr.warm_providers() == [new]
 
     @pytest.mark.asyncio
     async def test_no_write_leaves_the_provider_unmarked(self):

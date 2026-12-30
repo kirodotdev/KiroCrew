@@ -112,6 +112,9 @@ class _ChatSlot:
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
+        "_stopped_generation",
+        "_stopped_turn_ended",
+        "_stopped_on",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -136,6 +139,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_deferred_approvals",
         "_late_answers",
+        "_card_answers_out",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -144,6 +148,7 @@ class _ChatSlot:
         "_trust_reads_held",
         "_posture_inherited",
         "_member_approval_seeded",
+        "_member_approval_from",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
@@ -214,6 +219,7 @@ class _ChatSlot:
         "_coordinator_approvals",
         "_full_chat_waits",
         "_linked_session_busy",
+        "_linked_session_provider",
         "_has_reader_flag",
         "_compacting",
         "_preparing_count",
@@ -268,6 +274,7 @@ class _ChatSlot:
         "_subagent_deliveries_inflight",
         "_reports_held",
         "_held_reports",
+        "_person_stops",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -439,6 +446,7 @@ class _ChatSlot:
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
+        "_turn_person_asked",
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_teammate_sent",
@@ -450,6 +458,7 @@ class _ChatSlot:
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_job_wake_read",
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
@@ -700,6 +709,9 @@ class _ChatSlot:
     _turn_lineage: tuple[int, int]
     _turns_started: int
     _unstarted_generation: int
+    _stopped_generation: int
+    _stopped_turn_ended: bool
+    _stopped_on: Callable[[], object | None] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -724,6 +736,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
+    _card_answers_out: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
@@ -732,6 +745,7 @@ class _ChatSlot:
     _trust_reads_held: bool
     _posture_inherited: bool
     _member_approval_seeded: bool
+    _member_approval_from: str | None
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
@@ -747,6 +761,7 @@ class _ChatSlot:
     _coordinator_approvals: Callable[[str], list[dict]] | None
     _full_chat_waits: Callable[[str], bool] | None
     _linked_session_busy: Callable[[str], bool] | None
+    _linked_session_provider: Callable[[str], object | None] | None
     _has_reader_flag: bool
     _compacting: bool
     _preparing_count: int
@@ -820,6 +835,7 @@ class _ChatSlot:
     _subagent_deliveries_inflight: int
     _reports_held: bool
     _held_reports: list[dict[str, Any]]
+    _person_stops: int
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -907,6 +923,7 @@ class _ChatSlot:
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
+    _turn_person_asked: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
@@ -935,6 +952,8 @@ class _ChatSlot:
     _turn_kas_wake_sid: str
     # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
     _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
+    #: The job's wake the queue last let go first (``chat_turn.agent_started``).
+    _job_wake_read: "object | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool

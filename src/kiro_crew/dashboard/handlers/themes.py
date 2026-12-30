@@ -83,6 +83,7 @@ from kiro_crew.dashboard.theme_validate import (
 from kiro_crew.dashboard.theme_zip import THEME_ZIP_MAX_UPLOAD_BYTES, extract_theme_zip
 from kiro_crew.executors import discovery_executor
 from kiro_crew.hooks import safe_read_file_bytes_nolink
+from kiro_crew.live_temp_dir import live_temp_dir
 from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.security import redact_local_paths
 from kiro_crew.skills_discovery import _recorded_bytes_match
@@ -402,6 +403,7 @@ def _do_install_zip(
 
     The fourth element is the error ``code`` for an archive the unpacker refused.
     """
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-zip-"))
     try:
         unpacked = tmp_root / "pack"

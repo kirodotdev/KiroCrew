@@ -51,6 +51,7 @@ from kiro_crew.hooks import (
     screen_windows_linked_ancestors,
     unc_probe_allowed,
 )
+from kiro_crew.live_temp_dir import live_temp_dir
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform_compat import IS_WINDOWS, is_link_or_junction, pin_directory, rmtree_force
 from kiro_crew.sandbox import SandboxUnavailableError, run_limited, sandboxed_spawn_argv
@@ -414,6 +415,7 @@ def _do_install(
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-install-"))
     try:
         commit: str | None = None

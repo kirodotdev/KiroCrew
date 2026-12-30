@@ -202,7 +202,7 @@ ONE card on the run's first row (`website/src/pages/chat/errorRuns.ts`), so the
 card keeps its place while later attempts land. It says how many times it
 happened and when the newest did; expanded, it lists every attempt's time. Two
 attempts are consecutive when nothing but the Resume press that re-ran the first
-(its `[Continue — requested by the user]` inject) lies between them; that press
+(its `[Continue — requested by the user]` inject, or the `[Continue — automatic]` one of a resume nobody pressed) lies between them; that press
 folds into the run, and any other row ends it. The card offers Resume only when
 the run's newest row is the chat's newest error, as that row would. A row whose
 `kind` or `code` marks it as a card of its own (a sign-in, a usage limit, a turn
@@ -279,6 +279,27 @@ Notable terminal (non-retryable) classes:
   `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
   card offers the same "Start a fresh session" press (`reset-conversation` with
   a text replay of the transcript) and the chat keeps its context.
+- **A Stop during the old session's teardown**: the retry of a turn whose engine
+  died, stalled or is being replaced (a busy session, a failed compaction, a
+  rejected conversation) waits in the queue until that teardown ends, which can
+  take seconds when a dead engine's commands are slow to end. `_queue_recovery`
+  arms each as `ReplayFamily.ENGINE_RETRY` with the Stop counts at that moment,
+  and the drain and consume seams drop it when a Stop moved one. Only a Stop
+  does: a message typed meanwhile runs after the retry. Each waiting retry keeps
+  its own record, since a second one can be queued before the first runs. A
+  linked channel's Stop counts although the session is gone
+  (`SessionManager.keep_stops_recordable`). The chat says "Auto-continue
+  cancelled", unless the entry carries another family's notice, and the person's
+  message stays in it to be sent again. The one attempt the retry was charged
+  (`_queue_recovery`'s `charged`, a shared runtime's death included) is handed
+  back whichever drain step cancels it, and no other counter moves. A sub-agent
+  completion the model has not read is not armed. A backend's own notice
+  ("Compacting...") does not count as reading it, so its retry sends the
+  completion again and not a continuation (`turn_ledgers._work_landed`). A conductor's Pause all
+  is such a Stop, so Resume all continues the stopped turn in place of its
+  revoked retry (`handlers/crew_pause.py::continues_first`). Pinned by
+  `test_chat_requeue_resolved_stop.py`, `test_recovery_replays.py` and
+  `test_crew_pause_resume_first.py`.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
@@ -485,7 +506,9 @@ names no place to sign in. `_RE_SESSION_EXPIRED` carries that exact sentence, so
 the turn takes the session-expiry arm: the harness's signed-out message (the Kiro
 sign-in card and, on a terminal, `kirocrew kas login` for KAS; `kiro-cli login`
 for the Kiro CLI harness), terminal, tagged `sign_in_needed` (and `auth_required`
-where the card is the fix), with the request id after the message. Bare
+where the card is the fix), with the request id after the message. On an engine that
+runs on Crew's sign-in, a prompt's answer is first checked against that sign-in, and
+only a refused renewal keeps these tags (kas-auth.md, the callback). Bare
 "access denied" text and a name such as `AccessDeniedError` in prose match
 nothing.
 
@@ -596,15 +619,14 @@ A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
 `PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
-connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
-`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
+`NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
-`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
-and its card and fallback row name a server error. The verdict still travels as
+the generic 5xx prose; a KAS network error keeps KAS's own sentence, also where that sentence carries a
+retry hint (`ServerConnectionResetError`). The verdict still travels as
 a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
@@ -625,15 +647,19 @@ such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
 
+A restart row whose turn left no reply text and no tool row carries
+`notice_args.partial: 0` (`slot_persistence/turn_marker`): there is no partial output
+above it to review, so neither its text nor its card asks for that.
+
 The red rows that report a cut turn and ask the person to resume it settle too,
 once the turn has resumed: "Connection lost — please retry.", the transient
 give-ups, and "This turn was interrupted when the app restarted / its chat was
 closed … then resume to continue." The busy, stalled and tools-not-ready
 give-ups draw the same Resume button but stay red until they have past-tense
 copy of their own (#60458). When the next turn below such a row is a
-Continue (`[Continue — requested by the user]`, which both Resume and the
-resume after a restart send) and the model has started answering it, the
-dashboard draws the row as a muted past-tense line with no ask ("Connection
+Continue (`[Continue — requested by the user]` from Resume, or
+`[Continue — automatic]` from the resume after a restart) and the model has started
+answering it, the dashboard draws the row as a muted past-tense line with no ask ("Connection
 interrupted", "Throttling cleared", "This turn was interrupted when the app
 restarted."), because
 there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
@@ -686,6 +712,14 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+- codex-acp's bare answer to a failed turn names no cause: `getTurnFailure`'s
+  `{code: -32603, message: "Codex turn failed."}`, and, from 2.16.1 on an ACP v1
+  client with no typed session failures, `finishPromptTurn`'s `-32603` whose
+  `data` is `{message: "Codex turn failed.", codexErrorInfo}`, sent where 2.15.0
+  answered `end_turn`. Behind held chunks it fails the turn exactly as that
+  `end_turn` does. Alone, it raises as the text `Codex turn failed.`, with
+  `(HTTP N)` when any `codexErrorInfo` variant carries an `httpStatusCode`, so a
+  5xx is still transient (`codex_bare_turn_failure`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant
@@ -763,6 +797,18 @@ The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
 
+Google Antigravity (1.4.4 and 1.5.2) loads a session's MCP servers when the first
+prompt builds its executor, and one that does not load ends that turn and every later
+one: the prompt gets one `agent_message_chunk`, "The MCP server '<name>' failed to
+initialize: <reason>. Fix the MCP server, or remove it from your configuration and
+start a new session, to continue.", then `end_turn`, and no JSON-RPC error (#59282).
+`AcpClient._prompt_loop` reads one frame past such a chunk
+(`acp/antigravity_mcp_failure.raise_if_turn_ends_on_it`). When it is that prompt's
+`end_turn`, the turn fails, non-transient, with "Google Antigravity ended the turn
+because the MCP server <name> did not start (<reason>). Fix it or turn it off on the
+MCP Servers page, then start a new chat." Any other next frame goes back to the
+buffer and the chunk is a reply.
+
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by
@@ -813,6 +859,17 @@ each surface does what it did before.
    idle time afresh from the wake. A woken run with no output resends its prompt;
    one with output sends the transient continuation. Each new piece of work makes at
    most one refused call before it joins the wait.
+   A wait whose reset came from the usage (a Kiro 402) ends early when the account can run
+   again: a reading with windows shows none spent (`note_usage_windows`, as after an
+   upgrade), or usage is read for the next sign-in, the same account back included
+   (`note_account`). Either one calls `DependencyCoordinator.recovered` on the scope once, so
+   the staged wake above starts at the pump's next pass, within about a minute. A sign-out
+   (`forget_account`) ends the hold and wakes nothing, since a run with no credentials fails
+   for good; nor does a failed read, a window still spent, a reading with no windows, or a
+   hold past its reset. A run that read the old reset and parks after that end does not
+   bring it back: the hold and the scope both drop it. The scope is one for all harnesses,
+   so a run that waits on another harness's limit can be the probe; it meets its limit
+   again and waits on.
 3. **Scheduled agent jobs hold.** The agent run's failure path
    (`cron_failure._cron_single_failure`, both the single-agent and the sequence
    arm) asks `usage_limit_cron_hold.hold_for_usage_limit` first. The run is not
@@ -847,7 +904,9 @@ each surface does what it did before.
    reset (`note_hold`); while it is ahead, memory consolidation does not dispatch
    (it backs off without charging, as for a throttle), and the chat title, title
    refresh, tips and welcome suggestions send nothing
-   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`).
+   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`). A hold whose
+   reset came from the usage is kept apart (`note_hold(from_usage=True)`) and ends early
+   with the waits of rule 2; a hold from an error's own reset clause does not end on a reading.
 5. **Failover wins over the wait.** When the operator's `agent.acp_failover`
    chain would move a sub-agent to another backend (`runtime_hop_verdict`), the run
    hops there instead of waiting: the next backend has its own allowance. Crons,

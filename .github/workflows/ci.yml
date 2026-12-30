@@ -276,6 +276,8 @@ jobs:
               - 'website/electron/gateway-socket.js'
               # Loaded by the feed lane: a Restart now is a relaunch, not a Quit.
               - 'website/electron/relaunch-intent.js'
+              # Loaded by the feed lane: how the Mac app comes back after a quit.
+              - 'website/electron/opened-behind.js'
               # gateway-stop.js loads it to pick the shutdown secret.
               - 'website/electron/local-token.js'
               - 'website/electron/bundle-location.js'
@@ -285,6 +287,13 @@ jobs:
               - 'website/electron/sandbox-profile.js'
               # Loaded by the managed update path: resolves the Windows system root.
               - 'website/electron/find-bin.js'
+              # The afterPack hook and its steps. A fault in any of them stops the package
+              # build, and one of them gives the rpm its scripts at an update.
+              - 'website/electron/scripts/after-pack.js'
+              - 'website/electron/scripts/universal-backend-dist.js'
+              - 'website/electron/scripts/mac-executable-uuid.js'
+              - 'website/electron/scripts/payload-files.js'
+              - 'website/electron/scripts/rpm-update-scripts.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -2659,12 +2668,14 @@ jobs:
           # 16,111 MiB; at 6 it peaked at 9,858-11,234 MiB (runs 44434126975,
           # 44440752272). At 8, shard 7 on an AWS c6i.2xlarge (8 vCPU,
           # 16 GiB, the fleet runner's size) ran in a median 846 s against
-          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. So one
-          # worker per 1.5 GiB after 2 GiB for the host, capped at the core
-          # count: 8 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
+          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. At 8 the
+          # current suite peaks at 14,112-15,543 of 16,095 MiB on every shard,
+          # where git and thread starts fail. So one
+          # worker per 1.75 GiB after 2 GiB for the host, capped at the core
+          # count: 7 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
-          by_mem=$(( (mem_mib - 2048) / 1536 ))
+          by_mem=$(( (mem_mib - 2048) / 1792 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -3630,6 +3641,7 @@ jobs:
             test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
+            test/test_policy_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
             test/test_sandbox_hidden_leaf_parent_pins.py \
             test/test_app_credential_mask_dirs.py \
@@ -5171,6 +5183,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
+  # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
     name: Electron Shell Tests (Windows port identity)
     needs: [changes, await-fast-gate, lint-gate]
@@ -5192,7 +5206,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests
