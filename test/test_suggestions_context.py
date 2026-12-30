@@ -165,6 +165,22 @@ async def test_a_sent_card_does_not_reach_the_model_as_a_user_request(
     assert "User: plan the auth refactor" in context
 
 
+def test_a_card_of_a_set_kept_for_another_language_is_not_a_user_request(
+    memory: _FakeMemory,
+) -> None:
+    card = "Fix the copy id returning the wrong number"
+    state = _state({"card": [("user", card), ("assistant", "I found nothing to fix there.")]})
+    cache = suggestions.get_suggestions_cache(state)  # type: ignore[arg-type]
+    # Newer sets pushed the card out of `offered`, but its set can still be served.
+    cache.offered.extend(f"card {n}" for n in range(suggestions._OFFERED_MEMORY))
+    cache.written["en"] = ([{"text": card, "kind": "code"}], 1.0)
+
+    context = suggestions._build_context(state)  # type: ignore[arg-type]
+
+    assert f"User: {card}" not in context
+    assert "Assistant: I found nothing to fix there." in context
+
+
 @pytest.mark.parametrize("module", [suggestions, tips], ids=["suggestions", "tips"])
 def test_history_over_the_budget_keeps_its_newest_entries(
     memory: _FakeMemory, module: object

@@ -312,11 +312,64 @@ async def test_two_pages_in_two_languages_do_not_rewrite_each_others_cards(monke
             assert (body["language"], body["stale"]) == (page, False)
     assert len(prompts) == 2
 
-    # Past the interval a kept set is written again, not put back.
+    # Past the interval a kept set still shows, and is written again meanwhile.
     cache.written["en"] = (cache.written["en"][0], 1.0)
-    await _get(state, "en")
+    body = await _get(state, "en")
+    assert body["suggestions"] == [{"text": "Go on", "kind": "code"}]
+    assert (body["language"], body["stale"]) == ("en", True)
     await cache._task
     assert len(prompts) == 3
+
+
+def _two_sets(state: SimpleNamespace, english_age: float) -> suggestions.SuggestionsCache:
+    """An English set of that age, then a fresh Chinese one, which is the current set."""
+    now = suggestions.time.time()
+    cache = suggestions.get_suggestions_cache(state)
+    cache.suggestions, cache.generated_at = [{"text": "继续", "kind": "code"}], now
+    cache.language = "zh-CN"
+    cache.written["en"] = ([{"text": "Go on", "kind": "code"}], now - english_age)
+    cache.written["zh-CN"] = (cache.suggestions, now)
+    return cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "age"), [("", 3600.0), ("?force=1", 0.0)], ids=["expired", "forced"]
+)
+async def test_the_rate_limit_minute_keeps_the_cards_of_the_language_not_served_last(
+    monkeypatch, query, age
+) -> None:
+    _configure(monkeypatch, "")
+    prompts = _capture_prompts(monkeypatch, json.dumps([{"text": "Fresh", "kind": "code"}]))
+    state, _now = _paused(monkeypatch)
+    cache = _two_sets(state, english_age=age)
+    request = make_mocked_request(
+        "GET", f"/api/suggestions{query}", headers={"X-UI-Lang": "en"}, app={"state": state}
+    )
+
+    body = json.loads((await suggestions.api_suggestions(request)).text)
+    if cache._task is not None:
+        await cache._task
+
+    assert prompts == []
+    assert body["suggestions"] == [{"text": "Go on", "kind": "code"}]
+    assert (body["language"], body["language_changed"]) == ("en", False)
+
+
+@pytest.mark.asyncio
+async def test_a_read_in_one_language_does_not_change_an_answer_in_another(monkeypatch) -> None:
+    _configure(monkeypatch, "")
+    prompts = _capture_prompts(monkeypatch, "[]")
+    state = _state()
+    _two_sets(state, english_age=0.0)
+
+    bodies = await asyncio.gather(*(_get(state, page) for page in ("en", "zh-CN") * 5))
+
+    assert [body["language"] for body in bodies] == ["en", "zh-CN"] * 5
+    assert [body["suggestions"][0]["text"] for body in bodies] == ["Go on", "继续"] * 5
+    # A read selects nothing for the others: the current set is still the Chinese one.
+    assert suggestions.get_suggestions_cache(state).language == "zh-CN"
+    assert prompts == []
 
 
 # All a new install has to offer: no memory and no sessions, so the context is a

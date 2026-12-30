@@ -67,9 +67,12 @@ const FIRST_RUN_WAIT_MS = 1000
 const OTHER_LANGUAGE_REREAD_MS = 15_000
 /** Whether an answer's suggestions were written for another language than `language`,
  *  the page's own choice. On Auto ('') the page goes by the language it shows, and an
- *  answer without a tag (a gateway that was not told one) belongs to any page. */
-const forOtherLanguage = (answer: { language?: string } | undefined, language: string) =>
-  answer !== undefined && (language ? (answer.language || '') !== language : !!answer.language && answer.language !== activeLocale())
+ *  answer without a tag belongs to any page, unless the gateway says it is another's. */
+const forOtherLanguage = (answer: { language?: string; language_changed?: boolean } | undefined, language: string) => {
+  if (answer === undefined) return false
+  if (language) return (answer.language || '') !== language
+  return answer.language ? answer.language !== activeLocale() : answer.language_changed === true
+}
 
 /** The three first-run cards, each with its own icon and tint, and the three
  *  "Show more ideas" adds under them. Built at render, like the fallback set. */

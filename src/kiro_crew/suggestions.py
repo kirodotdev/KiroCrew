@@ -142,7 +142,8 @@ class SuggestionsCache:
     language: str = ""
     # The last set written for each UI language, with its time. With no language
     # saved, two browsers can show two languages: each gets its own set back
-    # instead of having the other's rewritten on every read.
+    # (``_view``) instead of having the other's rewritten on every read. One entry
+    # per shipped tag and one for "" at most: ``_card_language`` lets no other through.
     written: dict[str, tuple[list[Suggestion], float]] = field(default_factory=dict)
     # Card texts offered by recent sets, newest last. A browser keeps showing a
     # set until its next poll, so a card sent after a refresh replaced it must
@@ -240,7 +241,10 @@ def _build_context(state: DashboardState) -> str:
     try:
         if state.conversation_log:
             # A card sent unchanged is the model's own text, not a user request.
-            offered = set(get_suggestions_cache(state).offered)
+            # A kept set can be served again after newer ones pushed it out of `offered`.
+            cache = get_suggestions_cache(state)
+            kept = [s["text"].strip() for cards, _ in list(cache.written.values()) for s in cards]
+            offered = {*cache.offered, *kept}
             sessions = state.conversation_log.list_sessions_indexed()
             if sessions:
                 session_parts: list[str] = []
@@ -389,13 +393,17 @@ async def generate_suggestions(state: DashboardState, *, ui_language: str) -> li
     return []
 
 
-def _use_written(cache: SuggestionsCache, language: str) -> bool:
-    """Put the set written for ``language`` back in ``cache``, if it is still fresh."""
-    suggestions, generated_at = cache.written.get(language, ([], 0.0))
-    if time.time() - generated_at >= _REFRESH_INTERVAL_SECS:
-        return False
-    cache.suggestions, cache.generated_at, cache.language = suggestions, generated_at, language
-    return True
+def _view(cache: SuggestionsCache, language: str) -> SuggestionsCache:
+    """A copy of ``cache`` for one request: the last set in ``language``, else the current one.
+
+    A copy, so a read never changes what another request is answering with. The set
+    is returned at any age: an old one shows until its replacement is written.
+    """
+    view = copy.copy(cache)
+    if cache.language != language and language in cache.written:
+        view.suggestions, view.generated_at = cache.written[language]
+        view.language = language
+    return view
 
 
 async def refresh_suggestions(
@@ -426,17 +434,17 @@ async def maybe_refresh(
     state: DashboardState,
     cache: SuggestionsCache,
     *,
-    language_changed: bool = False,
+    language: str,
     page_language: str = "",
 ) -> None:
-    """Trigger a background refresh if suggestions are stale or in another language.
+    """Trigger a background refresh if the set for ``language`` is stale or missing.
 
     A language switch takes this background path too, never the blocking one:
     the request keeps the cached set, and a slow generation finishes on its own
     instead of being cut off and retried by every page view.
     """
-    now = time.time()
-    if not language_changed and now - cache.generated_at < _REFRESH_INTERVAL_SECS:
+    view = _view(cache, language)
+    if view.language == language and time.time() - view.generated_at < _REFRESH_INTERVAL_SECS:
         return
     # A started task that has not reached the lock yet counts as running too.
     if cache._lock.locked() or (cache._task is not None and not cache._task.done()):
@@ -515,9 +523,6 @@ async def api_suggestions(request: web.Request) -> web.Response:
     page_language = request.headers.get("X-UI-Lang", "")
     # A set generated for another UI language is stale whatever its age.
     current = await asyncio.to_thread(_card_language, page_language)
-    language_changed = bool(cache.generated_at) and cache.language != current
-    if language_changed and not force:
-        language_changed = not _use_written(cache, current)
     # A first or forced generation is waited for below, and the language can
     # change during that wait: then it is read again for the answer, as after the
     # GitHub check. Without that check a cached set is answered with no wait, before
@@ -549,12 +554,12 @@ async def api_suggestions(request: web.Request) -> web.Response:
             except (asyncio.TimeoutError, Exception):
                 pass
     else:
-        await maybe_refresh(
-            state, cache, language_changed=language_changed, page_language=page_language
-        )
+        await maybe_refresh(state, cache, language=current, page_language=page_language)
 
     if waits:
         current = await asyncio.to_thread(_card_language, page_language)
+    # Taken once: a refresh or another page's read from here on is for the next answer.
+    cache = _view(cache, current)
     signed_in = False
     # Asked only while the code card can show: it fills up to three cards, and the page
     # holds back a set for another language. A set of three from which the page leaves
@@ -563,7 +568,6 @@ async def api_suggestions(request: web.Request) -> web.Response:
     # The host's sign-in is for who may read it elsewhere: the owner gate's callers,
     # and never a pane relayed from another Crew.
     if can_show and is_owner_dashboard_request(request) and not relayed_by_pane(request):
-        cache = copy.copy(cache)  # a refresh that ends during the check is for the next answer
         try:
             # The thread can outlive this request, so its data home is resolved here.
             signed_in = await asyncio.wait_for(
