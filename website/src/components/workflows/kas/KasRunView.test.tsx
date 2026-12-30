@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api, type KasOptionGrant } from '../../../api/client'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { KasRunCard } from './KasRunView'
-import { kasApproval, kasControls, kasFailedRow, kasRow } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasFailedRow, kasLoopExhaustedRow, kasRow, mapKasNodes } from '../../../test/kasFixtures'
 
 const pane = vi.hoisted(() => ({ relayed: false }))
 vi.mock('../../../lib/basePath', async importOriginal => ({
@@ -57,6 +57,13 @@ describe('KasRunCard — controls', () => {
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     const steps = screen.getAllByTestId('kas-tree-step').map(el => el.textContent)
     expect(steps.some(t => t?.includes('Review'))).toBe(true)
+  })
+
+  it('counts a loop against its budget after a grant, not the one the recipe declares', () => {
+    const row = kasLoopExhaustedRow()
+    const nodes = mapKasNodes(row.nodes, n => (n.type === 'repeat' ? { ...n, maxIterations: 2, loop: { done: 3, max: 3 } } : n))
+    renderWithProviders(<KasRunCard row={{ ...row, nodes }} approvals={[]} />)
+    expect(screen.getByTestId('kas-loop-passes').textContent).toMatch(/\/3$/)
   })
 
   it('a stopped run offers to retry its stopped steps, not failed ones', () => {
