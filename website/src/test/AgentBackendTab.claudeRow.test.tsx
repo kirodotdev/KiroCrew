@@ -107,3 +107,33 @@ it('leaves the words of another agent with the same data alone', async () => {
   expect(within(detail).queryByText('Experimental')).toBeNull()
   expect(within(row('OpenAI Codex')).getByText('Experimental')).toBeInTheDocument()
 })
+
+it('lets row badges wrap below the full harness name', async () => {
+  mockApi.kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+  await open('Claude Code')
+  const label = within(row('Claude Code')).getByText('Claude Code')
+  const badges = within(row('Claude Code')).getByText('Experimental').parentElement
+  expect(label).not.toHaveClass('truncate')
+  expect(label).toHaveClass('shrink-0')
+  expect(label.parentElement).toHaveClass('flex-wrap')
+  expect(badges?.parentElement).toBe(label.parentElement)
+  expect(badges).toHaveClass('flex-wrap', 'max-w-full')
+})
+
+it.each(['Claude Code', 'OpenAI Codex'])('describes %s as installed and experimental', async name => {
+  await open(name)
+  expect(row(name)).toHaveAccessibleDescription('Installed and Experimental')
+})
+
+it('shows Experimental on closed rows without a probe and only once when opened', async () => {
+  mockApi.acpBackends.mockResolvedValue({ backends: [] })
+  wrap()
+  await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+  for (const name of ['Claude Code', 'OpenAI Codex']) {
+    expect(row(name)).toHaveAttribute('aria-expanded', 'false')
+    expect(within(row(name)).getByText('Experimental')).toBeInTheDocument()
+    highlight(name)
+    expect(within(screen.getByTestId('agent-harness-detail')).queryByText('Experimental')).toBeNull()
+    expect(within(row(name)).getByText('Experimental')).toBeInTheDocument()
+  }
+})

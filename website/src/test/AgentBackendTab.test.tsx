@@ -355,7 +355,7 @@ describe('AgentBackendTab opening a row is not choosing a harness', () => {
     // The name is the name -- the row also carries a badge, and neither of them is
     // the row's accessible NAME.
     expect(row('Kiro Agent')).toHaveAccessibleName('Kiro Agent')
-    expect(rowLabel('Kiro Agent').querySelector('span.truncate')?.textContent).toBe(
+    expect(within(rowLabel('Kiro Agent')).getByText('Kiro Agent').textContent).toBe(
       'Kiro Agent',
     )
     // The state is the description.
@@ -646,7 +646,7 @@ describe('AgentBackendTab opening a row is not choosing a harness', () => {
     for (const name of ['Kiro CLI', 'Claude Code', 'Kiro Agent']) {
       const label = rowLabel(name)
       expect(label.className.split(/\s+/)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^max-w-/)]))
-      expect(label.querySelector('span.truncate')?.textContent).toBe(name)
+      expect(within(label).getByText(name).textContent).toBe(name)
     }
   })
 
@@ -918,7 +918,8 @@ describe('AgentBackendTab status strip', () => {
     expect(detail().textContent).toContain('Recommended. New installs start on this agent.')
     expect(detail().textContent).not.toContain('Default.')
     highlight('Claude Code')
-    expect(detail().textContent).toContain('Experimental')
+    expect(within(row('Claude Code')).getByText('Experimental')).toBeInTheDocument()
+    expect(panel().queryByText('Experimental')).toBeNull()
     expect(screen.queryByText(/OS sandbox|Anthropic|steered mid-turn/)).toBeNull()
   })
 
@@ -961,7 +962,7 @@ describe('AgentBackendTab status strip', () => {
     expect(detail().textContent).toContain('Claude Code uses its own sign-in, not your Kiro account.')
     expect(detail().textContent).not.toContain('Recommended')
     expect(document.getElementById('agent-backend-row-status-claude')?.textContent).toBe(
-      'Experimental',
+      'Installed and Experimental',
     )
   })
 

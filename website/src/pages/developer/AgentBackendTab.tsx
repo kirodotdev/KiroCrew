@@ -16,6 +16,7 @@ import { AgentDetailActions, AgentStatusBadge, localizedServerCopy } from '../..
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
+import { fmtList } from '../../i18n/format'
 import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { BotsHarnessList } from './BotsHarnessList'
@@ -967,7 +968,7 @@ export function AgentBackendTab() {
    *
    * With no probe answer at all (a 404, a 403, a query in flight) the block says
    * only what it can: the default sentence for the default, nothing for Kiro CLI,
-   * Experimental for the rest — never "installed and ready", which nobody measured.
+   * Experimental in the header for the rest — never "installed and ready", which nobody measured.
    */
   const lead = (value: string) => {
     const row = probe(value)
@@ -1062,8 +1063,8 @@ export function AgentBackendTab() {
           {i18nT('pages.developer.agentBackendTab.default_harness')}
         </p>
       )
-    // A stable harness with no install verdict has nothing measured to say.
-    if (stable(value)) return null
+    // The header carries Experimental; keep a lead only when the detail has no description.
+    if (stable(value) || description(value)) return null
     return (
       <p className="text-[13px] leading-relaxed text-text">
         {i18nT('pages.developer.agentBackendTab.experimental')}
@@ -1447,8 +1448,8 @@ export function AgentBackendTab() {
               onToggle={() => setHighlighted(value === shown ? null : value)}
               describedBy={rowStatusId(value)}
               status={
-                <span className="flex shrink-0 items-center gap-2">
-                  {installedLead(value) && value !== DEFAULT_ACP_BACKEND && !stable(value) && (
+                <span className="flex max-w-full flex-wrap items-center gap-2">
+                  {(installedLead(value) || !row) && value !== DEFAULT_ACP_BACKEND && !stable(value) && (
                     <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.experimental')}</Badge>
                   )}
                   {value === current && (
@@ -1548,7 +1549,8 @@ export function AgentBackendTab() {
         <div className="sr-only">
           {rows.map(value => {
             const { text, named } = status(value)
-            let line = text
+            let line = installedLead(value) && value !== DEFAULT_ACP_BACKEND && !stable(value)
+              ? fmtList([i18nT('components.kiroPrerequisiteGate.agent_installed'), text]) : text
             if (value === current)
               line = line
                 ? i18nT('pages.developer.agentBackendTab.default_status', { status: line })
