@@ -317,7 +317,7 @@ async def test_a_hand_off_still_running_when_the_listener_stops_is_stopped(stop)
     async def finish(callback):
         raise AssertionError("no callback reaches the exchange")
 
-    deadline = 600 if stop == "cancel" else 1
+    deadline = 600 if stop == "cancel" else 3
     listener = portal.wait_for_callback(  # flake-ok: the listener's own deadline is under test
         sock, port, state, finish, timeout_secs=deadline, on_aws_choice=choice
     )
@@ -340,6 +340,8 @@ async def test_a_region_typed_on_the_organization_form_is_kept_to_its_partition(
     for typed, option, extra, words in (
         ("us-gov-west-1", "awsidc", {}, "could not confirm that your organization is in"),
         ("us-gov-west-1", "internal", {"idc_region": "us-east-1"}, "was found in us-east-1"),
+        # Not a Region: read as none, and never echoed.
+        ("us-gov-west-1", "awsidc", {"idc_region": "eu-west-1x\nx"}, "could not confirm"),
         ("us-gov-west-1", "builderid", {}, "was found in us-east-1"),
         ("us-east-1", "awsidc", {"idc_region": "us-gov-west-1"}, "was found in us-gov-west-1"),
     ):

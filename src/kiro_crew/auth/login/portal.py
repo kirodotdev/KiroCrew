@@ -652,7 +652,8 @@ async def wait_for_callback(
         try:
             redirect_url, next_state = await handing
         except asyncio.CancelledError:
-            if not handing.cancelled():
+            task = asyncio.current_task()
+            if not handing.cancelled() or (task is not None and task.cancelling()):
                 raise
             return _page(_FINISHED_PAGE)
         except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login

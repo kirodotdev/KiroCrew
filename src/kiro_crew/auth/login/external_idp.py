@@ -118,8 +118,11 @@ def check_partition(typed_region: str, named_region: str) -> None:
 
     *typed_region* is the Region typed on the organization form ("" = none typed);
     *named_region* is the one the sign-in page answered with, "" counting as
-    commercial, so a typed GovCloud Region needs the page to confirm it.
+    commercial, so a typed GovCloud Region needs the page to confirm it. A named
+    value that is not a Region counts as none, and is never echoed.
     """
+    if not _REGION_RE.fullmatch(named_region):
+        named_region = ""
     if not typed_region or kiro_cps_hosts.is_govcloud(named_region) == kiro_cps_hosts.is_govcloud(
         typed_region
     ):
