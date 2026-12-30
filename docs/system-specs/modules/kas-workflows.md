@@ -1414,6 +1414,9 @@ approval's answers are all buttons when there are two or fewer; otherwise the
 first of them, for an approval its first allow (`approvalButtonOptions`), is the
 row's one button and the rest sit under its menu. A row with a control of its
 own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`).
+An approval names what the step would act on: its command, or the file or folder
+a read or write asks for (the payload's `path`, from the consent Kiro Agent
+attaches, `policy.request_path`).
 Each approval of a run has an answer call of its own (`KasRunApproval`), so its
 buttons stay inactive until its own answer is in and its failure shows on it,
 whatever else is answered meanwhile. An answer reads as Kiro Agent named it,

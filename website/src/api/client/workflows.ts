@@ -324,6 +324,9 @@ export interface KasApproval {
   nodeId: string
   title: string
   command: string | null
+  /** The file or folder a read or write step asks for; null or absent for any
+   *  other request. */
+  path?: string | null
   options: KasApprovalOption[]
   /** KAS's plan payload; on a plan approval it may carry `text` and the
    *  structured plan as `nodes` (run-node shaped), drawn as a step tree. */

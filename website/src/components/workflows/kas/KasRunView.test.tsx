@@ -186,6 +186,14 @@ describe('KasRunCard — approvals', () => {
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-always'))
   })
 
+  it('names the file a Read File request asks for, and the command of a shell one', () => {
+    // Given: two requests, one whose title does not name its file
+    const read = kasApproval({ key: 'ap-2', title: 'Read File', command: null, path: 'docs/note.txt' })
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[read, kasApproval()]} />)
+    // Then: each card says what its Allow would let the step do
+    expect(screen.getAllByTestId('kas-approval-subject').map(e => e.textContent)).toEqual(['docs/note.txt', 'npm test -- --run'])
+  })
+
   it('a plan approval lists its plan steps', () => {
     renderWithProviders(
       <KasRunCard
