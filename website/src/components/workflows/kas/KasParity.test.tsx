@@ -123,6 +123,18 @@ describe('3. retry and run again', () => {
   })
 })
 
+describe("a failed step's row", () => {
+  it('cuts the reason in a narrow card, never the word Failed or the name before it', () => {
+    renderWithProviders(<KasStepsTree nodes={kasFailedRow().nodes} selectedPath={null} onSelect={() => {}} row={kasFailedRow()} />)
+    const cell = screen.getByTestId('kas-step-reason')
+    // The cell starts from nothing and grows into what the name leaves, so the name is never the one to shrink for it.
+    expect(cell).toHaveClass('flex-1', 'min-w-[5.5rem]')
+    const notice = within(cell).getByRole('status')
+    expect(notice.className).toContain('[&>strong]:shrink-0')
+    expect(within(notice).getByText('Tests still failing')).toHaveClass('truncate')
+  })
+})
+
 describe('the iteration pager of a looped step', () => {
   it("sits beside the step's row, not inside the row's own button, and moves one iteration at a time", () => {
     // Given: the second iteration of a looped step is the one selected
