@@ -42,9 +42,17 @@ def _windows_home(_floor_monkeypatch):
     patch.setattr(model, "_home_token", lambda os_name=None: "~")
     patch.setattr(model, "_host_names", lambda: ("test-host.example", "test-host"))
     patch.setattr(platform_compat, "short_path_name", lambda p: _SHORT_OF.get(p, ""))
-    model._short_spellings.cache_clear()
+    _forget_short_spellings()
     yield
-    model._short_spellings.cache_clear()
+    _forget_short_spellings()
+
+
+def _forget_short_spellings() -> None:
+    """Empty the per-home cache, so each test's stub is the one asked."""
+    # getattr: the fix-proof run reverts model.py to a base without the cache.
+    clear = getattr(getattr(model, "_short_spellings", None), "cache_clear", None)
+    if clear is not None:
+        clear()
 
 
 def _step(command: str) -> str:
