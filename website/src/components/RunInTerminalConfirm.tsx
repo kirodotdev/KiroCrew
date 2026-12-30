@@ -60,8 +60,8 @@ export default function RunInTerminalConfirm(
       onClose={onCancel}
       maxWidth={560}
       title={
-        <span className="inline-flex items-center gap-2">
-          <SquareTerminal size={15} className="text-muted" />
+        <span>
+          <SquareTerminal className="lucide-inline mr-2 text-muted" />
           {willCopy
             ? i18nT('components.runInTerminalConfirm.title_copy')
             : i18nT('components.runInTerminalConfirm.title')}

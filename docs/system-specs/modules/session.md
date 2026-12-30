@@ -6523,8 +6523,11 @@ so absence clears it.
   send; the composer's starts a turn at once, whatever the busy-send mode. On a running slot, every composer send that reaches the queue carries
   `meta.composer_send`: a Queue choice or an `auto` send Jev decided to queue
   (`queue_for_next_turn(composer_send=True)`), a steer that was unavailable
-  (the same fall-through), or a steer the turn ended before consuming
-  (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
+  (the same fall-through), a send with `steer` whose first word is a typed command
+  (`is_harness_slash_command`: `/goal`, `/compact`; a command runs only at the
+  start of a turn, so it is queued and never steered; text marked
+  `launch_origin: "software"` is not one and steers), or a steer the turn ended
+  before consuming (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
   `releases_past_subagent_hold` lets it drain at that turn's end like an
   injection, because Queue means after this turn, not after the background
   work. A card the turn-end read hands the floor (`required_queue_id`) runs
@@ -8844,10 +8847,10 @@ in this order of authority: task rows (`taskq.TaskStore`), slot state
 (`_ChatSlot.running`, open `_approval_futures`, `_question_pending`,
 `_wait_state`, the recovery retry counters, children running for the slot), and
 ACP handle liveness (`awaiting_permission`, the in-flight tool and its dispatch
-age, `parked_for_secs`, the `_ingress_seq` / text-chunk / transcript progress
-markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
-`waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
-`stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
+age, `parked_for_secs`, the `_ingress_seq` / text-chunk / thinking-chunk /
+transcript progress markers). Each slot is exactly one of `running`, `queued`,
+`waiting_children`, `waiting_permission`, `waiting_dependency`, `waiting_input`,
+`recovering`, `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait
 reason and no liveness-oracle `WORKING` verdict (`AcpSessionHandle.last_liveness_verdict`:
 the turn's watchdog held off within the last minute because the oracle saw the call work,
@@ -8868,6 +8871,13 @@ turn that goes silent is `stalled`. A scheduled retry wait (`slot_ladder.retry_w
 around the retry backoff sleeps, a throttle's included) is not silence: the window
 starts when the wait ends. A row the gateway writes to say a turn is silent (the
 first-event wait and stuck-turn notices) is not progress either.
+
+The turn's own streamed thinking is progress on every client: each chunk raises
+`AcpPromptStats.thinking_chunks`, a number in memory, with no write and no event.
+A native child's thinking is not counted, as its text is not, nor is a chunk on a
+shared engine that names no session: it may be another chat's.
+Known limit: an engine told to show no thinking sends no chunk, so a turn that only
+thinks for `STALL_AFTER_SECS` still reads `stalled`.
 
 Payload: `{generated_at, stalled{slot: {reason, since_ts, evidence, age_secs}},
 slots{slot: {classification, evidence, age_secs, since_ts, source, native_children?}},

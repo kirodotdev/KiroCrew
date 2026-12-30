@@ -454,6 +454,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Fatal frames end capture immediately; a native decoder may take
           // time to abort before the server's close reaches the browser.
           cleanup()
+        } else if (msg.type === 'stop') {
+          // The gateway transcribes slower than the person talks and is about to run
+          // out of room. Stopped as a track that ended is: with the reason, and
+          // through `stop()`, so everything said so far still arrives.
+          if (!captureStoppedRef.current) {
+            const code = String(msg.code || '')
+            announceStopped(onStoppedRef.current)
+            onErrorRef.current?.(streamErrorMessage(code), code)
+            stop()
+          }
         } else if (msg.type === 'endpoint') {
           // Backend semantic endpointer judged the utterance complete.
           // The composer already holds the streamed transcript (via onPartial),

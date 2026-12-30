@@ -1615,6 +1615,7 @@ class AcpPromptStats:
     request_ids_dropped: int = 0
     # See ``TurnUsage.unbilled_answers``. PER-TURN.
     unbilled_answers: int = 0
+    thinking_chunks: int = 0  # PER-TURN
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.

@@ -46,7 +46,11 @@ dedicated-process path instead of session sharing. A `model` alone keeps
 session sharing where the parent's backend sets a model per session (Kiro CLI,
 Codex and KAS); on any other backend, or together with a reasoning effort
 (per call, the Subagent Effort setting, or the default Reasoning Effort), it
-takes the dedicated-process path too.
+takes the dedicated-process path too. On native Windows, the harness mask
+prepares a masked harness's folders (such as Codex's) for writes only when its
+process starts, so an `isolate` run, or a `cwd` outside the folders the
+parent's process started with, also takes a process of its own, whose start
+prepares the folder it was sent to.
 
 #### Light helpers
 

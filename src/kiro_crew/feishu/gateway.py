@@ -89,7 +89,9 @@ async def maybe_start_feishu(orch: "GatewayOrchestrator") -> "LarkClient | None"
             conv_log=getattr(orch, "conv_log", None),
             approval_mode=_resolve_approval_mode(orch),
         )
-        client = LarkClient(
+        # Its pools start threads as they are built, which the loop must not wait for.
+        client = await asyncio.to_thread(
+            LarkClient,
             app_id=orch._feishu_app_id,
             app_secret=orch._feishu_app_secret,
         )

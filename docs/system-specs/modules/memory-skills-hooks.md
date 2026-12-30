@@ -6956,6 +6956,8 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 
 **CJK segmentation is a knowledge-only behaviour today.** `_sqlite_compat.py` also exports `fts5_segment_for_index` and `fts5_cjk_match_groups`, the pair that makes a word inside a spaceless CJK run addressable (see `knowledge.md` §4), plus the two primitives both search surfaces share: `is_cjk_char` (the character ranges) and `script_runs` (the same-script split). Those two live there because session search needs them as well, and hand-maintained second copies would drift apart, so `history_search_query.py` re-uses both rather than restating them. Two product FTS5 tables share the root cause and only `items_fts` is fixed. `memory_fts` does **not** use them: it is created `tokenize='porter unicode61'` and still matches through `fts5_quote_tokens`, so a spaceless CJK memory query is one token matched against one token and recalls only an exact whole-run hit. The helpers live in the shared module rather than under `knowledge/` precisely so that surface can adopt them; it needs its own index rebuild and its own decision about AND-vs-OR semantics, which is why it is not done here.
 
+**The plain search looks a second time, inside the text.** Where no row has every word of the question, and the question has a letter or digit that is not ASCII, `memory_recall.rows_with_text` returns the rows whose text holds each word between its spaces, as typed, newest path first. So `memory search 部署` finds the word inside a Chinese sentence, with no index rebuild.
+
 **Empty index is not absence.** `MemoryStore.index_row_count()` returns the FTS row count, or `None` when the index cannot be read, so a caller can separate three states that `search` collapses into one empty list: unreadable, empty, genuinely no match. An unbuilt or unreadable index is reported as such rather than as "no match".
 
 **No agent-facing tool.** The index is reachable from the CLI only. An MCP tool that reads memory on demand would have to enforce the temporary-session read boundary itself, and that boundary is not readable from an out-of-process stdio server: `memory_mode` lives on the dashboard's chat slot (`_ChatSlot`), while Slack and Telegram carry it in `privacy_mode.is_temporary`, and a temporary Slack thread writes no transcript metadata at all. Exposing the index to agents needs a governance capability scope, the way `learn_add` gates durable writes through `capabilities.memory_writes`, and that is left to separate work.
@@ -12159,6 +12161,17 @@ exists at most that process is killed. Pinned by
 `test_a_reaped_shells_group_id_stays_held_until_the_run_is_over`,
 `test_no_kill_by_the_reaped_shells_id_once_its_anchor_is_gone` and
 `test_a_gateway_running_as_pid_1_starts_no_group_anchor`.
+
+On Windows `taskkill /T` follows parent links, so a child whose shell exited
+first (`start /b`) is out of its reach. Both Windows spawns start the shell
+`CREATE_SUSPENDED` and put it in a tree Job (`start_in_tree_job`) before it runs.
+A timeout or a cancel while the shell runs ends the Job after `taskkill /T`; once
+the shell has exited it ends the Job alone, whose pin keeps the shell's pid from
+naming another process. The Job has no `KILL_ON_JOB_CLOSE`, so a hook that ends on
+its own keeps any child it detached, as on POSIX; the Job-only end after the shell
+has exited does not kill a child that broke away from the Job. Pinned by
+`test_the_tree_job_ends_when_the_shell_already_exited` on every platform and
+`test_a_start_b_child_ends_with_the_hook_on_windows` on Windows.
 
 On Windows both wrappers are pass-throughs whenever they return at all — there is
 no sandbox backend and no cgroup v2 — but `wrap_argv` **fail-closes** rather than

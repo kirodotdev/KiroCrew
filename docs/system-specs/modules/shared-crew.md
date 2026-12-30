@@ -2586,7 +2586,8 @@ Rules:
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
    separate route, so a locked collaborator can still steer or stop the turn that
-   is running. An app or automation send has no composer and is not held by
+   is running. A typed command (`/goal`, `/compact`) sent as a steer is queued, so
+   it is held like any queued send. An app or automation send has no composer and is not held by
    the lease; it may ask to wait for a draft (*Waiting for a draft*).
    First-submit-wins (below) stays the backstop for the moment a lease ends.
 6. A personal Crew never locks: the only person is the operator, who is always
@@ -2736,7 +2737,7 @@ that never learned a revision sends none and is not compared.
 | a chat send with `base_revision` | 409 `send_race` with `winner` and `current_revision` when another principal's send was accepted after it |
 | `GET /api/shared-crew/typing-lease?session_key=` | who holds the session's typing lease (dashboard users only) |
 | `POST /api/shared-crew/typing-lease/takeover` `{session_key}` | requires `KIROCREW_SHARED_CREW_PREVIEW=1` (else 404): the caller takes the lease; the new lease body, with `ended: "taken_over"`, `taken_over_from` and `taken_over_from_ids` when it moved; 403 `forbidden` (not a dashboard user) or `not_admitted` (actor cannot hold a lease), 400 `invalid_session_key`, 404 `unknown_session` |
-| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held |
+| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held, a typed command is |
 | `GET /api/shared-crew/tailscale/invites` | owner: `connected`, `tailnet`, key expiry, `invites`, `members`, `sync` (§2 Tailscale invites) |
 | `POST /api/shared-crew/tailscale/invites` `{emails, multi_use, alias, avatar_id}` | owner: the created `invites` |
 | `POST /api/shared-crew/tailscale/invites/{id}/resend` | owner: `{resent: true}` |
@@ -2858,7 +2859,7 @@ The sidebar's interrupted-session count is unchanged.
 | `admitted`, `running`, `cancelling`, `reconciling` | the chat's running turn | sent |
 | `completed`, `failed`, `expired`, `cancelled`, `unknown_outcome` | the transcript; no extra label | sent |
 | `rejected` | refusal notice by the composer, with whose limit and the next step | restored |
-| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action), Dismiss; no bubble or error row | restored |
+| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action; it does nothing while a new chat is being made, as Send is held then), Dismiss; no bubble or error row | restored |
 | someone else typing (typing lease, never an `OperationState`) | composer read-only, button row replaced by "X is typing…"; Stop and Steer stay for a running turn; with `KIROCREW_SHARED_CREW_PREVIEW=1`, a Take over button | kept, read-only |
 | someone took the lease over from this person (preview only) | composer read-only, "X took over typing" in the banner, Take over to take it back | kept, read-only |
 | this person took the lease over (preview only) | composer unlocks once the lease is re-read | kept, editable |
@@ -2926,6 +2927,9 @@ Once the open is redeemed, a request whose cookie is missing or wrong, one that 
 valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
+The value is normalized by `http_proxy.usable_proxy`: a bare `host:port` gets `http://`, and a
+`socks5://` or schemeless password-bearing value raises `ProxyUnavailable`, so the dial fails
+naming that reason instead of handing aiohttp a value it cannot use.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
 that holds `/.kcr/alive` open; the gateway answers it the moment the open is
 dropped (sign-out, sign-in, account change), or the sign-in it compares on each

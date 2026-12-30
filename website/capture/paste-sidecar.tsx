@@ -14,6 +14,8 @@
  * paste handler reacting, not seeded state.
  *
  * ?host=pane|side  ?theme=dark|light
+ * &draft=quote (host=pane): the chat was left with a line typed and a reply
+ * quoted, and is opened again. Needs no script.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -22,19 +24,26 @@ import { MemoryRouter } from 'react-router-dom'
 
 import ChatPane from '../src/components/ChatPane'
 import SideChat from '../src/pages/chat/SideChat'
+import { ThemeProvider } from '../src/hooks/useTheme'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { sseConnected, sseSlots } from '../src/store/dashboardSlice'
 import { hydrateSlotMessages, sseSideResult } from '../src/store/chatSlice'
+import { quoteFromMessage } from '../src/chat-core/composer/messageQuote'
+import { writePaneDraft } from '../src/utils/chatPaneDrafts'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const host = params.get('host') === 'side' ? 'side' : 'pane'
 const theme = params.get('theme') === 'light' ? 'light' : 'dark'
+localStorage.setItem('mc-theme', theme)
+localStorage.setItem('mc-color-theme', 'kiro')
 document.documentElement.dataset.mode = theme
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 const SLOT = 'capture-paste-slot'
+// The reply in the transcript, and the one that `draft=quote` quotes.
+const REPLY = { role: 'assistant', content: 'Sure — paste the notes here and I will structure them.', ts: '2026-09-22T00:00:05Z' } as const
 
 // The composer blocks sends while the gateway reads as offline; these frames
 // show the connected state (SideChat reads it through useConnected).
@@ -50,13 +59,19 @@ store.dispatch(
     slot: SLOT,
     messages: [
       { role: 'user', content: 'Can you turn my raw notes into release notes?', ts: '2026-09-22T00:00:00Z' },
-      { role: 'assistant', content: 'Sure — paste the notes here and I will structure them.', ts: '2026-09-22T00:00:05Z' },
+      REPLY,
     ],
     hasMore: false,
     total: 2,
     running: false,
   } as never),
 )
+if (params.get('draft') === 'quote') {
+  writePaneDraft(SLOT, {
+    text: 'Which of my notes do you need first?', files: [], pastes: [],
+    quote: quoteFromMessage(REPLY.role, REPLY.content, REPLY.ts) ?? undefined,
+  })
+}
 if (host === 'side') {
   // A settled side exchange (the same frames the WS delivers), so the panel
   // is idle: the send under test starts a turn and mints its own bubble.
@@ -71,6 +86,7 @@ async function main() {
   createRoot(document.getElementById('root')!).render(
     <Provider store={store}>
       <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
         <MemoryRouter>
           {host === 'pane' ? (
             <div className="h-screen bg-bg text-text" data-capture-root>
@@ -85,6 +101,7 @@ async function main() {
             </div>
           )}
         </MemoryRouter>
+        </ThemeProvider>
       </QueryClientProvider>
     </Provider>,
   )

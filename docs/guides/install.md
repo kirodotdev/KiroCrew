@@ -660,7 +660,7 @@ updates** on the About page), which hands the package to `dpkg` / `rpm`. That ne
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
 manager doing the write, not the app. If that install fails, the app
 quits without installing and without a message (updates never pop up). The
-`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
 hand is written to `gateway-launch.log` in the app's log folder
 (`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
 offered again at the next launch. A copy that an older version restarted after an update

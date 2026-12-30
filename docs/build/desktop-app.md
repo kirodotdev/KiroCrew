@@ -1982,7 +1982,8 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The Windows owner probe
+two failed runs still give `null`. A row is the listener's when its foreign port is
+0, whatever host stands before it. The Windows owner probe
 (`probeGatewayPortOwner`) reads the listener the same way
 (`winListenPidsRetrying`), because the restart hand-over's successor check and
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
@@ -2751,7 +2752,10 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
