@@ -1041,10 +1041,11 @@ def _record_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _without_the_fabric_routes(trace: list[str], bound: list[str]) -> list[str]:
-    """*trace* without the binder call of each of :data:`_FABRIC_ROUTES`, which the boot
-    makes once each, from its own task. Where each route sits in the table is
+    """*trace* without the binder call of each of :data:`_FABRIC_ROUTES` and
+    :data:`_FABRIC_BOUND`, which the boot makes once each, from its own task. Where each route sits in the table is
     :func:`test_the_mcp_route_table_keeps_its_rows_and_order`'s to pin."""
-    fabric = sorted(row.rsplit(" ", 1)[1] for _, row in _FABRIC_ROUTES)
+    routes = (row.rsplit(" ", 1)[1] for _, row in _FABRIC_ROUTES)
+    fabric = sorted([*routes, *_FABRIC_BOUND])
     calls = [token for token in trace if token.split(":", 1)[-1] in _BINDERS]
     assert len(calls) == len(bound), "a binder call reached only one of the trace and the record"
     handlers = iter(bound)
@@ -1310,6 +1311,10 @@ def _recorded(path: Path) -> list[str]:
     ]
     assert rows, f"{path} holds no rows"
     return rows
+
+
+#: Main's routes whose handler, of the same name, the fabric binds from its own module.
+_FABRIC_BOUND = ("api_agent_ask_wait",)
 
 
 def _with_the_fabric_routes(rows: list[str]) -> list[str]:

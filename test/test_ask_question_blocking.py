@@ -838,7 +838,7 @@ def test_off_a_wait_with_peek_waits_mains_slice(attested, monkeypatch):
 @pytest.mark.usefixtures("runtime_fabric_on")  # the peek body is the runtime fabric's
 def test_wait_with_peek_reads_the_card_without_waiting(attested):
     """A watched call told its card ended reads it at once (``/api/agent-ask/watch``)."""
-    from kiro_crew.dashboard.handlers.agent_ask_watch import api_agent_ask_wait_or_peek
+    from kiro_crew.dashboard.handlers.agent_ask_watch import api_agent_ask_wait
 
     async def go():
         st = _HandlerState()
@@ -856,7 +856,7 @@ def test_wait_with_peek_reads_the_card_without_waiting(attested):
         st.wait_agent_ask = spy
 
         async def peek(body, **kw):
-            return _json_body(await api_agent_ask_wait_or_peek(_request(st, body, **kw)))
+            return _json_body(await api_agent_ask_wait(_request(st, body, **kw)))
 
         opened = await peek({"peek": True}, ask_id="a1")
         assert (opened, waited) == ((200, {"status": "pending"}), [])

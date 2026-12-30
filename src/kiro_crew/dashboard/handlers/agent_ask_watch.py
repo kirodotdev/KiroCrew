@@ -132,7 +132,7 @@ async def api_agent_ask_watch(request: web.Request) -> web.Response:
     return web.json_response({"ready": ready, "missing": missing + gone})
 
 
-async def api_agent_ask_wait_or_peek(request: web.Request) -> web.Response:
+async def api_agent_ask_wait(request: web.Request) -> web.Response:
     """POST /api/agent-ask/{ask_id}/wait, with ``{"peek": true}`` read (fabric on only).
 
     A caller told by the watch that its card ended reads it with a peek. The caller's own

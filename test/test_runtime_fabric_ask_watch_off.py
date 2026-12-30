@@ -56,7 +56,5 @@ def test_the_wait_route_is_mains_handler_off_and_reads_a_peek_on(monkeypatch, fa
 
     routes = {(r.method, r.resource.canonical): r.handler for r in app.router.routes()}
     handler = routes[("POST", "/api/agent-ask/{ask_id}/wait")]
-    if fabric == "0":
-        assert handler is api_agent_ask_wait
-    else:
-        assert handler.__name__ == "api_agent_ask_wait_or_peek"
+    assert (handler is api_agent_ask_wait) == (fabric == "0")
+    assert handler.__name__ == "api_agent_ask_wait"
