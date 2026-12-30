@@ -1013,6 +1013,7 @@ def ensure_data_home() -> Path:
     home = config_dir()
     from kiro_crew.platform_compat import (
         IS_POSIX,
+        process_is_sandboxed,
         process_owner_sid_and_integrity,
         restrict_dir_to_owner,
     )
@@ -1044,14 +1045,21 @@ def ensure_data_home() -> Path:
     # boundary, and skipping it there leaves every lazily created crew log
     # directory at the process umask. The helper reports its own failure, so a
     # filesystem that refuses both still boots.
-    below_medium = False
+    #
+    # A confined process (below Medium integrity on Windows, inside a Seatbelt
+    # sandbox on macOS) cannot be handed the root by the mask that confines it,
+    # so it leaves a root it cannot reach to the gateway. Both answers come from
+    # the OS, never from an environment marker a caller could set.
+    confined = False
     token = process_owner_sid_and_integrity(None)
     if token is not None:
         from kiro_crew.sandbox_windows_launcher import MEDIUM_RID
 
         _sid, rid = token
-        below_medium = rid < MEDIUM_RID
-    _ensure_crew_log_root(home, restrict_dir_to_owner, below_medium=below_medium)
+        confined = rid < MEDIUM_RID
+    else:
+        confined = process_is_sandboxed(os.getpid()) is True
+    _ensure_crew_log_root(home, restrict_dir_to_owner, confined=confined)
     return home
 
 
@@ -1086,7 +1094,7 @@ def _warn_cannot_restrict(exc: BaseException, message: str, *args: object) -> No
 
 
 def _ensure_crew_log_root(
-    home: Path, restrict: Callable[[Path], None], *, below_medium: bool = False
+    home: Path, restrict: Callable[[Path], None], *, confined: bool = False
 ) -> None:
     """Establish ``<home>/crew-log`` owner-only, before anything writes a crew log.
 
@@ -1107,21 +1115,32 @@ def _ensure_crew_log_root(
     exotic filesystem must not make the gateway unbootable, and the sandbox mask
     plus the file-tool fence still stand if this one assertion cannot be made.
 
-    *below_medium* is set for a process below Medium integrity, such as a server
-    behind the Windows harness mask. Such a process leaves an existing root it
-    cannot list to the gateway, whose own call tightens it.
+    *confined* is set for a process the OS confines: below Medium integrity, such
+    as a server behind the Windows harness mask, or inside a macOS Seatbelt
+    sandbox, such as an agent shell running ``kirocrew``. Such a process leaves an
+    existing root it cannot list to the gateway, whose own call tightens it. The
+    Seatbelt mask hides the root outright, so there even the link check's
+    ``lstat`` is refused; a confined process leaves that root to the gateway too,
+    which still runs the link check itself.
     """
     root = home / "crew-log"
     try:
         canonical_home = home.resolve()
-        if root.is_symlink() or root.resolve() != canonical_home / "crew-log":
+        try:
+            linked = root.is_symlink()
+        except PermissionError:
+            if not confined:
+                raise
+            logger.debug("Leaving %s to the gateway: this process cannot read it", root)
+            return
+        if linked or root.resolve() != canonical_home / "crew-log":
             logger.warning(
                 "Refusing crew log root %s: it is a link or resolves outside %s",
                 root,
                 canonical_home,
             )
             return
-        if below_medium:
+        if confined:
             try:
                 with os.scandir(root):
                     pass
