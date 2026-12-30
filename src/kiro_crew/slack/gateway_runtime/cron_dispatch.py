@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
 from kiro_crew.llm_helpers import annotate_model_fallback
+from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 if TYPE_CHECKING:
@@ -730,7 +731,6 @@ async def _cron_stream_with_posttoken_resume(
     from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.llm_helpers import TRANSIENT_RETRIES, _discard_failed_prompt
-    from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
     from kiro_crew.security import StreamRedactor
     from kiro_crew.session_directive import strip_quoted_markers
 
