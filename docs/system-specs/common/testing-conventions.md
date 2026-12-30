@@ -6961,6 +6961,22 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
   with the splitter names the pattern has to spell) and it is a dozen files; the
   general rule is that a module-level walk must cost a few files, not the tree, because
   nothing bounds where it runs.
+- **A YAML file parsed at import is parsed by every worker.** A module-level
+  `yaml.safe_load` runs at collection on every xdist worker of every shard, and the
+  pure-Python parse is slow on Windows: about 0.26 s for `ci.yml` and over 1 s for
+  `crew-public.yaml`. On Windows shard 8, collection made 1,547 such parses across
+  its seven workers, about 20 s of each worker's collection. At module scope, read a
+  checked-in YAML file with `load_yaml_file(path)` from `test/yaml_helpers.py`, and
+  text you already hold with `load_yaml_text(text)`. Both return what
+  `yaml.safe_load` returns, parse with `yaml.CSafeLoader` when libyaml is present,
+  keep one parse per distinct text in the worker, and give each caller a deep copy,
+  so a test that edits its copy changes nothing another test reads.
+  `test/test_yaml_helpers_cached_load.py` refuses a module or class statement, or a
+  decorator, that calls `yaml.safe_load` directly or through a chain of defs in the
+  same module (`RESOLVERS = _resolvers()`, a `parametrize` list built from a
+  workflow). A shared helper module such as `test/macos_lane_helpers.py` reads
+  workflows through `load_yaml_file` too. Inside a
+  test either form is fine; prefer the helper for a large file several tests read.
 - **A whole-tree scan that outgrows the suite timeout.** A slow scan takes 30-50 s of
   CPU on a fast host and about three times that on a hosted runner, past the
   suite-wide `--timeout=120`. In order of preference:
