@@ -226,6 +226,33 @@ async def test_the_tighter_of_the_old_value_and_a_later_change_stands(
 
 
 @pytest.mark.asyncio
+async def test_a_second_try_gives_back_nothing_the_first_withheld(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = {"api": ["/api/status", "/api/apps"]}
+    assert manager.install_app(_source(tmp_path, "1.0.0", permissions=held)).ok
+    assert manager.enable_app(NAME).ok
+    kept = {"api": ["/api/status"]}
+    _kill_update(tmp_path, monkeypatch, "_write_installed", permissions=kept)
+    # Both hold only /api/status, which is also exactly what the update wrote.
+    _set_api("/api/status", "/api/crons")
+
+    def _die(*_args: object, **_kwargs: object) -> None:
+        raise _HardKill
+
+    with monkeypatch.context() as killing:
+        killing.setattr(protected_app_state, "set_owner_disabled", _die)
+        with pytest.raises(_HardKill):
+            interrupted_updates.restore_outside_the_tree(NAME)
+    assert manager._read_approved_grants(NAME)["api"] == ["/api/status"]
+
+    await interrupted_updates.recover_all()
+
+    assert manager._read_installed(NAME) is not None
+    assert manager._read_approved_grants(NAME)["api"] == ["/api/status"]
+
+
+@pytest.mark.asyncio
 async def test_what_the_killed_update_wrote_itself_is_undone(
     app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -310,6 +337,30 @@ async def test_a_failed_reinstall_leaves_no_record_without_its_files(
     await interrupted_updates.recover_all()
 
     assert manager._read_installed(NAME) is None
+
+
+@pytest.mark.parametrize("removal", ["install", "uninstall"])
+def test_an_update_record_that_stays_stops_the_removal_before_any_file(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removal: str
+) -> None:
+    _installed(tmp_path)
+    if removal == "install":
+        _kill_update(tmp_path, monkeypatch, "_rename_pinned")
+    else:
+        protected_app_state.write_update_stem(NAME, "1-0badf00d")
+    files = sorted(manager.app_dir(NAME).rglob("*"))
+
+    def _refuse(_folder: Path) -> None:
+        raise OSError("no sync")
+
+    monkeypatch.setattr(protected_app_state, "fsync_dir", _refuse)
+    if removal == "install":
+        result = manager.install_app(_source(tmp_path / "again", "2.0.0"))
+    else:
+        result = manager.uninstall_app(NAME)
+
+    assert not result.ok
+    assert sorted(manager.app_dir(NAME).rglob("*")) == files
 
 
 @pytest.mark.asyncio

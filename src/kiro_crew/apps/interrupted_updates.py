@@ -99,8 +99,13 @@ def restore_outside_the_tree(name: str) -> None:
         return  # recorded by a build that kept nothing beside the stem
     before, update = prior["grants"], prior["update"]
     now = protected_app_state.read_grants_text(name)
-    known = now in (before, update["grants"])
-    _restore_approved_grants(name, before if known else _approved_by_both(before, now))
+    if now not in (before, update["grants"]):
+        before = _approved_by_both(before, now)
+        # In the record first: a second try after a kill here would take this restore's own
+        # write for the update's, and give back what it withholds.
+        stem = protected_app_state.read_update_stem(name)
+        protected_app_state.write_update_stem(name, stem, {**prior, "grants": before})
+    _restore_approved_grants(name, before)
     if protected_app_state.read_startup_text(name) != prior["startup"]:
         protected_app_state.write_startup_text(name, None)
     turned_off = protected_app_state.owner_disabled(name) and not update["turnsOff"]

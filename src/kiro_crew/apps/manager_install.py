@@ -457,6 +457,15 @@ def install_app(
             )
             return AppResult(ok=False, name=name, error=refusal)
 
+    # This install takes away files an older killed update left here, so no start may put
+    # back the rest of them any more. Before anything moves, and refused when it fails.
+    try:
+        protected_app_state.write_update_stem(name, None)
+    except (OSError, ValueError) as exc:
+        return AppResult(
+            ok=False, name=name, error=f"cannot clear an interrupted update of {name!r}: {exc}"
+        )
+
     # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
     # refuses (a file in data/ open) returns here with data/ untouched, never
     # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
@@ -475,9 +484,6 @@ def install_app(
             return AppResult(ok=False, name=name, error=f"cannot move the kept data aside: {exc}")
 
     try:
-        # The removal below takes files an older killed update left here, so no start may
-        # put back the rest of them any more.
-        protected_app_state.write_update_stem(name, None)
         if dest.exists():
             # No installed metadata for this app (checked above), yet the dest dir
             # exists. Emptied by the move above, it is what a default uninstall

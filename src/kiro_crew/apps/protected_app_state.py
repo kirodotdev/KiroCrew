@@ -235,12 +235,15 @@ def write_update_stem(
 
     Written, and synced, before the swap moves the old entries out, so recovery restores
     only a tree this gateway made, never one found in the staging folder
-    (``manager_adopt``). *prior* is what the update replaces outside the app's folder,
+    (``manager_adopt``). Its removal is synced too: an uninstall deletes the app next, and
+    a record that a power cut brought back would undo that. *prior* is what the update replaces outside the app's folder,
     kept on a second line for that recovery.
     """
     path = _record_path(APP_UPDATE_TREES_KIND, app_name, "")
     if stem is None:
-        path.unlink(missing_ok=True)
+        if path.exists():
+            path.unlink()
+            fsync_dir(path.parent)
         return
     mkdirs_owner_only(path.parent)
     text = stem if prior is None else f"{stem}\n{json.dumps(prior)}"
