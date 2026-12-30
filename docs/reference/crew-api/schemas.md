@@ -693,7 +693,8 @@ The message to send. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+| `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
+| `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
 
 ## ChatReopened
 

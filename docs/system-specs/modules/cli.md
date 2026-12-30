@@ -3675,6 +3675,10 @@ Without `--when-idle`, `restart` behaves as below.
        empty one (a zombie) is a failed read.
      - macOS: the `KERN_PROCARGS2` vector (`darwin_process_argv`), in process, with
        no external tool; the kernel answers it for the same user or for root.
+       Element for element, empty arguments included: only the exec path's
+       8-byte alignment padding is skipped, never an empty argv entry. An argv of
+       only empty strings reads as unreadable (`None`), so the callers fall back to
+       the executable path.
      - Windows: the command-line string from `process_command_line`: first
        `NtQueryInformationProcess` in process (`windows_command_line`), then the
        `Win32_Process.CommandLine` string from the system PowerShell (10-second

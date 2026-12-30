@@ -919,6 +919,12 @@ A subject the fallback cannot read either KEEPS the rate limit it was already
 charged, so the second diagnosis can never substitute a terminal kind for a
 retryable one. That is what makes the fallback never worse than no fallback.
 
+Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, and its
+refusal is a rate limit that says "Authenticated requests get a higher rate limit". Both
+GitHub monitors keep it as a retryable rate limit, so a public pull request is still read
+on REST, and give it the reason `provider_authentication`
+(`github_provider_errors.cli_failure`), which names what to repair when the watch stops.
+
 Rules:
 
 - A probe that *can* batch **must**. A probe that genuinely cannot implements the

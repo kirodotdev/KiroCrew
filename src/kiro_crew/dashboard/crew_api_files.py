@@ -15,9 +15,15 @@ What an upload may be (the Crew API spec, ``POST /v1/files``):
   :data:`TEXT_MAX_BYTES`, the input limit of one turn.
 - Anything else, SVG and PDF included, is ``422 capability_unavailable``.
 
+Those are an app's rules. The machine owner's upload can also go with a chat message
+(``crew_api_chat_files``), so it follows the dashboard's attach button
+(``file_api/uploads.py``): any type, at most ``dashboard.upload_max_mb``, and a known binary
+extension whose bytes are of another type is ``422 capability_unavailable``.
+
 A file belongs to its uploader: any other caller, the owner for an app's file
 included, gets ``404 not_found``. No route returns a file's bytes. The filename is
-kept only as metadata and never becomes a path. Each upload and each delete writes
+kept as metadata. It never becomes a path here; a message that attaches the file names its copy
+after it (``crew_api_chat_files``). Each upload and each delete writes
 one audit row with the grant, the file id, its size and its type, never the filename
 or the content.
 """
@@ -29,13 +35,16 @@ import contextlib
 import hashlib
 import json
 import logging
+import mimetypes
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from pathlib import Path
 from typing import Final
 
 from aiohttp import BodyPartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_auth import route_refusal_now
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -51,6 +60,7 @@ from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import SWEEP_EVERY_SECS
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _MAX_PROMPT_BYTES
+from kiro_crew.dashboard.upload_limits import upload_max_bytes
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.sel import sel
 
@@ -76,6 +86,8 @@ TEXT_TYPES: Final = {
     "csv": "text/csv",
     "json": "application/json",
 }
+#: The type of a file whose type is not known.
+_UNKNOWN_TYPE: Final = "application/octet-stream"
 PURPOSE: Final = "user_data"
 #: The longest filename kept; a longer one keeps its end, extension included.
 FILENAME_MAX: Final = 255
@@ -201,11 +213,93 @@ async def _read_file(part: BodyPartReader, filename: str) -> tuple[bytes, str]:
     return bytes(data), mime
 
 
-async def _parts(request: web.Request) -> tuple[bytes, str, str]:
-    """The file, its type and its kept filename from the multipart body."""
+def _on_disk(filename: str) -> str:
+    """*filename* as the file system will name it: Windows drops trailing dots."""
+    if platform_compat.IS_WINDOWS:
+        return filename.rstrip(".") or "upload"
+    return filename
+
+
+def _owner_suffix(filename: str) -> str:
+    """*filename*'s suffix as the dashboard's upload reads it: a bare ``.png`` is a .png."""
+    return Path("_" + _on_disk(filename)).suffix
+
+
+async def _read_owner_file(part: BodyPartReader, filename: str, limit: int) -> tuple[bytes, str]:
+    """:func:`_read_file` for the machine owner, by the rules of the dashboard's upload.
+
+    shortcut: the bytes are held in memory, as the dashboard holds every upload that is not
+    video or audio, so the dashboard's larger limit for a video is not served; upgrade by
+    streaming to the store when an owner needs one here.
+    """
+    from kiro_crew.dashboard.handlers.files import (
+        _RASTER_EXT_MIME,
+        _content_matches_ext,
+        _resolve_raster_ext,
+    )
+
+    data = bytearray()
+    while len(data) < SNIFF_BYTES and (chunk := await part.read_chunk(_CHUNK)):
+        data += chunk
+    if not data:
+        raise _Refusal(400, "invalid_request", "the file is empty", "file")
+    head, suffix = bytes(data[:SNIFF_BYTES]), _owner_suffix(filename).lower()
+    # A picture under another picture's suffix passes, as it does there.
+    matches = (
+        _resolve_raster_ext(suffix, head) is not None
+        if suffix in _RASTER_EXT_MIME
+        else _content_matches_ext(suffix, head)
+    )
+    if not matches:
+        raise _Refusal(
+            422,
+            "capability_unavailable",
+            f"the file's content does not match its type: {suffix}",
+            "file",
+        )
+    while len(data) <= limit and (chunk := await part.read_chunk(_CHUNK)):
+        data += chunk
+    if len(data) > limit:
+        raise _Refusal(413, "payload_too_large", f"a file may be at most {limit} bytes")
+    whole = await asyncio.to_thread(bytes, data)
+    return whole, await asyncio.to_thread(_owner_mime, whole, filename)
+
+
+def picture_mime(data: bytes, filename: str) -> str | None:
+    """The picture type of the owner's file, by its bytes. A bitmap's signature is only the
+    letters ``BM``, which text can start with, so it counts under a picture's name alone."""
+    from kiro_crew.dashboard.handlers.files import _RASTER_EXT_MIME
+
+    sniffed = sniff_raster_mime(data[:SNIFF_BYTES])
+    named = _owner_suffix(filename).lower() in _RASTER_EXT_MIME
+    return sniffed if sniffed in IMAGE_TYPES or named else None
+
+
+def _owner_mime(data: bytes, filename: str) -> str:
+    """The type kept for the owner's file: a picture's by its bytes, else by its name. Text
+    that is not UTF-8 is not called text, so no ``input_file`` part takes it."""
+    if (picture := picture_mime(data, filename)) is not None:
+        return picture
+    guessed, encoding = mimetypes.guess_type(filename)
+    # A compressed file is not of the type it unpacks to.
+    mime = TEXT_TYPES.get(_extension(filename)) or (None if encoding else guessed)
+    if mime is None:
+        return _UNKNOWN_TYPE
+    if mime.startswith(("text/", "application/json")):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return _UNKNOWN_TYPE
+    return mime
+
+
+async def _parts(request: web.Request, owner_limit: int | None = None) -> tuple[bytes, str, str]:
+    """The file, its type and its kept filename from the multipart body. *owner_limit* is
+    the largest file of the machine owner, ``None`` for an app."""
+    body_max = BODY_MAX if owner_limit is None else owner_limit + _MULTIPART_ROOM
     if request.content_type != "multipart/form-data":
         raise _Refusal(400, "invalid_request", "the body must be multipart/form-data")
-    if request.content_length is not None and request.content_length > BODY_MAX:
+    if request.content_length is not None and request.content_length > body_max:
         raise _Refusal(413, "payload_too_large", "the body is too large")
     try:
         reader = await request.multipart()
@@ -221,7 +315,10 @@ async def _parts(request: web.Request) -> tuple[bytes, str, str]:
                 purpose = await _read_purpose(part)
             elif part.name == "file" and found is None:
                 filename = _kept_name(part.filename)
-                data, mime = await _read_file(part, filename)
+                if owner_limit is None:
+                    data, mime = await _read_file(part, filename)
+                else:
+                    data, mime = await _read_owner_file(part, filename, owner_limit)
                 found = (data, mime, filename)
             elif part.name in ("file", "purpose"):
                 raise _Refusal(400, "invalid_request", f"send one {part.name}", part.name)
@@ -261,15 +358,18 @@ async def _upload(request: web.Request) -> web.StreamResponse:
     grant, denied = await _caller_grant(request, UPLOAD_OPERATION)
     if denied is not None:
         return denied
+    # Off the loop: the setting is read from the config file.
+    owner_limit = await asyncio.to_thread(upload_max_bytes) if grant is None else None
     try:
-        data, mime, filename = await _parts(request)
+        data, mime, filename = await _parts(request, owner_limit)
     except _Refusal as refusal:
         return await _refused(request, UPLOAD_OPERATION, grant, refusal)
     # The parts arrive at the caller's pace: judged again before the file is kept.
     denied = await route_refusal_now(request, UPLOAD_KEY)
     if denied is not None:
         return denied
-    digest = hashlib.sha256(data).hexdigest()
+    # Off the loop: the owner's file can be as large as the dashboard's upload setting.
+    digest = await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest())
     asked = {"filename": filename, "purpose": PURPOSE, "sha256": digest}
     # After the checks above, so they answer a retry as they answer any request.
     return await idempotency.run_once(

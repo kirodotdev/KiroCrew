@@ -170,6 +170,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _darwin_libproc_fd_bound _darwin_libproc_fd_handle _darwin_peer_is_loopback
         darwin_established_tcp_count _darwin_libc_sysctl _darwin_libc_sysctl_loaded
         _darwin_libc_sysctl_lock _darwin_sysctl_handle darwin_process_argv
+        _DARWIN_PROCARGS_ALIGN _darwin_procargs_tokens
         _darwin_tb_frequency _DARWIN_PTI_RESIDENT_SIZE_OFFSET darwin_resident_bytes_for_pid
         _DARWIN_PROC_PIDT_SHORTBSDINFO _DARWIN_PROC_BSDSHORTINFO_SIZE _DARWIN_PBSI_UID_OFFSET
         darwin_uid_for_pid
