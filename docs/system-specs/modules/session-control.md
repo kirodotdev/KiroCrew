@@ -97,7 +97,9 @@ to a session that is not open first runs `session_revive` on it, under revive's
 own ownership fence (created by the caller AND named by the gateway-written
 lineage) and with the fence the send was admitted under (`_carried_fence`, as on
 every route), then sends in the revived conversation
-(`session_revive.revive_own_archived_worker`). A refused revive, and every
+(`session_revive.revive_own_archived_worker`). A send that opened the worker leaves
+its caller patrolled, before the delivery and even when the delivery is refused, and
+its reply names the patrol outcome ([monitor-architecture](monitor-architecture.md)). A refused revive, and every
 other caller, keeps `target_not_found`.
 
 **Two verbs here write into another session's conversation: `session_send` and
@@ -3316,8 +3318,9 @@ the History tab. It reuses the dashboard's own resume core
 (`chat_handlers.resume_slot_from_history`, the request-free half of
 `POST /api/chat/slots/{slot}/resume`), so a controlled revive and a human click
 share one materialisation, one set of member-pin and delete/recreate barriers and
-one set of refusal codes. The revived slot is idle — nothing runs until a
-`session_send` — and the reply carries its live key so every other verb can
+one set of refusal codes. A caller that runs a work ledger is left with a patrol, as
+after a create ([monitor-architecture](monitor-architecture.md)). The revived slot is
+idle — nothing runs until a `session_send` — and the reply carries its live key so every other verb can
 address it. A `folder_id` files it as part of the same call, after the revive
 has landed and only after the folder's existence was confirmed BEFORE anything
 was revived, so a refused filing leaves history untouched. A filing refused after

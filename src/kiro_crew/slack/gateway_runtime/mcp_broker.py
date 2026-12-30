@@ -765,6 +765,10 @@ def _mark_mcp_broker_ready(
     # Here rather than at the boot start, so a broker a retry brings up later
     # holds stored subscriptions too.
     self._start_resource_subscriptions(lambda: manager.socket_path)
+    # A broker restarted from a stub or sharing change re-read these switches.
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    dev_switches_at_start.record_broker(self._cfg)
     # Read leniently: a section built by hand (an older caller, a test double) has none.
     events = getattr(self._cfg.mcp_gateway, "event_subscriptions", None)
     if getattr(events, "enabled", False) is True:
@@ -816,7 +820,10 @@ def _start_remote_only_subscriptions(
     shared.update(pending)
     if getattr(self, "_mcp_resource_subscription_task", None) is not None:
         return  # one service per process: a broker's, or this one already
+    from kiro_crew.dashboard import dev_switches_at_start
+
     self._start_resource_subscriptions(lambda: None, remote_only=True, pending=shared)
+    dev_switches_at_start.record_broker(self._cfg, prefix="mcp_gateway.resource_subscriptions.")
     self._mcp_subscriptions_remote_only = True
 
 

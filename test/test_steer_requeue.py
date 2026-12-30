@@ -1950,6 +1950,8 @@ class TestConsumedCronSteerIsNotAPersonSteer:
             _wake_cycle=None,
             _echo_held=[],
             _held_after_terminal=[],
+            # The real turn sets it at entry; the steer-consumed handler reads it.
+            _terminal_directive_applied=False,
         )
 
     @pytest.mark.asyncio

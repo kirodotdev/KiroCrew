@@ -150,6 +150,7 @@ vocabulary.
 | `ACP_BACKENDS_MCP_SSE_RELAY` | A server on the older `sse` transport starts through Crew's relay as a stdio one, because the harness has no `sse` client: it starts without the server, or refuses the whole `session/new`. Give a new harness an element typed `sse` and read which it does (providers.md, "The MCP relay in a session's array"). |
 | `ACP_BACKENDS_MCP_SSE_BY_TYPE` | The harness speaks `sse` and only needs the element's `type` to say so. Disjoint from the relay set. In neither: the harness, or the adapter in front of it, finds the transport itself. |
 | `ACP_BACKENDS_MCP_FAILURE_ENDS_START` | One element that fails to connect fails the whole `session/new`, so every third-party server starts through the relay, which answers in its place. Measured with a refused, a crashing, a missing and a silent server. |
+| `ACP_BACKENDS_MCP_FAILURE_ENDS_TURN` | The session starts, but one element that does not load ends every turn. A server whose last status check failed starts through the relay. Measured with a server that answers 401 and a process that exits at once. |
 | `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` | A server that accepts the connection and never answers holds `session/new`, or the first turn, past Crew's limit. A server whose last status check failed, and a local one with no check yet, start through the relay. |
 | `ACP_BACKENDS_STRUCTURED_REFUSAL` | The harness reports a model-side refusal with a **reason** — on the Kiro path a `_kiro.dev/metadata` frame with `stopReason: CONTENT_FILTERED` and a `refusal {category, explanation, recommendedModel}` object — and `acp/_dispatch.parse_refusal` is consulted on that frame. Every harness still lands on the same `RefusalInfo` and the same dashboard card; a non-member's card just has no category line. A harness whose refusal wire carries a reason in a different shape adds a parser and joins here — it must not widen the metadata reader to guess. |
 | `ACP_BACKENDS_REPORT_USAGE` | Every turn lands its billing or token counts in `TurnUsage`, so a turn that reports none billed none (agent-host-contract.md §6). Read through `AcpProvider.reports_turn_usage`; memory consolidation takes an empty, unbilled reply as free only on a member. A harness joins once a captured turn, or its driver's tested accounting (KAS's `turn_completion` credits), shows its spend reaching `TurnUsage`; context occupancy alone (`usage_update` `used` / `size`) is not that evidence. |
@@ -182,30 +183,33 @@ channel none of them describes, add a set — do not widen an existing one.
 ### And this appears on the card
 
 Every decision in this stage is READ BACK to the operator. Settings > Agent
-Harness is a LIST of harnesses — radio rows built from the same pieces as first-run
-setup's "Use other coding agents" picker (`website/src/components/agentHarness/`:
-row, status badge, install block, Use / Check again actions; the ids, order and
-names come from `harnessList.ts` and the rows from `HarnessPickerList.tsx`, which
-the built-in engine's first-run harness step uses too) — and a DETAIL that
-opens directly under whichever row is checked, and the detail carries that
-harness's capability card — each line projected from these memberships by
+Harness has a **Default harness** menu, a **Bot harnesses** list and **Set up
+harnesses**: a LIST of rows that open and close, built from the same pieces as
+first-run setup's "Use other coding agents" picker
+(`website/src/components/agentHarness/`: status badge, install block, Check again;
+the ids and names come from `harnessList.ts`) — and a DETAIL that opens directly
+under the row, and the detail carries that harness's capability card — each line projected from these memberships by
 `agent_sdk/backend_cards.py`. So a membership is not only what the code branches
 on, it is what an operator comparing two harnesses is shown before they pick one.
 
 Exactly one card is ever on screen, so the capability list is not split behind a
-disclosure of its own. The whole card sits in one closed **About \<name\>** fold under
-the Use button, whose always-visible summary carries the `N of M features` count and
-the safety-note count, so the picker and the switch come first. Checking a row shows its
-card and never switches the backend — the one **Use \<name\>** button does that —
-so a harness this machine cannot run still gets a row and a full card. Under the
+disclosure of its own. The whole card sits in one closed **About \<name\>** fold at
+the foot of the detail, whose always-visible summary carries the `N of M features`
+count and the safety-note count. Opening a row shows its card and never switches the
+backend — the Default harness menu does that — so a harness this machine cannot run
+still gets a row and a full card. Under the
 old control an unselectable harness had no chip at all, which meant the harnesses
 an operator most needed to read about were the ones the page had least room for.
 
-For Kiro Agent, Claude Code and Codex the detail opens with one translated line
-that names the account the harness uses (`description` in `AgentBackendTab.tsx`).
-It sits above the install state and outside the **About** fold, so it is read
-before the harness is installed or picked. The line is optional: a harness without
-one still states its sign-in through `sign_in_remedy`, inside the fold.
+The detail opens with one translated line that names the account the harness uses
+(`description` in `AgentBackendTab.tsx`): its own for Kiro Agent, Claude Code and
+Codex, a shared one for any other harness that signs in separately. It sits above
+the install state and outside the **About** fold, so it is read before the harness is
+installed or picked. Once installed, the next line says what to run to sign in, on
+the gateway host, and that its owner can open a terminal there in the Terminal panel.
+The commands come from the declaration's `sign_in_steps` (`agent_sdk/host_auth.py`), so
+a new harness needs no locale edit. A harness that signs in separately reads "\<name\> is
+installed.", never "ready to use", because nobody checked that sign-in.
 
 Check again re-probes one row and puts the answer in place. When a finished
 Check again leaves that row missing (`installed: 'missing'`), one status line
@@ -214,7 +218,7 @@ host."), in Settings, in the setup gate's picker and Kiro Agent card, and in
 the first-run harness step, so a check that changed nothing still shows that
 it ran.
 
-The row that is in use and a harness this build never offers carry no Use button.
+A harness this build never offers is not in the default menu.
 Kiro CLI gets no row of its own: the Kiro CLI harness is removed, a saved Kiro CLI
 pick loads as Kiro Agent, and `GET /api/acp-backends` carries no kiro-cli probe
 answer. There is no case where it comes back, whatever kiro-cli or the

@@ -176,9 +176,8 @@ class _Stream:
         from amazon_transcribe.auth import StaticCredentialResolver
         from amazon_transcribe.eventstream import BaseStream, EventSigner
         from amazon_transcribe.httpsession import AwsCrtHttpSessionManager
-        from amazon_transcribe.structures import BufferableByteStream
 
-        from kiro_crew.transcribe import use_proxy
+        from kiro_crew.transcribe import use_proxy, waiting_body
 
         host = f"bedrock-runtime.{self._region}.amazonaws.com"
         path = f"/model/{MODEL.replace(':', '%3A')}/invoke-with-bidirectional-stream"
@@ -186,7 +185,7 @@ class _Stream:
         keys = StaticCredentialResolver(keys.access_key, keys.secret_key, keys.token)
         headers = _signed(host, path, self._region, keys)
         signature = dict(headers)["Authorization"].rpartition("Signature=")[2]
-        self._body = BufferableByteStream()
+        self._body = waiting_body()
         self._out = BaseStream(
             input_stream=self._body,
             event_serializer=_Chunk(),
@@ -536,7 +535,8 @@ class NovaSession:
             at = named[0] if named else len(self._asked) - 1
             self._reads, self._words = self._asked[at][0] if self._asked else "", text
             if self._reads == _LAST_ID:
-                self._reads, self._read_last = "", self._read_last or bool(named)
+                # Begun while the person speaks, it says nothing of these words: it is asked again.
+                self._reads, self._read_last = "", bool(named) and not self._speaking
             if named:
                 del self._asked[: at + 1]
             return self._over()

@@ -4588,7 +4588,7 @@ the gateway puts the mark on the newest row as a turn ends, but not while the
 turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
 comes with the turn that takes over. A turn that lands is marked before its closing save
 (`turn_marker.land_turn_end`), and the mark is taken back when a Stop hook then continues the
-turn (`reopen_turn_end`); any other end is marked by `queue_drain._mark_turn_end`. An open page reads it in the refresh that `chat_done`
+turn (`reopen_turn_end`); any other end is marked by `turn_end_row._mark_turn_end`. An open page reads it in the refresh that `chat_done`
 starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
 synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
 chunks has no id until a refresh, so such a patch that finds no row goes to the page's
@@ -11620,7 +11620,8 @@ With no speech model downloaded another try fails the same way, so `Open setting
 main window) stands in Retry's place, and the line says the same way out
 (`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
 cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
-sign in to (stt-streaming.md, "A provider that cannot run now"). It stands there as well when the
+sign in to (stt-streaming.md, "A provider that cannot run now"). For a Live conversation that lacks a
+step (`duplex_not_ready`) it opens Settings > Computer Use instead. It stands there as well when the
 user's own model file cannot be used (`stt_custom_model_unusable`), under the page's own sentence. When the panel knows it before
 it listens, the same words are a status line over the button to Settings > Voice, which is then
 `Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
@@ -12126,7 +12127,10 @@ Bedrock, in the person's AWS account.
   alone. A session stands only on the very record it was let in with
   (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.
 - **The stream** is HTTP/2 with signed events, over `awscrt` and the event classes of
-  `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. Without the
+  `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. `awscrt` asks
+  for more to send without a pause while the request is open, so the body waits up to 10 ms when it
+  has none (`transcribe.waiting_body`): without that, a session took a whole core, and each step of the event loop
+  waited for the network thread. Without the
   extra or the AWS CLI the row says what to install, with this gateway's own Python where its pip
   works, else the packages alone.
 - **The agent stays the one that thinks.** The model has one tool, which stays in the module: it
@@ -12144,7 +12148,7 @@ Bedrock, in the person's AWS account.
   after 0.8 s of it, once no turn is open, comes one short text to read. The service takes its input
   in order: when it begins to read that text, it has told every word of the sound before it, and the
   session ends cleanly. Nobody hears it. A turn in between can leave it unread, so it is asked again
-  after 1.5 s. All else is a failure, so the page says that last words may be missing: core's limit of
+  after 1.5 s, and so is one begun while the person speaks, which proves nothing. All else is a failure, so the page says that last words may be missing: core's limit of
   5 s, quiet the service does not take, an end by the service. Neither silence nor what this computer
   heard would do as a sign: the service can be silent for 1.9 s in an open turn and late with its
   first word, and a pause in a sentence looks here like two. Measured on 2026-12-28 in 96 sessions,

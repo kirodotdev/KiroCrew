@@ -151,6 +151,9 @@ async def _close_approval(
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="an approval was answered")
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
         # The same person answer is what a worker's "waits on an approval"
         # report asked for: record it on the worker's item, so its "needs
         # you" clears without waiting for the worker's next report.

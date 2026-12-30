@@ -189,7 +189,8 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
         return None
     effective_scope = scope_for(exc, scope)
     if any(
-        getattr(exc, tag, False) for tag in ("auth_required", "sign_in_needed", "signed_in_refused")
+        getattr(exc, tag, False)
+        for tag in ("auth_required", "sign_in_needed", "signed_in_refused", "organization_blocked")
     ):
         return DependencySignal(
             kind=KIND_AUTH_FAILED,
@@ -201,18 +202,20 @@ def classify(exc: BaseException, scope: str = "") -> DependencySignal | None:
     # then, not a terminal quota (the rule: kiro_crew.usage_limit_pause). Anything
     # else keeps the text verdict below.
     from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
-    from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+    from kiro_crew.usage_limit_pause import limit_reset_at, note_hold, reset_from_usage
 
+    looked_up_at, from_usage = time.time(), reset_from_usage(exc)
     reset_at = limit_reset_at(exc, _http.observed_now(exc))
     if reset_at is not None:
         # Every runner that parks reads its signal here, so background passes hold too.
-        note_hold(reset_at)
+        note_hold(reset_at, from_usage=from_usage)
         return DependencySignal(
             kind=KIND_QUOTA_EXHAUSTED,
             dependency_scope=USAGE_LIMIT_SCOPE,
             source=SOURCE,
             retry_at=reset_at,
             detail=cut_head(str(exc), 200),
+            as_of=looked_up_at if from_usage else None,
         )
     transient = getattr(exc, "transient", None)
     return classify_text(

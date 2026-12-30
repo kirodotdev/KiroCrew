@@ -109,7 +109,8 @@ def runtime_verdict(exc: BaseException) -> str | None:
     if getattr(exc, "usage_limit", False) is True:
         return "usage_limit"
     if acp_error_needs_sign_in(exc) or any(
-        getattr(exc, tag, False) is True for tag in ("signed_in_refused", "sign_in_not_renewed")
+        getattr(exc, tag, False) is True
+        for tag in ("signed_in_refused", "sign_in_not_renewed", "organization_blocked")
     ):
         return "auth"
     return None

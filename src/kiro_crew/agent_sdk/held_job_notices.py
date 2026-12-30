@@ -6,7 +6,9 @@ reads it at its next model call, which KAS reports with a ``steering_injected`` 
 naming the notice. A `wait` call holds the turn between two model calls, so a notice
 that arrives during one stays unread until the sleep is over. The keepalive route reads
 this record to end such a sleep (``end_wait_reason: job_end``,
-``dashboard/handlers/sessions_parts/live_turn.py``).
+``dashboard/handlers/sessions_parts/live_turn.py``). It also remembers which `wait` of a
+turn ended at once because a job of the session still ran (:func:`take_running_note`), so
+that a turn is told so once.
 
 A turn can end before it reads one: the job ended after its last model call, a person
 pressed Stop, or the turn failed. After a turn that did not fail KAS starts a turn of its
@@ -96,6 +98,9 @@ class _Notice:
 _LOCK = threading.Lock()
 #: ACP session id -> notice id -> the notice.
 _HELD: OrderedDict[str, OrderedDict[str, _Notice]] = OrderedDict()
+#: ACP session id -> the ``wait_id`` of the sleep its running turn was told of a running
+#: job in (:func:`take_running_note`). A turn's start and its end clear it.
+_TOLD: OrderedDict[str, str] = OrderedDict()
 #: Notices dropped since the gateway started, by cause: ``session`` (its session's
 #: record went past :data:`SESSIONS_MAX`), ``notice`` (past :data:`NOTICES_MAX`),
 #: ``text`` (its text alone, past :data:`TEXTS_MAX` or its markup alone past
@@ -262,6 +267,7 @@ def note_turn_end(session_id: str, stop_reason: str) -> None:
     After a failed one KAS clears each notice it left unread (:func:`note_cleared`).
     """
     with _LOCK:
+        _TOLD.pop(session_id, None)
         for notice in (_HELD.get(session_id) or {}).values():
             if not notice.owed and notice.failed is None:
                 notice.failed = stop_reason == STOP_FAILED
@@ -276,6 +282,7 @@ def note_turn_start(session_id: str, *, prompt: bool) -> None:
     can come back under the same id.
     """
     with _LOCK:
+        _TOLD.pop(session_id, None)
         notices = _HELD.get(session_id)
         if notices is None:
             return
@@ -339,6 +346,17 @@ def has_owed(session_id: str) -> bool:
         return any(n.owed and not n.sent for n in (_HELD.get(session_id) or {}).values())
 
 
+def news_lost(session_id: str, stop_reason: str | None, *, landed: bool) -> bool:
+    """Whether a turn a job's end started in *session_id* left a job's news untold.
+
+    It failed (*stop_reason*), or it ended well (*landed*) while a notice an earlier
+    failed turn left is still owed: a turn KAS starts carries none. The one check behind
+    the prompt that goes on (``background_settle.FAILED_WAKE_PROMPT``) in a chat, a Slack
+    thread and a cron run.
+    """
+    return stop_reason == STOP_FAILED or (landed and has_owed(session_id))
+
+
 def note_rewound(session_id: str) -> None:
     """Kiro Crew rewound *session_id*'s last prompt, to send it again: KAS dropped it.
 
@@ -378,6 +396,23 @@ def take_for_wait(session_id: str, wait_id: str) -> bool:
         return True
 
 
+def take_running_note(session_id: str, wait_id: str) -> bool:
+    """Whether the sleep *wait_id* ends because a job of *session_id* runs: a turn's first.
+
+    The caller found the job running. Its end reaches the agent by itself, so a sleep for
+    it only holds the turn, and one that waits for something else is asked for again: the
+    turn's next sleep is not ended for it. The sleep told so is told again when it asks
+    again, as in :func:`take_for_wait`.
+    """
+    if not session_id or not wait_id:
+        return False
+    with _LOCK:
+        told = _TOLD.setdefault(session_id, wait_id)
+        while len(_TOLD) > SESSIONS_MAX:
+            _TOLD.popitem(last=False)
+        return told == wait_id
+
+
 __all__ = [
     "NOTICES_MAX",
     "SESSIONS_MAX",
@@ -386,6 +421,7 @@ __all__ = [
     "TEXT_MAX",
     "carry_owed",
     "has_owed",
+    "news_lost",
     "note_cleared",
     "note_held",
     "note_read",
@@ -393,4 +429,5 @@ __all__ = [
     "note_turn_end",
     "note_turn_start",
     "take_for_wait",
+    "take_running_note",
 ]

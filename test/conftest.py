@@ -270,6 +270,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _drop_live_config_snapshot,
     _ensure_event_loop,
     _fake_computer_use_backend,
+    _forget_app_boot_latch,
     _forget_app_declared_row_listings,
     _forget_app_turn_approver,
     _forget_crew_api_grant_request_counts,
@@ -482,6 +483,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
+    _forget_pr_watch_turns,
     _forget_seen_notifications_file,
     _forget_workers_a_person_ended,
     _fresh_kas_workflow_dashboard_state,
@@ -505,6 +507,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_decision_burst_windows,
 )
 from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
+from conftest_resets_dev_switches import _no_recorded_dev_switches  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )
@@ -642,6 +645,7 @@ from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for p
     _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_boot_exit_proof,
     _forget_running_build,
     _reset_restart_pending_holds,
 )
@@ -759,6 +763,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_slack_thread_state,
     _enterprise_bypass,
     _no_board_host_name_lookup,
+    _reset_board_short_home_memo,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,

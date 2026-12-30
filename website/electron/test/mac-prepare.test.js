@@ -641,6 +641,19 @@ test("the new version's first run gets its words and environment, and its end is
   assert.notEqual(childProcess.spawnSync(file, args).status, 0);
 });
 
+// An Intel Mac runs it as it is. On Apple silicon Rosetta translates it, and the CI's arm64 Macs have Rosetta.
+const translates = mac && childProcess.spawnSync("/usr/bin/arch", ["-x86_64", "/usr/bin/true"]).status === 0;
+const onMacForIntel = { ...onMac, skip: onMac.skip || (!translates && !process.env.CI && "needs Rosetta") };
+
+test("the first run of an Intel app runs on Apple silicon too, through Rosetta", onMacForIntel, (t) => {
+  const h = setUp(t);
+  for (const [how, [file, ...args]] of Object.entries(standIn(h, "exec /usr/bin/arch -x86_64 /bin/sh -c 'echo runs'"))) {
+    const run = childProcess.spawnSync(file, args, { encoding: "utf8" });
+    assert.equal(run.stdout, "runs\n", `${how}: ${run.stderr}`);
+    assert.equal(run.status, 0, how);
+  }
+});
+
 test("whatever lies there at the first run can write nothing, read nothing of the person and start nothing", onMac, async (t) => {
   const h = setUp(t);
   const secret = path.join(h.dir, "secret");

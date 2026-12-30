@@ -79,6 +79,7 @@ def env(tmp_path: Path):
     )
     with (
         patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
+        patch("kiro_crew.dashboard.handlers.mcp._MCP_LOCK_PATH", mcp_json.with_suffix(".lock")),
         patch(
             "kiro_crew.dashboard.handlers.agents._installed_agent_config", return_value=agent_cfg
         ),

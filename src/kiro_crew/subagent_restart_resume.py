@@ -10,8 +10,8 @@ whose conversation survived, instead of announcing it lost.
 Which restart resumes is the chats' rule, so the two never disagree: a planned
 restart (the dashboard Restart, Slack ``/kirocrew restart``) resumes, a stop
 resumes only when the next start runs another build (an update), a crash writes
-no record and resumes nothing, and a record older than 30 minutes is not this
-start's. A stop and start on the same build therefore keeps runaway runs ended.
+no record (:mod:`kiro_crew.subagent_crash_resume` builds its set), and a record older
+than 30 minutes is not this start's. A stop and start on one build keeps runs ended.
 
 A resumed run CONTINUES its conversation (``continue_conversation_async``, the
 path behind ``spawn_continue``): the session is loaded with every turn and tool
@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -224,6 +225,12 @@ async def take_for_boot() -> frozenset[str]:
         return frozenset()
 
 
+#: Held over each read and each read-modify-write of the counts file: the boot sweep and
+#: the crash wake write it from worker threads at once, and two unlocked writers would
+#: each write back what they read and lose the other's count.
+_COUNTS_LOCK = threading.Lock()
+
+
 def _load_counts(now: float) -> dict[str, dict[str, float]]:
     found = _read_json(counts_path())
     data = found[1] if found is not None else None
@@ -245,13 +252,19 @@ def _load_counts(now: float) -> dict[str, dict[str, float]]:
     return kept
 
 
-def resumes_so_far(conversation: str, *, now: float | None = None) -> int:
-    """How many times *conversation* was resumed automatically in the last day."""
+def resumes_so_far(
+    conversation: str, *, now: float | None = None, spent: int = MAX_AUTOMATIC_RESUMES
+) -> int:
+    """How many times *conversation* was resumed automatically in the last day.
+
+    *spent* is what an unreadable file answers: the cap of the caller's key.
+    """
     try:
-        entry = _load_counts(time.time() if now is None else now).get(conversation)
+        with _COUNTS_LOCK:
+            entry = _load_counts(time.time() if now is None else now).get(conversation)
     except OSError:
         # An unreadable count must not open the cap: read it as spent.
-        return MAX_AUTOMATIC_RESUMES
+        return spent
     return int(entry["count"]) if entry else 0
 
 
@@ -259,11 +272,12 @@ def note_resumes(conversations: Iterable[str], *, now: float | None = None) -> b
     """Count one more automatic resume for each of *conversations*. False when not written."""
     current = time.time() if now is None else now
     try:
-        counts = _load_counts(current)
-        for conversation in conversations:
-            prior = counts.get(conversation, {}).get("count", 0)
-            counts[conversation] = {"count": int(prior) + 1, "at": current}
-        atomic_write(counts_path(), json.dumps(counts), restrict_to_owner=True)
+        with _COUNTS_LOCK:
+            counts = _load_counts(current)
+            for conversation in conversations:
+                prior = counts.get(conversation, {}).get("count", 0)
+                counts[conversation] = {"count": int(prior) + 1, "at": current}
+            atomic_write(counts_path(), json.dumps(counts), restrict_to_owner=True)
     except OSError:
         logger.warning("Could not write the sub-agent resume counts", exc_info=True)
         return False

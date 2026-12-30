@@ -616,6 +616,8 @@ class KasGovernanceOffError(AcpRuntimeError):
     new_start_reads_again = False
     #: The read failed because the sign-in could not be renewed now (``AcpError``'s tag).
     sign_in_not_renewed = False
+    #: The organization's own rule refused that renewal (``AcpError``'s tag).
+    organization_blocked = False
 
 
 def _governance_off_message() -> str:

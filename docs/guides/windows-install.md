@@ -48,7 +48,7 @@ Current status:
 - **Settings command hints are proved against the installed bundle**
   (`.github/scripts/test-windows-installer.ps1`). The bundled interpreter prints
   `kiro_crew.agent._resolve_kirocrew_bin()`, which must equal
-  `<install>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`, and that value
+  `<install>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe`, and that value
   goes to `config_set_hints_for_launcher`; the PowerShell and cmd prefixes are asserted
   exactly. The script then resets `skills.extra_paths` through the bundled CLI before each of
   three runs (Windows PowerShell 5.1, PowerShell 7, and a `.cmd` driver under `cmd /s /c`)
@@ -262,7 +262,7 @@ Current status:
   PR nothing and a packaging change that only breaks a real install is caught by
   the next nightly — or before merge by dispatching that probe. There is **no
   `PATH` edit to check**: the installer makes none, so the CLI is exercised at
-  `resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd` rather than by name.
+  `resources\backend-dist\kirocrew-backend\bin\kirocrew.exe` rather than by name.
 - **The fail-closed sandbox opt-in contract IS checked per PR.**
   `test/test_windows_fail_closed_optin.py` runs on `windows-latest` in the
   `backend-test-windows` shards and again in a dedicated
@@ -382,10 +382,12 @@ gateway can't find the built-in `kirocrew-cron` / `kirocrew-core` MCP servers,
 that dir is appended to the MCP spawn `PATH` automatically
 (`env.augmented_path`), and the managed-server invocation falls back to
 `python -m kiro_crew <sub>` when the `kirocrew.exe` wrapper isn't resolvable.
-In the desktop bundle the relocatable `bin\kirocrew.cmd` shim is preferred
-over `Scripts\kirocrew.exe` (whose embedded interpreter path names the build
-machine) and is unwrapped to `<root>\python.exe -P -s -m kiro_crew <sub>` when
-spawned.
+In the desktop bundle `bin\kirocrew.exe` comes first, then the `bin\kirocrew.cmd`
+shim. Both are preferred over `Scripts\kirocrew.exe` (whose embedded interpreter
+path names the build machine) and are unwrapped to
+`<root>\python.exe -P -s -m kiro_crew <sub>` when spawned. Call the `.exe`:
+cmd.exe reads a `.cmd`'s arguments first, cuts them at the first line break and
+re-reads `&`, `|`, `^` and `%NAME%`.
 
 ## Kiro sandbox delegation and the unsandboxed-exec opt-in
 
@@ -692,10 +694,10 @@ on this PC. From a clone, `install.ps1` installs both and then starts the wizard
 The AWS CLI installer is a per-machine install, so adding it usually needs
 administrator rights; with both already installed, the launch itself needs none.
 The desktop installer does not add `kirocrew` to `PATH`, so from a desktop install
-call the bundled shim by its full path:
+call the bundled launcher by its full path:
 
 ```powershell
-& "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd" cloud launch
+& "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe" cloud launch
 ```
 
 The crew it launches joins your Remote Crew list like one launched from the
@@ -1228,10 +1230,10 @@ software-rendering relaunch described under [Troubleshooting](#troubleshooting).
 
 1. **Start the gateway.** From a source install, run `kirocrew gateway`. The
    desktop installer does not add the CLI to `PATH`, so from a desktop install
-   call the bundled shim by its full path:
+   call the bundled launcher by its full path:
 
    ```powershell
-   & "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd" gateway
+   & "<install dir>\resources\backend-dist\kirocrew-backend\bin\kirocrew.exe" gateway
    ```
 
    Leave that window open; closing it stops the gateway.
@@ -1271,8 +1273,8 @@ installs while it runs:
   default folder instead.
   `kirocrew restart` returns as soon as the installer takes over; the gateway
   answers again a few minutes later. Close other shells that run the bundled
-  `kirocrew.cmd` first: the install waits for them.
-- **From a shell:** run `kirocrew update` (the bundled shim). With the gateway
+  `kirocrew.exe` or `kirocrew.cmd` first: the install waits for them.
+- **From a shell:** run `kirocrew update` (the bundled launcher). With the gateway
   running it verifies the release and arms it for the next `kirocrew restart`;
   with no gateway running it installs at once. `kirocrew stop` also installs an
   armed update, and leaves the gateway stopped.
@@ -1460,6 +1462,15 @@ is `desktop-update.log` in the data home.
   handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
+- **A lesson or cron message lost its double quotes** — Windows PowerShell 5.1
+  drops the embedded double quotes of a native command's argument before Kiro
+  Crew starts, so `kirocrew learn add 'say "hi" now'` stores `say hi now` and
+  nothing can tell. Pipe the text instead and pass `-` in its place:
+  `'say "hi" now' | kirocrew learn add -`. The same `-` works for the `cron add`
+  message (not for a `--command` job, which keeps `-` as typed), `cron update
+  --message`, `cron preview --message` and `chat -m`. A
+  pipe sends the text in `$OutputEncoding`, so for text beyond ASCII set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new()` first.
 
 ## Related
 

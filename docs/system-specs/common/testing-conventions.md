@@ -1301,6 +1301,27 @@ For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
 
+### Startup tasks: a serving app has not finished starting
+
+Some `on_startup` steps only schedule their work so readiness never waits on the
+disk (`open_chat_event_streams`). `TestServer` serves while that task is still
+running. Work a test does in that window can be held back and replayed when the
+task ends, so a count taken later includes it. Wait for the task's own result
+before the test acts (D1), in the fixture that starts the app.
+`test_a_list_reads_each_chat_once` counted one read of the chat's row per list.
+On a slow runner the stream scan ended after the spy was in, then read the row
+once for each of the three questions asked before it: `assert 4 == 1` (#60830).
+
+```python
+# WRONG: the scan may still run, and it replays what the test does next
+async with _serve(state) as client:
+    yield client
+# RIGHT: the scan ended, so nothing is held back
+async with _serve(state) as client:
+    await async_wait_until(lambda: crew_api_chat_events._chats(state).loaded)
+    yield client
+```
+
 ### Fake servers and threads: wait for the fake to record
 
 A fake server, bus or worker thread a test starts records what it saw on its own
@@ -2028,7 +2049,11 @@ one scope down:
   the pins lift. The write sleeps a debounce on the gateway's `mc-maint` pool, which no
   loop join reaches, so without the cancel it fires inside a LATER test. Its paths are
   pinned when it is armed (the caller-resolves rule), so this is the owner paying for its
-  own queued work rather than a repair of the resolution.
+  own queued work rather than a repair of the resolution. The same cancel also runs once
+  BEFORE `_join_shared_pool_work`: that join waits on every future the test handed a
+  shared pool, and an armed checkpoint is one, so without the early cancel each test that
+  appends a crew-log entry waited out the whole 1 s debounce in teardown (1,032 such
+  teardowns on one Windows main run, about 130 worker-seconds a shard).
 * `_restore_log_record_factory` puts `logging`'s record factory back. There is one such
   slot per process, and `log_redaction`'s wrapper ALWAYS renders and clears
   `exc_info` (frame locals are unscannable), and clears `args` on any record that

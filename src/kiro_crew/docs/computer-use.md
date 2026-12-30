@@ -1059,7 +1059,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Turn off**: the speech-to-text and the voice in Settings > Voice take over again.
   **Turn off** also ends an open conversation; **Use Amazon Nova Sonic** turns it on again. To have
   Kiro Crew forget the AWS account too, press **Withdraw confirmation** after **Turn off**. If it
-  could not start, the panel says why, and your next conversation tries it again.
+  could not start, the panel says why, with **Open settings** when a step is missing, and your next
+  conversation tries it again.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
