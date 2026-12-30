@@ -40,6 +40,9 @@ describe('clipboardTableToMarkdown', () => {
       ['<tr><td>f<span style="Visibility: hidden">x</span></td><td>g</td></tr>', 'f\tg\na\tb\nc\td']]) {
       expect(clipboardTableToMarkdown(`<table>${extra}${rows}</table>`, text)).toBeNull()
     }
+    // Text hidden by a class is not in the plain text; a run of spaces is refused on both paths.
+    expect(clipboardTableToMarkdown(`<style>.h{display:none}</style><table><tr><td>a</td><td>b<span class="h">S</span></td></tr>${rows}</table>`, 'a\tb\na\tb\nc\td')).toBeNull()
+    expect(clipboardTableToMarkdown('<table><tr><td>id</td><td>n</td></tr><tr><td>AB  12</td><td>1</td></tr></table>', 'id\tn\nAB  12\t1')).toBeNull()
   })
 })
 
@@ -69,6 +72,9 @@ describe('tableEdit', () => {
     expect(tableEdit('```text\ndata\n```', { start: at(0, 7), end: at(0, 7) }, T, '\n')).toBeNull()
     expect(tableEdit('1. Step\n\n    ```sh\n    \n    ```', { start: at(3, 4), end: at(3, 4) }, T, '\n')).toBeNull()
     expect(tableEdit('> ```\n> \n> ```', { start: at(1, 2), end: at(1, 2) }, T, '\n')).toBeNull()
+    expect(tableEdit('- ```sh\n  \n  ```', { start: at(1, 2), end: at(1, 2) }, T, '\n')).toBeNull()
+    // A line that starts with an inline span opens no fence.
+    expect(tableEdit('```x``` is inline\n\n', { start: at(1, 0), end: at(1, 0) }, T, '\n')).not.toBeNull()
     expect(tableEdit('```text\n```\n', { start: at(2, 0), end: at(2, 0) }, T, '\n')).not.toBeNull()
   })
 })

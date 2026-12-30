@@ -45,15 +45,18 @@ function bareText(node: Node): string {
 }
 
 /** The table, when the HTML is one table and nothing else a reader would see,
- *  and the plain text beside it is the same rows as TSV (a code view laid out
- *  as a table writes tab-indented lines, not cells). */
+ *  and the plain text beside it is the same text as TSV rows (a code view laid
+ *  out as a table writes tab-indented lines; text hidden by a class is not in
+ *  the plain text). */
 function htmlTable(html: string, text: string): string | null {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const table = doc.querySelector('table')
   // One cell, one row or one column is copied text, not a table to keep.
   if (table === null || table.rows.length < 2 || table.rows.length > MAX_ROWS) return null
   if (![...table.rows].some(r => r.cells.length > 1)) return null
-  if (bareText(doc.body) !== bareText(table) || tsvLines(text)?.length !== table.rows.length) return null
+  const lines = tsvLines(text)
+  if (bareText(doc.body) !== bareText(table) || lines?.length !== table.rows.length) return null
+  if (bareText(table) !== lines.join('').replace(/\s+/g, '')) return null
   // A caption, hidden text or two blocks in one cell would not survive one table line.
   if (table.querySelector('caption, [hidden]') !== null) return null
   if ([...table.querySelectorAll('[style]')].some(e => /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.getAttribute('style') ?? ''))) return null
@@ -63,27 +66,27 @@ function htmlTable(html: string, text: string): string | null {
 
 /** The lines of tab-separated text as a spreadsheet writes it: two or more
  *  lines with the same number of tabs, and not every line indented with a tab
- *  (code); else null. */
+ *  (code); else null. A quoted field (it may hold a tab or a line break) or a
+ *  run of spaces, which the table would collapse, also gives null. */
 function tsvLines(text: string): string[] | null {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
   if (lines.length < 2 || lines.length > MAX_ROWS) return null
   const width = lines[0].split('\t').length
   if (width < 2 || lines.some(l => l.split('\t').length !== width) || lines.every(l => l.startsWith('\t'))) return null
+  if (lines.some(l => l.split('\t').some(c => c.startsWith('"') || /\s{2,}/.test(c)))) return null
   return lines
 }
 
-/** TSV as a table. A quoted field (it may hold a tab) or a run of spaces,
- *  which the table would collapse, leaves the text as it is. */
 function tsvTable(text: string): string | null {
   const lines = tsvLines(text)
-  if (lines === null || lines.some(l => l.split('\t').some(c => c.startsWith('"') || /\s{2,}/.test(c)))) return null
+  if (lines === null) return null
   const row = (line: string) => el('tr', line.split('\t').map(c => el('td', c ? [{ type: 'text', value: c }] : [])))
   return hastTableToMarkdown(el('table', lines.map(row))) || null
 }
 
 /** GFM table text for a clipboard holding spreadsheet cells, else null. A
- *  clipboard with HTML but no lone table (a code editor, a web page) is never
- *  read as TSV: its tabs are indentation, not cell breaks. */
+ *  clipboard with HTML but no lone table (a web page, most code editors) is
+ *  never read as TSV: its tabs are indentation, not cell breaks. */
 export function clipboardTableToMarkdown(html: string, text: string): string | null {
   return html.trim() ? htmlTable(html, text) : tsvTable(text)
 }
@@ -91,14 +94,18 @@ export function clipboardTableToMarkdown(html: string, text: string): string | n
 type Position = { line: number; character: number }
 
 /** Whether `line` sits inside a fenced code block or on a fence line, where a
- *  paste stays text. Any indent or `>` prefix counts: a fence in a list item
- *  or a quote is still code. */
+ *  paste stays text. Any indent, `>` or list-marker prefix counts: a fence in
+ *  a list item or a quote is still code. A backtick in a backtick fence's
+ *  info string makes it an inline span, not a fence. */
 function inFence(lines: string[], line: number): boolean {
-  const FENCE = /^[ \t>]*(`{3,}|~{3,})(.*)$/
-  if (FENCE.test(lines[line] ?? '')) return true
+  const fenceOf = (l: string) => {
+    const m = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/.exec(l)
+    return m === null || (m[1][0] === '`' && m[2].includes('`')) ? null : m
+  }
+  if (fenceOf(lines[line] ?? '') !== null) return true
   let fence: string | null = null
   for (let i = 0; i < line; i++) {
-    const m = FENCE.exec(lines[i])
+    const m = fenceOf(lines[i])
     if (m === null) continue
     if (fence === null) fence = m[1]
     else if (m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null
