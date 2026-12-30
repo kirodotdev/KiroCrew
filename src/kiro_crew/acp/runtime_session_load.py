@@ -1018,13 +1018,10 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    if not runtime_fabric_on():
-        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
-    else:
-        scope = getattr(mirrored, "ref_scope", (None, False))
-        self._guard_unresolved_mcp_refs(
-            handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope
-        )
+    scope = getattr(mirrored, "ref_scope", (None, False)) if runtime_fabric_on() else (None, False)
+    self._guard_unresolved_mcp_refs(
+        handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope
+    )
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
@@ -1336,12 +1333,13 @@ async def _wait_managed_mcp(
     *,
     focus_resume: bool = False,
 ) -> None:
-    from kiro_crew import platform_compat, turn_timing  # noqa: PLC0415 -- not at import
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+    from kiro_crew.platform_compat import awake_now  # noqa: PLC0415
 
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)
-    t_own = platform_compat.awake_now() if turn_timing.ENABLED else 0.0
+    t_own = awake_now() if turn_timing.ENABLED else 0.0
     try:
         # Read off the loop: the declaration is config I/O.
         governed = bool(required) and await asyncio.to_thread(_declared_governed)
@@ -1368,9 +1366,7 @@ async def _wait_managed_mcp(
                     governed=governed,
                     policy_hidden=policy_hidden,
                 )
-                turn_timing.fabric_phase(
-                    "mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0
-                )
+                turn_timing.fabric_phase("mcp_own_ready", (awake_now() - t_own) * 1000.0)
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
                 # is a sign-in problem, not a transient one: say so now rather
