@@ -22,15 +22,26 @@ from dashboard_approval_helpers import (
     _permission_event,
     _set_stream,
 )
+from slack_handler_helpers import FakeProvider
 from slack_transport_dispatch_helpers import ScriptedProvider, make_event
 from test_slack_answer_rate_limited import (  # noqa: F401 - waits is a fixture
     _LimitedSlack,
     _rate_limited,
     waits,
 )
+from test_slack_handler_turn_outcomes import _TrackNativeSessions
 from test_slack_transport_dispatch_turn_outcomes import _MSG_TS, _VerdictSessions
+from test_trust_yolo_rule_table import (  # noqa: F401 - chat_of is a fixture
+    EC2_ONE,
+    NOBODY,
+    OWNER_CHAT,
+    chat_of,
+    shell,
+)
 
+from conftest import MockSlackClient
 from kiro_crew.acp.types import STOP_REASON_END_TURN
+from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
@@ -196,6 +207,43 @@ async def test_the_native_prompt_waits_out_a_429(
     provider.reject_tool.assert_not_awaited()
 
 
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_native_turn_stopped_during_the_wait_posts_no_card(
+    waits, stop  # noqa: F811 - the fixture imported above
+):
+    class _Native(MockSlackClient):
+        cards = 0
+
+        async def post_blocks(self, channel, blocks, text, thread_ts=None, **kw):
+            if text != "Manual approval required":
+                return await super().post_blocks(channel, blocks, text, thread_ts)
+            self.cards += 1
+            if self.cards == 1:
+                sessions._stop_gen = int(stop)
+                raise _rate_limited()
+            sent = await super().post_blocks(channel, blocks, text, thread_ts)
+            asyncio.get_running_loop().call_soon(
+                lambda: handler._pending_approvals[f"{channel}:{sent}"].future.set_result(
+                    handler._OUTCOME_APPROVED
+                )
+            )
+            return sent
+
+    slack = _Native()
+    provider = FakeProvider([_permission_event()])
+    sessions = _TrackNativeSessions(provider)
+
+    asyncio.run(
+        handler.handle_message(
+            slack, sessions, "C1", "q?", None, "msg1", "U1", approval_mode="interactive"
+        )
+    )
+
+    assert slack.cards == (1 if stop else 2)
+    assert provider.rejected == (["req-1"] if stop else [])
+    assert not handler._pending_approvals
+
+
 def _linked(tmp_path, post):
     state, client = _make_state(tmp_path, context_builder=_context_builder())
     state.slack_client = AsyncMock()
@@ -210,7 +258,10 @@ def _linked(tmp_path, post):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answered", ["in Slack", "in the dashboard", "nowhere, thread left"])
+@pytest.mark.parametrize(
+    "answered",
+    ["in Slack", "in the dashboard", "thread left", "Slack taken down", "Slack replaced"],
+)
 async def test_a_linked_chats_card_waits_and_an_answer_elsewhere_ends_the_wait(
     tmp_path, waits, answered  # noqa: F811 - the fixture imported above
 ):
@@ -224,7 +275,10 @@ async def test_a_linked_chats_card_waits_and_an_answer_elsewhere_ends_the_wait(
         if answered == "in the dashboard":
             await _answer_approval(slot, "req-1", "approved")
         elif answered != "in Slack":
-            slot._slack_linked = False
+            if answered == "thread left":
+                slot._slack_linked = False
+            else:
+                state.slack_client = None if answered == "Slack taken down" else AsyncMock()
             asyncio.get_running_loop().create_task(_answer_approval(slot, "req-1", "approved"))
         raise _rate_limited()
 
@@ -237,6 +291,40 @@ async def test_a_linked_chats_card_waits_and_an_answer_elsewhere_ends_the_wait(
     assert len(sent) == (2 if answered == "in Slack" else 1)
     assert waits == ([1.0, 1.0] if answered == "in Slack" else [1.0])
     assert not any("auto-declined" in str(m.get("content")) for m in slot.messages)
+
+
+@pytest.mark.asyncio
+async def test_a_linked_card_slack_never_takes_is_declined(
+    tmp_path, waits  # noqa: F811 - the fixture imported above
+):
+    state, client, slot = _linked(tmp_path, AsyncMock(side_effect=_rate_limited()))
+    with _patch_stats():
+        await _run_chat(state, slot, "hello")
+
+    client.approve_tool.assert_not_awaited()
+    assert any("auto-declined" in str(m.get("content")) for m in slot.messages)
+
+
+@pytest.mark.asyncio
+async def test_a_sessions_yes_during_the_wait_answers_the_linked_card(
+    chat_of, waits  # noqa: F811 - the fixtures imported above
+):
+    chat = chat_of(OWNER_CHAT, "trust", deny_rules=False)
+    chat.slot._slack_linked = True
+    chat.slot._slack_channel, chat.slot._slack_thread_ts = "C1", "1700000000.000100"
+    chat.state.sessions.get_slack_link = MagicMock(return_value=("", ""))
+
+    async def _post(*_a, **_k) -> str:
+        session_approvals.remember(chat.slot, ["cloud:aws ec2"])
+        raise _rate_limited()
+
+    chat.state.slack_client = AsyncMock()
+    chat.state.slack_client.post_blocks = AsyncMock(side_effect=_post)
+
+    await chat.turn(shell(1, EC2_ONE), answers={"req-1": NOBODY})
+
+    assert chat.approved == ["req-1"]
+    assert waits == [1.0] and chat.state.slack_client.post_blocks.await_count == 1
 
 
 @pytest.mark.asyncio
