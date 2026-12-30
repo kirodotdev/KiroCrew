@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.monitoring import transitions
@@ -65,6 +65,8 @@ class Step:
     wake: dict[str, Any] | None = None
     stopped: MonitorState | None = None
     decision: MonitorDecision | None = None
+    #: Lines for the chat's transcript, written once the step is stored.
+    notices: list[str] = field(default_factory=list)
 
 
 def new_state(monitor: MonitorState) -> dict[str, Any]:
@@ -81,7 +83,17 @@ def same_settings(state: Mapping[str, Any], initial: Mapping[str, Any]) -> bool:
     live, asked = state.get(STATE), initial.get(STATE)
     if not isinstance(live, dict) or not isinstance(asked, dict):
         return False
-    return all(live.get(name) == asked.get(name) for name in _SETTINGS)
+    if state.get("policy") != initial.get("policy"):
+        return False
+    if not all(live.get(name) == asked.get(name) for name in _SETTINGS):
+        return False
+    # A gated watch is also armed with the owner's message, judge brief and bounds.
+    live_loop, asked_loop = state.get("loop") or {}, initial.get("loop") or {}
+    return all(live_loop.get(name) == asked_loop.get(name) for name in _LOOP_SETTINGS)
+
+
+#: What a gated arming chooses beside the watch's own settings.
+_LOOP_SETTINGS = ("message", "judge", "max_cycles", "max_runtime_secs")
 
 
 def watch_of(state: Mapping[str, Any]) -> MonitorState | None:

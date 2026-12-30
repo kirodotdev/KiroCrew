@@ -742,3 +742,65 @@ def _settle_delivered_monitor(
     # any, so a repeat of it can be held instead of delivering again.
     _record_delivered_reading(loop, basis)
     return ledger_wake
+
+
+#: Indeterminate settlement-only re-probes before a delivered terminal's tick goes
+#: back to ordinary observation. Three permits two later cadence retries (ten
+#: minutes at the default five-minute interval). Ordinary observation keeps the
+#: delivered marker, so a terminal it reads under the same classification settles
+#: without a second turn, while the IRQ kernel's six-failure blind backstop and a
+#: reopened subject reach the user as they would on any watch. A smaller bound is
+#: not cheaper: an ordinary tick that cannot read the subject reaches no verdict and
+#: spends a turn, so at one, an outage that outlasts the first re-probe costs a turn
+#: on a watch whose final turn has already landed.
+_DELIVERED_REPROBE_UNKNOWN_LIMIT = 3
+
+
+def _terminal_classification(observation: Any) -> str:
+    """``"success"`` for a merged pull request, ``"blocked"`` for one closed unmerged."""
+    return "success" if observation.merged else "blocked"
+
+
+def _delivered_terminal_reread(expected: str, observation: Any) -> str:
+    """What a fresh pull-request reading says of a delivered terminal *expected*:
+    ``"holds"`` (the same ending, so it settles), ``"gone"`` (reopened, or ended under
+    the other classification, so the marker is dropped) or ``"unknown"`` (nothing read).
+
+    Matching the classification matters as much as matching terminality: a pull request
+    can be closed, reopened and merged inside one turn, and accepting any terminal would
+    settle the merge under the stale ``blocked`` marker.
+    """
+    if observation is None or not observation.reached:
+        return "unknown"
+    if not observation.is_terminal:
+        return "gone"
+    return "holds" if _terminal_classification(observation) == expected else "gone"
+
+
+def _reads_still_open(observation: Any, *, fallback: bool) -> bool:
+    """Whether a tick's reading is a trustworthy still-open one, which alone clears a
+    stale terminal debt or delivered marker.
+
+    Both signals must agree: the reading reached the subject, and the kernel reached a
+    verdict about it (*fallback* says it did not). A reading that did not reach the
+    subject proves nothing, and clearing on it would lose the terminal news for good.
+    The caller has already taken a terminal reading's own branch.
+    """
+    return observation is not None and observation.reached and not fallback
+
+
+#: Why a gated watch on MCP events refuses a session target.
+SESSION_TARGET_REFUSAL = (
+    "a watch on MCP events reads only its pull request, and the message or the judge "
+    "brief names a session too. Call it without deliver to watch both."
+)
+
+
+def names_a_session(message: str, judge: Mapping[str, Any] | None) -> bool:
+    """Whether the judge would read a session for *message* and *judge*. A gated watch on
+    MCP events reads only its pull request, so such a target would count unread, and
+    wake, on every tick."""
+    from kiro_crew import autonudge_judge
+
+    targets = autonudge_judge.parse_targets(judge or {}, message)
+    return any(autonudge_judge.is_session_target(target) for target in targets)

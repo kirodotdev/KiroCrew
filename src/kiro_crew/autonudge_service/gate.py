@@ -19,7 +19,7 @@ import asyncio
 import logging
 import time
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from kiro_crew import irq, probes
 from kiro_crew.autonudge_service.maintenance import _release_mutation_lock
@@ -39,6 +39,7 @@ from kiro_crew.monitoring import gated_rules as _rules
 from kiro_crew.monitoring import gated_tick
 from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the gate's names, re-exported
     _CLIPPED_CHECKS_MARK,
+    _DELIVERED_REPROBE_UNKNOWN_LIMIT,
     _IDLE_LEDGER_QUIET_FLOOR,
     _JUDGE_QUIET_STREAK_FLOOR_DEFAULT,
     _MAX_QUIET_STREAK,
@@ -46,6 +47,7 @@ from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the gate's names
     _SHORT_READING_HOLD_CEILING,
     _WAKE_FOLLOWUP_TICKS,
     _conflict_still_computing,
+    _delivered_terminal_reread,
     _delivery_basis,
     _DeliveryBasis,
     _judge_reads_only_the_watched_pr,
@@ -54,6 +56,7 @@ from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the gate's names
     _pr_waits_only_on_review,
     _quiet_floor,
     _reading_blockers,
+    _reads_still_open,
     _record_delivered_reading,
     _record_delivered_revision,
     _short_reading_digest,
@@ -70,18 +73,6 @@ if TYPE_CHECKING:
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
-
-
-#: Indeterminate settlement-only re-probes before a delivered terminal's tick goes
-#: back to ordinary observation. Three permits two later cadence retries (ten
-#: minutes at the default five-minute interval). Ordinary observation keeps the
-#: delivered marker, so a terminal it reads under the same classification settles
-#: without a second turn, while the IRQ kernel's six-failure blind backstop and a
-#: reopened subject reach the user as they would on any watch. A smaller bound is
-#: not cheaper: an ordinary tick that cannot read the subject reaches no verdict and
-#: spends a turn, so at one, an outage that outlasts the first re-probe costs a turn
-#: on a watch whose final turn has already landed.
-_DELIVERED_REPROBE_UNKNOWN_LIMIT = 3
 
 
 _TerminalReprobeResult = Literal["holds", "gone", "unknown"]
@@ -779,11 +770,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         self._emit("expired", loop)
         return True
 
-    still_open = (
-        observation is not None
-        and observation.reached
-        and verdict.outcome is not irq.Outcome.FALLBACK
-    )
+    still_open = _reads_still_open(observation, fallback=verdict.outcome is irq.Outcome.FALLBACK)
     if monitor.terminal_delivered and (
         still_open or (observation is None and verdict.outcome is irq.Outcome.QUIET)
     ):
@@ -1243,21 +1230,16 @@ async def _terminal_still_holds(
             )
             return "gone"
         return "holds"
-    if not observation.reached:
-        return "unknown"
-    if not observation.is_terminal:
-        return "gone"
-    fresh = "success" if observation.merged else "blocked"
-    if fresh != expected:
+    answer = _delivered_terminal_reread(expected, observation)
+    if answer == "gone" and observation.is_terminal:
         logger.info(
             "AutoNudge: loop %s owed a %s settlement but now observes %s -- dropping "
             "the owed one rather than announcing the wrong ending",
             loop.id,
             expected,
-            fresh,
+            "success" if observation.merged else "blocked",
         )
-        return "gone"
-    return "holds"
+    return cast(_TerminalReprobeResult, answer)
 
 
 class _GateHost:
